@@ -38,9 +38,53 @@ use crate::store::StoreData;
 
 /// Header entries one `fields` holds at most.
 pub const MAX_HEADERS: usize = 100;
+/// Bytes of header names and values, URLs, methods and schemes one run may hand `wasi:http`,
+/// each copy (`fields.clone`) counted again.
+pub const MAX_HTTP_HEAD_BYTES: usize = 4 * 1024 * 1024;
+/// Request bodies one run may open: each holds up to [`MAX_HTTP_BODY_BYTES`] on the host.
+pub const MAX_HTTP_BODIES: usize = 64;
+
+/// What one run handed `wasi:http`. It stays on the host, where the guest's memory limit does
+/// not reach, so it has [limits of its own](https://calimero-network.github.io/core/protocol/limits/#execution-limits).
+/// A dropped resource gives nothing back: a run sends few requests (`MAX_HTTP_REQUESTS`).
+#[derive(Default)]
+pub(crate) struct HttpHeld {
+    head_bytes: usize,
+    bodies: usize,
+}
+
+impl HttpHeld {
+    /// Counts `bytes` more of headers or request lines, or ends the run past
+    /// [`MAX_HTTP_HEAD_BYTES`].
+    fn take_head(&mut self, bytes: usize) -> Result<()> {
+        self.head_bytes = self.head_bytes.saturating_add(bytes);
+        if self.head_bytes > MAX_HTTP_HEAD_BYTES {
+            return Err(denied(HostDenied(
+                "too many wasi:http header and URL bytes in one run".into(),
+            )));
+        }
+        Ok(())
+    }
+
+    /// Counts one more request body, or ends the run past [`MAX_HTTP_BODIES`].
+    fn take_body(&mut self) -> Result<()> {
+        self.bodies += 1;
+        if self.bodies > MAX_HTTP_BODIES {
+            return Err(denied(HostDenied(
+                "too many wasi:http request bodies in one run".into(),
+            )));
+        }
+        Ok(())
+    }
+}
 
 /// Header names and values.
 type Entries = Vec<(String, Vec<u8>)>;
+
+/// The bytes of `entries`' names and values.
+fn entries_bytes(entries: &[(String, Vec<u8>)]) -> usize {
+    entries.iter().map(|(n, v)| n.len() + v.len()).sum()
+}
 
 /// Shared header entries: a request's `headers()` handle and the request see one list.
 #[derive(Clone, Default)]
@@ -74,21 +118,25 @@ impl Fields {
             .clone()
     }
 
-    /// Applies `f` to the entries, unless they are immutable; past [`MAX_HEADERS`] the extra
-    /// entries are dropped and the change refused.
+    /// Removes the entries named `replaced`, if any is given, and adds `added`; refused with
+    /// nothing changed when the entries are immutable or would be more than [`MAX_HEADERS`].
     fn change(
         &self,
-        f: impl FnOnce(&mut Entries) -> std::result::Result<(), HeaderError>,
+        replaced: Option<&str>,
+        added: Entries,
     ) -> std::result::Result<(), HeaderError> {
         if self.immutable {
             return Err(HeaderError::Immutable);
         }
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        f(&mut entries)?;
-        if entries.len() > MAX_HEADERS {
-            entries.truncate(MAX_HEADERS);
+        let stays =
+            |(n, _): &(String, Vec<u8>)| replaced.is_none_or(|r| !n.eq_ignore_ascii_case(r));
+        let kept = entries.iter().filter(|e| stays(e)).count();
+        if kept + added.len() > MAX_HEADERS {
             return Err(HeaderError::Forbidden);
         }
+        entries.retain(stays);
+        entries.extend(added);
         Ok(())
     }
 }
@@ -129,7 +177,7 @@ pub struct RequestOptions {
 /// A response, whole.
 pub struct IncomingResponse {
     status: u16,
-    headers: Entries,
+    headers: Fields,
     body: Option<Vec<u8>>,
 }
 
@@ -197,6 +245,7 @@ impl http::HostFields for StoreData {
         if entries.iter().any(|(n, _)| !valid_name(n)) {
             return Ok(Err(HeaderError::InvalidSyntax));
         }
+        self.http.take_head(entries_bytes(&entries))?;
         Ok(Ok(self.table.push(Fields::new(entries))?))
     }
 
@@ -223,12 +272,12 @@ impl http::HostFields for StoreData {
         if !valid_name(&name) {
             return Ok(Err(HeaderError::InvalidSyntax));
         }
-        let f = self.table.get(&this)?;
-        Ok(f.change(|e| {
-            e.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
-            e.extend(values.into_iter().map(|v| (name.clone(), v)));
-            Ok(())
-        }))
+        if values.len() > MAX_HEADERS {
+            return Ok(Err(HeaderError::Forbidden));
+        }
+        let added: Entries = values.into_iter().map(|v| (name.clone(), v)).collect();
+        self.http.take_head(entries_bytes(&added))?;
+        Ok(self.table.get(&this)?.change(Some(&name), added))
     }
 
     fn delete(
@@ -236,11 +285,7 @@ impl http::HostFields for StoreData {
         this: Resource<Fields>,
         name: String,
     ) -> Result<std::result::Result<(), HeaderError>> {
-        let f = self.table.get(&this)?;
-        Ok(f.change(|e| {
-            e.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
-            Ok(())
-        }))
+        Ok(self.table.get(&this)?.change(Some(&name), Entries::new()))
     }
 
     fn append(
@@ -252,11 +297,9 @@ impl http::HostFields for StoreData {
         if !valid_name(&name) {
             return Ok(Err(HeaderError::InvalidSyntax));
         }
-        let f = self.table.get(&this)?;
-        Ok(f.change(|e| {
-            e.push((name, value));
-            Ok(())
-        }))
+        let added = vec![(name, value)];
+        self.http.take_head(entries_bytes(&added))?;
+        Ok(self.table.get(&this)?.change(None, added))
     }
 
     fn entries(&mut self, this: Resource<Fields>) -> Result<Vec<(String, Vec<u8>)>> {
@@ -264,8 +307,9 @@ impl http::HostFields for StoreData {
     }
 
     fn clone(&mut self, this: Resource<Fields>) -> Result<Resource<Fields>> {
-        let copy = Fields::new(self.table.get(&this)?.list());
-        Ok(self.table.push(copy)?)
+        let entries = self.table.get(&this)?.list();
+        self.http.take_head(entries_bytes(&entries))?;
+        Ok(self.table.push(Fields::new(entries))?)
     }
 
     fn drop(&mut self, rep: Resource<Fields>) -> Result<()> {
@@ -301,6 +345,7 @@ impl http::HostOutgoingRequest for StoreData {
             pipe: request.body.clone(),
             stream_taken: false,
         };
+        self.http.take_body()?;
         Ok(Ok(self.table.push(body)?))
     }
 
@@ -313,6 +358,9 @@ impl http::HostOutgoingRequest for StoreData {
         this: Resource<OutgoingRequest>,
         method: Method,
     ) -> Result<std::result::Result<(), ()>> {
+        if let Method::Other(other) = &method {
+            self.http.take_head(other.len())?;
+        }
         self.set_field(&this, |r| r.method = method)
     }
 
@@ -325,6 +373,7 @@ impl http::HostOutgoingRequest for StoreData {
         this: Resource<OutgoingRequest>,
         path: Option<String>,
     ) -> Result<std::result::Result<(), ()>> {
+        self.http.take_head(path.as_ref().map_or(0, String::len))?;
         self.set_field(&this, |r| r.path = path)
     }
 
@@ -337,6 +386,9 @@ impl http::HostOutgoingRequest for StoreData {
         this: Resource<OutgoingRequest>,
         scheme: Option<Scheme>,
     ) -> Result<std::result::Result<(), ()>> {
+        if let Some(Scheme::Other(other)) = &scheme {
+            self.http.take_head(other.len())?;
+        }
         self.set_field(&this, |r| r.scheme = scheme)
     }
 
@@ -349,6 +401,8 @@ impl http::HostOutgoingRequest for StoreData {
         this: Resource<OutgoingRequest>,
         authority: Option<String>,
     ) -> Result<std::result::Result<(), ()>> {
+        self.http
+            .take_head(authority.as_ref().map_or(0, String::len))?;
         self.set_field(&this, |r| r.authority = authority)
     }
 
@@ -473,8 +527,8 @@ impl http::HostIncomingResponse for StoreData {
     }
 
     fn headers(&mut self, this: Resource<IncomingResponse>) -> Result<Resource<Fields>> {
-        let fields = Fields::immutable(self.table.get(&this)?.headers.clone());
-        Ok(self.table.push(fields)?)
+        let headers = self.table.get(&this)?.headers.clone();
+        Ok(self.table.push(headers)?)
     }
 
     fn consume(
@@ -674,11 +728,13 @@ impl outgoing_handler::Host for StoreData {
                 } else {
                     Ok(IncomingResponse {
                         status: response.status,
-                        headers: response
-                            .headers
-                            .into_iter()
-                            .map(|(n, v)| (n, v.into_bytes()))
-                            .collect(),
+                        headers: Fields::immutable(
+                            response
+                                .headers
+                                .into_iter()
+                                .map(|(n, v)| (n, v.into_bytes()))
+                                .collect(),
+                        ),
                         body: Some(response.body),
                     })
                 }

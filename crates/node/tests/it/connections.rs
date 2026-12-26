@@ -95,9 +95,10 @@ async fn only_a_peer_or_the_operator_keeps_a_reserved_connection() {
         ("authorization: Bearer ops-secret".to_owned(), true),
         ("authorization: Bearer another".to_owned(), false),
     ] {
-        // Its body never ends, so the request holds the connection.
+        // Its body never ends, so the request holds the connection: on the one cluster route that
+        // reads a body before it knows the caller.
         let request = format!(
-            "POST /internal/raft HTTP/1.1\r\nhost: n\r\ncontent-type: application/json\r\n\
+            "POST /internal/cluster-key HTTP/1.1\r\nhost: n\r\ncontent-type: application/json\r\n\
              {header}\r\ncontent-length: 99\r\n\r\npart"
         );
         let mut held = sent(&at, &request).await;

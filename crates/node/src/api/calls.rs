@@ -15,6 +15,7 @@ use crate::idempotency::{FOLLOW_UP_KEY_PREFIX, PAGE_KEY_PREFIX};
 use crate::system::cluster_version::Feature;
 use crate::system::SystemState;
 use axum::extract::FromRequest;
+use serde_json::value::RawValue;
 
 /// A page session's key as the leader keeps it: with the page prefix once the cluster version
 /// brings its retention class, else as before, so an older API node sends the same key.
@@ -28,6 +29,7 @@ fn page_key(node: &Node, key: String) -> String {
 
 const MAX_STATED_FUEL: u64 = 1_000_000_000_000_000_000; // a call's maxUsage fuel, 20,000 runs at 10^12 and more
 const MAX_STATED_WALL_MS: u64 = 100_000_000_000; // a call's maxUsage wall time, about three years
+const MAX_STATED_BUDGET_BYTES: usize = 1024; // a call's maxUsage as sent: two figures and whitespace
 /// A request's `args` as the bytes the client sent, read without building a JSON tree: a
 /// route parses them only after the caller passed `gate`, and refuses past
 /// [`MAX_RAW_ARGS_BYTES`] without parsing them at all. A tree of small values costs tens of
@@ -35,7 +37,7 @@ const MAX_STATED_WALL_MS: u64 = 100_000_000_000; // a call's maxUsage wall time,
 /// before knowing the caller let anyone with a sealed session run a node out of memory.
 #[derive(Default, Deserialize)]
 #[serde(transparent)]
-pub(super) struct Args(Option<Box<serde_json::value::RawValue>>);
+pub(super) struct Args(Option<Box<RawValue>>);
 
 /// The longest `args` a route reads, as sent: [`crate::node::MAX_ARGS_BYTES`] of compact
 /// JSON, with room for a client's whitespace. The compact form is held to the limit itself
@@ -73,7 +75,7 @@ pub(super) struct IntentBody {
     #[serde(default)]
     confirm: Option<ConfirmBody>,
     #[serde(default)]
-    max_usage: Option<Value>,
+    max_usage: Option<Box<RawValue>>,
     #[serde(skip)]
     body: Option<Body>,
     /// The body's `Content-Type`, when it is one a file may carry.
@@ -250,7 +252,7 @@ async fn component_intents(
         None
     };
     let unconfirmed = consent_value.is_none();
-    let max_usage = stated_budget(body.max_usage.as_ref())?;
+    let max_usage = stated_budget(body.max_usage.as_deref())?;
     let method_name = body.method.clone();
     let (call_body, _hold) = match body.body.take() {
         Some(bytes) => {
@@ -771,7 +773,7 @@ pub(super) struct MethodBody {
     #[serde(default)]
     pub(super) args: Args,
     #[serde(default)]
-    pub(super) max_usage: Option<Value>,
+    pub(super) max_usage: Option<Box<RawValue>>,
     #[serde(default)]
     pub(super) idempotency_key: Option<String>,
     #[serde(default)]
@@ -804,7 +806,7 @@ async fn app_method(
         }
     };
     not_reserved(&method)?;
-    let _judged = stated_budget(body.max_usage.as_ref())?;
+    let _judged = stated_budget(body.max_usage.as_deref())?;
     let app = node.app(&node.canonical_app_id(&app_id)).await?;
     let view = bytes.is_none()
         && app.executor == crate::types::Executor::Component
@@ -966,8 +968,9 @@ pub(super) struct PresenceList {
 
 /// The compute budget a call states, `{ fuel, wallMs }` as decimal strings: each above zero and
 /// within its bound, nothing else in the object.
-fn stated_budget(max_usage: Option<&Value>) -> Result<Option<Units>, ApiError> {
-    let Some(value) = max_usage else {
+/// Read before the caller is known, so refused past [`MAX_STATED_BUDGET_BYTES`] unparsed.
+fn stated_budget(max_usage: Option<&RawValue>) -> Result<Option<Units>, ApiError> {
+    let Some(raw) = max_usage else {
         return Ok(None);
     };
     let bad = || {
@@ -976,6 +979,10 @@ fn stated_budget(max_usage: Option<&Value>) -> Result<Option<Units>, ApiError> {
             "maxUsage is { fuel, wallMs }, each a decimal string above zero and within its bound",
         )
     };
+    if raw.get().len() > MAX_STATED_BUDGET_BYTES {
+        return Err(bad());
+    }
+    let value: Value = serde_json::from_str(raw.get()).map_err(|_| bad())?;
     let fields = value.as_object().filter(|o| o.len() == 2).ok_or_else(bad)?;
     let figure = |name: &str, max: u64| {
         let text = fields
@@ -1006,7 +1013,7 @@ mod tests {
             wall_ms: 2000,
         };
         assert_eq!(
-            stated_budget(body.max_usage.as_ref()).unwrap(),
+            stated_budget(body.max_usage.as_deref()).unwrap(),
             Some(stated)
         );
         let body: IntentBody = serde_json::from_value(
@@ -1014,7 +1021,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            stated_budget(body.max_usage.as_ref()).unwrap(),
+            stated_budget(body.max_usage.as_deref()).unwrap(),
             Some(stated)
         );
         assert_eq!(stated_budget(None).unwrap(), None);
@@ -1030,12 +1037,14 @@ mod tests {
             json!({ "fuel": over, "wallMs": "1" }),
             json!({ "fuel": "1", "wallMs": (MAX_STATED_WALL_MS + 1).to_string() }),
             json!({ "fuel": "99999999999999999999999", "wallMs": "1" }),
+            json!({ "fuel": format!("{}1", "0".repeat(MAX_STATED_BUDGET_BYTES)), "wallMs": "1" }),
             json!({ "fuel": "1" }),
             json!({ "fuel": "1", "wallMs": "1", "cpu": "1" }),
             json!("1,1"),
             json!(null),
         ] {
-            let e = stated_budget(Some(&bad)).unwrap_err();
+            let raw = serde_json::value::to_raw_value(&bad).unwrap();
+            let e = stated_budget(Some(&raw)).unwrap_err();
             assert_eq!((e.status, e.code.as_str()), (400, "BAD_MAX_USAGE"), "{bad}");
         }
     }

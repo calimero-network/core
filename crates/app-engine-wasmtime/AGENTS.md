@@ -111,6 +111,7 @@ Each of the four boxes is a `RunPhase`; `observe_phases` is told how long each t
 | core instances | `MAX_INSTANCES` = 20 (a wasip2 component holds several) | `Limits` |
 | memories / tables | `MAX_MEMORIES` = 1, `MAX_TABLES` = 2 (measured: Rust wasip2 and componentize-js 0.23 guests each define 1 memory and 2 tables) | `prepare` and `Limits` |
 | host resources | `MAX_RESOURCES` = 4,096 entries in the store's `ResourceTable` | `ResourceTable::set_max_capacity` |
+| `wasi:http` values kept on the host | `MAX_HTTP_HEAD_BYTES` = 4 MiB of headers and request lines handed over, `MAX_HTTP_BODIES` = 64 request bodies opened; past either the run traps `HostDenied` | `HttpHeld` (`http.rs`) |
 | random bytes per call | `MAX_RANDOM_BYTES_PER_CALL` = 1 MiB (in `calimero-app-wit`) | `wasi.rs`, before allocating |
 
 ### The instance pool (replica engine)

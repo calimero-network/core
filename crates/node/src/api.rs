@@ -3530,8 +3530,14 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(internal::routes())
         .merge(watches::routes())
         .merge(ops::routes())
+        // Inside the relay, which settles whether a relaying node vouched for the operator.
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            known_caller,
+        ))
         // A route naming an organization this node holds no copy of goes whole to one that
-        // holds it (`relay.rs`); innermost, so it is metered and counted as any answer is.
+        // holds it (`relay.rs`); inside the layers below, so it is metered and counted as any
+        // answer is.
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(&node),
             relay::relay,
@@ -3612,21 +3618,108 @@ async fn json_rejections(req: axum::extract::Request, next: axum::middleware::Ne
 }
 
 /// The largest JSON body a client route reads. Bundles, files and byte bodies are not JSON and
-/// keep the sealed envelope's limit; the cluster's own routes (`/internal/*`, `/job/*`) and the
-/// operator's (`/ops/*`, whose recovery imports list thousands of files) are not capped here.
-/// A handler parses its body before it knows the caller, and a JSON tree of small values holds
-/// tens of bytes per byte sent, so an uncapped body let anyone with a sealed session make a
-/// node hold gigabytes; the call and view routes also read `args` unparsed until the caller
-/// passed `gate` (`calls::Args`).
+/// keep the sealed envelope's limit; the cluster's own routes (`/internal/*`) and the
+/// operator's (`/ops/*`, whose recovery imports list thousands of files) are not capped here,
+/// since [`known_caller`] refuses a stranger before their bodies are parsed.
 pub const MAX_JSON_BODY_BYTES: usize = 4 * 1024 * 1024;
 
-/// Refuse a client's JSON body past [`MAX_JSON_BODY_BYTES`] with `413 TOO_LARGE`, before any
-/// extractor parses it.
+/// The most values a client's JSON body holds, counted by [`too_many_values`]. A handler parses
+/// its body before it knows the caller, and a JSON tree of small values holds tens of bytes per
+/// byte sent, so the bytes alone do not bound what a stranger's request makes a node hold.
+pub const MAX_JSON_VALUES: usize = 16_384;
+
+/// Client routes whose bodies may hold more than [`MAX_JSON_VALUES`] values, because they build
+/// no tree of them before the caller is known: a call's and a view's `args` stay unparsed until
+/// the caller passed `gate` (`calls::Args`), and a holder's recovery lists its files in a type
+/// of its own.
+const MANY_VALUES_ROUTES: [&str; 4] = [
+    "/apps/{app}/intents",
+    "/apps/{app}/views",
+    "/apps/{app}/methods/{method}",
+    "/recover/holder",
+];
+
+/// Whether the JSON text `body` holds more than [`MAX_JSON_VALUES`] values: its `,`, `:`, `[`
+/// and `{` outside strings, at least one for each value but the first.
+fn too_many_values(body: &[u8]) -> bool {
+    let (mut values, mut in_string, mut escaped) = (0_usize, false, false);
+    for b in body {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            b',' | b':' | b'[' | b'{' if !in_string => values += 1,
+            _ => {}
+        }
+        if values > MAX_JSON_VALUES {
+            return true;
+        }
+    }
+    false
+}
+
+/// Refuses a JSON body past [`MAX_JSON_BODY_BYTES`] or [`MAX_JSON_VALUES`]: what a handler that
+/// reads its body's bytes itself, whatever their content type, asks before it parses them.
+fn json_fits(body: &[u8]) -> Result<(), ApiError> {
+    if body.len() > MAX_JSON_BODY_BYTES {
+        return Err(json_too_large());
+    }
+    if too_many_values(body) {
+        return Err(ApiError::new(
+            413,
+            "TOO_LARGE",
+            &format!("a JSON body holds at most {MAX_JSON_VALUES} values"),
+        ));
+    }
+    Ok(())
+}
+
+fn json_too_large() -> ApiError {
+    ApiError::new(
+        413,
+        "TOO_LARGE",
+        &format!("a JSON body is at most {MAX_JSON_BODY_BYTES} bytes"),
+    )
+}
+
+/// The route a new node asks for the cluster key on, before it is anyone's peer.
+const CLUSTER_KEY_ROUTE: &str = "/internal/cluster-key";
+
+/// Refuse whoever is not a peer on the cluster's own routes, and not the operator on theirs,
+/// before an extractor parses the body, which is not held to [`MAX_JSON_BODY_BYTES`] there. The
+/// handlers judge the caller again, for what each may ask.
+async fn known_caller(
+    State(node): State<Arc<Node>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path();
+    let known = if path.starts_with("/ops/") {
+        operator(&node, req.headers())
+    } else if path.starts_with("/internal/") && path != CLUSTER_KEY_ROUTE {
+        let key = req.extensions().get::<calimero_sealed::PeerKey>().copied();
+        peer(&node, req.headers(), key.map(Extension))
+            .await
+            .map(drop)
+    } else {
+        Ok(())
+    };
+    match known {
+        Ok(()) => next.run(req).await,
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// Refuse a client's JSON body past [`MAX_JSON_BODY_BYTES`] or [`MAX_JSON_VALUES`] with
+/// `413 TOO_LARGE`, before any extractor parses it.
 async fn cap_json_body(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let path = req.uri().path();
-    let exempt = ["/internal/", "/job/", "/ops/"]
-        .iter()
-        .any(|p| path.starts_with(p));
+    let exempt =
+        path != CLUSTER_KEY_ROUTE && ["/internal/", "/ops/"].iter().any(|p| path.starts_with(p));
+    let many_values = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .is_some_and(|m| MANY_VALUES_ROUTES.contains(&m.as_str()));
     let json = req
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
@@ -3638,32 +3731,29 @@ async fn cap_json_body(req: axum::extract::Request, next: axum::middleware::Next
     if exempt || !json {
         return next.run(req).await;
     }
-    let too_large = || {
-        ApiError::new(
-            413,
-            "TOO_LARGE",
-            &format!("a JSON body is at most {MAX_JSON_BODY_BYTES} bytes"),
-        )
-        .into_response()
-    };
     if req
         .headers()
         .get(axum::http::header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
         .is_some_and(|n| n > MAX_JSON_BODY_BYTES)
     {
-        return too_large();
+        return json_too_large().into_response();
     }
     let (parts, body) = req.into_parts();
     match axum::body::to_bytes(body, MAX_JSON_BODY_BYTES).await {
         Ok(bytes) => {
+            if !many_values {
+                if let Err(refusal) = json_fits(&bytes) {
+                    return refusal.into_response();
+                }
+            }
             next.run(axum::extract::Request::from_parts(
                 parts,
                 axum::body::Body::from(bytes),
             ))
             .await
         }
-        Err(_) => too_large(),
+        Err(_) => json_too_large().into_response(),
     }
 }
 

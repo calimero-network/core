@@ -13,7 +13,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@0.5.6","methods":{"wall":{"kind":"view"},"monotonic":{"kind":"view"},"random":{"kind":"call"},"org":{"kind":"view"},"print":{"kind":"call"},"fetch":{"kind":"call"},"body_write":{"kind":"call"},"pollables":{"kind":"call"}}}"#;
+const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@0.5.6","methods":{"wall":{"kind":"view"},"monotonic":{"kind":"view"},"random":{"kind":"call"},"org":{"kind":"view"},"print":{"kind":"call"},"fetch":{"kind":"call"},"body_write":{"kind":"call"},"hoard_clones":{"kind":"view"},"hoard_values":{"kind":"view"},"hoard_paths":{"kind":"view"},"hoard_bodies":{"kind":"view"},"pollables":{"kind":"call"}}}"#;
 
 #[link_section = "calimero:abi"]
 #[used]
@@ -73,6 +73,39 @@ impl Guest for App {
                     let _ = stream.blocking_write_and_flush(b"x");
                 }
                 Ok(b"written".to_vec())
+            }
+            // Each keeps far more on the host than the guest's own memory holds.
+            "hoard_clones" => {
+                let fields = types::Fields::from_list(&[("x".into(), vec![1; 1 << 20])])
+                    .map_err(|_| http_error())?;
+                for _ in 0..100 {
+                    std::mem::forget(fields.clone());
+                }
+                Ok(b"kept".to_vec())
+            }
+            "hoard_values" => {
+                let fields = types::Fields::new();
+                match fields.set("x", &vec![Vec::new(); 100_000]) {
+                    Ok(()) => Ok(b"kept".to_vec()),
+                    Err(_) => Ok(fields.entries().len().to_string().into_bytes()),
+                }
+            }
+            "hoard_paths" => {
+                let path = "p".repeat(1 << 20);
+                for _ in 0..100 {
+                    let request = types::OutgoingRequest::new(types::Fields::new());
+                    let _ = request.set_path_with_query(Some(&path));
+                    std::mem::forget(request);
+                }
+                Ok(b"kept".to_vec())
+            }
+            "hoard_bodies" => {
+                for _ in 0..100 {
+                    let request = types::OutgoingRequest::new(types::Fields::new());
+                    std::mem::forget(request.body().map_err(|()| http_error())?);
+                    std::mem::forget(request);
+                }
+                Ok(b"kept".to_vec())
             }
             "pollables" => {
                 for _ in 0..10_000 {
