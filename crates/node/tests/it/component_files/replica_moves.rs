@@ -65,7 +65,7 @@ fn begins(f: &Fixture, on: usize) -> MoveStep {
 }
 
 /// Writes `step` of the move `proof` signs straight to the log through node `on`, naming
-/// `replicas`, as the node that runs the move does.
+/// `replicas`, those of the record first, as the node that runs the move does.
 async fn write_step(
     f: &Fixture,
     on: usize,
@@ -73,9 +73,12 @@ async fn write_step(
     step: MoveStep,
     proof: &OperatorProof,
 ) {
+    let now = placed(f, on);
+    let mut replicas: Vec<u64> = ids(replicas).into_iter().collect();
+    replicas.sort_by_key(|id| !now.contains(id));
     let cmd = SystemCmd::SetReplicas {
         app_id: f.app.clone(),
-        replicas: ids(replicas).into_iter().collect(),
+        replicas,
         step: Some(step),
         proof: json!(proof),
     };
@@ -657,16 +660,23 @@ fn judge_nothing(f: &Fixture, nodes: &[usize], on: bool) {
 }
 
 /// Forms a second group of the app's id on `other`, which never held the app, as an older release
-/// could: the record names it alone, and it starts anew. The nodes of `on` judge nothing from here.
-async fn second_group(f: &mut Fixture, on: &[usize], other: usize) {
+/// could: the record names it alone, and it forms one. The nodes of `on` judge nothing from here.
+async fn second_group(f: &Fixture, on: &[usize], other: usize) {
     judge_nothing(f, on, true);
     let proof = move_proof(f, &[other]);
     let union: Vec<usize> = on.iter().copied().chain([other]).collect();
     write_step(f, on[0], &union, begins(f, on[0]), &proof).await;
     write_step(f, on[0], &[other], MoveStep::Finish, &proof).await;
-    f.c.restart(other, more_fuel).await;
+    let copy = || f.node(other).hosted_even_empty(&f.app);
+    f.until("the other node starts a copy", || copy().is_some())
+        .await;
+    // A copy it started while the move was under way waits for a leader to add it.
+    let alone = [(other as u64 + 1, f.c.urls[other].clone())].into();
+    copy().unwrap().initialize(alone).await.unwrap();
+    // It takes a member only once the first entry of its own term is committed.
     f.until("the other node leads a group of its own", || {
-        (f.node(other).hosted(&f.app)).is_some_and(|g| g.status().is_leader)
+        let led = f.node(other).hosted(&f.app).map(|g| g.status());
+        led.is_some_and(|s| s.is_leader && s.applied > 0)
     })
     .await;
     f.until("the nodes the app is on read the record", || {
@@ -679,7 +689,7 @@ async fn second_group(f: &mut Fixture, on: &[usize], other: usize) {
 /// it is out, and a move is refused whichever node takes it, the leaders too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_groups_of_one_id_both_stay_and_no_move_runs() {
-    let mut f = start_with(Cluster::start_with(4, alone).await).await;
+    let f = start_with(Cluster::start_with(4, alone).await).await;
     let (first, others) = on_one(&f);
     let (id, ..) = f.put(150_000, 54).await;
     // Both groups have the same learner, so only the leader's own answer says that it is not out.
@@ -692,7 +702,7 @@ async fn two_groups_of_one_id_both_stay_and_no_move_runs() {
             .unwrap();
     };
     join(&f, first).await;
-    second_group(&mut f, &[first], other).await;
+    second_group(&f, &[first], other).await;
     join(&f, other).await;
     judge_nothing(&f, &[first], false);
     stays_on(&f, first, &id).await;
@@ -718,7 +728,7 @@ async fn a_copy_that_is_still_starting_stays_though_another_group_of_its_id_answ
     let other = others[0];
     let (id, ..) = f.put(150_000, 56).await;
     let group = f.node(first).hosted(&f.app).unwrap().id();
-    second_group(&mut f, &[first], other).await;
+    second_group(&f, &[first], other).await;
     let dir = f.node(first).config.data_dir.clone();
     calimero_log::testing::hold_votes(&dir, group, true);
     judge_nothing(&f, &[first], false);
@@ -742,9 +752,9 @@ async fn a_copy_that_is_still_starting_stays_though_another_group_of_its_id_answ
 /// A leader begins no move while no majority confirms it: another group of the id may answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leader_nobody_confirmed_begins_no_move() {
-    let mut f = start_with(Cluster::start_with(4, alone).await).await;
+    let f = start_with(Cluster::start_with(4, alone).await).await;
     let (first, others) = on_one(&f);
-    second_group(&mut f, &[first], others[0]).await;
+    second_group(&f, &[first], others[0]).await;
     let dir = f.node(first).config.data_dir.clone();
     calimero_node::testing::confirm_no_group(&dir, true);
     let epoch = |f: &Fixture| (f.node(first)).sys(|s| s.apps.records[&f.app].replicas_epoch);
@@ -863,7 +873,7 @@ async fn a_group_without_a_leader_stays_though_another_of_its_id_answers() {
     })
     .await;
     let group = f.node(on[0]).hosted(&f.app).unwrap().id();
-    second_group(&mut f, &on, off[0]).await;
+    second_group(&f, &on, off[0]).await;
     let hold = |f: &Fixture, held: bool| {
         for i in &on {
             calimero_node::testing::hold_raft(&f.c.urls[*i], group, held);

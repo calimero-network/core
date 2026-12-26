@@ -1302,10 +1302,19 @@ async fn a_node_registered_again_is_asked_for_its_clock_again() {
     let votes = || at(&c, leader).session_replica(0).unwrap().counted_voters();
     harness::poll::until(harness::poll::EVENTUALLY, "leased", || leased(true)).await;
     assert!(votes().contains(&again));
+    // The last question of each node is answered with the clock of before the change.
+    let url = at(&c, again).config.public_url.clone();
+    let asked = |n: &Arc<Node>| testing::clock_asks(&url, n.config.node_id) > 0;
+    testing::hold_clock_answers(&url, true);
+    harness::poll::until(harness::poll::EVENTUALLY, "asked", || {
+        others(&c, again).iter().all(asked)
+    })
+    .await;
     for n in others(&c, 0) {
         testing::ask_clock_sources_every(&n.config.public_url, Duration::from_secs(3600));
     }
-    testing::report_clock_source(&at(&c, again).config.public_url, Some("kvm-clock"));
+    testing::report_clock_source(&url, Some("kvm-clock"));
+    testing::hold_clock_answers(&url, false);
     tokio::time::sleep(Duration::from_secs(1)).await; // two passes, neither of which asks
     assert!(leased(true));
     register(&c, leader, again).await;

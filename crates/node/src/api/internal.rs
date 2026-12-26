@@ -298,7 +298,7 @@ async fn internal_raft(
     }
     #[cfg(feature = "testing")]
     if crate::testing::raft_held(&node.config.public_url, body.group)
-        || crate::testing::settling_held(&node.config.public_url, body.group, &body.rpc)
+        || crate::testing::settling_held(&node, body.group, &body.rpc)
     {
         return Err(ApiError::unavailable(
             "a test holds this group's Raft messages",
