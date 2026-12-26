@@ -7,8 +7,10 @@
 //! Builds the component kv fixture `apps/fixture-kv` from this checkout
 //! (see `harness/cluster.rs`).
 
+use calimero_client::transport::Request;
 use calimero_client::Client;
 use calimero_node::system::SystemCmd;
+use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::harness;
@@ -51,6 +53,7 @@ fn mpk(package: &str, version: &str, wasm: &[u8], key: &ed25519_dalek::SigningKe
         services: None,
         files: None,
         bytes: None,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };
@@ -309,7 +312,10 @@ async fn an_upgrade_key_upgrades_its_app_and_does_nothing_else() {
         "make a key",
     );
     only(
-        ci.apps().transfer(&app, "someone", None).await.map(wire),
+        ci.apps()
+            .transfer(&app, "someone", None, None)
+            .await
+            .map(wire),
         "transfer the app",
     );
     let e = ci
@@ -337,6 +343,19 @@ async fn an_upgrade_key_upgrades_its_app_and_does_nothing_else() {
         .await
         .unwrap_err();
     assert_eq!(code(&e), Some("FORBIDDEN"), "another signer's package: {e}");
+    assert_eq!(
+        running(&alice, &app).await,
+        bundle_of(&alice, "com.test.ci", "1.1.0").await,
+        "nothing refused moved the app"
+    );
+
+    // Nor for a joint account, which only a member's passkey session acts for: refused, not
+    // applied as the key's account with the field ignored.
+    let upgrade = format!("apps/{app}/upgrade");
+    let joint = json!({ "version": "1.2.0", "jointAccount": "x" });
+    let joint = Request::new(Method::POST, upgrade).json(joint);
+    let e = ci.transport().json(joint).await.unwrap_err();
+    assert_eq!(code(&e), Some("FORBIDDEN"), "for a joint account: {e}");
     assert_eq!(
         running(&alice, &app).await,
         bundle_of(&alice, "com.test.ci", "1.1.0").await,

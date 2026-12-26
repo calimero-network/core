@@ -441,6 +441,26 @@ async fn a_restarted_follower_does_not_start_elections_in_quiet_groups() {
     c.shutdown().await;
 }
 
+/// A leader asks its followers when they started before it asks them to go quiet, so a restart
+/// of a quiet group's follower shows: while the answers are lost every group keeps heartbeating,
+/// and once they arrive all go quiet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_goes_quiet_once_its_followers_starts_are_known() {
+    let c = cluster().await;
+    c.net.lose_alive.store(u64::MAX, Ordering::Relaxed);
+    // Three leaders with two followers each: more than once per pair.
+    c.until("the leaders ask", |c| {
+        c.net.alive.load(Ordering::Relaxed) >= 12
+    })
+    .await;
+    for (id, e) in &c.engines {
+        assert_eq!(e.quiet_counts(), (0, 0), "quiet groups on node {id}");
+    }
+    c.net.lose_alive.store(0, Ordering::Relaxed);
+    c.until("every group goes quiet", Cluster::all_quiet).await;
+    c.shutdown().await;
+}
+
 /// The engine leading quiet groups shuts down while its process lives on (its ticker task
 /// outlives it): it must stop speaking for groups it no longer runs, so their followers stop
 /// hearing its alive notices and elect new leaders among themselves.

@@ -1218,7 +1218,11 @@ async fn mixed_runtimes() -> (Cluster, Client, SoftAuthenticator, String, String
             .await
             .unwrap();
         }
-        assert_eq!(sorted(node.app(app).await.unwrap().replicas), want);
+        // The move is answered by the app's leader; node 1 applies its last write after.
+        settles(EVENTUALLY, "node 1 sees the move", want, || async {
+            sorted(node.app(app).await.unwrap().replicas)
+        })
+        .await;
     }
     let second = apps.pop().unwrap();
     let first = apps.pop().unwrap();

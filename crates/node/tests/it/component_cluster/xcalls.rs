@@ -950,7 +950,7 @@ async fn a_public_link_visitor_is_refused_a_listed_method() {
     let made = p
         .alice
         .apps()
-        .public_link_create(&source, Some("Link"), None, None, Some(&mut p.pk))
+        .public_link_create(&source, Some("Link"), None, None, None, Some(&mut p.pk))
         .await
         .map(wire)
         .unwrap();

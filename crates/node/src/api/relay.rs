@@ -278,6 +278,24 @@ pub(crate) const NOT_SEEN_BY_THE_LAYER: &[(&str, &str, &str, Answered)] = &[
     ),
     (
         "post",
+        "/joint-accounts/{account}/accept",
+        "{account}",
+        Answered::Here("the joint account is root's, which every node holds"),
+    ),
+    (
+        "post",
+        "/joint-accounts/{account}/approve",
+        "{account}",
+        Answered::Here("the joint account is root's, which every node holds"),
+    ),
+    (
+        "post",
+        "/joint-accounts/{account}/withdraw",
+        "{account}",
+        Answered::Here("the joint account is root's, which every node holds"),
+    ),
+    (
+        "post",
         "/recover/holder",
         "body.apps",
         Answered::Here("the operator's recovery of this node's own slice of the apps' data"),
@@ -695,7 +713,7 @@ async fn send(
             }
         }
     }
-    Err(ApiError::unavailable(&format!(
+    Err(ApiError::unavailable_now(&format!(
         "no node that holds the organization answered: {}",
         last.unwrap_or_else(|| "none is known".into())
     )))

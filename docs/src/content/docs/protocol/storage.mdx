@@ -393,9 +393,12 @@ Backups also hold the system group (`backup::SYSTEM`, written by its leader, or 
 `cluster_key::resolve` takes K_c from the copy this node's K_r opens (`backup::cluster_key_from`);
 `Node::start` forms the system group with the founder alone; `reconcile` (empty state) calls
 `refound`: governance and operator key must match the backup's, no old replica node may still answer
-at an address `--peers` does not reuse, then `Group::replace_machine_data` with the state
+at an address `--peers` does not reuse, then `Group::replace_state_rows` with the state
 `system::refound` made (fleet = `--peers`, every app `PendingRestore::AWAITING_BACKUP`, hosted
-nowhere), `snapshot_through` + `purge_log_through`; the other peers join as registered learners.
+nowhere).
+The other peers join as registered learners and take that state from the founder's snapshot:
+a group whose state was replaced adds no learner before it has a snapshot of that state and has
+purged its log through it (`Group::hand_on_replaced`).
 
 ### Recovery disk
 

@@ -50,6 +50,7 @@
 //! waits for its own backup (`PendingRestore::AWAITING_BACKUP`).
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -226,6 +227,28 @@ pub(crate) fn backup_code(
     let (bundle, compute) = crate::app::backup_code(&head).map_err(|e| bad(&e))?;
     let bundle = bundle.ok_or_else(|| bad(&"the backed-up app never ran a bundle"))?;
     Ok((bundle, compute))
+}
+
+/// Whether the snapshot file `path` of `group` holds an app's state: one that a replica wrote
+/// before it got its copy holds none.
+pub(crate) fn holds_app(
+    cluster_key: &[u8; 32],
+    group: GroupId,
+    snapshot_id: &str,
+    path: &Path,
+) -> eyre::Result<bool> {
+    let mut head = None;
+    let read = calimero_log::read_snapshot_file(cluster_key, group, snapshot_id, path, |k, v| {
+        if k == crate::app::rows::HEAD {
+            head = Some(v.to_vec());
+            eyre::bail!("the row looked for");
+        }
+        Ok(())
+    });
+    match head {
+        Some(head) => Ok(crate::app::backup_code(&head)?.0.is_some()),
+        None => read.map(|()| false),
+    }
 }
 
 /// How long the founder waits for a node of the cluster backed up to answer
@@ -464,9 +487,9 @@ impl Node {
                 Ok(())
             })
         })?;
-        let index = self.system.applied();
-        self.system.snapshot_through(index, SEED_WAIT).await?;
-        self.system.purge_log_through(index, SEED_WAIT).await?;
+        self.system
+            .hand_on_replaced(tokio::time::Instant::now() + SEED_WAIT)
+            .await?;
         Ok(counts)
     }
 
@@ -684,6 +707,15 @@ impl Node {
         Ok(())
     }
 
+    /// `409` when `found` holds no app's state: it must never replace an app's.
+    pub(crate) fn require_app_state(&self, found: &Found) -> Result<(), ApiError> {
+        let key = &self.cluster_key;
+        super::off_workers(|| holds_app(key, found.group, &found.snapshot_id, &found.path))
+            .map_err(|e| ApiError::internal(&format!("{} was not read: {e:#}", found.name)))?
+            .then_some(())
+            .ok_or_else(|| ApiError::conflict(&format!("{} holds no app state", found.name)))
+    }
+
     /// On the seed, once `RestoreApp` put `app_id` in `group`: seed the group
     /// from `found` and grow it to the app's replicas (see the module docs), under `moving`.
     pub(crate) async fn seed_restore(
@@ -693,6 +725,7 @@ impl Node {
         found: &Found,
         moving: &MoveGuard,
     ) -> Result<AppRestored, ApiError> {
+        self.require_app_state(found)?;
         let backup = RestoredFrom {
             name: Some(found.name.clone()),
             index: found.index,
@@ -788,6 +821,9 @@ impl Node {
         g.purge_log_through(index, SEED_WAIT)
             .await
             .map_err(unavailable)?;
+        g.hand_on_replaced(tokio::time::Instant::now() + SEED_WAIT)
+            .await
+            .map_err(unavailable)?;
         self.grow_restored(app, g).await?;
         let _ok = self
             .sys_write(&SystemCmd::FinishRestore {
@@ -839,7 +875,7 @@ impl Node {
     /// One try at ending `app`'s restore now, as [`Self::resume_restore`] makes it. Tests only.
     #[cfg(feature = "testing")]
     pub async fn resume_restore_now(self: &Arc<Self>, app: &str) -> Result<(), ApiError> {
-        let (Some(g), Some(moving)) = (self.hosted(app), self.begin_move(app)) else {
+        let (Some(g), Some(moving)) = (self.hosted_even_empty(app), self.begin_move(app)) else {
             return Err(ApiError::unavailable("not hosted here, or held"));
         };
         self.resume_restore_here(app, &g, &moving).await
@@ -977,7 +1013,13 @@ impl Node {
                 .collect()
         });
         let _held = self
-            .hand_over_bytes(app, g, &others, &std::collections::HashSet::new())
+            .hand_over_bytes(
+                app,
+                g,
+                &others,
+                &std::collections::HashSet::new(),
+                Duration::ZERO,
+            )
             .await?;
         for (id, addr) in others {
             match g

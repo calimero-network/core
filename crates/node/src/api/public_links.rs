@@ -34,7 +34,15 @@ impl VisitorLimits {
     /// Takes a token from the visitor's bucket of `link`; false when it is empty, or the node
     /// tracks too many visitors to start another.
     fn take(&self, link: &str, key: &str, per_minute: u32) -> bool {
+        self.take_n(link, key, per_minute, 1)
+    }
+
+    /// Takes `n` tokens (at most the bucket's size) from the visitor's bucket of `link`, or none
+    /// when it holds fewer; false then, or when the node tracks too many visitors to start
+    /// another.
+    fn take_n(&self, link: &str, key: &str, per_minute: u32, n: u32) -> bool {
         let rate = f64::from(per_minute.max(1));
+        let n = f64::from(n.max(1)).min(rate);
         let now = Instant::now();
         let mut buckets = self
             .0
@@ -52,11 +60,11 @@ impl VisitorLimits {
         }
         let bucket = buckets.entry(id).or_insert((rate, now));
         let tokens = refill(bucket);
-        if tokens < 1.0 {
+        if tokens < n {
             *bucket = (tokens, now);
             return false;
         }
-        *bucket = (tokens - 1.0, now);
+        *bucket = (tokens - n, now);
         true
     }
 }
@@ -100,6 +108,7 @@ pub(super) async fn visitor(node: &Node, rest: &str) -> Result<Principal, ApiErr
         issuer_release: None,
         consent_page: false,
         sys_index,
+        joint_member: None,
     })
 }
 
@@ -117,6 +126,9 @@ pub(super) async fn visitor_gate(
     let Caller::Visitor { link, key } = &p.caller else {
         return Ok(());
     };
+    if method == crate::api::EVENTS_GATE {
+        return visitor_events_gate(node, link, key, app).await;
+    }
     if method == "*" || crate::node::reserved_method(method) {
         return Err(ApiError::new(
             403,
@@ -124,11 +136,173 @@ pub(super) async fn visitor_gate(
             "a visitor through a public link calls only the instance's public methods",
         ));
     }
+    let rate = admitting_link(node, link, app)?;
+    take_visit(node, link, key, rate)
+}
+
+/// What a visitor may do on `app`'s presence routes: as [`visitor_gate`] admits a call (its
+/// link's instance, the link admitting visitors on fresh state), while the release `app` runs
+/// declares `visitors.presence` (`403 VISITOR_ONLY` otherwise, as on any other route) and the
+/// logged cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE`), within the link's
+/// rate: each request takes a token, as a call does
+/// ([Visitors](https://calimero-network.github.io/core/protocol/presence/#visitors)).
+pub(super) async fn visitor_presence_gate(
+    node: &Node,
+    p: &Principal,
+    app: &crate::types::AppRecord,
+) -> Result<(), ApiError> {
+    let Caller::Visitor { link, key } = &p.caller else {
+        return Ok(());
+    };
+    let rate = admitting_link(node, link, app)?;
+    if !open_to_visitors(node, &app.app_id, |v| v.presence).await {
+        return Err(ApiError::new(
+            403,
+            VISITOR_ONLY,
+            "this instance's release does not let visitors use presence",
+        ));
+    }
+    node.require_logged(crate::system::cluster_version::Feature::VisitorPresence)?;
+    take_visit(node, link, key, rate)
+}
+
+/// Whether a visitor of `link` is still admitted to `app_id`'s presence, on fresh system state
+/// ([`crate::api::still_admitted`] for a member): its link still admits visitors to that
+/// instance, whose release still lets them use presence. False ends its presence stream.
+pub(super) async fn visitor_still_present(node: &Node, link: &str, app_id: &str) -> bool {
+    node.sys_caught_up().await
+        && node.sys(|s| {
+            s.public_link_admits(link, now_secs())
+                .is_some_and(|(a, _)| a.app_id == app_id)
+        })
+        && open_to_visitors(node, app_id, |v| v.presence).await
+}
+
+/// What a visitor may do on `app`'s `/events` stream ([`crate::api::EVENTS_GATE`]): as
+/// [`visitor_gate`] admits a call, while the release `app` runs declares `visitors.events`
+/// (`403 VISITOR_ONLY` otherwise) and the logged cluster version brings `visitorEvents`
+/// (`409 FEATURE_NOT_ACTIVE`), taking one token of the link's rate as the stream opens. The
+/// stream judges the link again with every batch (`Principal::admitted_on`)
+/// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+async fn visitor_events_gate(
+    node: &Node,
+    link: &str,
+    key: &str,
+    app: &crate::types::AppRecord,
+) -> Result<(), ApiError> {
+    let rate = admitting_link(node, link, app)?;
+    if !open_to_visitors(node, &app.app_id, |v| v.events).await {
+        return Err(ApiError::new(
+            403,
+            VISITOR_ONLY,
+            "this instance's release does not let visitors hear its events",
+        ));
+    }
+    node.require_logged(crate::system::cluster_version::Feature::VisitorEvents)?;
+    take_visit(node, link, key, rate)
+}
+
+/// What a visitor's byte body to `method` of `app` must pass before any of it is stored, after
+/// [`visitor_gate`] admitted the call: the method takes visitors' bodies in the release the
+/// app runs (`403 FORBIDDEN`, as any caller who may send no body), the release declares
+/// `visitors.bodies` (`403 VISITOR_ONLY`), the logged cluster version brings `visitorBodies`
+/// (`409 FEATURE_NOT_ACTIVE`), the link allows bodies (`maxBodyBytes`, `403 FORBIDDEN` when 0),
+/// the body fits both the method's and the link's largest (`413 TOO_LARGE`), and the visitor's
+/// bucket of the link holds one more token per started MiB, at most what a full bucket holds
+/// beside the call's token (`429 TOO_MANY_VISITS`). The link's
+/// budget of bodies no call kept is the leader's, under [`crate::component::link_uploader`]
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+pub(super) async fn visitor_body_gate(
+    node: &Node,
+    (link, key): (&str, &str),
+    app: &crate::types::AppRecord,
+    method: Option<&calimero_app_host::MethodAbi>,
+    size: u64,
+) -> Result<(), ApiError> {
+    let Some(method_max) = method.and_then(|m| m.visitor_body) else {
+        return Err(ApiError::forbidden(
+            "this method takes no request body from a visitor",
+        ));
+    };
+    if !open_to_visitors(node, &app.app_id, |v| v.bodies).await {
+        return Err(ApiError::new(
+            403,
+            VISITOR_ONLY,
+            "this instance's release takes no request body from a visitor",
+        ));
+    }
+    node.require_logged(crate::system::cluster_version::Feature::VisitorBodies)?;
     let admitted = node.sys(|s| {
         s.public_link_admits(link, now_secs())
-            .map(|(a, l)| (a.app_id.clone(), l.clone()))
+            .filter(|(a, _)| a.app_id == app.app_id)
+            .map(|(_, l)| (l.max_body_bytes, l.rate_per_minute))
     });
-    let Some((of, l)) = admitted else {
+    let Some((link_max, rate)) = admitted else {
+        return Err(ApiError::unauthenticated(
+            "this public link no longer admits visitors",
+        ));
+    };
+    if link_max == 0 {
+        return Err(ApiError::forbidden(
+            "this public link takes no request body from a visitor",
+        ));
+    }
+    if size > method_max.min(link_max) {
+        return Err(crate::node::part_too_large());
+    }
+    // At most what a full bucket holds beside the token the call took, so a body larger than
+    // the bucket waits for a full one rather than being refused for good.
+    let weight = u32::try_from(size.div_ceil(BODY_TOKEN_BYTES))
+        .unwrap_or(u32::MAX)
+        .min(rate.max(1) - 1);
+    if weight > 0 && !node.api_limits.visitors().take_n(link, key, rate, weight) {
+        return Err(ApiError::new(
+            429,
+            TOO_MANY_VISITS,
+            "too many bytes through this link: wait a minute",
+        ));
+    }
+    Ok(())
+}
+
+/// The bytes of a visitor's body that cost one more token of its link's rate.
+const BODY_TOKEN_BYTES: u64 = 1 << 20;
+
+/// Whether the release `app_id` runs declares, in its signed manifest's `visitors`, what
+/// `declared` reads (`presence`, `events`, `bodies`); an instance of a raw bundle, or whose
+/// release cannot be read, declares nothing.
+async fn open_to_visitors(
+    node: &Node,
+    app_id: &str,
+    declared: impl Fn(&calimero_bundle::BundleVisitors) -> bool,
+) -> bool {
+    let release = node.sys(|s| {
+        let r = s.apps.records.get(app_id)?.release.clone()?;
+        let v = s
+            .packages
+            .records
+            .get(&r.package)?
+            .versions
+            .get(&r.version)?;
+        Some((r.package, v.clone()))
+    });
+    let Some((package, v)) = release else {
+        return false;
+    };
+    crate::consent_page::declared_visitors(node, &package, &v)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|v| declared(&v))
+}
+
+/// The rate of `link`, on fresh state, when it admits visitors to `app`.
+fn admitting_link(node: &Node, link: &str, app: &crate::types::AppRecord) -> Result<u32, ApiError> {
+    let admitted = node.sys(|s| {
+        s.public_link_admits(link, now_secs())
+            .map(|(a, l)| (a.app_id.clone(), l.rate_per_minute))
+    });
+    let Some((of, rate)) = admitted else {
         return Err(ApiError::unauthenticated(
             "this public link no longer admits visitors",
         ));
@@ -136,11 +310,12 @@ pub(super) async fn visitor_gate(
     if of != app.app_id {
         return Err(ApiError::not_found("no such app"));
     }
-    if !node
-        .api_limits
-        .visitors()
-        .take(link, key, l.rate_per_minute)
-    {
+    Ok(rate)
+}
+
+/// A token from the visitor `key`'s bucket of `link`, at `rate` a minute.
+fn take_visit(node: &Node, link: &str, key: &str, rate: u32) -> Result<(), ApiError> {
+    if !node.api_limits.visitors().take(link, key, rate) {
         return Err(ApiError::new(
             429,
             TOO_MANY_VISITS,
@@ -166,6 +341,23 @@ pub(crate) struct PublicLinkBody {
     #[serde(default)]
     #[cfg_attr(test, schema(nullable = false))]
     pub(crate) rate_per_minute: Option<u32>,
+    /// The largest byte body one visitor's call may send through it (default 0: none; at most
+    /// 16 MiB); more than 0 needs a cluster version that brings `visitorBodies`.
+    #[serde(default)]
+    #[cfg_attr(test, schema(nullable = false))]
+    pub(crate) max_body_bytes: Option<u64>,
+    #[serde(default)]
+    #[cfg_attr(test, schema(nullable = false))]
+    pub(crate) confirm: Option<ConfirmBody>,
+}
+
+/// `POST /apps/{app}/public-links/{link}`: the link's new allowance of visitors' bodies.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
+pub(crate) struct PublicLinkBodiesBody {
+    /// The largest byte body one visitor's call may send through it; 0: none (at most 16 MiB).
+    pub(crate) max_body_bytes: u64,
     #[serde(default)]
     #[cfg_attr(test, schema(nullable = false))]
     pub(crate) confirm: Option<ConfirmBody>,
@@ -183,6 +375,7 @@ pub(super) struct LinkView {
     expires_at: Option<u64>,
     expired: bool,
     rate_per_minute: u32,
+    max_body_bytes: u64,
     created_by: String,
     created_at: u64,
 }
@@ -195,6 +388,7 @@ impl LinkView {
             expires_at: l.expires_at,
             expired: l.expires_at.is_some_and(|at| at <= now),
             rate_per_minute: l.rate_per_minute,
+            max_body_bytes: l.max_body_bytes,
             created_by: l.created_by.clone(),
             created_at: l.created_at,
         }
@@ -310,6 +504,30 @@ pub(crate) fn public_link_terms(
     Ok(rate)
 }
 
+/// A link's `maxBodyBytes` as the routes take it: at most 16 MiB.
+fn link_body_terms(max_body_bytes: u64) -> ApiResult<u64> {
+    if max_body_bytes > crate::system::MAX_PUBLIC_LINK_BODY_BYTES {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "maxBodyBytes is at most 16777216 (16 MiB)",
+        ));
+    }
+    Ok(max_body_bytes)
+}
+
+/// A new link's `maxBodyBytes` (absent: 0) as `POST /apps/{app}/public-links` and the consent
+/// page's `createPublicLink` take it: at most 16 MiB (`400`), and above 0 only once the logged
+/// cluster version brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`), refused before the passkey
+/// is asked for, as `sys_write` would refuse the entry
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+pub(crate) fn public_link_body_terms(node: &Node, max_body_bytes: Option<u64>) -> ApiResult<u64> {
+    let max_body_bytes = link_body_terms(max_body_bytes.unwrap_or(0))?;
+    if max_body_bytes > 0 {
+        node.require_logged(crate::system::cluster_version::Feature::VisitorBodies)?;
+    }
+    Ok(max_body_bytes)
+}
+
 /// [`public_link_create`] for principal `p`, the API's and the consent page's.
 pub(crate) async fn create_public_link(
     node: &Node,
@@ -327,12 +545,14 @@ pub(crate) async fn create_public_link(
         body.rate_per_minute,
         now,
     )?;
+    let max_body_bytes = public_link_body_terms(node, body.max_body_bytes)?;
     let token = format!("pl_{}", b64url(&random::<32>()));
     let link = PublicLink {
         app: app_id.clone(),
         label: body.label,
         expires_at: body.expires_at,
         rate_per_minute: rate,
+        max_body_bytes,
         created_by: actor.clone(),
         created_at: now,
     };
@@ -482,6 +702,64 @@ pub(crate) async fn revoke_public_link(
     Ok(Json(Done {}))
 }
 
+/// Set the largest byte body a public link's visitor may send (`maxBodyBytes`, 0: none):
+/// whoever may change the instance's access, with their passkey (`412` first), once the
+/// cluster version brings `visitorBodies`
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+#[cfg_attr(test, utoipa::path(
+    post,
+    path = "/apps/{app}/public-links/{link}",
+    params(("app" = String, Path), ("link" = String, Path)),
+    request_body = PublicLinkBodiesBody,
+    responses((status = 200, description = "OK", body = Done)),
+))]
+pub(super) async fn public_link_bodies(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((app_id, link)): Path<(String, String)>,
+    Json(body): Json<PublicLinkBodiesBody>,
+) -> ApiResult<Json<Done>> {
+    let app_id = node.canonical_app_id(&app_id);
+    let p = holder(&node, &headers).await?;
+    let actor = p.account()?;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let max_body_bytes = link_body_terms(body.max_body_bytes)?;
+    let app = node.app(&app_id).await?;
+    let org = node.org_of(&app.org);
+    node.sys(|s| {
+        if !s.may_reach(&app, Some(&actor), org.as_ref()) || app.access.link(&link).is_none() {
+            return Err(ApiError::not_found(crate::system::PUBLIC_LINK_GONE));
+        }
+        if !s.manages_grants(&app, &actor, org.as_ref()) {
+            return Err(ApiError::forbidden(
+                "only whoever may change the instance's access sets what its public links take",
+            ));
+        }
+        Ok(())
+    })?;
+    node.require_logged(crate::system::cluster_version::Feature::VisitorBodies)?;
+    let args = crate::system::public_link_bodies_args(&link, max_body_bytes);
+    let consent = consent(
+        &node,
+        &p,
+        &app_id,
+        "__set_public_link_bodies",
+        &args,
+        body.confirm,
+    )
+    .await?;
+    let _ok = node
+        .sys_write(&SystemCmd::SetPublicLinkBodies {
+            app_id,
+            link_key: link,
+            max_body_bytes,
+            actor,
+            consent,
+        })
+        .await?;
+    Ok(Json(Done {}))
+}
+
 /// This area's routes, merged into [`super::router`].
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
@@ -491,7 +769,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         )
         .route(
             "/apps/{app}/public-links/{link}",
-            delete(public_link_revoke),
+            delete(public_link_revoke).post(public_link_bodies),
         )
 }
 
@@ -501,7 +779,8 @@ mod tests {
 
     use super::{LinkGrant, LinkView, PublicLinkMade};
 
-    /// The typed answers write the bytes the `json!` they replaced wrote, key order included.
+    /// The typed answers write the bytes the `json!` they replaced wrote, key order included,
+    /// with `maxBodyBytes` added beside the rate.
     #[test]
     fn the_typed_link_answers_write_what_they_wrote_before() {
         let with: LinkGrant = serde_json::from_value(json!({
@@ -521,6 +800,7 @@ mod tests {
                 "expiresAt": l.expires_at,
                 "expired": l.expires_at.is_some_and(|at| at <= now),
                 "ratePerMinute": l.rate_per_minute,
+                "maxBodyBytes": l.max_body_bytes,
                 "createdBy": l.created_by,
                 "createdAt": l.created_at,
             });

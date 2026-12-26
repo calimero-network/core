@@ -4,7 +4,12 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { MEROD } from './env.mjs';
 
-const OPS_TOKEN = 'consentops000000000000000000000000';
+export const OPS_TOKEN = 'consentops000000000000000000000000';
+const OPERATOR_SEED = '09'.repeat(32); // the node tests' operator key
+const OPERATOR_PUBLIC = 'fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618'; // its verify key
+
+/** The operator's key file in a run's directory. */
+export const operatorKey = (dir) => path.join(dir, 'operator.key');
 
 function freePort() {
   return new Promise((ok, fail) => {
@@ -19,6 +24,7 @@ function freePort() {
 
 /** Three `merod run --dev` processes. Their public URL is `localhost`, the passkey's RP id. */
 export async function startCluster(dir) {
+  fs.writeFileSync(operatorKey(dir), OPERATOR_SEED);
   const ports = [await freePort(), await freePort(), await freePort()];
   const urls = ports.map((p) => `http://localhost:${p}`);
   const peers = urls.map((u, i) => `${i + 1}=${u}/`).join(',');
@@ -32,6 +38,7 @@ export async function startCluster(dir) {
         ...['--data-dir', path.join(dir, `node${i + 1}`), '--peers', peers, '--cluster', 'consent-page'],
         ...['--dev', '--rp-id', 'localhost', '--apps-domain', 'localhost'],
         ...['--origins', 'http://localhost:3000', '--ops-token', OPS_TOKEN],
+        ...['--operator-key', OPERATOR_PUBLIC],
         ...(i === 0 ? ['--bootstrap'] : []),
       ],
       { stdio: ['ignore', log, log] },

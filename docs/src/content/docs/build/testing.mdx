@@ -68,7 +68,7 @@ fn set_get_len_remove() {
   files.
 - A byte body: `t.as_(account).call_with_body(method, args, bytes)` calls a
   `#[app::accepts_body]` method with a body, which `files::body()` answers in that call only.
-  The node's refusals apply: a body over 16 MiB is `413 TOO_LARGE`, args over the header's 8 KiB of base64url are `400 BAD_ARGS_HEADER`, a method that takes none is `400 NO_BODY_EXPECTED`, and only an account or an API key sends one.
+  The node's refusals apply: a body over 16 MiB is `413 TOO_LARGE`, args over the header's 8 KiB of base64url are `400 BAD_ARGS_HEADER`, a method that takes none is `400 NO_BODY_EXPECTED`, and only an account, an API key or a visitor sends one: `t.visitor(link, key).call_with_body(..)` is `403 FORBIDDEN` unless the method is marked `#[app::accepts_body(visitors, ..)]`, and `413 TOO_LARGE` past its `max`.
   The file stays held when the call applies and state refers to it.
 - A stream answer: after a view answers `app::stream(..)`, `t.last_stream()` lists its parts and `t.last_stream_bytes()` returns the bytes a node would send.
   A ref the app does not hold, an empty, inverted or out-of-file range, and more than 1,024 parts fail the view as on the node.

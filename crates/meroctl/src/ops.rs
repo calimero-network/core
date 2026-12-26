@@ -142,6 +142,13 @@ pub enum OpsCmd {
     SetPrices {
         table: String,
     },
+    /// Whether accounts may make joint accounts.
+    JointAccounts,
+    /// Turn the making of joint accounts `on` or `off`; those already made are unaffected.
+    SetJointAccounts {
+        #[arg(action = clap::ArgAction::Set, value_parser = clap::builder::BoolishValueParser::new())]
+        allowed: bool,
+    },
     Quotas,
     /// Replace the quotas with this JSON.
     SetQuotas {
@@ -358,6 +365,10 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
         OpsCmd::SetPrices { table } => {
             let table: OpsPricesSetRequestTable = serde_json::from_value(json_arg(&table)?)?;
             decided(ops.prices_set(table, operator).await)?
+        }
+        OpsCmd::JointAccounts => to_json(&ops.joint_accounts_get().await?)?,
+        OpsCmd::SetJointAccounts { allowed } => {
+            decided(ops.joint_accounts_set(allowed, operator).await)?
         }
         OpsCmd::Quotas => to_json(&ops.quotas_get().await?)?,
         OpsCmd::SetQuotas { quotas } => {

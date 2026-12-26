@@ -18,8 +18,10 @@ use serde_json::{json, Value};
 mod access;
 mod attempts;
 mod calls;
+mod catching_up;
 mod events;
 mod fuel_cap;
+mod joining;
 mod limits;
 mod orgs;
 mod outbound;
@@ -231,7 +233,7 @@ async fn hosted_on(
     crate::harness::poll::found(
         crate::harness::poll::EVENTUALLY,
         &format!("node {i} hosts {app}"),
-        || c.nodes[i].as_ref().unwrap().node.hosted(app),
+        || c.nodes[i].as_ref().unwrap().node.hosted_even_empty(app),
     )
     .await
 }
@@ -416,6 +418,7 @@ pub(crate) fn mpk_bound_for(
         services: None,
         files,
         bytes,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };

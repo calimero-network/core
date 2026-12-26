@@ -35,7 +35,7 @@ const SECTION_COMPONENT: u8 = 4;
 /// The unit of a memory's size.
 const WASM_PAGE: u64 = 65_536;
 
-/// The component's top-level imports, fully qualified (`calimero:app/storage@1.1.0`).
+/// The component's top-level imports, fully qualified (`calimero:app/storage@1.1.1`).
 pub fn imports_of(component: &[u8]) -> EyreResult<Vec<String>> {
     let mut imports = Vec::new();
     for payload in Parser::new(0).parse_all(component) {

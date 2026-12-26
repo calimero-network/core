@@ -91,6 +91,27 @@ pub enum Feature {
     /// events sit in the app's event ring instead of a copy of them, and a replay reads them
     /// back from the ring. An older node would keep the copy, so the replicas' rows differ.
     RingReplayEvents,
+    /// Joint accounts (`CreateJointAccount`, `AcceptJointAccount`, `ApproveJointAction`,
+    /// `WithdrawJointApproval`, `SpendJointExport`): an older node knows neither the commands nor the consent such an account acts with
+    /// ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
+    JointAccounts,
+    /// Public-link visitors on the presence routes, and a member's presence addressed to
+    /// visitors (`to`): `internal/presence` then carries fields an older node drops, so the
+    /// routes refuse visitors and `to` until the logged cluster version brings it. A route
+    /// rule; no log entry carries it
+    /// ([Visitors](https://calimero-network.github.io/core/protocol/presence/#visitors)).
+    VisitorPresence,
+    /// Events addressed to public link visitors: the `visitors` audience and an event's
+    /// `visitor` (its visitor emitter, for `caller`) in an app entry, which an older node cannot
+    /// decode or would apply otherwise, and visitors on `/events`
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    VisitorEvents,
+    /// Byte bodies from public link visitors: a link's `maxBodyBytes` (`CreatePublicLink` with
+    /// one, `SetPublicLinkBodies`), which an older node cannot decode, and a call entry whose
+    /// body a visitor sent (`CallBody::visitor`, its uploader the link), which the API and the
+    /// app's leader refuse until the logged cluster version brings it
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    VisitorBodies,
     /// A call or tick entry with `event_budget`: the app keeps the number in its state and its
     /// event ring drops the oldest events past that many bytes. An older node would keep them.
     /// ([Events](https://calimero-network.github.io/core/protocol/reads/#events))
@@ -132,6 +153,10 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentSignUp,
     Feature::UnitJoin,
     Feature::RingReplayEvents,
+    Feature::JointAccounts,
+    Feature::VisitorPresence,
+    Feature::VisitorEvents,
+    Feature::VisitorBodies,
     Feature::EventByteBudget,
     Feature::CallUnits,
     Feature::RepeatedRemovals,
@@ -167,6 +192,10 @@ impl Feature {
             Self::DeploymentSignUp => "deploymentSignUp",
             Self::UnitJoin => "unitJoin",
             Self::RingReplayEvents => "ringReplayEvents",
+            Self::JointAccounts => "jointAccounts",
+            Self::VisitorPresence => "visitorPresence",
+            Self::VisitorEvents => "visitorEvents",
+            Self::VisitorBodies => "visitorBodies",
             Self::EventByteBudget => "eventByteBudget",
             Self::CallUnits => "callUnits",
             Self::RepeatedRemovals => "repeatedRemovals",
@@ -200,7 +229,11 @@ impl Feature {
             Self::DeploymentSignUp => "1.0.2",
             Self::UnitJoin => "1.0.2",
             // Above 1.0.2, which rc.47 already advertises.
-            Self::RingReplayEvents => "1.0.3",
+            Self::RingReplayEvents
+            | Self::JointAccounts
+            | Self::VisitorPresence
+            | Self::VisitorEvents
+            | Self::VisitorBodies => "1.0.3",
             // Above 1.0.3, which builds with `RingReplayEvents` alone advertise.
             Self::EventByteBudget | Self::CallUnits => "1.0.4",
             // Above 1.0.4, which builds without `RepeatedRemovals` advertise.
@@ -490,6 +523,16 @@ impl SystemCmd {
                 fleet_version: Some(_),
                 ..
             } => vec![Feature::RepeatedRemovals],
+            Self::CreatePublicLink { link, .. } if link.max_body_bytes > 0 => {
+                vec![Feature::VisitorBodies]
+            }
+            Self::SetPublicLinkBodies { .. } => vec![Feature::VisitorBodies],
+            Self::CreateJointAccount { .. }
+            | Self::AcceptJointAccount { .. }
+            | Self::ApproveJointAction { .. }
+            | Self::WithdrawJointApproval { .. }
+            | Self::SpendJointExport { .. }
+            | Self::SetJointAccounts { .. } => vec![Feature::JointAccounts],
             _ => Vec::new(),
         }
     }
@@ -697,6 +740,45 @@ mod tests {
         assert!(account(None).features().is_empty());
         assert!(policy(SignUp::Invite).features().is_empty());
         assert!(policy(SignUp::Open).features().is_empty());
+    }
+
+    /// A public link that takes visitors' bodies, made so or set later, is a shape an older
+    /// node cannot decode: refused below the version that brings `visitorBodies`; a link
+    /// without them needs nothing.
+    #[test]
+    fn a_link_that_takes_visitors_bodies_needs_visitor_bodies() {
+        let create = |max_body_bytes: u64| SystemCmd::CreatePublicLink {
+            link_key: "k".into(),
+            link: crate::types::PublicLink {
+                app: "a".into(),
+                label: None,
+                expires_at: None,
+                rate_per_minute: 60,
+                max_body_bytes,
+                created_by: String::new(),
+                created_at: 0,
+            },
+            actor: "alice".into(),
+            consent: Value::Null,
+        };
+        let set = SystemCmd::SetPublicLinkBodies {
+            app_id: "a".into(),
+            link_key: "k".into(),
+            max_body_bytes: 0,
+            actor: "alice".into(),
+            consent: Value::Null,
+        };
+        for cmd in [create(1 << 20), set] {
+            assert_gated(&cmd, Feature::VisitorBodies);
+            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["needs"], "1.0.3");
+        }
+        assert!(create(0).features().is_empty());
+        let without = serde_json::to_value(create(0)).unwrap();
+        assert!(
+            without["args"]["link"].get("maxBodyBytes").is_none(),
+            "a link without bodies is written as before: {without}"
+        );
     }
 
     /// A member an upgrade adds links into its instance as it is created: an older node

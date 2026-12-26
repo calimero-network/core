@@ -314,7 +314,7 @@ async fn a_removed_member_stops_receiving_presence() {
     }
     let _r = alice
         .apps()
-        .presence_publish(&app, 1, Some(Some(hex::encode(b"one")).as_deref()))
+        .presence_publish(&app, 1, Some(Some(hex::encode(b"one")).as_deref()), None)
         .await
         .unwrap();
     for stream in [&mut bob_presence, &mut carol_presence] {
@@ -334,7 +334,7 @@ async fn a_removed_member_stops_receiving_presence() {
         .unwrap();
     let _r = alice
         .apps()
-        .presence_publish(&app, 2, Some(Some(hex::encode(b"two")).as_deref()))
+        .presence_publish(&app, 2, Some(Some(hex::encode(b"two")).as_deref()), None)
         .await
         .unwrap();
     let (_, _, d) = tokio::time::timeout(Duration::from_secs(5), carol_presence.next())
@@ -421,7 +421,7 @@ async fn a_revoked_key_or_session_stops_its_event_and_presence_streams() {
         .unwrap();
     let _r = alice
         .apps()
-        .presence_publish(&app, 1, Some(Some(hex::encode(b"here")).as_deref()))
+        .presence_publish(&app, 1, Some(Some(hex::encode(b"here")).as_deref()), None)
         .await
         .unwrap();
     let (_id, _kind, data) = tokio::time::timeout(Duration::from_secs(5), carol_events.next())
@@ -693,7 +693,7 @@ impl Told {
 
     fn hosts(&self, i: usize) -> bool {
         (self.c.nodes[i].as_ref().unwrap().node)
-            .hosted(&self.app)
+            .hosted_even_empty(&self.app)
             .is_some()
     }
 
@@ -717,7 +717,7 @@ impl Told {
 
     fn group(&self, i: usize) -> Arc<calimero_log::Group<calimero_node::app::AppMachine>> {
         let node = &self.c.nodes[i].as_ref().unwrap().node;
-        node.hosted(&self.app).unwrap()
+        node.hosted_even_empty(&self.app).unwrap()
     }
 
     /// Calls the leader with a key of the caller's own; the entry's index.
@@ -933,7 +933,7 @@ async fn a_stream_on_a_replica_without_the_app_keeps_to_its_first_entry() {
     let ops = ops.ops();
     let moved = ops.set_replicas(&app, typed(json!(to)), Some(&common::operator_sign));
     let streamed = async {
-        let hosted = |i: usize| c.nodes[i].as_ref().unwrap().node.hosted(&app);
+        let hosted = |i: usize| c.nodes[i].as_ref().unwrap().node.hosted_even_empty(&app);
         crate::harness::poll::until(EVENTUALLY, "the new replica hosts the app", || {
             hosted(joins).is_some()
         })

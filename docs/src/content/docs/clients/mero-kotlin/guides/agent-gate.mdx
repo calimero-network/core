@@ -34,6 +34,9 @@ collateral is Intel-signed, so the PCCS is only a transport.
 - it is not from a debug TD;
 - each of MRTD and RTMR0–3 is in the policy's list.
 
+When the policy has `allowed_firmware`, MRTD and RTMR0 must instead be one of its
+`(mrtd, rtmr0)` pairs, and `allowed_mrtd` and `allowed_rtmr0` are ignored.
+
 ## Attest, claim, provision, release
 
 One TD hosts several owners' agents, each named by an agent id (`validateAgentId`:

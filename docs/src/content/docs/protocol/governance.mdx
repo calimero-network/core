@@ -349,7 +349,8 @@ or red (where its data may go, its signer, its state), and the class is judged
 again where it applies, so no node can pass a red update off as green. With
 `secondApprover`, a red update needs two distinct owners or admins: the first
 logs a pending approval with their own passkey (`POST
-/apps/{app}/upgrade-approvals`), the second applies it. Nothing updates on its
+/apps/{app}/upgrade-approvals`), the second applies it (the approvals of a
+[joint account](/protocol/identities/#joint-accounts), at least two, count as both). Nothing updates on its
 own by default; with `autoApply: noDestinations` a green update that removes no
 method and moves none of the apps it created, of an app with no destinations (no
 data leaves Calimero), applies on its own once the hold has passed since the release was logged (a deployment's

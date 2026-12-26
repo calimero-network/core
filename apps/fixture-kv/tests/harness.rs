@@ -553,6 +553,41 @@ fn a_visitor_calls_only_the_public_methods_and_is_named() {
         .is_err());
 }
 
+/// A visitor hears what is addressed to its key (`Audience::Visitors`) and its own run's
+/// `caller` events, never `all` nor another visitor's; no account hears a visitor's event
+/// (`TestApp::events_for_visitor`, as a node's `/events` sends them).
+#[test]
+fn a_visitor_hears_only_what_is_addressed_to_it() {
+    let mut t = app();
+    let (one, two) = ("ab".repeat(32), "cd".repeat(32));
+    for (to, text) in [
+        ("all".to_owned(), "everyone"),
+        (format!("visitors:{one}"), "for one"),
+        (format!("visitors:{two}"), "for two"),
+    ] {
+        t.as_("owner")
+            .call("tell", json!({ "to": to, "text": text }))
+            .unwrap();
+    }
+    t.visitor("link1", &one)
+        .call("tellPublic", json!({ "to": "caller", "text": "mine" }))
+        .unwrap();
+    let texts = |events: Vec<(String, serde_json::Value)>| -> Vec<serde_json::Value> {
+        events.into_iter().map(|(_, d)| d["text"].clone()).collect()
+    };
+    assert_eq!(
+        texts(t.events_for_visitor(&one)),
+        vec![json!("for one"), json!("mine")]
+    );
+    assert_eq!(texts(t.events_for_visitor(&two)), vec![json!("for two")]);
+    assert_eq!(texts(t.events_for("owner")), vec![json!("everyone")]);
+    let bad = t
+        .as_("owner")
+        .call("tell", json!({ "to": "visitors:not-a-key", "text": "x" }))
+        .unwrap_err();
+    assert!(matches!(bad, Failure::App { ref code, .. } if code == "Emit"), "{bad:?}");
+}
+
 /// A write past the run's 10,000 writes is the typed `RunLimit` the app passes on, with
 /// the write's number, not a trap; nothing of the run is kept, on a node and here alike.
 #[test]

@@ -497,6 +497,15 @@ fn set_backup_key(
     Ok(Value::Null)
 }
 
+/// Forget `org`'s backup key once a joint account owns it: its earlier owner holds the private
+/// half, and nobody may set another. Files already written stay readable with it.
+pub(super) fn forget_joint_backup_key(state: &mut SystemState, org: &str) {
+    if state.joint_owns(state.orgs.records.get(org)) {
+        let holder = BackupHolder::Org(org.to_owned()).key();
+        let _gone = state.recovery.backup_keys.remove(&holder);
+    }
+}
+
 /// Set an account's recovery code, one per account, never one another account holds; with
 /// `ChangeWaits` replacing a code waits ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
 fn set_account_recovery_key(
@@ -1272,6 +1281,8 @@ fn add_imported_accounts(state: &mut SystemState, incoming: &[&SliceAccount]) {
             passkey_sites: imported_sites(imported),
             // A deployment of the cluster it came from names nothing here.
             deployment: None,
+            // A joint account's organization has no backup to import it from.
+            joint: None,
         };
         for credential in &imported.passkeys {
             let _prev = state

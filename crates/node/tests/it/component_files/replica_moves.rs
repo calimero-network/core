@@ -239,7 +239,7 @@ async fn moving(f: &Fixture, on: usize) -> bool {
 
 fn voters(f: &Fixture, on: usize) -> BTreeSet<u64> {
     (f.node(on)
-        .hosted(&f.app)
+        .hosted_even_empty(&f.app)
         .unwrap()
         .status()
         .voters
@@ -539,7 +539,11 @@ async fn a_copy_that_is_still_starting_stays_though_another_group_of_its_id_answ
     stays_on(&f, first, &id).await;
     calimero_log::testing::hold_votes(&dir, group, false);
     f.until("the copy leads again", || {
-        f.node(first).hosted(&f.app).unwrap().status().is_leader
+        f.node(first)
+            .hosted_even_empty(&f.app)
+            .unwrap()
+            .status()
+            .is_leader
     })
     .await;
     stays_on(&f, first, &id).await;
@@ -592,7 +596,9 @@ async fn a_copy_that_knows_no_member_left_goes_after_a_move_there_and_back() {
     let same = moved_in_the_end(&f, &off).await;
     assert_eq!(same["unchanged"], json!(true), "{same}");
     f.until("the nodes that followed the move drop their copies", || {
-        on[..2].iter().all(|i| f.node(*i).hosted(&f.app).is_none())
+        on[..2]
+            .iter()
+            .all(|i| f.node(*i).hosted_even_empty(&f.app).is_none())
     })
     .await;
     for i in &on[..2] {
@@ -616,7 +622,7 @@ async fn a_copy_that_knows_no_member_left_goes_after_a_move_there_and_back() {
     .await;
     let _back = moved_in_the_end(&f, &off).await;
     f.until("the copy left behind is gone", || {
-        f.node(cut).hosted(&f.app).is_none()
+        f.node(cut).hosted_even_empty(&f.app).is_none()
     })
     .await;
     for file in [&id, &later] {
@@ -894,7 +900,7 @@ async fn a_node_voted_out_while_cut_off_drops_its_copy_once_the_group_confirmed_
         refuse_member_asks(dir(*i), false);
     }
     f.until("the node that is out drops its copy", || {
-        f.node(out).hosted(&f.app).is_none()
+        f.node(out).hosted_even_empty(&f.app).is_none()
     })
     .await;
     hold_raft(&f.c.urls[out], group, false);
@@ -964,7 +970,7 @@ async fn a_move_takes_out_the_learners_of_one_cut_short() {
     let _moved = moved(&f, leader, &on).await.unwrap();
     assert!(learners(&f, leader).is_empty());
     f.until("the node that never voted drops its copy", || {
-        f.node(joined).hosted(&f.app).is_none()
+        f.node(joined).hosted_even_empty(&f.app).is_none()
     })
     .await;
 }
@@ -1343,6 +1349,31 @@ async fn a_step_down_that_outlasts_the_hold_ends_the_move() {
     };
     let (moved, ()) = tokio::join!(moved(&f, leader, &target), late);
     assert_eq!(moved.unwrap_err().code(), Some("UNAVAILABLE"));
+    let leads = || f.c.app_leader(&f.app).filter(|i| target.contains(i));
+    f.until("a node it was moved onto leads", || leads().is_some())
+        .await;
+    // Also through the node that left, which the app's record still names.
+    for i in 0..4 {
+        let put = f.put_through(i, 1_000, 70 + i as u64);
+        let put = tokio::time::timeout(Duration::from_secs(5), put).await;
+        let (id, ..) = put.unwrap_or_else(|_| panic!("no write through node {i}; {leader} left"));
+        // An ordinary read there comes to see it too.
+        crate::harness::poll::eventually(
+            Duration::from_secs(5),
+            &format!("node {i} reads what was written; {leader} left"),
+            || async {
+                let views = f.clients[i].apps();
+                let args = Some(json!({ "id": id }));
+                let stale = Some(ViewsRequestConsistency::Stale);
+                let read = views.view(&f.app, "fileInfo", args, stale, None).await;
+                match read {
+                    Ok(info) if !info.result.is_null() => Ok(()),
+                    other => Err(format!("{other:?}")),
+                }
+            },
+        )
+        .await;
+    }
     let (id, ..) = f.put(150_000, 64).await;
     let _moved = moved_in_the_end(&f, &target).await;
     f.until("it reads where the app is", || {
@@ -1490,7 +1521,8 @@ async fn a_move_the_record_does_not_show_ends_when_sent_again(gets: Gets) {
         .await;
         if gets == Gets::ToItsEnd {
             f.until("the nodes it left drop it", || {
-                from.iter().all(|i| f.node(*i).hosted(&f.app).is_none())
+                from.iter()
+                    .all(|i| f.node(*i).hosted_even_empty(&f.app).is_none())
             })
             .await;
         }
@@ -1553,7 +1585,8 @@ async fn a_move_the_record_does_not_show_ends_when_sent_again(gets: Gets) {
         assert!(holds_all(&f, *i, &id), "node {i}");
     }
     f.until("the nodes it left drop it", || {
-        from.iter().all(|i| f.node(*i).hosted(&f.app).is_none())
+        from.iter()
+            .all(|i| f.node(*i).hosted_even_empty(&f.app).is_none())
     })
     .await;
     let (later, ..) = f.put(150_000, 72).await;

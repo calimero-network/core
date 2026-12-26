@@ -174,6 +174,12 @@ impl From<StatsWire> for crate::app::StorageStats {
 /// fetches. Transfers that may take longer (job transfers) bound themselves.
 pub const SHARED_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a replica move sends the app's bytes again to a node that does not take them, and
+/// how long it pauses between tries.
+pub(crate) const HAND_OVER_AGAIN_WITHIN: Duration = Duration::from_secs(10);
+
+pub(crate) const HAND_OVER_AGAIN_PAUSE: Duration = Duration::from_millis(500);
+
 /// What a node holds of the system family ([`Node::family_held`], a test hook): the tenant
 /// and session groups it hosts and the entries it has applied on each kind of group.
 #[cfg(feature = "testing")]
@@ -1124,7 +1130,8 @@ impl Transport for PeerTransport {
 
     /// Heartbeats of several groups in one message (`internal/raft-batch`).
     /// A peer on a release before it has no such route: the batcher then
-    /// sends each heartbeat on its own (`calimero_log::network::Batcher`).
+    /// sends each heartbeat on its own (`calimero_log::network::Batcher`). A peer that
+    /// refused the batch or could not be reached is not asked again ([`batch_answers`]).
     /// A group whose data the peer may not hold is answered here, as `send`
     /// refuses it, and never sent.
     fn send_batch(
@@ -1152,25 +1159,49 @@ impl Transport for PeerTransport {
                 }
             }
             let body = json!({ "target": target, "items": sent });
-            let resp = node
-                .peer_post(&addr, "internal/raft-batch", &body)
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut replies: std::collections::VecDeque<RpcResponse> =
-                serde_json::from_value(resp).map_err(|e| e.to_string())?;
-            if replies.len() != sent.len() {
-                return Err(format!(
-                    "{} answers to {} heartbeats",
-                    replies.len(),
-                    sent.len()
-                ));
-            }
-            Ok(answers
-                .into_iter()
-                .map(|a| a.unwrap_or_else(|| replies.pop_front().ok_or_else(String::new)))
-                .collect())
+            let reply = node
+                .peer_post_answer(&addr, "internal/raft-batch", &body)
+                .await;
+            batch_answers(reply, answers)
         })
     }
+}
+
+/// What a peer's `reply` to a batch says to each of its items, those this node refused itself
+/// (`answers`) aside. An error only when the items are worth sending one by one: the peer does
+/// not know batches, or answered another number of them. A peer too busy for one request, or gone, is
+/// not sent hundreds.
+fn batch_answers(
+    reply: eyre::Result<(reqwest::StatusCode, Value)>,
+    answers: Vec<Option<Result<RpcResponse, String>>>,
+) -> Result<Vec<Result<RpcResponse, String>>, String> {
+    let failed = match reply {
+        Ok((reqwest::StatusCode::NOT_FOUND, _)) => {
+            return Err("the peer knows no heartbeat batches".to_owned())
+        }
+        Ok((status, body)) if status.is_success() => {
+            match serde_json::from_value::<Vec<RpcResponse>>(body) {
+                Ok(replies) => {
+                    let sent = answers.iter().filter(|a| a.is_none()).count();
+                    if replies.len() != sent {
+                        return Err(format!("{} answers to {sent} heartbeats", replies.len()));
+                    }
+                    let mut replies = replies.into_iter();
+                    return Ok(answers
+                        .into_iter()
+                        .map(|a| a.unwrap_or_else(|| replies.next().ok_or_else(String::new)))
+                        .collect());
+                }
+                Err(e) => format!("the peer's answer to the batch: {e}"),
+            }
+        }
+        Ok((status, body)) => format!("the peer refused the batch: {status} {}", body["code"]),
+        Err(e) => e.to_string(),
+    };
+    Ok(answers
+        .into_iter()
+        .map(|a| a.unwrap_or_else(|| Err(failed.clone())))
+        .collect())
 }
 
 /// What the node answers a component app's call that reaches its own commands
@@ -1178,6 +1209,9 @@ impl Transport for PeerTransport {
 /// records.
 pub const COMPONENT_REFUSES: &str =
     "this app is a component: its calls are not the node's own commands";
+
+/// What a replica whose app has not started yet answers a view or a command.
+pub const NOT_STARTED: &str = "the app has not started yet";
 
 /// The error of a call a read-only member made that would have written.
 pub const READ_ONLY: &str = "read-only in this team: the call would write";
@@ -1205,13 +1239,47 @@ pub enum PeerBlobs {
 /// (a 4xx: the caller may not read the app, the app is gone) is final and passes through, as
 /// [`Node::call`] passes a peer's refusal through, so `Node::view` does not retry it until its
 /// attempts run out. Anything else (no answer, a 5xx, a peer that does not lead now, `421`, or
-/// is busy, `429`) is `UNAVAILABLE`, which `Node::view` retries to ride out an election.
+/// is busy, `429`) is `UNAVAILABLE`, which `Node::view` retries to ride out an election. So is
+/// `UNSUPPORTED_ENGINE`: only components' views are passed on, so the peer's copy is empty.
 fn forwarded_view_error(e: eyre::Report) -> ApiError {
     match e.downcast::<ApiError>() {
+        Ok(api) if api.code == "UNSUPPORTED_ENGINE" => ApiError::unavailable(&api.message),
         Ok(api) if (400..500).contains(&api.status) && !matches!(api.status, 421 | 429) => api,
         Ok(api) => ApiError::unavailable(&api.message),
         Err(e) => ApiError::unavailable(&e.to_string()),
     }
+}
+
+/// Whether `a` is what a peer on an earlier release answers a component's command from an empty
+/// copy, as an app of the removed engine.
+fn from_empty_copy(a: &Applied) -> bool {
+    matches!(a.status, Status::AppError) && a.error.as_str() == Some(crate::app::WASMER_GONE)
+}
+
+/// Whether `g`'s copy can answer now: it is the leader's, or a voter's that holds the app's state,
+/// and no install of a snapshot holds it. A node joining the group has part of it until it is made
+/// a voter.
+fn has_copy(g: &Group<AppMachine>) -> bool {
+    let holds = || g.applied() > 0 && g.read_local(|m, _| m.component_bundle().is_some());
+    !g.installing() && (g.status().is_leader || (g.leads_or_applied_as_voter() && holds()))
+}
+
+/// The index of `g`'s state itself: [`Group::applied`] follows an install only once its file is
+/// kept, after the state can be read.
+fn applied_here<M: calimero_log::Machine>(g: &Group<M>) -> u64 {
+    g.read_local(|_, applied| applied)
+}
+
+/// `replicas` but `me`: the leader first, then the voters, each in the order listed.
+fn pass_on_order(
+    replicas: &[NodeId],
+    me: NodeId,
+    leader: Option<NodeId>,
+    voters: &[NodeId],
+) -> Vec<NodeId> {
+    let mut order: Vec<NodeId> = replicas.iter().copied().filter(|r| *r != me).collect();
+    order.sort_by_key(|r| (Some(*r) != leader, !voters.contains(r)));
+    order
 }
 
 /// How long a forwarded call or read waits for the leader before retrying.
@@ -1252,6 +1320,10 @@ fn says_out<'a>(
     let of_it = |m: &Members| knows.is_none_or(|knows| m.keys().any(|id| knows.contains(id)));
     said.len() == 1 && (said.iter()).all(|m| !m.contains_key(&me) && of_it(m))
 }
+
+/// How long a new organization's tenant group's picked founder has to record its voters
+/// (`FoundGroup`) before another of them does.
+pub const FOUNDER_HEAD_START: Duration = Duration::from_millis(500);
 
 /// How long a read of what an app holds waits for its leader to answer, an election included.
 pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
@@ -1389,6 +1461,9 @@ const PLACED_CATCH_UP: Duration = Duration::from_secs(1);
 pub(crate) fn system_write_deadline() -> calimero_log::Deadline {
     tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT
 }
+
+/// The longest an app's replicas are asked for its stored bytes: past one that does not answer.
+const STATS_WAIT: Duration = Duration::from_secs(2 * FORWARD_TIMEOUT.as_secs());
 
 /// The deadline of an app-group write made now ([`APP_WRITE_TIMEOUT`]).
 pub(crate) fn app_write_deadline() -> calimero_log::Deadline {
@@ -2834,6 +2909,19 @@ impl Node {
             .collect()
     }
 
+    /// Test hook: the Raft status of root and of each session group this node hosts.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn root_and_session_statuses(&self) -> Vec<calimero_log::Status> {
+        std::iter::once(self.system.status())
+            .chain(
+                self.hosted_sessions_by_shard()
+                    .iter()
+                    .map(|(_, g)| g.status()),
+            )
+            .collect()
+    }
+
     /// Session group `k`, when this node hosts it.
     pub(crate) fn hosted_session(&self, k: u32) -> Option<Arc<Group<SystemMachine>>> {
         #[cfg(feature = "testing")]
@@ -2848,7 +2936,7 @@ impl Node {
     }
 
     /// Host session group `k` (`shard::session_group`), formed on the system
-    /// voters as a tenant group is (`Node::ensure_tenant_group`).
+    /// voters as a tenant group is (`Node::ensure_tenant_group`), without [`FOUNDER_HEAD_START`].
     async fn ensure_session_group(&self, k: u32) -> eyre::Result<Arc<Group<SystemMachine>>> {
         if let Some(g) = self.hosted_session(k) {
             // Hosted but never initialized (the voters were not all known yet
@@ -2962,7 +3050,7 @@ impl Node {
         // a group has waited `founding_grace` unformed (its founder is down), any of the voters
         // founds it instead.
         let prefers = |voters: &[NodeId]| voters.first() == Some(&me);
-        let waited = {
+        let seen_for = {
             let mut seen = self
                 .founding_seen
                 .lock()
@@ -2970,8 +3058,8 @@ impl Node {
             seen.entry(group)
                 .or_insert_with(tokio::time::Instant::now)
                 .elapsed()
-                >= self.founding_grace()
         };
+        let waited = seen_for >= self.founding_grace();
         // The membership is root's first `FoundGroup` for the group: every node that founds
         // it uses those voters, so two founders make one group (openraft takes the same
         // membership initialized on several nodes as one), never two.
@@ -2979,7 +3067,15 @@ impl Node {
         let _placing = self.placing.lock().await;
         let mut recorded = self.sys(|s| s.founding.get(&group).cloned());
         if recorded.is_none() {
-            let members = self.placed_voters(group);
+            let mut members = self.placed_voters(group);
+            // The picked founder has not even recorded the voters: it is down or behind on root.
+            // This voter puts itself first, so root's one record still names one founder. Not for
+            // the session groups: founded once, at first boot, while the nodes are still starting.
+            if seen_for >= FOUNDER_HEAD_START && crate::system::shard::is_tenant_group(group) {
+                if let Some(at) = members.iter().position(|id| *id == me) {
+                    members.rotate_left(at);
+                }
+            }
             if !(prefers(&members) || waited) || members.is_empty() {
                 return;
             }
@@ -3033,8 +3129,8 @@ impl Node {
         }
     }
 
-    /// How long a system-family group may wait unformed for its preferred founder before
-    /// any of its voters founds it: a few elections, long enough for a founder that is up
+    /// How long a system-family group may wait unformed for its founder, recorded on root or
+    /// not, before any of its voters founds it: a few elections, long enough for a founder that is up
     /// to have done it.
     fn founding_grace(&self) -> Duration {
         Duration::from_millis(self.config.raft.election_max_ms.saturating_mul(4))
@@ -3752,11 +3848,23 @@ impl Node {
     /// belongs to. So must a replica whose core stopped (a disk error, an entry
     /// it could not apply): its state stays where the disk left it until the
     /// group restarts (`calimero_log::RESTART_FIRST`), while the others go on.
-    pub(crate) fn replica_group(&self, app: &AppRecord) -> Option<Arc<Group<AppMachine>>> {
+    /// Its copy may be empty, or held by an install: only for what asks who the replicas or the
+    /// leader are.
+    pub(crate) fn replica_group_even_empty(
+        &self,
+        app: &AppRecord,
+    ) -> Option<Arc<Group<AppMachine>>> {
         if !app.replicas.contains(&self.config.node_id) {
             return None;
         }
         self.app_group(app.group).filter(|g| g.stopped().is_none())
+    }
+
+    /// [`Self::replica_group_even_empty`], unless this node is still getting its copy of the
+    /// app or installs a newer one: then its requests go to another replica
+    /// ([`Self::next_replica`]).
+    pub(crate) fn replica_group(&self, app: &AppRecord) -> Option<Arc<Group<AppMachine>>> {
+        self.replica_group_even_empty(app).filter(|g| has_copy(g))
     }
 
     /// Where `app`'s calls may be sent: its leader's address, when this node is a replica that
@@ -3766,7 +3874,7 @@ impl Node {
     /// paying this node's forward
     /// ([Routing](https://calimero-network.github.io/core/protocol/write-path/)).
     pub(crate) fn app_leader_hint(&self, app: &AppRecord) -> Option<String> {
-        let g = self.replica_group(app)?;
+        let g = self.replica_group_even_empty(app)?;
         let status = g.status();
         if status.is_leader {
             return None;
@@ -3783,6 +3891,26 @@ impl Node {
                 .filter(|r| **r != self.config.node_id)
                 .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
         })
+    }
+
+    /// The address of the replica to pass a request on to: none of `tried`, until all of them
+    /// were. The leader this node knows comes first, then the group's voters.
+    pub(crate) fn next_replica(&self, app: &AppRecord, tried: &mut Vec<NodeId>) -> Option<String> {
+        let (leader, voters) = self
+            .replica_group_even_empty(app)
+            .map(|g| g.status())
+            .map_or((None, Vec::new()), |s| (s.leader, s.voters));
+        let replicas: Vec<(NodeId, String)> =
+            pass_on_order(&app.replicas, self.config.node_id, leader, &voters)
+                .into_iter()
+                .filter_map(|r| Some((r, self.addr_of(r)?)))
+                .collect();
+        if replicas.iter().all(|(r, _)| tried.contains(r)) {
+            tried.clear();
+        }
+        let (id, addr) = replicas.into_iter().find(|(r, _)| !tried.contains(r))?;
+        tried.push(id);
+        Some(addr)
     }
 
     /// Bring this node's system replica up to what the cluster has committed,
@@ -4289,9 +4417,10 @@ impl Node {
     /// Host an organization's tenant system group, forming it when this node is
     /// its initializer. Tenant groups are hosted by the system voters and
     /// mirror the system group's membership; the voter at `group % voters` forms the
-    /// group (any of root's recorded founding voters once it waited
-    /// `Node::founding_grace`), and the others host their own replica on their next
-    /// reconcile, Raft bringing them in (openraft treats an already-formed group as done).
+    /// group (another once it waited [`FOUNDER_HEAD_START`], any of root's recorded founding
+    /// voters once it waited `Node::founding_grace`), and the others host their own replica
+    /// on their next reconcile, Raft bringing them in (openraft treats an already-formed
+    /// group as done).
     /// A later slice spreads a tenant group's voters across zones instead of
     /// pinning them to the system voters
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
@@ -5490,6 +5619,8 @@ impl Node {
             // A group being restored is seeded from its backup, never initialized.
             let needs_init = app.executor == Kind::Component
                 && app.restore.is_none()
+                && g.status().is_leader
+                && !g.installing()
                 && g.read_local(|m, _| {
                     !m.state.initialized
                         && (m.state.bundle.is_none()
@@ -5502,7 +5633,7 @@ impl Node {
             // are still tended. While an entry of ours is still uncommitted in its log (a cut
             // init, or a call's), none is proposed behind it: it would wait out its bound for
             // nothing, every pass.
-            if needs_init && g.status().is_leader && !write_in_flight(&g) {
+            if needs_init && !write_in_flight(&g) {
                 if let Err(e) = self.init_component(&g, &app).await {
                     debug!(app = %app.app_id, error = %e.message, "init not yet possible");
                 }
@@ -5545,7 +5676,8 @@ impl Node {
             let _r = self.engine.remove_group(group).await;
             info!(group, "stopped hosting app group");
         }
-        self.engines.keep_cuts_of(|app| self.hosted(app).is_some());
+        self.engines
+            .keep_cuts_of(|app| self.hosted_even_empty(app).is_some());
         // Host the tenant system groups this node is a voter of: an
         // organization's own control plane lives in its tenant group, placed on
         // the system voters alongside the root system group. Nothing routes to
@@ -7164,13 +7296,14 @@ impl Node {
     /// marks. They would otherwise be fetched from a peer on first use, and a
     /// cluster grown from one node holds them only on that node: once it is
     /// gone, nobody could run the app. `held` names what `to` already hold; answers
-    /// everything they hold now.
+    /// everything they hold now. A put a node does not take is sent again for `again_within`.
     pub async fn hand_over_bytes(
         &self,
         app: &AppRecord,
         g: &Group<AppMachine>,
         to: &[(NodeId, String)],
         held: &HashSet<String>,
+        again_within: Duration,
     ) -> Result<HashSet<String>, ApiError> {
         let mut now = held.clone();
         if to.is_empty() {
@@ -7184,7 +7317,7 @@ impl Node {
         for bundle in [Some(bundle), compute].into_iter().flatten() {
             if now.insert(bundle.clone()) {
                 let wasm = self.bundle_wasm(&bundle).await?;
-                self.hand_to(&bundle, wasm, to).await?;
+                self.hand_to(&bundle, wasm, to, again_within).await?;
             }
         }
         // One segment in memory at a time: an app may hold many large ones.
@@ -7200,11 +7333,10 @@ impl Node {
             let bytes =
                 axum::body::Bytes::from(self.segment_from(&hash, &self.other_nodes()).await?);
             for (id, addr) in to {
-                if let Err(e) = self.put_segment_on(addr, &hash, bytes.clone()).await {
-                    return Err(ApiError::unavailable(&format!(
-                        "node {id} could not take the app's bytes: {e}"
-                    )));
-                }
+                put_until_taken(*id, again_within, || {
+                    self.put_segment_on(addr, &hash, bytes.clone())
+                })
+                .await?;
             }
         }
         Ok(now)
@@ -7216,14 +7348,15 @@ impl Node {
         hash: &str,
         bytes: Vec<u8>,
         to: &[(NodeId, String)],
+        again_within: Duration,
     ) -> Result<(), ApiError> {
         let body = json!({ "hash": hash, "wasm": calimero_log::Bytes(bytes) });
         for (id, addr) in to {
-            if let Err(e) = self.peer_post(addr, "internal/blob", &body).await {
-                return Err(ApiError::unavailable(&format!(
-                    "node {id} could not take the app's bytes: {e}"
-                )));
-            }
+            put_until_taken(*id, again_within, || async {
+                let _ok = self.peer_post(addr, "internal/blob", &body).await?;
+                Ok(())
+            })
+            .await?;
         }
         Ok(())
     }
@@ -7354,7 +7487,7 @@ impl Node {
         app: &AppRecord,
         strong: bool,
     ) -> Result<crate::app::StorageStats, ApiError> {
-        if let Some(g) = self.hosted(&app.app_id) {
+        if let Some(g) = self.replica_group(app) {
             if !strong {
                 return Ok(g.read_local(|m, _| m.storage_stats()));
             }
@@ -7363,17 +7496,23 @@ impl Node {
             }
         }
         let body = json!({ "app": app.app_id, "strong": strong });
-        for id in &app.replicas {
-            let Some(addr) = self.sys(|s| s.replica_node(id).map(|n| n.addr.clone())) else {
-                continue;
-            };
-            if let Ok(v) = self.peer_forward(&addr, "internal/storage", &body).await {
-                if let Ok(stats) = serde_json::from_value::<StatsWire>(v) {
-                    return Ok(stats.into());
+        let asked = async {
+            for id in &app.replicas {
+                let Some(addr) = self.sys(|s| s.replica_node(id).map(|n| n.addr.clone())) else {
+                    continue;
+                };
+                if let Ok(v) = self.peer_forward(&addr, "internal/storage", &body).await {
+                    if let Ok(stats) = serde_json::from_value::<StatsWire>(v) {
+                        return Some(stats.into());
+                    }
                 }
             }
-        }
-        Err(ApiError::unavailable("no replica answered"))
+            None
+        };
+        (tokio::time::timeout(STATS_WAIT.min(self.request_wait()), asked).await)
+            .ok()
+            .flatten()
+            .ok_or_else(|| ApiError::unavailable("no replica answered"))
     }
 
     /// When `app` last committed a write (Unix milliseconds,
@@ -7387,7 +7526,7 @@ impl Node {
     /// How far a replica of `app` got: this node's own if it hosts the app, else the
     /// first replica that answers `internal/last-write`. `None` when no replica answered.
     pub(crate) async fn replica_progress(&self, app: &AppRecord) -> Option<ReplicaProgress> {
-        if let Some(g) = self.hosted(&app.app_id) {
+        if let Some(g) = self.replica_group(app) {
             return Some(g.read_local(|m, _| ReplicaProgress {
                 applied: Some(m.state.last_index),
                 last_write_ms: m.last_write_ms(),
@@ -7412,10 +7551,10 @@ impl Node {
     /// How far `app`'s group got, as far as its replicas can say: every replica asked at
     /// once (this node's own read if it is one, else `internal/last-write`), the furthest
     /// applied index and the latest write among those that answer. `None` unless a
-    /// majority of the replicas answer ([`furthest_progress`]): any committed entry is
+    /// majority of the replicas answer (`furthest_progress`): any committed entry is
     /// on a majority, so the furthest of a majority holds it, where the first replica to
     /// answer may be behind. For an undo's lost writes (`api::undo::lost_writes`).
-    pub(crate) async fn group_progress(&self, app: &AppRecord) -> Option<ReplicaProgress> {
+    pub async fn group_progress(&self, app: &AppRecord) -> Option<ReplicaProgress> {
         let body = json!({ "app": app.app_id });
         let answers = futures_util::future::join_all(app.replicas.iter().map(|id| {
             let body = &body;
@@ -7448,7 +7587,7 @@ impl Node {
     /// replica's if it hosts the app, else the first replica that answers
     /// `internal/xcalls`, as [`Self::storage_stats`].
     pub async fn app_xcalls(&self, app: &AppRecord) -> Result<Value, ApiError> {
-        if let Some(g) = self.hosted(&app.app_id) {
+        if let Some(g) = self.replica_group(app) {
             return Ok(g.read_local(|m, _| m.xcalls_report()));
         }
         let body = json!({ "app": app.app_id });
@@ -7795,7 +7934,8 @@ impl Node {
         }
         let why = match executor {
             Some(Kind::Component) => COMPONENT_REFUSES,
-            _ => crate::app::WASMER_GONE,
+            Some(Kind::Wasmer) => crate::app::WASMER_GONE,
+            None => return Err(WriteError::Unavailable(NOT_STARTED.into())),
         };
         Ok(Applied {
             index: g.applied(),
@@ -7926,7 +8066,8 @@ impl Node {
         // Every try is bounded, but 30 of them that each wait on a peer that does not answer
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
-        let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let until = tokio::time::Instant::now() + self.request_wait();
+        let mut tried = Vec::new();
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
                 break;
@@ -7952,14 +8093,14 @@ impl Node {
                     }
                 }
             } else {
-                self.other_replica(&app)
+                self.next_replica(&app, &mut tried)
             };
             if let Some(addr) = target {
                 match self.peer_forward(&addr, "internal/call", &body).await {
                     Ok(v) => {
                         let a: Applied = serde_json::from_value(v)
                             .map_err(|e| ApiError::internal(&e.to_string()))?;
-                        if !a.conflict {
+                        if !a.conflict && !from_empty_copy(&a) {
                             return Ok(a);
                         }
                     }
@@ -7999,8 +8140,22 @@ impl Node {
     /// Answer an internal call (from a peer): run it here, without forwarding further.
     pub async fn call_here(&self, req: &CallRequest) -> Result<Applied, ApiError> {
         let app = self.app(&req.app_id).await?;
+        #[cfg(feature = "testing")]
+        if crate::testing::empty_copies_answer_as_earlier(&self.config.data_dir)
+            && self.replica_group(&app).is_none()
+        {
+            return Ok(Applied {
+                index: 0,
+                status: Status::AppError,
+                result: Value::Null,
+                error: Value::String(crate::app::WASMER_GONE.into()),
+                events: Vec::new(),
+                conflict: false,
+            });
+        }
         let g = self
             .app_group(app.group)
+            .filter(|g| has_copy(g))
             .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
         match self.call_local(&g, req).await {
             Ok(a) => Ok(a),
@@ -8199,16 +8354,21 @@ impl Node {
         g: &Group<AppMachine>,
         req: &ViewRequest,
     ) -> Result<ViewAnswer, ApiError> {
-        if g.read_local(|m, _| m.state.executor()) == Some(Kind::Component) {
-            return self.view_local_component(g, req).await;
+        // An install may have begun while the view waited for its index.
+        if g.installing() {
+            return Err(ApiError::unavailable("this replica installs a snapshot"));
         }
-        Err(ApiError::unsupported_engine())
+        match g.read_local(|m, _| m.state.executor()) {
+            Some(Kind::Component) => self.view_local_component(g, req).await,
+            Some(Kind::Wasmer) => Err(ApiError::unsupported_engine()),
+            None => Err(ApiError::unavailable(NOT_STARTED)),
+        }
     }
 
     /// Run a read-only method. Its writes, if any, are discarded. A view that answers a stream
     /// is refused: only the routes that serve one ask for it (`Node::view_streamed`).
     pub async fn view(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
-        let answer = self.view_answering(req).await?;
+        let answer = self.view_answering(req, false).await?;
         if answer.stream.is_empty() {
             return Ok(answer);
         }
@@ -8221,10 +8381,16 @@ impl Node {
 
     /// [`Node::view`] that passes a stream answer on, for the routes that serve it.
     pub(crate) async fn view_streamed(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
-        self.view_answering(req).await
+        self.view_answering(req, false).await
     }
 
-    pub(crate) async fn view_answering(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
+    /// Runs a view here or on another replica. One a peer passed on (`passed_on`) goes no
+    /// further from a node without a copy: the peer tries the next replica.
+    pub(crate) async fn view_answering(
+        &self,
+        req: &ViewRequest,
+        passed_on: bool,
+    ) -> Result<ViewAnswer, ApiError> {
         // Every view (`/views`, `/intents` and `/methods` naming one, a forwarded
         // one, a synchronous xcall's) comes through here: refuse oversize
         // arguments before any lookup, forward or run.
@@ -8242,13 +8408,24 @@ impl Node {
         ) {
             crate::types::require_app_component(&app)?;
         }
+        // Before the ABI check: a node without a copy may have to fetch and compile the app for it.
+        if passed_on {
+            self.refuse_without_copy(&app)?;
+        }
         if !answered_by_node(req) {
             self.abi_gate_view(&app, req).await?;
         }
         // Like calls, ride out an election (e.g. right after the leader moved off).
-        let mut last = None;
+        let until = tokio::time::Instant::now() + self.request_wait();
+        let (mut last, mut tried) = (None, Vec::new());
         for _attempt in 0..30 {
-            match self.view_once(req).await {
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
+            if passed_on {
+                self.refuse_without_copy(&app)?;
+            }
+            match self.view_once(req, &mut tried).await {
                 Err(e) if e.code == "UNAVAILABLE" => last = Some(e),
                 other => return other,
             }
@@ -8257,7 +8434,23 @@ impl Node {
         Err(last.unwrap_or_else(|| ApiError::unavailable("the app has no leader")))
     }
 
-    async fn view_once(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
+    /// `503` while this node holds no copy of `app` that can answer.
+    fn refuse_without_copy(&self, app: &AppRecord) -> Result<(), ApiError> {
+        if self.replica_group(app).is_some() {
+            return Ok(());
+        }
+        #[cfg(feature = "testing")]
+        if crate::testing::empty_copies_answer_as_earlier(&self.config.data_dir) {
+            return Err(ApiError::unsupported_engine());
+        }
+        Err(ApiError::unavailable("app not hosted here"))
+    }
+
+    async fn view_once(
+        &self,
+        req: &ViewRequest,
+        tried: &mut Vec<NodeId>,
+    ) -> Result<ViewAnswer, ApiError> {
         let app = self.app(&req.app_id).await?;
         if let Some(g) = self.replica_group(&app) {
             if req.strong {
@@ -8325,7 +8518,7 @@ impl Node {
             return self.view_local(&g, req).await;
         }
         let addr = self
-            .other_replica(&app)
+            .next_replica(&app, tried)
             .ok_or_else(|| ApiError::unavailable("no replica known"))?;
         let v = self
             .peer_forward(
@@ -8338,9 +8531,17 @@ impl Node {
         serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))
     }
 
-    /// A hosted app group, for event streaming.
+    /// The app's group, if this node holds a copy of the app; `None` while it is still getting it
+    /// or installs a newer one.
     #[must_use]
     pub fn hosted(&self, app_id: &str) -> Option<Arc<Group<AppMachine>>> {
+        self.hosted_even_empty(app_id).filter(|g| has_copy(g))
+    }
+
+    /// The app's group on this node, though its copy may be empty or held by an install: only for
+    /// what asks who the replicas or the leader are.
+    #[must_use]
+    pub fn hosted_even_empty(&self, app_id: &str) -> Option<Arc<Group<AppMachine>>> {
         let group = self.sys(|s| s.apps.records.get(app_id).map(|a| a.group))?;
         self.app_group(group)
     }
@@ -8421,7 +8622,8 @@ impl Node {
     /// group's, the code its state names (`backup::keep_code`). Answers what
     /// it did with each group ([`crate::backup::BackupReport`]).
     ///
-    /// It lists the groups first, then backs each up in turn. A group the node
+    /// It lists the groups first, then backs each up in turn, last the apps whose replica installs
+    /// a snapshot, each once that ended ([`Self::copy_to_back_up`]). A group the node
     /// stopped holding meanwhile (an organization's tenant group it is no longer
     /// meant to hold, an app deleted or moved off) fails its snapshot with the
     /// group stopped: that group is skipped and named, as is one another node leads
@@ -8491,6 +8693,7 @@ impl Node {
         }))
         .await;
         let mut covered: Vec<Covered> = Vec::new();
+        let mut until = None;
         for ((item, ours), fresh) in listed.iter().zip(ours).zip(fresh) {
             let caught_up = fresh == Some(true);
             let subject = item.subject();
@@ -8540,7 +8743,20 @@ impl Node {
                 Listed::Session(_, g) | Listed::Tenant(_, g) => {
                     self.back_up_group(&dir, &subject, g, ours).await
                 }
-                Listed::App(_, g) => self.back_up_group(&dir, &subject, g, ours).await,
+                // Checked again here: a restore or an undo may have moved the app to a new
+                // group since the list was taken, and this group's snapshot is not the app's.
+                Listed::App(_, g) => match self.copy_to_back_up(item, g, &mut until).await {
+                    Ok(true) => self.back_up_group(&dir, &subject, g, ours).await,
+                    Ok(false) => Ok(Some(GroupBackedUp {
+                        index: None,
+                        written: false,
+                        behind: Some(crate::backup::BehindGroup {
+                            applied: applied_here(g),
+                            ..Default::default()
+                        }),
+                    })),
+                    Err(e) => Err(e),
+                },
             };
             if self.is_stopped(item) {
                 fault = Some(reason::STOPPED);
@@ -8678,17 +8894,18 @@ impl Node {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         listed.extend(tenants.into_iter().map(|(o, g)| Listed::Tenant(o, g)));
-        let groups: Vec<Arc<Group<AppMachine>>> = self
+        let mut groups: Vec<Arc<Group<AppMachine>>> = self
             .apps
             .read()
             .map(|a| a.values().cloned().collect())
             .unwrap_or_default();
         listed.retain(|item| everything || self.backs_up(item));
+        groups.sort_by_key(|g| g.installing());
         for g in groups {
-            if !self.serves_app(&g) {
+            let Some(app_id) = self.served_app(&g) else {
                 continue;
-            }
-            let item = Listed::App(g.read_local(|m, _| m.app_id.clone()), g);
+            };
+            let item = Listed::App(app_id, g);
             if everything || self.backs_up(&item) {
                 listed.push(item);
             }
@@ -8782,12 +8999,40 @@ impl Node {
         self.sys(|s| s.governance.is_none() && s.accounts.records.is_empty())
     }
 
+    /// Whether `g`, the group of `item`, has something of its app to back up, which a replica
+    /// still getting its first copy has not. Waits until no install holds its state, so the
+    /// backup is of the newer copy: all the waits of one backup end at `until`, set by the
+    /// first, within a client's own timeout.
+    async fn copy_to_back_up(
+        &self,
+        item: &Listed,
+        g: &Group<AppMachine>,
+        until: &mut Option<tokio::time::Instant>,
+    ) -> eyre::Result<bool> {
+        while g.installing() && self.still_holds(item) {
+            let now = tokio::time::Instant::now();
+            let until = *until.get_or_insert(now + self.request_wait() * 2);
+            eyre::ensure!(now < until, "its replica still installs a snapshot");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        eyre::ensure!(
+            self.still_holds(item),
+            "this node stopped holding the group"
+        );
+        Ok(g.status().is_leader || g.read_local(|m, _| m.component_bundle().is_some()))
+    }
+
     /// Whether app group `g` is the group its app is in, with this node one of its
     /// replicas: what keeps it held here (`Node::reconcile`).
     fn serves_app(&self, g: &Group<AppMachine>) -> bool {
+        self.served_app(g).is_some()
+    }
+
+    /// The app [`Self::serves_app`] says `g` is the group of.
+    fn served_app(&self, g: &Group<AppMachine>) -> Option<String> {
         self.sys_machine(|m| {
-            m.app_of_group(g.id())
-                .is_some_and(|a| a.replicas.contains(&self.config.node_id))
+            let app = m.app_of_group(g.id())?;
+            (app.replicas.contains(&self.config.node_id)).then(|| app.app_id.clone())
         })
     }
 
@@ -8827,7 +9072,7 @@ impl Node {
         &self,
         g: &Group<M>,
     ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
-        let applied = g.applied();
+        let applied = applied_here(g);
         let fresh =
             |s: &Option<(u64, String, SnapshotLease)>| s.as_ref().is_some_and(|s| s.0 >= applied);
         let mut snap = self.engine.snapshot_file(g.id())?;
@@ -8842,6 +9087,20 @@ impl Node {
             }
         }
         Ok(snap)
+    }
+
+    /// [`Self::fresh_snapshot`] of an app's group; `None` too while it holds no app's state, as
+    /// that of a replica still getting its copy.
+    pub(crate) async fn app_snapshot(
+        &self,
+        g: &Group<AppMachine>,
+    ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
+        let Some(snap) = self.fresh_snapshot(g).await? else {
+            return Ok(None);
+        };
+        let holds =
+            off_workers(|| restore::holds_app(&self.cluster_key, g.id(), &snap.1, &snap.2))?;
+        Ok(holds.then_some(snap))
     }
 
     /// Back up group `g` of `subject` (an app id, or `backup::SYSTEM`) into
@@ -8860,7 +9119,7 @@ impl Node {
         if !ours() {
             return Ok(None);
         }
-        let applied = g.applied();
+        let applied = applied_here(g);
         let snap = self.fresh_snapshot(g).await?;
         if !ours() {
             return Ok(None);
@@ -9033,6 +9292,34 @@ where
     }
 }
 
+/// Whether a peer's answer `e` is a refusal it would repeat: a 4xx, but one that does not lead
+/// now (`421`) or is busy (`429`).
+fn refused_for_good(e: &eyre::Report) -> bool {
+    e.downcast_ref::<ApiError>()
+        .is_some_and(|api| (400..500).contains(&api.status) && !matches!(api.status, 421 | 429))
+}
+
+/// Runs `put`, which sends node `id` some of an app's bytes, until the node takes them or
+/// `within` has passed; a refusal that would only repeat (a 4xx) ends it at once.
+async fn put_until_taken<F, Fut>(id: NodeId, within: Duration, mut put: F) -> Result<(), ApiError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = eyre::Result<()>>,
+{
+    retry_within(within, HAND_OVER_AGAIN_PAUSE, || {
+        let sent = put();
+        async move {
+            match sent.await {
+                Err(e) if refused_for_good(&e) => Ok(Err(e)),
+                taken => taken.map(Ok),
+            }
+        }
+    })
+    .await
+    .and_then(|taken| taken)
+    .map_err(|e| ApiError::unavailable(&format!("node {id} could not take the app's bytes: {e}")))
+}
+
 /// The furthest of `answers`, the replicas of a group of `replicas` that answered: the
 /// highest applied index (`None` when an answer has none, from a release before, as it may
 /// be the furthest) and the latest write. `None` below a majority of `replicas`.
@@ -9054,9 +9341,9 @@ pub(crate) fn furthest_progress(
     })
 }
 
-/// How far a replica of an app got ([`Node::replica_progress`]).
+/// How far a replica of an app got (`Node::replica_progress`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ReplicaProgress {
+pub struct ReplicaProgress {
     /// The index of the app's last entry it applied (`AppState::last_index`); `None` from
     /// a replica on a release before that answers without it.
     pub applied: Option<u64>,
@@ -9138,6 +9425,49 @@ mod says_out_tests {
 }
 
 #[cfg(test)]
+mod put_until_taken_tests {
+    use super::{put_until_taken, HAND_OVER_AGAIN_PAUSE};
+    use crate::error::ApiError;
+
+    /// How often a put to node 4 is made when the first is refused with `refusal`, and the result.
+    async fn puts_after(refusal: ApiError) -> (u32, Result<(), ApiError>) {
+        let mut puts = 0;
+        let taken = put_until_taken(4, HAND_OVER_AGAIN_PAUSE * 4, || {
+            puts += 1;
+            let answer = if puts == 1 {
+                Err(refusal.clone().into())
+            } else {
+                Ok(())
+            };
+            async move { answer }
+        })
+        .await;
+        (puts, taken)
+    }
+
+    #[tokio::test]
+    async fn a_busy_node_is_asked_again_and_a_lasting_refusal_is_not_repeated() {
+        for busy in [
+            ApiError::busy("busy"),
+            ApiError::at_cap("BUSY", "busy"),
+            ApiError::new(421, "NOT_LEADER", "elsewhere"),
+        ] {
+            let status = busy.status;
+            let (puts, taken) = puts_after(busy).await;
+            assert!(puts == 2 && taken.is_ok(), "{status}: {puts} puts");
+        }
+        let (puts, taken) = puts_after(ApiError::forbidden("not approved")).await;
+        assert_eq!(puts, 1);
+        let e = taken.unwrap_err();
+        assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"));
+        assert_eq!(
+            e.message,
+            "node 4 could not take the app's bytes: FORBIDDEN: not approved"
+        );
+    }
+}
+
+#[cfg(test)]
 mod old_search_indexes_tests {
     use super::{remove_old_search_indexes, OLD_SEARCH_DIR};
 
@@ -9152,6 +9482,20 @@ mod old_search_indexes_tests {
         assert!(!old.exists());
         assert!(dir.path().join("kept").exists());
         remove_old_search_indexes(dir.path());
+    }
+}
+
+#[cfg(test)]
+mod pass_on_order_tests {
+    use super::pass_on_order;
+
+    #[test]
+    fn the_leader_comes_first_then_the_voters_then_the_rest() {
+        assert_eq!(
+            pass_on_order(&[1, 2, 3, 4, 5], 4, Some(3), &[2, 3, 5]),
+            [3, 2, 5, 1]
+        );
+        assert_eq!(pass_on_order(&[1, 2, 3], 1, None, &[]), [2, 3]);
     }
 }
 
@@ -9405,7 +9749,8 @@ pub(crate) const fn keeps_shards_in_step(cmd: &SystemCmd) -> bool {
 /// is judged: every account it names, but the one it carries whole (a
 /// redemption's redeemer, a new member's account), which the tenant registers
 /// from the entry, so a sign-up through an organization invite costs no sync
-/// write.
+/// write. A joint account is synced all the same: the tenant keeps the copy it has,
+/// which may be from before a member accepted.
 fn tenant_accounts(cmd: &SystemCmd, root: &SystemState) -> std::collections::BTreeSet<String> {
     let mut named = crate::system::tenant_sync::named_accounts(cmd, root);
     match cmd {
@@ -9418,7 +9763,7 @@ fn tenant_accounts(cmd: &SystemCmd, root: &SystemState) -> std::collections::BTr
             account,
             member: Some(_),
             ..
-        } => {
+        } if !root.is_joint(account) => {
             let _carried = named.remove(account);
         }
         _ => {}
@@ -9549,5 +9894,45 @@ mod stats_wire_tests {
         });
         let stats: StorageStats = serde_json::from_value::<StatsWire>(new).unwrap().into();
         assert_eq!(stats.hidden_files, 4);
+    }
+}
+
+#[cfg(test)]
+mod batch_answer_tests {
+    use super::batch_answers;
+    use calimero_log::RpcResponse;
+    use reqwest::StatusCode;
+    use serde_json::json;
+
+    /// An error of the whole is what makes the batcher send each heartbeat alone.
+    #[test]
+    fn only_a_peer_that_knows_no_batches_is_sent_each_heartbeat() {
+        let refused_here = || vec![None, Some(Err("not approved".to_owned())), None];
+        for reply in [
+            Ok((
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "code": "UNAVAILABLE" }),
+            )),
+            Ok((StatusCode::SERVICE_UNAVAILABLE, json!(null))),
+            Ok((StatusCode::PAYLOAD_TOO_LARGE, json!(null))),
+            Ok((StatusCode::OK, json!(null))),
+            Err(eyre::eyre!("connection refused")),
+        ] {
+            let each = batch_answers(reply, refused_here()).expect("nothing is sent again");
+            assert_eq!(each.len(), 3);
+            assert!(each.iter().all(Result::is_err));
+            assert!(matches!(&each[1], Err(e) if e == "not approved"));
+        }
+        let unknown = Ok((StatusCode::NOT_FOUND, json!(null)));
+        let _each_alone = batch_answers(unknown, refused_here()).unwrap_err();
+
+        let one = json!([RpcResponse::Error("a".to_owned())]);
+        let _too_few = batch_answers(Ok((StatusCode::OK, one)), refused_here()).unwrap_err();
+        let two = json!([
+            RpcResponse::Error("a".to_owned()),
+            RpcResponse::Error("b".to_owned())
+        ]);
+        let each = batch_answers(Ok((StatusCode::OK, two)), refused_here()).unwrap();
+        assert!(matches!(&each[2], Ok(RpcResponse::Error(e)) if e == "b"));
     }
 }

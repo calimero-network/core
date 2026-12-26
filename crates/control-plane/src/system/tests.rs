@@ -42,6 +42,7 @@ mod apps;
 mod compute;
 mod deployments;
 mod fleet;
+mod joint;
 mod orgs;
 mod packages;
 mod recovery;

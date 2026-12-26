@@ -701,6 +701,25 @@ pub struct ProgressView {
     step: String,
 }
 
+/// Tests only.
+#[cfg(feature = "testing")]
+impl Node {
+    /// Notes `run` of `app` as one this node watches, and owes the meter the final of `id_term` for.
+    pub fn track_run(&self, app: &str, run: &str, id_term: u64) {
+        let key = (app.to_owned(), run.to_owned());
+        let _new = locked(&self.compute.watches).insert(key, Watch::new(1, 1));
+        self.compute.ledger(app, run, |l| l.final_built(id_term));
+    }
+
+    /// How many runs this node watches, and for how many it owes the meter.
+    pub fn tracked_runs(&self) -> (usize, usize) {
+        (
+            self.compute.candidates().len(),
+            self.compute.ledger_keys().len(),
+        )
+    }
+}
+
 impl Node {
     /// One round of run driving, for each component app group this node leads, unless the
     /// previous round for that app is still running. Each run is stepped in a task of its own.
@@ -743,11 +762,11 @@ impl Node {
     fn sweep_watches(&self) {
         for (key, watch) in self.compute.candidates() {
             let (app_id, run) = &key;
-            let Some(g) = self.hosted(app_id) else {
+            let Some(g) = self.hosted_even_empty(app_id) else {
                 self.compute.forget(&key);
                 continue;
             };
-            if self.compute.is_stepping(app_id, run) {
+            if g.installing() || self.compute.is_stepping(app_id, run) {
                 continue;
             }
             let record = g.read_local(|m, _| m.run_record(run));
@@ -770,9 +789,12 @@ impl Node {
             if self.compute.is_stepping(app_id, run) {
                 continue;
             }
-            let record = self
-                .hosted(app_id)
-                .and_then(|g| g.read_local(|m, _| m.run_record(run)));
+            let g = self.hosted_even_empty(app_id);
+            // No record while an install holds the state: settled now, its charge would be lost.
+            if g.as_ref().is_some_and(|g| g.installing()) {
+                continue;
+            }
+            let record = g.and_then(|g| g.read_local(|m, _| m.run_record(run)));
             let charge = self.compute.settle(&key, record.as_ref());
             let Some(rec) = record.filter(|_| !charge.is_empty()) else {
                 continue;

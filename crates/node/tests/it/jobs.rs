@@ -717,7 +717,7 @@ async fn only_the_apps_owner_cancels_a_job_through_the_route() {
     keyed.use_api_key(&made.key).await;
     let link = owner
         .apps()
-        .public_link_create(&app, None, None, None, Some(&mut pk))
+        .public_link_create(&app, None, None, None, None, Some(&mut pk))
         .await
         .map(wire)
         .unwrap();
@@ -762,7 +762,7 @@ async fn a_former_owner_cannot_cancel_a_job_once_the_app_is_handed_on() {
     let to = member.auth().me().await.map(wire).unwrap()["accountId"].clone();
     owner
         .apps()
-        .transfer(&app, to.as_str().unwrap(), Some(&mut pk))
+        .transfer(&app, to.as_str().unwrap(), None, Some(&mut pk))
         .await
         .unwrap();
     let e = cancel_route(&owner, &app, &job).await.unwrap_err();
@@ -860,7 +860,7 @@ async fn an_app_transfer_cancels_its_running_job_before_any_run_is_assigned_unde
     let to = member.auth().me().await.map(wire).unwrap()["accountId"].clone();
     owner
         .apps()
-        .transfer(&app, to.as_str().unwrap(), Some(&mut pk))
+        .transfer(&app, to.as_str().unwrap(), None, Some(&mut pk))
         .await
         .unwrap();
     let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
@@ -943,7 +943,7 @@ async fn a_lost_hand_over_command_leaves_the_apply_guard_to_end_the_job_at_its_n
     let to = member.auth().me().await.map(wire).unwrap()["accountId"].clone();
     owner
         .apps()
-        .transfer(&app, to.as_str().unwrap(), Some(&mut pk))
+        .transfer(&app, to.as_str().unwrap(), None, Some(&mut pk))
         .await
         .unwrap();
     let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
@@ -1009,7 +1009,7 @@ async fn a_receipt_still_verifies_once_the_app_is_handed_on() {
     let to = to.as_str().unwrap().to_owned();
     owner
         .apps()
-        .transfer(&app, &to, Some(&mut pk))
+        .transfer(&app, &to, None, Some(&mut pk))
         .await
         .unwrap();
     let answer = receipt_as(&member, &app, &job, Some(2)).await.unwrap();
@@ -1297,7 +1297,7 @@ async fn a_job_receipt_is_refused_without_a_reason_to_read_it() {
 
     let made = alice
         .apps()
-        .public_link_create(&app, Some("Link"), None, Some(5), Some(&mut a))
+        .public_link_create(&app, Some("Link"), None, Some(5), None, Some(&mut a))
         .await
         .map(wire)
         .unwrap();

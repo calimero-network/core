@@ -6,6 +6,7 @@
 - **Entry**: `src/lib.rs`; `system.rs` (the state, shared rules and queries, both dispatchers,
   `SystemMachine`), `system/<area>.rs` (one per `Area`: `fleet`, `packages`, `apps`, `compute`,
   `accounts`, `sessions`, `recovery`, `approvals`, `deployments`, `sign_up`, `orgs`, `updates`),
+  `system/joint.rs` (the accounts area's joint accounts, and how their consent is judged),
   `system/rows.rs` (the store, its tables, maps, sets and cells; `rows/mem.rs`: `MemGroup`),
   `system/{cluster_version,effects,prejudge,rejection,codes,routing,shard,tenant_sync,state_caps}.rs`,
   `types.rs` (the records), `proof.rs` (consents and signed statements), `origins.rs`

@@ -2102,6 +2102,7 @@ impl<'a> Runner<'a> {
                                 .map(hex::encode)
                                 .as_deref(),
                         ),
+                        None,
                     )
                     .await
                     .map(wire)?)
@@ -2120,7 +2121,7 @@ impl<'a> Runner<'a> {
                 Ok(match kind.as_str() {
                     "transfer_app" => cl
                         .apps()
-                        .transfer(&s(step, "app"), &to, Some(&mut *pk))
+                        .transfer(&s(step, "app"), &to, None, Some(&mut *pk))
                         .await
                         .map(wire)?,
                     "approve_release" => {
