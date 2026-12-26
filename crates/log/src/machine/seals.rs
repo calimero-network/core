@@ -368,8 +368,10 @@ async fn a_replica_led_elsewhere_keeps_no_file() {
     assert!(follow_leader(&sm.state, true).is_err());
     assert!(!sm.state.flags.led_elsewhere.load(Ordering::Acquire));
     db.put_meta(1, "snapshot", &record).unwrap();
+    let sealed = &sm.state.flags.fresh_from;
+    sealed.sealed(1);
     follow_leader(&sm.state, true).unwrap();
-    assert_eq!(files(dir.path()), 0);
+    assert_eq!((files(dir.path()), sealed.last_sealed()), (0, None));
 
     let point = sm.get_snapshot_builder().await.build_snapshot().await;
     assert_eq!(point.unwrap().meta.last_log_id.unwrap().index, 1);

@@ -701,7 +701,8 @@ impl<M: Machine> Group<M> {
             last: m.last_log_index.unwrap_or(0).max(applied),
             bytes,
         };
-        fresh_from.set(cut::fresh_from(log, state_bytes, budget), within);
+        let sealed = fresh_from.last_sealed();
+        fresh_from.set(cut::fresh_from(log, state_bytes, budget, sealed), within);
         let answers = |id: NodeId| answers_heartbeats(&m, id, within);
         let sent = self.reopen.batcher.indexes_sent(self.id, within, answers);
         let sent = sent.into_iter().map(|after| cut::Hold {

@@ -337,7 +337,9 @@ If the leader has no file when a follower needs one, or its file is older than o
 A file just sealed for a follower is sent for four election timeouts, whatever was written meanwhile, and while no seal succeeds, the old file is.
 The old file is also sent while the data disk has less free space than a new file and 256 MiB for the log (`leases::SEAL_RESERVE_BYTES`).
 That space is read when the file is asked for, not while it is written, and two groups that seal at once each count the same space.
-Each new file writes the whole state once: a follower that answers, but whose transfers keep failing, costs the leader one for each budget of log written meanwhile.
+Each new file writes the whole state once, so after one sealed for a follower the next waits until the log written since is larger than the state, and than one budget; until then the file there is sent, unless it is gone.
+A follower that answers, but whose transfers keep failing, thus costs the leader about as many bytes of files as of log, and one file.
+Another follower that joins meanwhile may get a file with more than a budget of log after it, and may need a second one.
 Followers that wait together share one seal, a node seals at most two files at once for followers, and the group goes on taking writes meanwhile.
 A seal that fails (a full disk) is tried again after a second, then ever less often, up to once a minute.
 

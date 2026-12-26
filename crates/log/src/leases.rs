@@ -167,9 +167,10 @@ impl SealRetry {
     }
 }
 
-/// What a group's file has to cover to be sent to a follower, and when one was last sealed for one.
+/// What a group's file has to cover to be sent to a follower, and when one was last sealed for one
+/// and at which index.
 #[derive(Default)]
-pub(crate) struct FreshFrom(Mutex<(u64, Option<Instant>)>);
+pub(crate) struct FreshFrom(Mutex<(u64, Option<(Instant, u64)>)>);
 
 impl FreshFrom {
     pub(crate) fn get(&self) -> u64 {
@@ -180,15 +181,25 @@ impl FreshFrom {
     /// so a group that takes writes faster than it seals still sends one.
     pub(crate) fn set(&self, index: u64, sent_for: Duration) {
         let mut fresh = self.lock();
-        let recent = fresh.1.is_some_and(|at| at.elapsed() < sent_for);
+        let recent = fresh.1.is_some_and(|(at, _)| at.elapsed() < sent_for);
         fresh.0 = if recent { 0 } else { index };
     }
 
-    pub(crate) fn sealed(&self) {
-        *self.lock() = (0, Some(Instant::now()));
+    pub(crate) fn sealed(&self, index: u64) {
+        *self.lock() = (0, Some((Instant::now(), index)));
     }
 
-    fn lock(&self) -> MutexGuard<'_, (u64, Option<Instant>)> {
+    /// The index of the last file sealed for a follower.
+    pub(crate) fn last_sealed(&self) -> Option<u64> {
+        self.lock().1.map(|(_, index)| index)
+    }
+
+    /// The group is led elsewhere: its file goes, and what was sealed counts no longer.
+    pub(crate) fn forget(&self) {
+        *self.lock() = (0, None);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, (u64, Option<(Instant, u64)>)> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -208,7 +219,7 @@ mod tests {
         let (fresh, time) = (FreshFrom::default(), Duration::from_secs(10));
         fresh.set(5, time);
         assert_eq!(fresh.get(), 5);
-        fresh.sealed();
+        fresh.sealed(7);
         assert_eq!(fresh.get(), 0);
         tokio::time::advance(time / 2).await;
         fresh.set(9, time);
