@@ -3757,7 +3757,7 @@ mod snapshot_leases {
         let (leader, slow) = c.follower().await;
         let log = || c.engine(leader).log_bytes(1).unwrap();
         let purged = || c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
-        let value = "v".repeat(32 * 1024);
+        let value = "v".repeat(256 * 1024);
         let mut last = 0;
         while log().unwrap() < 8 * MIB {
             last = c.put("n", &value).await;
