@@ -1605,24 +1605,37 @@ async fn a_move_ends_though_the_step_down_outlasts_the_hold() {
     writes_and_reads_through_every_node(&f, leader).await;
 }
 
-/// A removed leader that leads on drops its copy once the group confirmed that the node is out,
-/// which ends its lead: a new replica leads, with every write the app answered.
+/// A removed leader that leads on keeps its copy until a new replica leads and names it no more,
+/// and that one holds every write the app answered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_removed_leader_that_leads_on_drops_its_copy_after_the_move() {
-    let f = start_with(Cluster::start_with(4, leads_on).await).await;
+async fn a_removed_leader_that_leads_on_drops_its_copy_once_a_new_replica_leads() {
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_fuel(cfg);
+        // An idle group goes quiet after ten heartbeats, which holds off elections.
+        cfg.raft.heartbeat_ms = 300;
+        cfg.raft.election_min_ms = 1_500;
+        cfg.raft.election_max_ms = 3_000;
+        calimero_log::testing::lead_after_removal(&cfg.data_dir);
+    };
+    let f = start_with(Cluster::start_with(4, configure).await).await;
     let (leader, target) = away(&f);
+    // The record names the new replicas before that: they hear the old leader no more.
+    f.node(leader)
+        .set_move_lead_on_wait(Duration::from_millis(100));
     let (before, ..) = f.put(150_000, 65).await;
-    let _moved = moved(&f, leader, &target).await.unwrap();
+    f.node(leader).stop_move_at(Some("voted"), false);
+    let led = async {
+        until_held(&f, leader, "voted").await;
+        let status = f.node(leader).hosted(&f.app).unwrap().status();
+        f.node(leader).stop_move_at(None, false);
+        assert!(status.is_leader, "it handed leadership on");
+        let dropped = || f.node(leader).hosted_even_empty(&f.app).is_none();
+        crate::harness::poll::until(Duration::from_secs(15), "it drops its copy", dropped).await;
+        f.c.app_leader(&f.app).expect("a new replica leads")
+    };
+    let (moved, leads) = tokio::join!(moved(&f, leader, &target), led);
+    let _moved = moved.unwrap();
     let (after, ..) = f.put(150_000, 66).await;
-    f.until("the removed node drops its copy", || {
-        f.node(leader).hosted_even_empty(&f.app).is_none()
-    })
-    .await;
-    f.until("a new replica leads", || {
-        f.c.app_leader(&f.app).is_some_and(|l| target.contains(&l))
-    })
-    .await;
-    let leads = f.c.app_leader(&f.app).unwrap();
     for id in [&before, &after] {
         assert!(f.mark(leads, id).is_some(), "a write it answered");
         let on = target.iter().filter(|i| holds_all(&f, **i, id)).count();
