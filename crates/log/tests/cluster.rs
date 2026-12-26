@@ -405,6 +405,73 @@ async fn proposals_see_previous_writes() {
     assert_eq!(reply.output, b"cached");
 }
 
+/// A reply that leaves entries (`Proposal::ReplyAfter`) appends them in its own turn at the
+/// proposal lock: a proposal that queued while it was built reads them applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replys_entries_are_applied_before_the_next_proposal_builds() {
+    let c = cluster(3).await;
+    let g = Arc::clone(&c.groups[&leader(&c).await]);
+    let (built, building) = tokio::sync::oneshot::channel();
+    let first = {
+        let g = Arc::clone(&g);
+        let mut built = Some(built);
+        tokio::spawn(async move {
+            g.propose_led_staged(
+                |stage, _| match stage {
+                    Stage::Read(..) => Staged::Run(()),
+                    Stage::Run(()) => {
+                        let _sent = built.take().map(|b| b.send(()));
+                        // Long enough for the second proposal to queue.
+                        std::thread::sleep(Duration::from_millis(300));
+                        Staged::Done(Proposal::ReplyAfter {
+                            output: b"late".to_vec(),
+                            entries: vec![b"used=1".to_vec()],
+                        })
+                    }
+                },
+                calimero_log::testing::soon(),
+            )
+            .await
+            .unwrap()
+        })
+    };
+    building.await.unwrap();
+    let second = g
+        .propose(
+            |m, _| Proposal::Reply(m.map.get("used").cloned().unwrap_or_default().into_bytes()),
+            calimero_log::testing::soon(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.output, b"1", "the reply's entry was not applied yet");
+    let first = first.await.unwrap();
+    assert_eq!((first.output, first.appended), (b"late".to_vec(), false));
+}
+
+/// An entry a reply leaves that cannot be appended (here, one over `MAX_ENTRY_BYTES`) takes
+/// neither the answer nor the entries after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reply_stands_when_an_entry_it_leaves_is_not_appended() {
+    let c = cluster(3).await;
+    let g = &c.groups[&leader(&c).await];
+    let p = g
+        .propose(
+            |_, _| Proposal::ReplyAfter {
+                output: b"late".to_vec(),
+                entries: vec![
+                    vec![b'x'; calimero_log::MAX_ENTRY_BYTES + 1],
+                    b"used=1".to_vec(),
+                ],
+            },
+            calimero_log::testing::soon(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((p.output, p.appended), (b"late".to_vec(), false));
+    assert_eq!(p.left, [false, true]);
+    assert_eq!(get(g, "used").as_deref(), Some("1"));
+}
+
 /// The staged build's contract (`Group::propose_led_staged`): its run step holds the
 /// proposal lock but not the applied state's read lock. While a slow run step runs, an
 /// entry from elsewhere (`Group::write`, as the node's barriers) commits and applies, and

@@ -14,6 +14,8 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::attest::Mode;
 use calimero_node::{run, run_job, Config, JobConfig, Running, RunningJob};
 
+use crate::harness::poll;
+
 pub mod egress;
 pub mod paging;
 
@@ -385,6 +387,21 @@ impl Cluster {
             .hosted(app)
             .unwrap()
             .applied()
+    }
+
+    /// Waits until node `i` has applied what `app`'s leader has, and answers its index:
+    /// a call is answered once a majority holds it, which may leave node `i` out.
+    pub async fn caught_up_on(&self, i: usize, app: &str) -> u64 {
+        poll::found(
+            poll::EVENTUALLY,
+            &format!("node {i} applied what the leader has"),
+            || {
+                let target = self.applied_on(self.app_leader(app)?, app);
+                let group = self.nodes[i].as_ref()?.node.hosted(app)?;
+                Some(group.applied()).filter(|applied| *applied >= target)
+            },
+        )
+        .await
     }
 }
 

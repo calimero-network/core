@@ -7549,6 +7549,14 @@ impl Node {
     ) {
         self.usage.ran(meter, run, peak);
         crate::metrics::wasm_run(kind, run.wall);
+        #[cfg(feature = "testing")]
+        if kind == calimero_app_host::InvocationKind::Call {
+            self.probes
+                .call_runs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(run.wall);
+        }
     }
 
     /// Sample the state and blob bytes of every app hosted here
