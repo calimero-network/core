@@ -111,7 +111,6 @@
 
   function render(m) {
     var host = location.host;
-    document.querySelectorAll(".host").forEach(function (h) { h.textContent = host; });
     withdrawing = m.kind === "release" && m.release.change === "withdraw";
     if (withdrawing) $("approve-label").textContent = "Withdraw approval";
     $("eyebrow").textContent = withdrawing ? "Withdraw approval" : EYEBROWS[m.kind] || "Approval request";
@@ -771,7 +770,6 @@
     // A choice of organization still pending: its challenge is asked for once one is chosen.
     .then(function () { if (!$("actions").hidden && chosenOrg !== "") prepare(); })
     .catch(function (e) {
-      document.querySelectorAll(".host").forEach(function (h) { h.textContent = location.host; });
       $("headline").textContent = "Nothing to approve here";
       $("status").textContent = String(e.message || e);
     });

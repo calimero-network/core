@@ -4557,7 +4557,6 @@ mod tests {
             .next()
             .expect("the page has a main view");
         for cue in [
-            "Check your address bar shows <strong class=\"host\">",
             "id=\"code\"",
             "id=\"approve\"",
             "id=\"decline\"",
