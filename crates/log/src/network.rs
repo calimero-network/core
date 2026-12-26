@@ -342,6 +342,9 @@ pub struct Batcher {
     /// The snapshots being sent, by a number of their own: one that ends late may overlap the next.
     sending: Mutex<HashMap<u64, Transfer>>,
     transfers: AtomicU64,
+    /// A test's own limit for the answer to a snapshot piece.
+    #[cfg(feature = "testing")]
+    pub(crate) answer_limit: Mutex<Option<Duration>>,
 }
 
 /// A snapshot being sent.
@@ -384,6 +387,8 @@ impl Batcher {
             transfer: AtomicBool::new(false),
             sending: Mutex::default(),
             transfers: AtomicU64::new(0),
+            #[cfg(feature = "testing")]
+            answer_limit: Mutex::default(),
         }
     }
 
@@ -618,7 +623,7 @@ impl Connection {
     }
 
     /// Send the snapshot file in [`crate::SNAPSHOT_CHUNK_BYTES`] pieces, each answered before
-    /// the next goes; the follower installs it on the last.
+    /// the next goes; the follower installs it on the last, and answers that one once it has.
     async fn send_snapshot(
         &self,
         vote: Vote,
@@ -645,10 +650,12 @@ impl Connection {
                 data: Bytes(data),
                 done,
             }));
-            let answer = self
-                .within(RPCTypes::InstallSnapshot, ttl, piece_rpc)
-                .await
-                .map_err(streaming)?;
+            let answer = self.within(RPCTypes::InstallSnapshot, ttl, piece_rpc).await;
+            if done && matches!(answer, Err(RPCError::Timeout(_))) {
+                drop(path); // or the file would stay on the disk for as long as the install takes
+                return self.wait_installed(vote, meta.last_log_id, ttl).await;
+            }
+            let answer = answer.map_err(streaming)?;
             sending.heard();
             let RpcResponse::Snapshot(r) = answer else {
                 return Err(StreamingError::Network(NetworkError::new(
@@ -668,6 +675,35 @@ impl Connection {
 }
 
 impl Connection {
+    /// Wait for the follower to install the snapshot through `last`, all of which was sent. It
+    /// answers an append that follows `last` only once it has: asked every `ttl`, for as long as
+    /// openraft wants the transfer. One that lacks the entry gets the snapshot again, and one with
+    /// a greater vote answers that to its first piece.
+    async fn wait_installed(
+        &self,
+        vote: Vote,
+        last: Option<LogId>,
+        ttl: Duration,
+    ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+        loop {
+            let ask = self.call(RpcRequest::Append(AppendEntriesRequest {
+                vote,
+                prev_log_id: last,
+                entries: Vec::new(),
+                leader_commit: None,
+            }));
+            match self.within(RPCTypes::AppendEntries, ttl, ask).await {
+                Err(RPCError::Timeout(_)) => {} // still installing, or silent
+                Ok(RpcResponse::Append(Ok(_))) => return Ok(SnapshotResponse { vote }),
+                Ok(_) => {
+                    let why = "the follower lacks the snapshot";
+                    return Err(NetworkError::new(&AnyError::error(why)).into());
+                }
+                Err(e) => return Err(streaming(e)),
+            }
+        }
+    }
+
     /// The follower needs a snapshot this node has no file of. Once the follower answers (one
     /// that is down costs no seal), have the file sealed and answer a timeout: openraft then
     /// reads the snapshot again at once, and gets the file.
@@ -867,6 +903,10 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         option: RPCOption,
     ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
         let ttl = option.hard_ttl();
+        #[cfg(feature = "testing")]
+        let ttl = (self.batcher.answer_limit.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or(ttl);
         let index = snapshot.meta.last_log_id.map_or(0, |l| l.index);
         let sending = self.batcher.sending(self.group, self.target, index);
         let send = async {
