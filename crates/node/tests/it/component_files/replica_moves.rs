@@ -250,6 +250,55 @@ async fn a_removed_leader_that_still_leads_commits_nothing() {
     let _moved = moved.unwrap();
 }
 
+/// A leader the move removed gives up its read lease with its vote: while it leads on, each strong
+/// read asks a majority, and none is answered once the new voters do not hear it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_leader_that_still_leads_reads_from_no_lease() {
+    // The shortest election timeout of `leads_on`, less the lease's margin of a tenth.
+    const LEASE: Duration = Duration::from_millis(2_700);
+    let f = start_with(Cluster::start_with(4, leads_on).await).await;
+    let (leader, target) = away(&f);
+    f.node(leader)
+        .set_move_lead_on_wait(Duration::from_millis(100));
+    f.node(leader).stop_move_at(Some("voting"), false);
+    let g = f.node(leader).hosted(&f.app).unwrap();
+    let silence = |hold| {
+        for i in &target {
+            calimero_node::testing::silence_raft(&f.c.urls[*i], g.id(), hold);
+        }
+    };
+    let rounds = || async {
+        let before = g.confirmations();
+        g.read_strong(|_, _| ()).await.unwrap();
+        g.confirmations() - before
+    };
+    let reads = async {
+        until_held(&f, leader, "voting").await;
+        // Any lease taken so far ends, so the next one is new.
+        g.set_read_lease(false);
+        g.set_read_lease(true);
+        let from = tokio::time::Instant::now();
+        assert!(rounds().await > 0, "a lease without a round");
+        assert_eq!(rounds().await, 0, "from the lease");
+        f.node(leader).stop_move_at(Some("voted"), false);
+        until_held(&f, leader, "voted").await;
+        for _ in 0..3 {
+            assert!(rounds().await > 0, "from a lease without a vote");
+        }
+        silence(true);
+        assert!(g.status().is_leader, "it stepped down");
+        let asked = from.elapsed();
+        let read = g.read_strong(|_, applied| applied).await;
+        silence(false);
+        f.node(leader).stop_move_at(None, false);
+        assert!(read.is_err(), "the new voters do not hear it: {read:?}");
+        assert!(asked < LEASE, "the lease would have ended: {asked:?}");
+        hand_on(&f, leader, target[0]).await;
+    };
+    let (moved, ()) = tokio::join!(moved(&f, leader, &target), reads);
+    let _moved = moved.unwrap();
+}
+
 /// The writes a move holds go on once the leader it removed stepped down, also while the move's
 /// last write waits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
