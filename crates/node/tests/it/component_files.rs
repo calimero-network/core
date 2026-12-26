@@ -502,6 +502,7 @@ async fn a_file_kept_by_a_blob_ref_survives_the_idle_time() {
     let (id, sha, _index) = f.put(200_000, 3).await;
     let index = f.pass_the_idle_time().await;
     for i in 0..3 {
+        let _applied = f.c.caught_up_on(i, &f.app).await;
         assert!(
             f.mark(i, &id).is_some(),
             "node {i} forgot a referenced file"
@@ -1299,7 +1300,7 @@ async fn a_snapshot_install_carries_the_marks() {
     .await;
     let leader = f.c.app_leader(&f.app).unwrap();
     let lagging = (leader + 1) % 3;
-    let lagging_applied = f.c.applied_on(lagging, &f.app);
+    let lagging_applied = f.c.caught_up_on(lagging, &f.app).await;
     f.c.stop(lagging).await;
 
     let writer = &f.clients[(leader + 2) % 3];
