@@ -33,6 +33,20 @@ impl Machine for Nothing {
     }
 }
 
+/// Its state is one row, the last command.
+struct Row;
+
+impl Machine for Row {
+    fn apply(&mut self, _index: u64, command: &[u8], state: &mut StateTx<'_>) -> Vec<u8> {
+        state.put(b"k".to_vec(), command.to_vec());
+        Vec::new()
+    }
+
+    fn restore(&mut self, _data: &[u8]) -> eyre::Result<()> {
+        Ok(())
+    }
+}
+
 /// A follower that is asked once.
 struct Answers(Answer);
 
@@ -220,19 +234,40 @@ async fn an_old_file_is_sent_while_a_new_one_leaves_the_log_no_room() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(dir.path(), &[3; 32]).unwrap();
     let applied = Arc::new(watch::channel(0).0);
-    let mut sm = StateMachine::open(1, Arc::clone(&db), Nothing, applied).unwrap();
-    drop(sm.build().unwrap());
-    let state = db.state_bytes(1).unwrap().unwrap();
-    sm.state.flags.fresh_from.set(1, Duration::ZERO);
-    let sends_old = async |free| {
+    let mut sm = StateMachine::open(1, Arc::clone(&db), Row, applied).unwrap();
+    let write = |index, command: Vec<u8>| Entry {
+        log_id: LogId::new(
+            CommittedLeaderId {
+                term: 1,
+                node_id: 1,
+            },
+            index,
+        ),
+        payload: EntryPayload::Normal(Bytes(command)),
+    };
+    sm.apply_entries(vec![write(1, vec![1; 8])]).await.unwrap();
+    let file = sm.build().unwrap().snapshot.file().path.clone();
+    let file = std::fs::metadata(&*file).unwrap().len();
+    let state = || db.state_bytes(1).unwrap().unwrap();
+    sm.state.flags.fresh_from.set(u64::MAX, Duration::ZERO);
+    let sends_old = async |sm: &StateMachine<Row>, free| {
         *db.free.lock().unwrap() = Some(free);
         let sent = sm.clone().get_current_snapshot().await.unwrap().unwrap();
         matches!(sent.snapshot, SnapshotData::File(_))
     };
-    let enough = state + SEAL_RESERVE_BYTES;
-    assert!(sends_old(Ok(enough - 1)).await);
-    assert!(!sends_old(Ok(enough)).await);
-    assert!(!sends_old(Err(std::io::Error::other("unknown"))).await);
+    assert!(0 < state() && state() < file);
+    let enough = file + SEAL_RESERVE_BYTES;
+    assert!(sends_old(&sm, Ok(enough - 1)).await);
+    assert!(!sends_old(&sm, Ok(enough)).await);
+    assert!(!sends_old(&sm, Err(std::io::Error::other("unknown"))).await);
+    // The state outgrows the old file.
+    sm.apply_entries(vec![write(2, vec![2; 4096])])
+        .await
+        .unwrap();
+    assert!(state() > file);
+    let enough = state() + SEAL_RESERVE_BYTES;
+    assert!(sends_old(&sm, Ok(enough - 1)).await);
+    assert!(!sends_old(&sm, Ok(enough)).await);
 }
 
 /// A seal of `sm`'s missing file that runs `build` for it.

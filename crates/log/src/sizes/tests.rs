@@ -888,12 +888,11 @@ async fn a_file_with_over_a_budget_of_log_after_it_is_sealed_anew() {
         max: 1 << 20,
     };
     let config = Config {
-        election_min_ms: 300,
-        election_max_ms: 1000,
+        // A file just sealed is sent for four of these: longer than this test takes.
+        election_max_ms: 5000,
         log_budget,
         ..Config::default()
     };
-    let sent_for = Duration::from_secs(4);
     let (engine, group) = engine_with(dir.path(), config).await;
     // A budget of 12 KiB, and a file larger than all the log written after it here.
     propose(&group, &format!("a={}", "v".repeat(60 * 1024))).await;
@@ -924,7 +923,6 @@ async fn a_file_with_over_a_budget_of_log_after_it_is_sealed_anew() {
     for _ in 0..20 {
         propose(&group, &small).await;
     }
-    tokio::time::sleep(sent_for).await;
     check().await;
     let old = asked.get_current_snapshot().await.unwrap().unwrap();
     let SnapshotData::Pending(new) = old.snapshot else {
@@ -941,6 +939,43 @@ async fn a_file_with_over_a_budget_of_log_after_it_is_sealed_anew() {
         matches!(file.snapshot, SnapshotData::File(_)),
         "the new file"
     );
+    engine.shutdown().await;
+}
+
+/// One whose entries are cut, or are cut next, hides no newer one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_snapshot_being_sent_holds_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, group) = engine(dir.path()).await;
+    // The node's own checks go by the default budget, which this log never reaches.
+    let budget = LogBudget {
+        min: 4096,
+        max: 4096,
+    };
+    let write = async || {
+        for _ in 0..20 {
+            propose(&group, &format!("a={}", "v".repeat(1024))).await;
+        }
+        group.snapshot_now().await.unwrap();
+        let taken = || group.metrics().snapshot.map(|l| l.index);
+        until("the snapshot", || taken() == Some(group.applied())).await;
+    };
+    write().await;
+    crate::RpcTarget::cut_log(&*group, budget).await;
+    let purged = || group.metrics().purged.map_or(0, |l| l.index);
+    until("the log is cut", || purged() > 1).await;
+    write().await;
+
+    let raft = group.raft();
+    let cut = || group.next_cut(&raft, budget).unwrap().1.through;
+    let first = purged();
+    let newer = first + 2;
+    assert!(cut() > newer);
+    for older in [first - 1, first] {
+        let sent = [older, newer].map(|at| group.reopen.batcher.sending(GROUP, 2, at));
+        sent.iter().for_each(|s| s.heard());
+        assert_eq!(cut(), newer, "with one at {older}, cut through {first}");
+    }
     engine.shutdown().await;
 }
 
