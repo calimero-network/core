@@ -258,6 +258,39 @@ class OpsFacade internal constructor(
         api(null, null, emptySet()).ops.opsJobNodeAttestation(id = id)
 
     /**
+     * Whether joint accounts are on
+     *
+     * `{ allowed: false }` until the operator turns them on.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/joint-accounts` (`ops_joint_accounts_get`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun jointAccountsGet(): JointSetting =
+        api(null, null, emptySet()).ops.opsJointAccountsGet()
+
+    /**
+     * Turn joint accounts on or off
+     *
+     * Whether new joint accounts may be made; those already made are unaffected. Signed over `cluster / __set_joint_accounts / { allowed }`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `POST /ops/joint-accounts` (`ops_joint_accounts_set`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun jointAccountsSet(
+        allowed: kotlin.Boolean,
+        operator: DeviceSigner? = null,
+    ): kotlinx.serialization.json.JsonObject =
+        api(null, operator, emptySet()).ops.opsJointAccountsSet(opsJointAccountsSetRequest = OpsJointAccountsSetRequest(allowed = allowed))
+
+    /**
      * Manage a package
      *
      * In any governance. While the operator manages a package (installed, and still signed by `signer`), only its approval (`POST /ops/outbound`) lets the package's apps call out, in every organization, and an organization's approval of it is refused `403 OPERATOR_MANAGED`; an organization's egress switch still turns its apps' requests off. `managed: false` stops managing it. Signed over `cluster / __manage_package / { package, signer, managed }`; `400 REJECTED` for a package not installed or signed by another signer, or past 64 managed packages.
@@ -610,13 +643,15 @@ class OpsFacade internal constructor(
         maxEgressStartsPerMinute: kotlin.Long? = null,
         maxExportStreamsPerNode: kotlin.Long? = null,
         maxRefExportStreamsPerNode: kotlin.Long? = null,
+        maxClientConnectionsPerNode: kotlin.Long? = null,
+        maxReservedConnectionsPerNode: kotlin.Long? = null,
         maxConcurrentRuns: com.calimero.mero.Explicit<kotlin.Long>? = null,
         computeFuel: com.calimero.mero.Explicit<kotlin.String>? = null,
         maxFileBytes: com.calimero.mero.Explicit<kotlin.Long>? = null,
         maxOrgs: com.calimero.mero.Explicit<kotlin.Long>? = null,
         operator: DeviceSigner? = null,
     ): kotlinx.serialization.json.JsonObject =
-        api(null, operator, setOfNotNull("maxConcurrentRuns".takeIf { maxConcurrentRuns != null && maxConcurrentRuns.value == null }, "computeFuel".takeIf { computeFuel != null && computeFuel.value == null }, "maxFileBytes".takeIf { maxFileBytes != null && maxFileBytes.value == null }, "maxOrgs".takeIf { maxOrgs != null && maxOrgs.value == null })).ops.opsQuotasSet(quotaChanges = QuotaChanges(org = org, orgs = orgs, maxAppsPerAccount = maxAppsPerAccount, maxBundleBytesPerAccount = maxBundleBytesPerAccount, maxApiKeysPerAccount = maxApiKeysPerAccount, maxOrgsPerAccount = maxOrgsPerAccount, maxAccounts = maxAccounts, maxFileBytesPerOrg = maxFileBytesPerOrg, maxConcurrentRunsPerOrg = maxConcurrentRunsPerOrg, computeFuelPerOrg = computeFuelPerOrg, maxFuelPerDeveloperPerDay = maxFuelPerDeveloperPerDay, maxTeamsPerOrg = maxTeamsPerOrg, maxMetadataBytesPerOrg = maxMetadataBytesPerOrg, maxMetadataBytesPerAccount = maxMetadataBytesPerAccount, maxBodiesPerAccount = maxBodiesPerAccount, maxViewStreamsPerNode = maxViewStreamsPerNode, maxViewStreamsPerAccount = maxViewStreamsPerAccount, maxViewStreamsPerApp = maxViewStreamsPerApp, maxAnonymousViewStreamsPerApp = maxAnonymousViewStreamsPerApp, maxAnonymousViewStreamsPerNode = maxAnonymousViewStreamsPerNode, maxEgressStartsPerMinute = maxEgressStartsPerMinute, maxExportStreamsPerNode = maxExportStreamsPerNode, maxRefExportStreamsPerNode = maxRefExportStreamsPerNode, maxConcurrentRuns = maxConcurrentRuns?.value, computeFuel = computeFuel?.value, maxFileBytes = maxFileBytes?.value, maxOrgs = maxOrgs?.value))
+        api(null, operator, setOfNotNull("maxConcurrentRuns".takeIf { maxConcurrentRuns != null && maxConcurrentRuns.value == null }, "computeFuel".takeIf { computeFuel != null && computeFuel.value == null }, "maxFileBytes".takeIf { maxFileBytes != null && maxFileBytes.value == null }, "maxOrgs".takeIf { maxOrgs != null && maxOrgs.value == null })).ops.opsQuotasSet(quotaChanges = QuotaChanges(org = org, orgs = orgs, maxAppsPerAccount = maxAppsPerAccount, maxBundleBytesPerAccount = maxBundleBytesPerAccount, maxApiKeysPerAccount = maxApiKeysPerAccount, maxOrgsPerAccount = maxOrgsPerAccount, maxAccounts = maxAccounts, maxFileBytesPerOrg = maxFileBytesPerOrg, maxConcurrentRunsPerOrg = maxConcurrentRunsPerOrg, computeFuelPerOrg = computeFuelPerOrg, maxFuelPerDeveloperPerDay = maxFuelPerDeveloperPerDay, maxTeamsPerOrg = maxTeamsPerOrg, maxMetadataBytesPerOrg = maxMetadataBytesPerOrg, maxMetadataBytesPerAccount = maxMetadataBytesPerAccount, maxBodiesPerAccount = maxBodiesPerAccount, maxViewStreamsPerNode = maxViewStreamsPerNode, maxViewStreamsPerAccount = maxViewStreamsPerAccount, maxViewStreamsPerApp = maxViewStreamsPerApp, maxAnonymousViewStreamsPerApp = maxAnonymousViewStreamsPerApp, maxAnonymousViewStreamsPerNode = maxAnonymousViewStreamsPerNode, maxEgressStartsPerMinute = maxEgressStartsPerMinute, maxExportStreamsPerNode = maxExportStreamsPerNode, maxRefExportStreamsPerNode = maxRefExportStreamsPerNode, maxClientConnectionsPerNode = maxClientConnectionsPerNode, maxReservedConnectionsPerNode = maxReservedConnectionsPerNode, maxConcurrentRuns = maxConcurrentRuns?.value, computeFuel = computeFuel?.value, maxFileBytes = maxFileBytes?.value, maxOrgs = maxOrgs?.value))
 
     /**
      * A node's receipt key

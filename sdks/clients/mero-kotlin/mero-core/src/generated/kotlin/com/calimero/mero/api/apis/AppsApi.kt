@@ -36,6 +36,7 @@ import com.calimero.mero.api.models.AppCreateRequest
 import com.calimero.mero.api.models.AppCreated
 import com.calimero.mero.api.models.AppDelegateRequest
 import com.calimero.mero.api.models.AppDeleted
+import com.calimero.mero.api.models.AppExport
 import com.calimero.mero.api.models.AppInviteCreateRequest
 import com.calimero.mero.api.models.AppInviteList
 import com.calimero.mero.api.models.AppInviteMade
@@ -53,6 +54,7 @@ import com.calimero.mero.api.models.AppSecrets
 import com.calimero.mero.api.models.AppSetEgressRequest
 import com.calimero.mero.api.models.AppStorage
 import com.calimero.mero.api.models.AppTransferRequest
+import com.calimero.mero.api.models.AppUnlinkRequest
 import com.calimero.mero.api.models.AppUpgradeRequest
 import com.calimero.mero.api.models.AppUpgradeUnitRequest
 import com.calimero.mero.api.models.AppUsage
@@ -66,7 +68,6 @@ import com.calimero.mero.api.models.Delegations
 import com.calimero.mero.api.models.EgressSet
 import com.calimero.mero.api.models.EgressView
 import com.calimero.mero.api.models.Error
-import com.calimero.mero.api.models.ExportAppRequest
 import com.calimero.mero.api.models.IntentResult
 import com.calimero.mero.api.models.IntentsRequest
 import com.calimero.mero.api.models.JobCancelled
@@ -80,6 +81,7 @@ import com.calimero.mero.api.models.PackageOrigin
 import com.calimero.mero.api.models.PolicyView
 import com.calimero.mero.api.models.PresenceList
 import com.calimero.mero.api.models.PresencePublishRequest
+import com.calimero.mero.api.models.PublicLinkBodiesRequest
 import com.calimero.mero.api.models.PublicLinkCreateRequest
 import com.calimero.mero.api.models.PublicLinkMade
 import com.calimero.mero.api.models.PublicLinks
@@ -2819,7 +2821,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/transfer
      * Hand an app to another account
-     * The owner (for an organization&#39;s app, while a member and in the app&#39;s team), or an organization admin; only to a member of the app&#39;s organization (&#x60;400 REJECTED&#x60; before the passkey is asked for). Answers &#x60;null&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The owner (for an organization&#39;s app, while a member and in the app&#39;s team), or an organization admin; only to a member of the app&#39;s organization (&#x60;400 REJECTED&#x60; before the passkey is asked for). With &#x60;jointAccount&#x60;, a member acts for that joint account: the step-up is the member&#39;s approval of this exact request, and it goes through once enough members made it (&#x60;409 JOINT_APPROVALS_NEEDED&#x60; until then). A joint account takes an app only in an organization it owns. Answers &#x60;null&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param appTransferRequest 
      * @return void
@@ -2851,7 +2853,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/transfer
      * Hand an app to another account
-     * The owner (for an organization&#39;s app, while a member and in the app&#39;s team), or an organization admin; only to a member of the app&#39;s organization (&#x60;400 REJECTED&#x60; before the passkey is asked for). Answers &#x60;null&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The owner (for an organization&#39;s app, while a member and in the app&#39;s team), or an organization admin; only to a member of the app&#39;s organization (&#x60;400 REJECTED&#x60; before the passkey is asked for). With &#x60;jointAccount&#x60;, a member acts for that joint account: the step-up is the member&#39;s approval of this exact request, and it goes through once enough members made it (&#x60;409 JOINT_APPROVALS_NEEDED&#x60; until then). A joint account takes an app only in an organization it owns. Answers &#x60;null&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param appTransferRequest 
      * @return ApiResponse<Unit?>
@@ -2972,7 +2974,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Undo an app&#39;s last upgrade
      * An owner or admin of the app&#39;s organization, within a week of the upgrade (judged on the logged times), with a step-up over &#x60;&lt;app&gt; / __undo_upgrade / { apps: { &lt;app&gt;: { to, bundle, from, restorePoint } } }&#x60;. The app, and the members its unit&#39;s upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point&#39;s state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (&#x60;apps[].lostWrites&#x60;, as &#x60;GET&#x60; showed it). Answers once each group takes calls again, or after a minute with &#x60;restored: false&#x60; (calls answer &#x60;409 APP_RESTORING&#x60; meanwhile; sending the undo again seeds it again). &#x60;409 NO_RESTORE_POINT&#x60;, &#x60;UNDO_WINDOW_PASSED&#x60;, &#x60;UNDO_STALE&#x60; (the app moved on), &#x60;UNDO_RELEASE_GONE&#x60; (the release it would return to is no longer installed), &#x60;UNDO_NOT_AS_NAMED&#x60; (a member its unit&#39;s run moved: undo its instance), &#x60;RESTORE_POINT_UNAVAILABLE&#x60; (its node does not answer), each before the step-up. A pinned instance (its record&#39;s &#x60;lineage&#x60;) goes back only to a release of its own package and publisher, an older one included: &#x60;409 OUTSIDE_LINEAGE&#x60;, before the step-up.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param exportAppRequest 
+     * @param appUnlinkRequest 
      * @return UndoDone
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -2982,8 +2984,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appUndo(app: kotlin.String, exportAppRequest: ExportAppRequest) : UndoDone = withContext(Dispatchers.IO) {
-        val localVarResponse = appUndoWithHttpInfo(app = app, exportAppRequest = exportAppRequest)
+    suspend fun appUndo(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : UndoDone = withContext(Dispatchers.IO) {
+        val localVarResponse = appUndoWithHttpInfo(app = app, appUnlinkRequest = appUnlinkRequest)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as UndoDone
@@ -3005,17 +3007,17 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Undo an app&#39;s last upgrade
      * An owner or admin of the app&#39;s organization, within a week of the upgrade (judged on the logged times), with a step-up over &#x60;&lt;app&gt; / __undo_upgrade / { apps: { &lt;app&gt;: { to, bundle, from, restorePoint } } }&#x60;. The app, and the members its unit&#39;s upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point&#39;s state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (&#x60;apps[].lostWrites&#x60;, as &#x60;GET&#x60; showed it). Answers once each group takes calls again, or after a minute with &#x60;restored: false&#x60; (calls answer &#x60;409 APP_RESTORING&#x60; meanwhile; sending the undo again seeds it again). &#x60;409 NO_RESTORE_POINT&#x60;, &#x60;UNDO_WINDOW_PASSED&#x60;, &#x60;UNDO_STALE&#x60; (the app moved on), &#x60;UNDO_RELEASE_GONE&#x60; (the release it would return to is no longer installed), &#x60;UNDO_NOT_AS_NAMED&#x60; (a member its unit&#39;s run moved: undo its instance), &#x60;RESTORE_POINT_UNAVAILABLE&#x60; (its node does not answer), each before the step-up. A pinned instance (its record&#39;s &#x60;lineage&#x60;) goes back only to a release of its own package and publisher, an older one included: &#x60;409 OUTSIDE_LINEAGE&#x60;, before the step-up.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param exportAppRequest 
+     * @param appUnlinkRequest 
      * @return ApiResponse<UndoDone?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appUndoWithHttpInfo(app: kotlin.String, exportAppRequest: ExportAppRequest) : ApiResponse<UndoDone?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appUndoRequestConfig(app = app, exportAppRequest = exportAppRequest)
+    suspend fun appUndoWithHttpInfo(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : ApiResponse<UndoDone?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appUndoRequestConfig(app = app, appUnlinkRequest = appUnlinkRequest)
 
-        return@withContext request<ExportAppRequest, UndoDone>(
+        return@withContext request<AppUnlinkRequest, UndoDone>(
             localVariableConfig
         )
     }
@@ -3024,11 +3026,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation appUndo
      *
      * @param app 
-     * @param exportAppRequest 
+     * @param appUnlinkRequest 
      * @return RequestConfig
      */
-    fun appUndoRequestConfig(app: kotlin.String, exportAppRequest: ExportAppRequest) : RequestConfig<ExportAppRequest> {
-        val localVariableBody = exportAppRequest
+    fun appUndoRequestConfig(app: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : RequestConfig<AppUnlinkRequest> {
+        val localVariableBody = appUnlinkRequest
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"
@@ -3123,7 +3125,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Whoever manages the app. A member made with the instance is never detached.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param name 
-     * @param exportAppRequest 
+     * @param appUnlinkRequest 
      * @return kotlinx.serialization.json.JsonObject
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3133,8 +3135,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appUnlink(app: kotlin.String, name: kotlin.String, exportAppRequest: ExportAppRequest) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
-        val localVarResponse = appUnlinkWithHttpInfo(app = app, name = name, exportAppRequest = exportAppRequest)
+    suspend fun appUnlink(app: kotlin.String, name: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = appUnlinkWithHttpInfo(app = app, name = name, appUnlinkRequest = appUnlinkRequest)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
@@ -3157,17 +3159,17 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * Whoever manages the app. A member made with the instance is never detached.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param name 
-     * @param exportAppRequest 
+     * @param appUnlinkRequest 
      * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appUnlinkWithHttpInfo(app: kotlin.String, name: kotlin.String, exportAppRequest: ExportAppRequest) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appUnlinkRequestConfig(app = app, name = name, exportAppRequest = exportAppRequest)
+    suspend fun appUnlinkWithHttpInfo(app: kotlin.String, name: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appUnlinkRequestConfig(app = app, name = name, appUnlinkRequest = appUnlinkRequest)
 
-        return@withContext request<ExportAppRequest, kotlinx.serialization.json.JsonObject>(
+        return@withContext request<AppUnlinkRequest, kotlinx.serialization.json.JsonObject>(
             localVariableConfig
         )
     }
@@ -3177,11 +3179,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      *
      * @param app 
      * @param name 
-     * @param exportAppRequest 
+     * @param appUnlinkRequest 
      * @return RequestConfig
      */
-    fun appUnlinkRequestConfig(app: kotlin.String, name: kotlin.String, exportAppRequest: ExportAppRequest) : RequestConfig<ExportAppRequest> {
-        val localVariableBody = exportAppRequest
+    fun appUnlinkRequestConfig(app: kotlin.String, name: kotlin.String, appUnlinkRequest: AppUnlinkRequest) : RequestConfig<AppUnlinkRequest> {
+        val localVariableBody = appUnlinkRequest
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"
@@ -3273,7 +3275,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/upgrade
      * Upgrade an app instance
-     * To a release (&#x60;version&#x60;, of the app&#39;s own package unless &#x60;package&#x60; names another) or a &#x60;bundle&#x60;, code only: the state stays and is read by the new code. An owner or admin of the app&#39;s organization, whatever the package&#39;s manifest declares (&#x60;403 FORBIDDEN&#x60; for anyone else, before the step-up), with a step-up over &#x60;{ bundle, migrate, manifest }&#x60;; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (&#x60;mode &#x3D; \&quot;create\&quot;&#x60;) apps the instance lacks, the statement also names them (&#x60;adds&#x60;: by name, &#x60;{ package, version }&#x60;), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner&#39;s app quota for all of them, &#x60;429 QUOTA_EXCEEDED&#x60;; &#x60;400 UNIT_TOO_DEEP&#x60;; &#x60;409 USES_NOT_INSTALLED&#x60;; placement). One whose &#x60;init&#x60; fails is deleted with its link (&#x60;422 INIT_FAILED&#x60;), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (&#x60;403 FORBIDDEN&#x60;), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;, both before the step-up. A refused or failed upgrade leaves the app on its release and answers &#x60;422 UPGRADE_FAILED&#x60; with the app log&#39;s error in &#x60;details&#x60; (&#x60;MigrationsNotSupported&#x60; when &#x60;migrate&#x60; is named: there are no migrations in this version). &#x60;error&#x60; is the app log&#39;s error value (&#x60;null&#x60; when it ran), free-form: the app&#39;s own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before the step-up. Where the app&#39;s policy asks for a second approver, an update the log cannot classify (a part&#39;s release no longer installed) is classified &#x60;red&#x60; (&#x60;unclassified&#x60;) and needs the second approver. An instance of a release declaring &#x60;lineage: pinned&#x60; (its record&#39;s &#x60;lineage&#x60;) moves only to a release of that package, signed by the same publisher: another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_LINEAGE&#x60;, an older release &#x60;409 LINEAGE_OLDER_RELEASE&#x60;, before the step-up. With &#x60;moveLineage: true&#x60; an owner or admin of the app&#39;s organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (&#x60;movesLineage&#x60;), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Where the policy asks for a second approver, the first approval names the same package and version (&#x60;POST /apps/{app}/upgrade-approvals&#x60;).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * To a release (&#x60;version&#x60;, of the app&#39;s own package unless &#x60;package&#x60; names another) or a &#x60;bundle&#x60;, code only: the state stays and is read by the new code. An owner or admin of the app&#39;s organization, whatever the package&#39;s manifest declares (&#x60;403 FORBIDDEN&#x60; for anyone else, before the step-up), with a step-up over &#x60;{ bundle, migrate, manifest }&#x60;; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (&#x60;mode &#x3D; \&quot;create\&quot;&#x60;) apps the instance lacks, the statement also names them (&#x60;adds&#x60;: by name, &#x60;{ package, version }&#x60;), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner&#39;s app quota for all of them, &#x60;429 QUOTA_EXCEEDED&#x60;; &#x60;400 UNIT_TOO_DEEP&#x60;; &#x60;409 USES_NOT_INSTALLED&#x60;; placement). One whose &#x60;init&#x60; fails is deleted with its link (&#x60;422 INIT_FAILED&#x60;), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (&#x60;403 FORBIDDEN&#x60;), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;, both before the step-up. A refused or failed upgrade leaves the app on its release and answers &#x60;422 UPGRADE_FAILED&#x60; with the app log&#39;s error in &#x60;details&#x60; (&#x60;MigrationsNotSupported&#x60; when &#x60;migrate&#x60; is named: there are no migrations in this version). &#x60;error&#x60; is the app log&#39;s error value (&#x60;null&#x60; when it ran), free-form: the app&#39;s own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before the step-up. Where the app&#39;s policy asks for a second approver, an update the log cannot classify (a part&#39;s release no longer installed) is classified &#x60;red&#x60; (&#x60;unclassified&#x60;) and needs the second approver. An instance of a release declaring &#x60;lineage: pinned&#x60; (its record&#39;s &#x60;lineage&#x60;) moves only to a release of that package, signed by the same publisher: another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_LINEAGE&#x60;, an older release &#x60;409 LINEAGE_OLDER_RELEASE&#x60;, before the step-up. With &#x60;moveLineage: true&#x60; an owner or admin of the app&#39;s organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (&#x60;movesLineage&#x60;), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Where the policy asks for a second approver, the first approval names the same package and version (&#x60;POST /apps/{app}/upgrade-approvals&#x60;). With &#x60;jointAccount&#x60;, a member acts for that joint account: the step-up is the member&#39;s approval of this exact request, and it goes through once enough members made it (&#x60;409 JOINT_APPROVALS_NEEDED&#x60; until then).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param appUpgradeRequest 
      * @return UpgradeApplied
@@ -3306,7 +3308,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/upgrade
      * Upgrade an app instance
-     * To a release (&#x60;version&#x60;, of the app&#39;s own package unless &#x60;package&#x60; names another) or a &#x60;bundle&#x60;, code only: the state stays and is read by the new code. An owner or admin of the app&#39;s organization, whatever the package&#39;s manifest declares (&#x60;403 FORBIDDEN&#x60; for anyone else, before the step-up), with a step-up over &#x60;{ bundle, migrate, manifest }&#x60;; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (&#x60;mode &#x3D; \&quot;create\&quot;&#x60;) apps the instance lacks, the statement also names them (&#x60;adds&#x60;: by name, &#x60;{ package, version }&#x60;), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner&#39;s app quota for all of them, &#x60;429 QUOTA_EXCEEDED&#x60;; &#x60;400 UNIT_TOO_DEEP&#x60;; &#x60;409 USES_NOT_INSTALLED&#x60;; placement). One whose &#x60;init&#x60; fails is deleted with its link (&#x60;422 INIT_FAILED&#x60;), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (&#x60;403 FORBIDDEN&#x60;), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;, both before the step-up. A refused or failed upgrade leaves the app on its release and answers &#x60;422 UPGRADE_FAILED&#x60; with the app log&#39;s error in &#x60;details&#x60; (&#x60;MigrationsNotSupported&#x60; when &#x60;migrate&#x60; is named: there are no migrations in this version). &#x60;error&#x60; is the app log&#39;s error value (&#x60;null&#x60; when it ran), free-form: the app&#39;s own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before the step-up. Where the app&#39;s policy asks for a second approver, an update the log cannot classify (a part&#39;s release no longer installed) is classified &#x60;red&#x60; (&#x60;unclassified&#x60;) and needs the second approver. An instance of a release declaring &#x60;lineage: pinned&#x60; (its record&#39;s &#x60;lineage&#x60;) moves only to a release of that package, signed by the same publisher: another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_LINEAGE&#x60;, an older release &#x60;409 LINEAGE_OLDER_RELEASE&#x60;, before the step-up. With &#x60;moveLineage: true&#x60; an owner or admin of the app&#39;s organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (&#x60;movesLineage&#x60;), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Where the policy asks for a second approver, the first approval names the same package and version (&#x60;POST /apps/{app}/upgrade-approvals&#x60;).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * To a release (&#x60;version&#x60;, of the app&#39;s own package unless &#x60;package&#x60; names another) or a &#x60;bundle&#x60;, code only: the state stays and is read by the new code. An owner or admin of the app&#39;s organization, whatever the package&#39;s manifest declares (&#x60;403 FORBIDDEN&#x60; for anyone else, before the step-up), with a step-up over &#x60;{ bundle, migrate, manifest }&#x60;; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (&#x60;mode &#x3D; \&quot;create\&quot;&#x60;) apps the instance lacks, the statement also names them (&#x60;adds&#x60;: by name, &#x60;{ package, version }&#x60;), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner&#39;s app quota for all of them, &#x60;429 QUOTA_EXCEEDED&#x60;; &#x60;400 UNIT_TOO_DEEP&#x60;; &#x60;409 USES_NOT_INSTALLED&#x60;; placement). One whose &#x60;init&#x60; fails is deleted with its link (&#x60;422 INIT_FAILED&#x60;), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (&#x60;403 FORBIDDEN&#x60;), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;, both before the step-up. A refused or failed upgrade leaves the app on its release and answers &#x60;422 UPGRADE_FAILED&#x60; with the app log&#39;s error in &#x60;details&#x60; (&#x60;MigrationsNotSupported&#x60; when &#x60;migrate&#x60; is named: there are no migrations in this version). &#x60;error&#x60; is the app log&#39;s error value (&#x60;null&#x60; when it ran), free-form: the app&#39;s own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_DEPLOYMENT&#x60;, before the step-up. Where the app&#39;s policy asks for a second approver, an update the log cannot classify (a part&#39;s release no longer installed) is classified &#x60;red&#x60; (&#x60;unclassified&#x60;) and needs the second approver. An instance of a release declaring &#x60;lineage: pinned&#x60; (its record&#39;s &#x60;lineage&#x60;) moves only to a release of that package, signed by the same publisher: another package or a &#x60;bundle&#x60; is &#x60;409 OUTSIDE_LINEAGE&#x60;, an older release &#x60;409 LINEAGE_OLDER_RELEASE&#x60;, before the step-up. With &#x60;moveLineage: true&#x60; an owner or admin of the app&#39;s organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (&#x60;movesLineage&#x60;), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is &#x60;409 FEATURE_NOT_ACTIVE&#x60;. Where the policy asks for a second approver, the first approval names the same package and version (&#x60;POST /apps/{app}/upgrade-approvals&#x60;). With &#x60;jointAccount&#x60;, a member acts for that joint account: the step-up is the member&#39;s approval of this exact request, and it goes through once enough members made it (&#x60;409 JOINT_APPROVALS_NEEDED&#x60; until then).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param appUpgradeRequest 
      * @return ApiResponse<UpgradeApplied?>
@@ -3824,7 +3826,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/events
      * An app&#39;s events as server-sent events
-     * Committed events from index &#x60;from&#x60;, then live ones, each to its audience. &#x60;from&#x60; &#x3D; 2^53 - 1 asks for live events only; a lower one past the app&#39;s newest entry is an index of the log from before a restore, and the stream starts with &#x60;events-reset&#x60;. When the node may no longer have an event the stream has yet to send, a frame says &#x60;event: events-reset&#x60; (&#x60;{}&#x60;, no id) ahead of what follows: read the state again. With &#x60;watch&#x3D;true&#x60;, a watch stream instead: its first frame is &#x60;event: stream&#x60; with &#x60;{ stream }&#x60;, then &#x60;event: view-result&#x60; (&#x60;id: &lt;index&gt;:&lt;seq&gt;&#x60;, &#x60;{ sub, index, answer }&#x60;, or &#x60;{ sub, index, error }&#x60; for an app error) when a watched view&#39;s answer changed (the first change at once, then at most one per the watch&#39;s interval), &#x60;event: view-changed&#x60; (&#x60;{ sub, index }&#x60;) when the new answer is over 64 KiB (read it), and &#x60;event: watch-ended&#x60; (&#x60;{ sub, reason }&#x60;: &#x60;access-lost&#x60;, &#x60;view-refused&#x60; or &#x60;read-set-unbounded&#x60;) when a watch is dropped. &#x60;stream&#x60; with &#x60;last&#x60; (or &#x60;Last-Event-ID&#x60;) resumes a stream within 30 s: each watch touched after &#x60;last&#x60; is sent its current answer again; a stream that is gone comes back as a new one followed by &#x60;event: watch-reset&#x60; (&#x60;{}&#x60;), and its watches must be added again.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Committed events from index &#x60;from&#x60;, then live ones, each to its audience. &#x60;from&#x60; &#x3D; 2^53 - 1 asks for live events only; a lower one past the app&#39;s newest entry is an index of the log from before a restore, and the stream starts with &#x60;events-reset&#x60;. When the node may no longer have an event the stream has yet to send, a frame says &#x60;event: events-reset&#x60; (&#x60;{}&#x60;, no id) ahead of what follows: read the state again. With &#x60;watch&#x3D;true&#x60;, a watch stream instead: its first frame is &#x60;event: stream&#x60; with &#x60;{ stream }&#x60;, then &#x60;event: view-result&#x60; (&#x60;id: &lt;index&gt;:&lt;seq&gt;&#x60;, &#x60;{ sub, index, answer }&#x60;, or &#x60;{ sub, index, error }&#x60; for an app error) when a watched view&#39;s answer changed (the first change at once, then at most one per the watch&#39;s interval), &#x60;event: view-changed&#x60; (&#x60;{ sub, index }&#x60;) when the new answer is over 64 KiB (read it), and &#x60;event: watch-ended&#x60; (&#x60;{ sub, reason }&#x60;: &#x60;access-lost&#x60;, &#x60;view-refused&#x60; or &#x60;read-set-unbounded&#x60;) when a watch is dropped. &#x60;stream&#x60; with &#x60;last&#x60; (or &#x60;Last-Event-ID&#x60;) resumes a stream within 30 s: each watch touched after &#x60;last&#x60; is sent its current answer again; a stream that is gone comes back as a new one followed by &#x60;event: watch-reset&#x60; (&#x60;{}&#x60;), and its watches must be added again. A public link&#39;s visitor opens it where the instance&#39;s release declares &#x60;visitors.events&#x60; and hears only the events addressed to its key (&#x60;visitors&#x60; audience) and its own calls&#39; &#x60;caller&#x60; events, never &#x60;all&#x60;; its link is judged again with every batch, and opening takes one token of the link&#39;s rate.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param from  (optional)
      * @param watch  (optional)
@@ -3860,7 +3862,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/events
      * An app&#39;s events as server-sent events
-     * Committed events from index &#x60;from&#x60;, then live ones, each to its audience. &#x60;from&#x60; &#x3D; 2^53 - 1 asks for live events only; a lower one past the app&#39;s newest entry is an index of the log from before a restore, and the stream starts with &#x60;events-reset&#x60;. When the node may no longer have an event the stream has yet to send, a frame says &#x60;event: events-reset&#x60; (&#x60;{}&#x60;, no id) ahead of what follows: read the state again. With &#x60;watch&#x3D;true&#x60;, a watch stream instead: its first frame is &#x60;event: stream&#x60; with &#x60;{ stream }&#x60;, then &#x60;event: view-result&#x60; (&#x60;id: &lt;index&gt;:&lt;seq&gt;&#x60;, &#x60;{ sub, index, answer }&#x60;, or &#x60;{ sub, index, error }&#x60; for an app error) when a watched view&#39;s answer changed (the first change at once, then at most one per the watch&#39;s interval), &#x60;event: view-changed&#x60; (&#x60;{ sub, index }&#x60;) when the new answer is over 64 KiB (read it), and &#x60;event: watch-ended&#x60; (&#x60;{ sub, reason }&#x60;: &#x60;access-lost&#x60;, &#x60;view-refused&#x60; or &#x60;read-set-unbounded&#x60;) when a watch is dropped. &#x60;stream&#x60; with &#x60;last&#x60; (or &#x60;Last-Event-ID&#x60;) resumes a stream within 30 s: each watch touched after &#x60;last&#x60; is sent its current answer again; a stream that is gone comes back as a new one followed by &#x60;event: watch-reset&#x60; (&#x60;{}&#x60;), and its watches must be added again.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * Committed events from index &#x60;from&#x60;, then live ones, each to its audience. &#x60;from&#x60; &#x3D; 2^53 - 1 asks for live events only; a lower one past the app&#39;s newest entry is an index of the log from before a restore, and the stream starts with &#x60;events-reset&#x60;. When the node may no longer have an event the stream has yet to send, a frame says &#x60;event: events-reset&#x60; (&#x60;{}&#x60;, no id) ahead of what follows: read the state again. With &#x60;watch&#x3D;true&#x60;, a watch stream instead: its first frame is &#x60;event: stream&#x60; with &#x60;{ stream }&#x60;, then &#x60;event: view-result&#x60; (&#x60;id: &lt;index&gt;:&lt;seq&gt;&#x60;, &#x60;{ sub, index, answer }&#x60;, or &#x60;{ sub, index, error }&#x60; for an app error) when a watched view&#39;s answer changed (the first change at once, then at most one per the watch&#39;s interval), &#x60;event: view-changed&#x60; (&#x60;{ sub, index }&#x60;) when the new answer is over 64 KiB (read it), and &#x60;event: watch-ended&#x60; (&#x60;{ sub, reason }&#x60;: &#x60;access-lost&#x60;, &#x60;view-refused&#x60; or &#x60;read-set-unbounded&#x60;) when a watch is dropped. &#x60;stream&#x60; with &#x60;last&#x60; (or &#x60;Last-Event-ID&#x60;) resumes a stream within 30 s: each watch touched after &#x60;last&#x60; is sent its current answer again; a stream that is gone comes back as a new one followed by &#x60;event: watch-reset&#x60; (&#x60;{}&#x60;), and its watches must be added again. A public link&#39;s visitor opens it where the instance&#39;s release declares &#x60;visitors.events&#x60; and hears only the events addressed to its key (&#x60;visitors&#x60; audience) and its own calls&#39; &#x60;caller&#x60; events, never &#x60;all&#x60;; its link is judged again with every batch, and opening takes one token of the link&#39;s rate.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param from  (optional)
      * @param watch  (optional)
@@ -3923,9 +3925,9 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/export
      * Export the whole app
-     * The app&#39;s owner or an admin of its organization, with a passkey over this export (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;), and never an API key (&#x60;403&#x60;, whatever its scope). Anyone else is refused as &#x60;GET /apps/{app}/egress/bytes/log&#x60; refuses them. 30 a minute per account, one at a time per app (&#x60;503 BUSY&#x60;), and at most &#x60;maxExportStreamsPerNode&#x60; exports at once on a node, 32 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is &#x60;413 TOO_LARGE&#x60;. The step-up is checked last, so a refusal above (&#x60;429&#x60;, or &#x60;503&#x60; from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers &#x60;Content-Type: application/vnd.calimero.stream&#x60; as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries &#x60;manifest&#x60;: &#x60;{ app, index, atMs, state, refs, missing, complete }&#x60;, the log index the export is taken at, the app&#39;s state as a file of rows (&#x60;state&#x60;: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (&#x60;refs&#x60;: id, size, SHA-256, &#x60;contentType&#x60;, segments), the files whose segments could not be had (&#x60;missing&#x60;), and &#x60;complete&#x60;: &#x60;missing&#x60; is empty. The bytes are the state, then each ref in the manifest&#39;s order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run&#39;s logs and the files a run holds. A node that does not host the app answers &#x60;503&#x60;; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The app&#39;s owner or an admin of its organization, with a passkey over this export (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;), and never an API key (&#x60;403&#x60;, whatever its scope). Anyone else is refused as &#x60;GET /apps/{app}/egress/bytes/log&#x60; refuses them. 30 a minute per account, one at a time per app (&#x60;503 BUSY&#x60;), and at most &#x60;maxExportStreamsPerNode&#x60; exports at once on a node, 32 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is &#x60;413 TOO_LARGE&#x60;. The step-up is checked last, so a refusal above (&#x60;429&#x60;, or &#x60;503&#x60; from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers &#x60;Content-Type: application/vnd.calimero.stream&#x60; as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries &#x60;manifest&#x60;: &#x60;{ app, index, atMs, state, refs, missing, complete }&#x60;, the log index the export is taken at, the app&#39;s state as a file of rows (&#x60;state&#x60;: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (&#x60;refs&#x60;: id, size, SHA-256, &#x60;contentType&#x60;, segments), the files whose segments could not be had (&#x60;missing&#x60;), and &#x60;complete&#x60;: &#x60;missing&#x60; is empty. The bytes are the state, then each ref in the manifest&#39;s order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run&#39;s logs and the files a run holds. A node that does not host the app answers &#x60;503&#x60;; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With &#x60;jointAccount&#x60;, a member exports for that joint account: the approval states who receives it (&#x60;to&#x60;, a member; the caller when left out), each member sends the same request naming the same &#x60;to&#x60; (&#x60;409 JOINT_APPROVALS_NEEDED&#x60; until enough did, and &#x60;needed: 0&#x60; for a member it is not for), and it streams once, to &#x60;to&#x60; alone: a stream cut short needs new approvals.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param exportAppRequest 
+     * @param appExport 
      * @return kotlin.ByteArray
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -3935,8 +3937,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun exportApp(app: kotlin.String, exportAppRequest: ExportAppRequest) : kotlin.ByteArray = withContext(Dispatchers.IO) {
-        val localVarResponse = exportAppWithHttpInfo(app = app, exportAppRequest = exportAppRequest)
+    suspend fun exportApp(app: kotlin.String, appExport: AppExport) : kotlin.ByteArray = withContext(Dispatchers.IO) {
+        val localVarResponse = exportAppWithHttpInfo(app = app, appExport = appExport)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.ByteArray
@@ -3956,19 +3958,19 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/export
      * Export the whole app
-     * The app&#39;s owner or an admin of its organization, with a passkey over this export (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;), and never an API key (&#x60;403&#x60;, whatever its scope). Anyone else is refused as &#x60;GET /apps/{app}/egress/bytes/log&#x60; refuses them. 30 a minute per account, one at a time per app (&#x60;503 BUSY&#x60;), and at most &#x60;maxExportStreamsPerNode&#x60; exports at once on a node, 32 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is &#x60;413 TOO_LARGE&#x60;. The step-up is checked last, so a refusal above (&#x60;429&#x60;, or &#x60;503&#x60; from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers &#x60;Content-Type: application/vnd.calimero.stream&#x60; as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries &#x60;manifest&#x60;: &#x60;{ app, index, atMs, state, refs, missing, complete }&#x60;, the log index the export is taken at, the app&#39;s state as a file of rows (&#x60;state&#x60;: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (&#x60;refs&#x60;: id, size, SHA-256, &#x60;contentType&#x60;, segments), the files whose segments could not be had (&#x60;missing&#x60;), and &#x60;complete&#x60;: &#x60;missing&#x60; is empty. The bytes are the state, then each ref in the manifest&#39;s order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run&#39;s logs and the files a run holds. A node that does not host the app answers &#x60;503&#x60;; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The app&#39;s owner or an admin of its organization, with a passkey over this export (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;), and never an API key (&#x60;403&#x60;, whatever its scope). Anyone else is refused as &#x60;GET /apps/{app}/egress/bytes/log&#x60; refuses them. 30 a minute per account, one at a time per app (&#x60;503 BUSY&#x60;), and at most &#x60;maxExportStreamsPerNode&#x60; exports at once on a node, 32 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is &#x60;413 TOO_LARGE&#x60;. The step-up is checked last, so a refusal above (&#x60;429&#x60;, or &#x60;503&#x60; from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers &#x60;Content-Type: application/vnd.calimero.stream&#x60; as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries &#x60;manifest&#x60;: &#x60;{ app, index, atMs, state, refs, missing, complete }&#x60;, the log index the export is taken at, the app&#39;s state as a file of rows (&#x60;state&#x60;: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (&#x60;refs&#x60;: id, size, SHA-256, &#x60;contentType&#x60;, segments), the files whose segments could not be had (&#x60;missing&#x60;), and &#x60;complete&#x60;: &#x60;missing&#x60; is empty. The bytes are the state, then each ref in the manifest&#39;s order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run&#39;s logs and the files a run holds. A node that does not host the app answers &#x60;503&#x60;; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With &#x60;jointAccount&#x60;, a member exports for that joint account: the approval states who receives it (&#x60;to&#x60;, a member; the caller when left out), each member sends the same request naming the same &#x60;to&#x60; (&#x60;409 JOINT_APPROVALS_NEEDED&#x60; until enough did, and &#x60;needed: 0&#x60; for a member it is not for), and it streams once, to &#x60;to&#x60; alone: a stream cut short needs new approvals.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
-     * @param exportAppRequest 
+     * @param appExport 
      * @return ApiResponse<kotlin.ByteArray?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun exportAppWithHttpInfo(app: kotlin.String, exportAppRequest: ExportAppRequest) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = exportAppRequestConfig(app = app, exportAppRequest = exportAppRequest)
+    suspend fun exportAppWithHttpInfo(app: kotlin.String, appExport: AppExport) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportAppRequestConfig(app = app, appExport = appExport)
 
-        return@withContext request<ExportAppRequest, kotlin.ByteArray>(
+        return@withContext request<AppExport, kotlin.ByteArray>(
             localVariableConfig
         )
     }
@@ -3977,11 +3979,11 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      * To obtain the request config of the operation exportApp
      *
      * @param app 
-     * @param exportAppRequest 
+     * @param appExport 
      * @return RequestConfig
      */
-    fun exportAppRequestConfig(app: kotlin.String, exportAppRequest: ExportAppRequest) : RequestConfig<ExportAppRequest> {
-        val localVariableBody = exportAppRequest
+    fun exportAppRequestConfig(app: kotlin.String, appExport: AppExport) : RequestConfig<AppExport> {
+        val localVariableBody = appExport
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"
@@ -4000,7 +4002,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/export/log
      * An app&#39;s export log
-     * Every export made through &#x60;POST /apps/{app}/export&#x60; and &#x60;POST /apps/{app}/export/{reference}&#x60; by the app&#39;s owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with &#x60;by&#x60; as &#x60;account:&lt;id&gt;&#x60;, &#x60;refs&#x60; the file&#39;s id or for a whole export the state&#39;s SHA-256 followed by the first files, and &#x60;bytes&#x60;; the egress log holds none of them. The app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Every export made through &#x60;POST /apps/{app}/export&#x60; and &#x60;POST /apps/{app}/export/{reference}&#x60; by the app&#39;s owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with &#x60;by&#x60; as &#x60;account:&lt;id&gt;&#x60;, &#x60;refs&#x60; the file&#39;s id or for a whole export the state&#39;s SHA-256 followed by the first files, and &#x60;bytes&#x60;; the egress log holds none of them. The app&#39;s owner or an admin of its organization, and every member of a joint account that is either.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
      * @param cursor  (optional)
      * @param limit  (optional)
@@ -4034,7 +4036,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/export/log
      * An app&#39;s export log
-     * Every export made through &#x60;POST /apps/{app}/export&#x60; and &#x60;POST /apps/{app}/export/{reference}&#x60; by the app&#39;s owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with &#x60;by&#x60; as &#x60;account:&lt;id&gt;&#x60;, &#x60;refs&#x60; the file&#39;s id or for a whole export the state&#39;s SHA-256 followed by the first files, and &#x60;bytes&#x60;; the egress log holds none of them. The app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Every export made through &#x60;POST /apps/{app}/export&#x60; and &#x60;POST /apps/{app}/export/{reference}&#x60; by the app&#39;s owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with &#x60;by&#x60; as &#x60;account:&lt;id&gt;&#x60;, &#x60;refs&#x60; the file&#39;s id or for a whole export the state&#39;s SHA-256 followed by the first files, and &#x60;bytes&#x60;; the egress log holds none of them. The app&#39;s owner or an admin of its organization, and every member of a joint account that is either.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
      * @param cursor  (optional)
      * @param limit  (optional)
@@ -4087,9 +4089,10 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/export/{reference}
      * Export one file of the app
-     * The owner and the organization&#39;s members, 30 a minute per account (shared with the whole-app export), held to the files routes&#39; reach rules: a key scoped to methods without &#x60;__blob&#x60; is &#x60;403&#x60;. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are &#x60;404&#x60;. The stream stops when the caller stops being a member. A node streams at most &#x60;maxRefExportStreamsPerNode&#x60; single-file exports at once, 24 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;).  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members, 30 a minute per account (shared with the whole-app export), held to the files routes&#39; reach rules: a key scoped to methods without &#x60;__blob&#x60; is &#x60;403&#x60;. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are &#x60;404&#x60;. The stream stops when the caller stops being a member. A node streams at most &#x60;maxRefExportStreamsPerNode&#x60; single-file exports at once, 24 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;). Where a joint account owns the organization, a member alone is &#x60;403&#x60;: its members export the file with &#x60;jointAccount&#x60;, as the whole app (&#x60;412&#x60;, then &#x60;409 JOINT_APPROVALS_NEEDED&#x60; until enough approved), to &#x60;to&#x60; alone, once.  **Who:** signed in (a session or an API key). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param reference 
+     * @param appExport May be absent. (optional)
      * @return kotlin.ByteArray
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -4099,8 +4102,8 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun exportRef(app: kotlin.String, reference: kotlin.String) : kotlin.ByteArray = withContext(Dispatchers.IO) {
-        val localVarResponse = exportRefWithHttpInfo(app = app, reference = reference)
+    suspend fun exportRef(app: kotlin.String, reference: kotlin.String, appExport: AppExport? = null) : kotlin.ByteArray = withContext(Dispatchers.IO) {
+        val localVarResponse = exportRefWithHttpInfo(app = app, reference = reference, appExport = appExport)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as kotlin.ByteArray
@@ -4120,19 +4123,20 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/export/{reference}
      * Export one file of the app
-     * The owner and the organization&#39;s members, 30 a minute per account (shared with the whole-app export), held to the files routes&#39; reach rules: a key scoped to methods without &#x60;__blob&#x60; is &#x60;403&#x60;. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are &#x60;404&#x60;. The stream stops when the caller stops being a member. A node streams at most &#x60;maxRefExportStreamsPerNode&#x60; single-file exports at once, 24 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;).  **Who:** signed in (a session or an API key).
+     * The owner and the organization&#39;s members, 30 a minute per account (shared with the whole-app export), held to the files routes&#39; reach rules: a key scoped to methods without &#x60;__blob&#x60; is &#x60;403&#x60;. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are &#x60;404&#x60;. The stream stops when the caller stops being a member. A node streams at most &#x60;maxRefExportStreamsPerNode&#x60; single-file exports at once, 24 unless an operator sets it (&#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;). Where a joint account owns the organization, a member alone is &#x60;403&#x60;: its members export the file with &#x60;jointAccount&#x60;, as the whole app (&#x60;412&#x60;, then &#x60;409 JOINT_APPROVALS_NEEDED&#x60; until enough approved), to &#x60;to&#x60; alone, once.  **Who:** signed in (a session or an API key). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param reference 
+     * @param appExport May be absent. (optional)
      * @return ApiResponse<kotlin.ByteArray?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun exportRefWithHttpInfo(app: kotlin.String, reference: kotlin.String) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = exportRefRequestConfig(app = app, reference = reference)
+    suspend fun exportRefWithHttpInfo(app: kotlin.String, reference: kotlin.String, appExport: AppExport?) : ApiResponse<kotlin.ByteArray?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = exportRefRequestConfig(app = app, reference = reference, appExport = appExport)
 
-        return@withContext request<Unit, kotlin.ByteArray>(
+        return@withContext request<AppExport, kotlin.ByteArray>(
             localVariableConfig
         )
     }
@@ -4142,12 +4146,14 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
      *
      * @param app 
      * @param reference 
+     * @param appExport May be absent. (optional)
      * @return RequestConfig
      */
-    fun exportRefRequestConfig(app: kotlin.String, reference: kotlin.String) : RequestConfig<Unit> {
-        val localVariableBody = null
+    fun exportRefRequestConfig(app: kotlin.String, reference: kotlin.String, appExport: AppExport?) : RequestConfig<AppExport> {
+        val localVariableBody = appExport
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
         localVariableHeaders["Accept"] = "application/json"
 
         return RequestConfig(
@@ -4400,7 +4406,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/presence
      * Who is present
-     * One entry per present device (a session&#39;s passkey, or an API key): its account, device and state (hex).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * One entry per present device (a session&#39;s passkey, or an API key): its account, device and state (hex). A visitor through one of the instance&#39;s public links, where its release declares &#x60;visitors.presence&#x60;, sees only the members&#39; entries addressed to it (&#x60;403 VISITOR_ONLY&#x60; where the release does not, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings &#x60;visitorPresence&#x60;); each request takes one of the link&#39;s &#x60;ratePerMinute&#x60; (&#x60;429 TOO_MANY_VISITS&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return PresenceList
      * @throws IllegalStateException If the request is not correctly configured
@@ -4432,7 +4438,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/presence
      * Who is present
-     * One entry per present device (a session&#39;s passkey, or an API key): its account, device and state (hex).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * One entry per present device (a session&#39;s passkey, or an API key): its account, device and state (hex). A visitor through one of the instance&#39;s public links, where its release declares &#x60;visitors.presence&#x60;, sees only the members&#39; entries addressed to it (&#x60;403 VISITOR_ONLY&#x60; where the release does not, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings &#x60;visitorPresence&#x60;); each request takes one of the link&#39;s &#x60;ratePerMinute&#x60; (&#x60;429 TOO_MANY_VISITS&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return ApiResponse<PresenceList?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -4473,7 +4479,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/presence
      * Publish presence
-     * The caller&#39;s presence state (hex), in sequence; not logged. A &#x60;null&#x60; (or absent) &#x60;state&#x60; retracts it.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * The caller&#39;s presence state (hex), in sequence; not logged. A &#x60;null&#x60; (or absent) &#x60;state&#x60; retracts it. A member&#39;s &#x60;to&#x60; (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings &#x60;visitorPresence&#x60; (&#x60;409 FEATURE_NOT_ACTIVE&#x60; before). A visitor through one of the instance&#39;s public links publishes as &#x60;(visitor:&lt;key&gt;, link:&lt;link&gt;)&#x60;, where the release declares &#x60;visitors.presence&#x60;: members see it, no visitor does, and it addresses no one (&#x60;400 BAD_REQUEST&#x60; with &#x60;to&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param presencePublishRequest 
      * @return kotlinx.serialization.json.JsonObject
@@ -4506,7 +4512,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/presence
      * Publish presence
-     * The caller&#39;s presence state (hex), in sequence; not logged. A &#x60;null&#x60; (or absent) &#x60;state&#x60; retracts it.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * The caller&#39;s presence state (hex), in sequence; not logged. A &#x60;null&#x60; (or absent) &#x60;state&#x60; retracts it. A member&#39;s &#x60;to&#x60; (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings &#x60;visitorPresence&#x60; (&#x60;409 FEATURE_NOT_ACTIVE&#x60; before). A visitor through one of the instance&#39;s public links publishes as &#x60;(visitor:&lt;key&gt;, link:&lt;link&gt;)&#x60;, where the release declares &#x60;visitors.presence&#x60;: members see it, no visitor does, and it addresses no one (&#x60;400 BAD_REQUEST&#x60; with &#x60;to&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param presencePublishRequest 
      * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
@@ -4550,7 +4556,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/presence/stream
      * Presence as server-sent events
-     * **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * A &#x60;snapshot&#x60;, then a &#x60;presence&#x60; diff per change, as &#x60;GET /apps/{app}/presence&#x60; shows them: a visitor sees only the entries addressed to it, and an author leave (&#x60;state: null&#x60;) once it no longer is. A visitor holds at most 4 such streams on a node and a link&#39;s visitors 256 (&#x60;429 RATE_LIMITED&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return kotlin.String
      * @throws IllegalStateException If the request is not correctly configured
@@ -4582,7 +4588,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/presence/stream
      * Presence as server-sent events
-     * **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * A &#x60;snapshot&#x60;, then a &#x60;presence&#x60; diff per change, as &#x60;GET /apps/{app}/presence&#x60; shows them: a visitor sees only the entries addressed to it, and an author leave (&#x60;state: null&#x60;) once it no longer is. A visitor holds at most 4 such streams on a node and a link&#39;s visitors 256 (&#x60;429 RATE_LIMITED&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return ApiResponse<kotlin.String?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -4621,9 +4627,89 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     }
 
     /**
+     * POST /apps/{app}/public-links/{link}
+     * Set the bodies a public link takes
+     * &#x60;maxBodyBytes&#x60; (0 to 16 MiB; 0: none) is the largest byte body one visitor&#39;s call may send through the link, to a method that takes visitors&#39; bodies in a release that declares &#x60;visitors.bodies&#x60;. Whoever may change the instance&#39;s access; needs a cluster version that brings &#x60;visitorBodies&#x60;. The link keeps its other terms. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param link 
+     * @param publicLinkBodiesRequest 
+     * @return kotlinx.serialization.json.JsonObject
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun publicLinkBodies(app: kotlin.String, link: kotlin.String, publicLinkBodiesRequest: PublicLinkBodiesRequest) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = publicLinkBodiesWithHttpInfo(app = app, link = link, publicLinkBodiesRequest = publicLinkBodiesRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/public-links/{link}
+     * Set the bodies a public link takes
+     * &#x60;maxBodyBytes&#x60; (0 to 16 MiB; 0: none) is the largest byte body one visitor&#39;s call may send through the link, to a method that takes visitors&#39; bodies in a release that declares &#x60;visitors.bodies&#x60;. Whoever may change the instance&#39;s access; needs a cluster version that brings &#x60;visitorBodies&#x60;. The link keeps its other terms. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param link 
+     * @param publicLinkBodiesRequest 
+     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun publicLinkBodiesWithHttpInfo(app: kotlin.String, link: kotlin.String, publicLinkBodiesRequest: PublicLinkBodiesRequest) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = publicLinkBodiesRequestConfig(app = app, link = link, publicLinkBodiesRequest = publicLinkBodiesRequest)
+
+        return@withContext request<PublicLinkBodiesRequest, kotlinx.serialization.json.JsonObject>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation publicLinkBodies
+     *
+     * @param app 
+     * @param link 
+     * @param publicLinkBodiesRequest 
+     * @return RequestConfig
+     */
+    fun publicLinkBodiesRequestConfig(app: kotlin.String, link: kotlin.String, publicLinkBodiesRequest: PublicLinkBodiesRequest) : RequestConfig<PublicLinkBodiesRequest> {
+        val localVariableBody = publicLinkBodiesRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/public-links/{link}".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"link"+"}", encodeURIComponent(link.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * POST /apps/{app}/public-links
      * Make a public link of an instance
-     * A link whose token lets anyone call the instance&#39;s &#x60;#[app::public]&#x60; methods as an anonymous visitor (&#x60;Caller::Visitor { link, key }&#x60;), whatever its access: send &#x60;Authorization: Bearer vis1.&lt;token&gt;.&lt;visitor key&gt;.&lt;at&gt;.&lt;signature&gt;&#x60;, the visitor&#39;s own Ed25519 key (64 hex) signing &#x60;\&quot;calimero.visitor.v1\\0\&quot; ‖ link ‖ 0 ‖ key ‖ 0 ‖ at&#x60; (hex) with &#x60;at&#x60; within 5 minutes of the node&#39;s clock. Whoever may change the instance&#39;s access, while its organization allows public links (&#x60;409 PUBLIC_LINKS_OFF&#x60;). &#x60;ratePerMinute&#x60; (1 to 600, default 60) bounds each visitor&#39;s calls on each node; &#x60;expiresAt&#x60; (Unix seconds) is optional. The token is answered once; the log keeps only its public key (&#x60;link&#x60;). At most 16 per instance. &#x60;412&#x60; first;  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * A link whose token lets anyone call the instance&#39;s &#x60;#[app::public]&#x60; methods as an anonymous visitor (&#x60;Caller::Visitor { link, key }&#x60;), whatever its access: send &#x60;Authorization: Bearer vis1.&lt;token&gt;.&lt;visitor key&gt;.&lt;at&gt;.&lt;signature&gt;&#x60;, the visitor&#39;s own Ed25519 key (64 hex) signing &#x60;\&quot;calimero.visitor.v1\\0\&quot; ‖ link ‖ 0 ‖ key ‖ 0 ‖ at&#x60; (hex) with &#x60;at&#x60; within 5 minutes of the node&#39;s clock. Whoever may change the instance&#39;s access, while its organization allows public links (&#x60;409 PUBLIC_LINKS_OFF&#x60;). &#x60;ratePerMinute&#x60; (1 to 600, default 60) bounds each visitor&#39;s calls on each node; &#x60;expiresAt&#x60; (Unix seconds) is optional. &#x60;maxBodyBytes&#x60; (default 0, at most 16 MiB) is the largest byte body one visitor&#39;s call may send through it, to a method that takes visitors&#39; bodies in a release that declares &#x60;visitors.bodies&#x60;; more than 0 needs a cluster version that brings &#x60;visitorBodies&#x60; (&#x60;409 FEATURE_NOT_ACTIVE&#x60;). The token is answered once; the log keeps only its public key (&#x60;link&#x60;). At most 16 per instance. &#x60;412&#x60; first;  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param publicLinkCreateRequest 
      * @return PublicLinkMade
@@ -4656,7 +4742,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/public-links
      * Make a public link of an instance
-     * A link whose token lets anyone call the instance&#39;s &#x60;#[app::public]&#x60; methods as an anonymous visitor (&#x60;Caller::Visitor { link, key }&#x60;), whatever its access: send &#x60;Authorization: Bearer vis1.&lt;token&gt;.&lt;visitor key&gt;.&lt;at&gt;.&lt;signature&gt;&#x60;, the visitor&#39;s own Ed25519 key (64 hex) signing &#x60;\&quot;calimero.visitor.v1\\0\&quot; ‖ link ‖ 0 ‖ key ‖ 0 ‖ at&#x60; (hex) with &#x60;at&#x60; within 5 minutes of the node&#39;s clock. Whoever may change the instance&#39;s access, while its organization allows public links (&#x60;409 PUBLIC_LINKS_OFF&#x60;). &#x60;ratePerMinute&#x60; (1 to 600, default 60) bounds each visitor&#39;s calls on each node; &#x60;expiresAt&#x60; (Unix seconds) is optional. The token is answered once; the log keeps only its public key (&#x60;link&#x60;). At most 16 per instance. &#x60;412&#x60; first;  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * A link whose token lets anyone call the instance&#39;s &#x60;#[app::public]&#x60; methods as an anonymous visitor (&#x60;Caller::Visitor { link, key }&#x60;), whatever its access: send &#x60;Authorization: Bearer vis1.&lt;token&gt;.&lt;visitor key&gt;.&lt;at&gt;.&lt;signature&gt;&#x60;, the visitor&#39;s own Ed25519 key (64 hex) signing &#x60;\&quot;calimero.visitor.v1\\0\&quot; ‖ link ‖ 0 ‖ key ‖ 0 ‖ at&#x60; (hex) with &#x60;at&#x60; within 5 minutes of the node&#39;s clock. Whoever may change the instance&#39;s access, while its organization allows public links (&#x60;409 PUBLIC_LINKS_OFF&#x60;). &#x60;ratePerMinute&#x60; (1 to 600, default 60) bounds each visitor&#39;s calls on each node; &#x60;expiresAt&#x60; (Unix seconds) is optional. &#x60;maxBodyBytes&#x60; (default 0, at most 16 MiB) is the largest byte body one visitor&#39;s call may send through it, to a method that takes visitors&#39; bodies in a release that declares &#x60;visitors.bodies&#x60;; more than 0 needs a cluster version that brings &#x60;visitorBodies&#x60; (&#x60;409 FEATURE_NOT_ACTIVE&#x60;). The token is answered once; the log keeps only its public key (&#x60;link&#x60;). At most 16 per instance. &#x60;412&#x60; first;  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param publicLinkCreateRequest 
      * @return ApiResponse<PublicLinkMade?>

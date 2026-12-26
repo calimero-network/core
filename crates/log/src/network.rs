@@ -166,8 +166,9 @@ pub trait Transport: Send + Sync + 'static {
 
     /// Send several groups' heartbeats to node `target` as one message
     /// ([`Batcher`]); the answers come back in order, one per item. `Err`
-    /// means the batch as a whole was not answered: the batcher then sends
-    /// each item on its own. By default each goes on its own already.
+    /// means the target does not take batches, or answered another number of items:
+    /// the batcher then sends each item on its own. A batch refused, or that
+    /// did not arrive, is an `Err` for each item instead. By default each goes on its own already.
     fn send_batch(
         &self,
         target: NodeId,
@@ -445,10 +446,10 @@ impl Batcher {
             .unwrap_or_else(|_| Err("the heartbeat batch was dropped".to_owned()))
     }
 
-    /// Send one batch and hand each group its answer. A batch the peer did
-    /// not answer as a whole (unreachable, refused, the wrong number of
-    /// answers) is sent again item by item, so every group gets its own
-    /// answer or its own error, as without batching.
+    /// Send one batch and hand each group its answer. A batch the transport
+    /// fails as a whole ([`Transport::send_batch`]) or answers with the wrong
+    /// number of answers is sent again item by item, so every group gets its
+    /// own answer or its own error, as without batching.
     async fn send(self: Arc<Self>, target: NodeId, addr: String, items: Vec<Queued>) {
         let requests = items
             .iter()

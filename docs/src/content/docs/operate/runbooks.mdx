@@ -441,6 +441,9 @@ cluster (the cluster identity and every app's keys derive from K_c).
    that are not in it are removed, job nodes stay. Start the other `--peers`
    as in [Add a node](#add-a-node), without `--bootstrap`: they get K_c from
    the founder and join as learners, and the first two become voters.
+   Do not stop the founder before `system.voters` in `meroctl ops status` shows
+   `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
+   `voters` for every organization and session group, which get theirs later.
 
 4. People sign in again with their passkeys, or refresh their sessions:
    refresh tokens come back with the system state; sessions the old nodes
@@ -581,6 +584,9 @@ are kept.
    People, organizations and packages are back; every app waits for its own
    file (`409 APP_RESTORING`). Start the other `--peers` without
    `--bootstrap`; they join as on any founding.
+   Do not stop the founder before `system.voters` in `meroctl ops status` shows
+   `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
+   `voters` for every organization and session group, which get theirs later.
 
 4. Restore each app from its file, signed with the operator key:
 
@@ -695,15 +701,19 @@ After setting the fuel cap, don't add nodes older than release `1.0.0-rc.12`. A 
 that old, added later and then sent a quota change itself, writes the quotas without
 the cap, and every node then applies 0, no limit (#4809).
 
+The same holds for every limit that `set-quotas` answers with `UPGRADE_PENDING`, the byte caps and the connection caps included: it waits until every node runs a release that knows it.
+While such a limit is not at its default, add only nodes that run the cluster's release or a newer one.
+Before you move the cluster to an earlier release, set the limit back to its default.
+
 ### `409 UPGRADE_PENDING`
 
 **What refuses with it:** a write that only the receiving node's release, or a newer
 one, understands, while a registered node runs an older release or could not be
 attested. These are:
 
-- `ops set-quotas` with a non-zero `maxFuelPerDeveloperPerDay`, or a byte or stream cap
-  that is not its default (other quota changes are written as before), and one
-  organization's or account's own quotas;
+- `ops set-quotas` after which `maxFuelPerDeveloperPerDay`, or a byte, stream or
+  connection cap, is not at its default (one that leaves them all at their defaults is
+  written as before), and one organization's or account's own quotas;
 - `ops set-pools` and `ops set-prices`;
 - `ops restore`, and `POST /recover/holder`
   ([An organization brings its apps back](#an-organization-brings-its-apps-back));

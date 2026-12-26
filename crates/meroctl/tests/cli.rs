@@ -100,6 +100,7 @@ fn mpk(package: &str, version: &str, wasm: &[u8], key: &ed25519_dalek::SigningKe
         services: None,
         files: None,
         bytes: None,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };
@@ -217,6 +218,64 @@ async fn a_local_cluster_bound_to_every_interface_listens_on_them() {
     .unwrap();
     assert!(answer.is_ok(), "{health} refused: {answer:?}");
     cluster.stop().await;
+}
+
+/// `merod local --job-nodes 1`: the cluster is founded with the operator key, registers its job
+/// node with it and holds the job node's slots before it answers, so a compute run is placed at
+/// once; started again from its directory, it finds its job node registered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_local_cluster_with_a_job_node_registers_it_and_holds_its_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let seed = [7_u8; 32];
+    let options = |base| calimero_node::local::Options {
+        operator_seed: Some(seed),
+        job_nodes: 1,
+        ..calimero_node::local::Options::new(1, base, vec!["http://localhost:3000".into()], None)
+    };
+    let mut attempt = 0;
+    let (cluster, base, state) = loop {
+        attempt += 1;
+        let base = free_base_port();
+        let state = dir.path().join(format!("cluster{attempt}"));
+        match calimero_node::local::start_on(&state, "ops-token", options(base)).await {
+            Ok(c) => break (c, base, state),
+            Err(e) if attempt < 5 && port_taken(&e) => continue,
+            Err(e) => panic!("the local cluster did not start: {e:?}"),
+        }
+    };
+    let holds_slots = |c: &calimero_node::local::LocalCluster| {
+        c.nodes[0]
+            .node
+            .sys(|s| s.job_nodes().any(|n| n.id == 2 && n.slots > 0))
+    };
+    assert_eq!(cluster.job_nodes.len(), 1);
+    assert!(holds_slots(&cluster), "job node 2 holds no slots");
+    let recorded = cluster.nodes[0]
+        .node
+        .sys(|s| s.fleet.operator_key.clone())
+        .map(|k| k.key);
+    assert_eq!(recorded, Some(calimero_node::local::operator_public(&seed)));
+    cluster.stop().await;
+
+    let again = calimero_node::local::start_on(&state, "ops-token", options(base))
+        .await
+        .unwrap();
+    assert!(
+        holds_slots(&again),
+        "the restarted cluster lost its job node"
+    );
+    again.stop().await;
+
+    let refused = calimero_node::local::start_on(
+        &dir.path().join("no-key"),
+        "ops-token",
+        calimero_node::local::Options {
+            operator_seed: None,
+            ..options(base)
+        },
+    )
+    .await;
+    assert!(refused.is_err(), "job nodes without an operator key");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

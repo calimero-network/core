@@ -164,9 +164,10 @@ class OpsState(DeepCase):
         subset(anyone(w, "GET", "sign-up"), s["signup"], "the sign-up policy")
 
     def exercise(self, w, s):
-        w.fleet.operate("set-quotas", json.dumps({"maxApiKeysPerAccount": 48}))
+        w.fleet.operate("set-quotas", json.dumps({"maxApiKeysPerAccount": 48, "maxClientConnectionsPerNode": 8000}))
         self._record(w, s)
         eq(s["quotas"].get("maxApiKeysPerAccount"), 48, "a quota changed on the new release")
+        eq(s["quotas"].get("maxClientConnectionsPerNode"), 8000, "a connection cap set on the new release")
         # A node writes a group's backup only for a snapshot the backup directory does not hold yet,
         # and waits up to 5 s for the snapshot of what it applied (the quota write above) before it
         # falls back to the one it had: under load the system group's new snapshot can come later, and

@@ -13,21 +13,25 @@ if TYPE_CHECKING:
     from ..models.confirm import Confirm
 
 
-T = TypeVar("T", bound="ExportAppBody")
+T = TypeVar("T", bound="JointApproveBody")
 
 
 @_attrs_define
-class ExportAppBody:
+class JointApproveBody:
     """
     Attributes:
+        action (str):
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
     """
 
+    action: str
     confirm: Union[Unset, "Confirm"] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.confirm import Confirm
+
+        action = self.action
 
         confirm: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.confirm, Unset):
@@ -35,7 +39,11 @@ class ExportAppBody:
 
         field_dict: dict[str, Any] = {}
 
-        field_dict.update({})
+        field_dict.update(
+            {
+                "action": action,
+            }
+        )
         if confirm is not UNSET:
             field_dict["confirm"] = confirm
 
@@ -46,6 +54,8 @@ class ExportAppBody:
         from ..models.confirm import Confirm
 
         d = dict(src_dict)
+        action = d.pop("action")
+
         _confirm = d.pop("confirm", UNSET)
         confirm: Union[Unset, Confirm]
         if isinstance(_confirm, Unset):
@@ -53,8 +63,9 @@ class ExportAppBody:
         else:
             confirm = Confirm.from_dict(_confirm)
 
-        export_app_body = cls(
+        joint_approve_body = cls(
+            action=action,
             confirm=confirm,
         )
 
-        return export_app_body
+        return joint_approve_body

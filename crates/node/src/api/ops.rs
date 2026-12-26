@@ -5,6 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
+use crate::node::HAND_OVER_AGAIN_WITHIN;
 
 /// How long a replica move retries its last hand-over of files, and how long it pauses.
 const LAST_HAND_OVER_WITHIN: Duration = Duration::from_secs(5);
@@ -98,7 +99,7 @@ async fn ops_status(
         })
         .into_iter()
         .filter_map(|(app, _g)| {
-            node.hosted(&app).map(|g| HostedGroup {
+            node.hosted_even_empty(&app).map(|g| HostedGroup {
                 status: g.status(),
                 backup: checked.as_ref().and_then(|c| c.group(&app)),
                 app,
@@ -759,7 +760,7 @@ async fn ops_set_replicas(
     // Only the leader changes membership; others redirect before writing
     // anything. A node holding no replica names a current replica, which
     // redirects again if it does not lead.
-    let to = match node.hosted(&app_id).map(|g| g.status()) {
+    let to = match node.hosted_even_empty(&app_id).map(|g| g.status()) {
         Some(st) if st.is_leader => None,
         Some(st) => Some(st.leader),
         None => Some(app.replicas.first().copied()),
@@ -841,7 +842,7 @@ async fn move_replicas(
         .await
         .is_ok();
     let g = node
-        .hosted(&app_id)
+        .hosted_even_empty(&app_id)
         .ok_or_else(|| ApiError::bad_request("NOT_HOSTED", "send this to a current replica"))?;
     let current: std::collections::BTreeSet<u64> = app.replicas.iter().copied().collect();
     let st = g.status();
@@ -903,7 +904,13 @@ async fn move_replicas(
         .cloned()
         .collect();
     let handed = node
-        .hand_over_bytes(&app, &g, &joining, &std::collections::HashSet::new())
+        .hand_over_bytes(
+            &app,
+            &g,
+            &joining,
+            &std::collections::HashSet::new(),
+            HAND_OVER_AGAIN_WITHIN,
+        )
         .await?;
     node.move_step("joining").await?;
     all_follow(&node, &g, &addrs).await?;
@@ -911,13 +918,16 @@ async fn move_replicas(
     // file there is, and each file is on a majority of the nodes that vote after the change.
     let held = crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
         node.move_step("handing over").await?;
-        let most = node.hand_over_bytes(&app, &g, &joining, &handed).await?;
+        let most = node
+            .hand_over_bytes(&app, &g, &joining, &handed, Duration::ZERO)
+            .await?;
         let since = tokio::time::Instant::now();
         let until = since + node.move_hold_limit();
         let held = (g.hold_proposals(until).await).map_err(|e| membership_err(&e))?;
         let rest = async {
             node.move_step("holding").await?;
-            node.hand_over_bytes(&app, &g, &joining, &most).await
+            node.hand_over_bytes(&app, &g, &joining, &most, Duration::ZERO)
+                .await
         };
         let _all = while_held(until, rest).await?;
         Ok::<_, ApiError>((held, since, until))
@@ -1035,6 +1045,51 @@ async fn ops_prices_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> Ap
     Ok(Json(json!(node
         .sys(|s| *s.fleet.price_table)
         .map_or_else(PriceTableView::default, PriceTableView::of))))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct JointSettingBody {
+    allowed: bool,
+    #[serde(default, rename = "operatorProof")]
+    operator_proof: Option<OperatorProofBody>,
+}
+
+/// Turn the making of joint accounts on or off: the operator's decision, signed (`cluster /
+/// __set_joint_accounts / { allowed }`).
+async fn ops_joint_accounts_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Json(b): Json<JointSettingBody>,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    // Before the operator is asked to sign, so a refused write is never signed.
+    node.require_features(&[crate::system::cluster_version::Feature::JointAccounts])
+        .await?;
+    let proof = operator_proof(
+        &node,
+        "cluster",
+        "__set_joint_accounts",
+        &json!({ "allowed": b.allowed }),
+        b.operator_proof,
+    )?;
+    let _ok = node
+        .sys_write(&SystemCmd::SetJointAccounts {
+            allowed: b.allowed,
+            proof,
+        })
+        .await?;
+    Ok(Json(json!({})))
+}
+
+/// Whether joint accounts may be made.
+async fn ops_joint_accounts_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
+    operator(&node, &headers)?;
+    // An operator reads back what it just set, through any node.
+    let _caught_up = node.sys_fresh().await;
+    Ok(Json(json!(JointSetting {
+        allowed: node.sys(SystemState::joint_accounts_allowed),
+    })))
 }
 
 /// The pools and the runs each takes at once.
@@ -1161,6 +1216,7 @@ async fn ops_quotas_set(
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     quotas
         .check_byte_caps()
+        .and_then(|()| quotas.check_connection_caps())
         .map_err(|why| ApiError::bad_request("BAD_REQUEST", &why))?;
     // A fuel cap is written only once every node runs a release that knows it: an
     // older node drops the field, and its snapshots would bring the cap back to 0.
@@ -1171,6 +1227,10 @@ async fn ops_quotas_set(
     // An earlier release drops the byte caps, and would enforce today's.
     if !quotas.byte_caps_are_default() {
         node.require_current_release("byte caps").await?;
+    }
+    // An earlier release drops these too, and could not check the operator's signature over them.
+    if !quotas.connection_caps_are_default() {
+        node.require_current_release("connection caps").await?;
     }
     // Signed over the whole merged limits (`cluster / __set_quotas /
     // { quotas }`, 428 first), so a change made in between is not signed
@@ -1632,6 +1692,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             get(ops_instance_cap_get).put(ops_instance_cap_set),
         )
         .route("/ops/prices", get(ops_prices_get).post(ops_prices_set))
+        .route(
+            "/ops/joint-accounts",
+            get(ops_joint_accounts_get).post(ops_joint_accounts_set),
+        )
         .route("/ops/secrets", get(ops_secrets))
         .route(
             "/ops/secrets/{name}",
@@ -1842,6 +1906,12 @@ pub(super) struct NodeRemoved {
 pub(super) struct ReplicasSet {
     status: calimero_log::Status,
     unchanged: bool,
+}
+
+/// `GET /ops/joint-accounts`: whether the operator turned joint accounts on.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct JointSetting {
+    allowed: bool,
 }
 
 /// `GET /ops/prices`: the price table, every field absent until one is set.

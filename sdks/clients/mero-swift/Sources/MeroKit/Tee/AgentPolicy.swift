@@ -19,8 +19,8 @@ extension TeeTrust {
         issuer: "https://token.actions.githubusercontent.com")
 }
 
-/// An agent allowlist, as the KMS release publishes it. Every list must be
-/// non-empty. (== mero-js `AgentPolicy`.)
+/// An agent allowlist, as the KMS release publishes it. Every list in use must
+/// be non-empty. (== mero-js `AgentPolicy`.)
 public struct AgentPolicy: Codable, Sendable, Equatable {
     public var schemaVersion: Int?
     public var role: String?
@@ -33,11 +33,13 @@ public struct AgentPolicy: Codable, Sendable, Equatable {
     public var allowedRtmr1: [String]
     public var allowedRtmr2: [String]
     public var allowedRtmr3: [String]
+    /// `(mrtd, rtmr0)` pairs. When present they replace `allowedMrtd` and `allowedRtmr0`; `nil` is absent.
+    public var allowedFirmware: [FirmwarePair]?
 
     public init(
         schemaVersion: Int? = nil, role: String? = nil, profile: String? = nil, version: String? = nil,
         allowedTcbStatuses: [String], allowedMrtd: [String], allowedRtmr0: [String], allowedRtmr1: [String],
-        allowedRtmr2: [String], allowedRtmr3: [String]
+        allowedRtmr2: [String], allowedRtmr3: [String], allowedFirmware: [FirmwarePair]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.role = role
@@ -49,6 +51,7 @@ public struct AgentPolicy: Codable, Sendable, Equatable {
         self.allowedRtmr1 = allowedRtmr1
         self.allowedRtmr2 = allowedRtmr2
         self.allowedRtmr3 = allowedRtmr3
+        self.allowedFirmware = allowedFirmware
     }
 
     enum CodingKeys: String, CodingKey {
@@ -60,6 +63,26 @@ public struct AgentPolicy: Codable, Sendable, Equatable {
         case allowedRtmr1 = "allowed_rtmr1"
         case allowedRtmr2 = "allowed_rtmr2"
         case allowedRtmr3 = "allowed_rtmr3"
+        case allowedFirmware = "allowed_firmware"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // An absent list reads as empty, which `checkLists` refuses unless pairs replace it.
+        func list(_ key: CodingKeys) throws -> [String] { try c.decodeIfPresent([String].self, forKey: key) ?? [] }
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion)
+        role = try c.decodeIfPresent(String.self, forKey: .role)
+        profile = try c.decodeIfPresent(String.self, forKey: .profile)
+        version = try c.decodeIfPresent(String.self, forKey: .version)
+        allowedTcbStatuses = try list(.allowedTcbStatuses)
+        allowedMrtd = try list(.allowedMrtd)
+        allowedRtmr0 = try list(.allowedRtmr0)
+        allowedRtmr1 = try list(.allowedRtmr1)
+        allowedRtmr2 = try list(.allowedRtmr2)
+        allowedRtmr3 = try list(.allowedRtmr3)
+        // A present null is an error, not an absent list.
+        allowedFirmware =
+            c.contains(.allowedFirmware) ? try c.decode([FirmwarePair].self, forKey: .allowedFirmware) : nil
     }
 
     /// Each list by its wire name, in mero-js's order.
@@ -71,11 +94,16 @@ public struct AgentPolicy: Codable, Sendable, Equatable {
         ]
     }
 
-    /// As the gate's own verifier: an empty list accepts nothing.
-    func checkLists() throws {
-        for (name, list) in lists where list.isEmpty {
+    /// As the gate's own verifier: an empty list accepts nothing. Returns the
+    /// firmware pairs when the policy publishes them.
+    @discardableResult
+    func checkLists() throws -> [(mrtd: String, rtmr0: String)]? {
+        let pairs = try allowedFirmware.map { try firmwarePairs($0, "The agent policy") }
+        let replaced = pairs == nil ? [] : ["allowed_mrtd", "allowed_rtmr0"]
+        for (name, list) in lists where list.isEmpty && !replaced.contains(name) {
             throw TeeTrustError("The agent policy's \(name) is empty, so no agent would be accepted")
         }
+        return pairs
     }
 }
 
@@ -85,7 +113,7 @@ public struct AgentPolicy: Codable, Sendable, Equatable {
 /// (``TeeTrust/kmsReleaseSigner`` unless `identity` / `issuer` say otherwise),
 /// it is an agent allowlist (`role: "agent"`) for `profile`
 /// (``TeeTrust/productionProfile`` by default, the only one whose host cannot
-/// reach in), every list in it is non-empty, and `expectedVersion`, when
+/// reach in), every list in use is non-empty, and `expectedVersion`, when
 /// given, is its `version`.
 public func verifySignedAgentPolicy(
     _ policy: Data, bundle: String, profile: String = TeeTrust.productionProfile, expectedVersion: String? = nil,
@@ -111,13 +139,10 @@ public func verifySignedAgentPolicy(
         let named = json["version"].map(CanonicalJSON.string) ?? "undefined"
         throw TeeTrustError("The signed agent policy is release \(named), not \(expectedVersion)")
     }
-    let names = ["allowed_tcb_statuses", "allowed_mrtd", "allowed_rtmr0", "allowed_rtmr1", "allowed_rtmr2"]
-    for name in names + ["allowed_rtmr3"] where (json[name]?.arrayValue ?? []).isEmpty {
-        throw TeeTrustError("The agent policy's \(name) is empty, so no agent would be accepted")
-    }
     guard let parsed = try? MeroJSON.decode(AgentPolicy.self, from: policy) else {
         throw TeeTrustError("The signed agent policy is not an agent allowlist")
     }
+    try parsed.checkLists()
     return parsed
 }
 
@@ -134,7 +159,8 @@ public func verifySignedAgentPolicy(
 /// A verifier for ``attestAgent(_:)`` that accepts a quote only from an
 /// agent image in `policy`: its signature and collateral verify, its TCB
 /// status is one the policy allows (never `Revoked`), it is not a debug TD,
-/// and each of MRTD and RTMR0-3 is in the policy's list. Mock quotes never
+/// and each of MRTD and RTMR0-3 is in the policy's list (with
+/// `allowed_firmware`, MRTD and RTMR0 are one listed pair). Mock quotes never
 /// pass. The gate sends no collateral, so `fetchCollateral` gets it (from a
 /// PCCS). (== mero-js `agentQuoteVerifier`.)
 public func agentQuoteVerifier(
@@ -142,7 +168,7 @@ public func agentQuoteVerifier(
     dcapVerify: @escaping DcapVerify = { try Dcap.verify($0, collateral: $1, nowSecs: $2) },
     now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
 ) throws -> QuoteVerifier {
-    try policy.checkLists()
+    let pairs = try policy.checkLists()
     try TeeTrust.requireTcbList(policy.allowedTcbStatuses, source: "The agent policy")
     let statuses = try policy.allowedTcbStatuses.map { value -> String in
         guard let status = TeeTrust.tcbStatus(value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
@@ -154,10 +180,24 @@ public func agentQuoteVerifier(
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.lowercased().hasPrefix("0x") ? String(trimmed.dropFirst(2)) : trimmed
     }
+    // Every pair with every listed RTMR1-3: whole images, so MRTD and RTMR0 never mix.
+    let images = pairs.map { pairs in
+        pairs.flatMap { pair in
+            policy.allowedRtmr1.map(register).flatMap { rtmr1 in
+                policy.allowedRtmr2.map(register).flatMap { rtmr2 in
+                    policy.allowedRtmr3.map(register).map { rtmr3 in
+                        TrustedMeasurements(
+                            mrtd: pair.mrtd, rtmr0: pair.rtmr0, rtmr1: rtmr1, rtmr2: rtmr2, rtmr3: rtmr3)
+                    }
+                }
+            }
+        }
+    }
+    let perRegister = { (list: [String]) -> [String]? in images == nil ? list.map(register) : nil }
     return try createQuoteVerifier(
         QuoteVerifierOptions(
-            dcapVerify: dcapVerify, allowedMrtd: policy.allowedMrtd.map(register),
-            allowedRtmr0: policy.allowedRtmr0.map(register), allowedRtmr1: policy.allowedRtmr1.map(register),
-            allowedRtmr2: policy.allowedRtmr2.map(register), allowedRtmr3: policy.allowedRtmr3.map(register),
+            dcapVerify: dcapVerify, allowedMeasurements: images, allowedMrtd: perRegister(policy.allowedMrtd),
+            allowedRtmr0: perRegister(policy.allowedRtmr0), allowedRtmr1: perRegister(policy.allowedRtmr1),
+            allowedRtmr2: perRegister(policy.allowedRtmr2), allowedRtmr3: perRegister(policy.allowedRtmr3),
             allowedTcbStatuses: statuses, fetchCollateral: fetchCollateral, now: now))
 }

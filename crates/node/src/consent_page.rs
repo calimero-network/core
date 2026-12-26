@@ -968,6 +968,16 @@ pub(crate) async fn declared_min_runtime(
         .clone())
 }
 
+/// What release `v` of `package` lets visitors use beyond its public methods (`visitors` in
+/// its verified manifest, cached with its other facts; absent is nothing).
+pub(crate) async fn declared_visitors(
+    node: &Node,
+    package: &str,
+    v: &PackageVersion,
+) -> Result<Option<calimero_bundle::BundleVisitors>, ApiError> {
+    Ok(release_facts(node, package, v).await?.manifest.visitors)
+}
+
 /// The instance mode release `v` of `package` declares in its verified manifest
 /// (`instanceOrg`; absent is `either`), for a release recorded before the node kept it.
 pub(crate) async fn declared_instance_org(
@@ -1140,16 +1150,23 @@ fn policy_json(r: &calimero_tee_release::NodeRelease) -> Value {
         .profiles
         .iter()
         .map(|(name, m)| {
-            (
-                name,
-                json!({
-                    "mrtd": m.allowed_mrtd,
-                    "rtmr0": m.allowed_rtmr0,
-                    "rtmr1": m.allowed_rtmr1,
-                    "rtmr2": m.allowed_rtmr2,
-                    "rtmr3": m.allowed_rtmr3,
-                }),
-            )
+            // Keys inserted in sorted order, with `firmware` (only when
+            // published, so a release without pairs keeps its digest) first.
+            let mut profile = serde_json::Map::new();
+            if !m.allowed_firmware.is_empty() {
+                let _prev = profile.insert("firmware".to_owned(), json!(m.allowed_firmware));
+            }
+            for (key, list) in [
+                ("mrtd", &m.allowed_mrtd),
+                ("rtmr0", &m.allowed_rtmr0),
+                ("rtmr1", &m.allowed_rtmr1),
+                ("rtmr2", &m.allowed_rtmr2),
+                ("rtmr3", &m.allowed_rtmr3),
+            ] {
+                let _prev = profile.insert(key.to_owned(), json!(list));
+            }
+            let profile = Value::Object(profile);
+            (name, profile)
         })
         .collect();
     // Keys in sorted order, so the bytes do not depend on whether
@@ -4044,6 +4061,7 @@ pub(crate) fn page_principal(node: &Node, account: &str, sys_index: Option<u64>)
         issuer_release: Some(node.own_release()),
         consent_page: true,
         sys_index,
+        joint_member: None,
     }
 }
 
@@ -4708,6 +4726,7 @@ mod tests {
             calimero_tee_release::ProfileMeasurements {
                 allowed_mrtd: vec!["aa".into()],
                 allowed_rtmr0: vec![],
+                allowed_firmware: vec![],
                 allowed_rtmr1: vec!["bb".into()],
                 allowed_rtmr2: vec!["cc".into()],
                 allowed_rtmr3: vec!["dd".into()],
@@ -4725,5 +4744,70 @@ mod tests {
             p.allowed_rtmr3 = vec!["ee".into()];
         }
         assert_ne!(a, policy_digest(&other));
+    }
+
+    /// A one-profile release with the given pairs.
+    fn pinned_release(pairs: Vec<(String, String)>) -> calimero_tee_release::NodeRelease {
+        let mut profiles = BTreeMap::new();
+        let _prev = profiles.insert(
+            "gcp-small".to_owned(),
+            calimero_tee_release::ProfileMeasurements {
+                allowed_mrtd: vec!["aa".into()],
+                allowed_rtmr0: vec!["a0".into()],
+                allowed_firmware: pairs,
+                allowed_rtmr1: vec!["bb".into()],
+                allowed_rtmr2: vec!["cc".into()],
+                allowed_rtmr3: vec!["dd".into()],
+                allowed_tcb_statuses: vec![],
+            },
+        );
+        calimero_tee_release::NodeRelease {
+            version: "1.2.3".into(),
+            profiles,
+        }
+    }
+
+    #[test]
+    fn a_release_without_pairs_keeps_its_pinned_digest() {
+        assert_eq!(
+            policy_digest(&pinned_release(vec![])),
+            "7b1631331bd9ea1eac32661aea094a6bab580090b692c767a7799cd96c95722c"
+        );
+    }
+
+    #[test]
+    fn a_release_with_pairs_has_a_pinned_digest() {
+        assert_eq!(
+            policy_digest(&pinned_release(vec![("aa".into(), "a0".into())])),
+            "f1f8ddf423e51fd0d6f0cb3c080933a45c6d3915599e04efaab2fafe81b724ce"
+        );
+    }
+
+    #[test]
+    fn a_policy_digest_covers_firmware_pairs_not_just_their_values() {
+        let release = |pairs: Vec<(String, String)>| {
+            let mut profiles = BTreeMap::new();
+            let _prev = profiles.insert(
+                "gcp-small".to_owned(),
+                calimero_tee_release::ProfileMeasurements {
+                    allowed_mrtd: vec!["m1".into(), "m2".into()],
+                    allowed_rtmr0: vec!["r1".into(), "r2".into()],
+                    allowed_firmware: pairs,
+                    allowed_rtmr1: vec!["bb".into()],
+                    allowed_rtmr2: vec!["cc".into()],
+                    allowed_rtmr3: vec!["dd".into()],
+                    allowed_tcb_statuses: vec![],
+                },
+            );
+            calimero_tee_release::NodeRelease {
+                version: "1.2.3".into(),
+                profiles,
+            }
+        };
+        let pair = |m: &str, r: &str| (m.to_owned(), r.to_owned());
+        let straight = release(vec![pair("m1", "r1"), pair("m2", "r2")]);
+        let crossed = release(vec![pair("m1", "r2"), pair("m2", "r1")]);
+        assert_ne!(policy_digest(&straight), policy_digest(&crossed));
+        assert_ne!(policy_digest(&straight), policy_digest(&release(vec![])));
     }
 }

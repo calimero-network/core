@@ -34,6 +34,9 @@ const FETCH_WAIT: Duration = Duration::from_secs(5);
 pub(super) const PUSH_WAIT: Duration = Duration::from_secs(4);
 /// How long a push waits in all for replicas still taking a segment that a majority holds.
 const LATE_WAIT: Duration = Duration::from_secs(1);
+/// The longest a push waits to learn its targets' releases, once per peer: one that never answers
+/// leaves the rest of the push's wait for the others.
+const RELEASE_WAIT: Duration = Duration::from_secs(2);
 /// How long the next pushes of an app do not wait for a replica that was late with one.
 const LATE_FOR: Duration = Duration::from_secs(5);
 /// The longest a logged entry waits for its new files to be charged to the quota: charge and
@@ -240,6 +243,8 @@ pub(crate) struct Probes {
     pub move_stop: std::sync::Mutex<Option<(&'static str, bool)>>,
     /// The step a replica move is held at now.
     pub move_held: std::sync::Mutex<Option<&'static str>>,
+    /// How long a call or a view here tries replicas.
+    pub request_wait: std::sync::Mutex<Duration>,
     /// Fails the next segment a body session stores.
     pub segment_store_fault: std::sync::atomic::AtomicBool,
     /// Fails the next barrier a failed mark commit asks for, leaving its outcome unknown.
@@ -334,6 +339,7 @@ impl Default for Probes {
             move_join_stall: std::sync::Mutex::new(crate::node::restore::JOIN_WAIT),
             move_stop: std::sync::Mutex::new(None),
             move_held: std::sync::Mutex::new(None),
+            request_wait: std::sync::Mutex::new(crate::node::APP_WRITE_TIMEOUT),
             segment_store_fault: std::sync::atomic::AtomicBool::new(false),
             barrier_fault: std::sync::atomic::AtomicBool::new(false),
             push_hold: std::sync::Mutex::new(None),
@@ -1287,7 +1293,7 @@ impl Node {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let started = Instant::now();
         let deadline = started + wait;
-        let targets = (self.push_targets(app_id, deadline).await).ok_or_else(files_unavailable)?;
+        let targets = (self.push_targets(app_id).await).ok_or_else(files_unavailable)?;
         let push = async {
             for batch in blobs.chunks(MAX_PUSHING_BLOBS) {
                 let pushed = futures_util::future::join_all(
@@ -1412,7 +1418,7 @@ impl Node {
             })
             .ok_or_else(files_unavailable)?;
         let voters: BTreeSet<NodeId> = replicas.iter().map(|(id, _)| *id).collect();
-        let allowed = allowed_by(replicas, deadline, |addr| async move {
+        let allowed = allowed_by(replicas, Instant::now() + RELEASE_WAIT, |addr| async move {
             self.may_send(&addr, group).await
         })
         .await;
@@ -1436,9 +1442,9 @@ impl Node {
 
     /// The app group's other voters and learners, as its own Raft membership names them, but
     /// none whose release may not hold the app's data ([`Node::may_send`]); one whose release
-    /// is not learnt by `deadline` is left out.
-    async fn push_targets(&self, app_id: &str, deadline: Instant) -> Option<Targets> {
-        let g = self.hosted(app_id)?;
+    /// is not learnt within [`RELEASE_WAIT`] is left out.
+    async fn push_targets(&self, app_id: &str) -> Option<Targets> {
+        let g = self.hosted_even_empty(app_id)?;
         let (status, voter_sets) = (g.status(), g.voter_sets());
         let group = self.sys(|s| s.apps.records.get(app_id).map(|a| a.group))?;
         let members: Vec<(NodeId, String)> = self.sys(|s| {
@@ -1448,7 +1454,7 @@ impl Node {
                 .filter_map(|id| s.replica_node(id).map(|n| (*id, n.addr.clone())))
                 .collect()
         });
-        let allowed = allowed_by(members, deadline, |addr| async move {
+        let allowed = allowed_by(members, Instant::now() + RELEASE_WAIT, |addr| async move {
             self.may_send(&addr, group).await
         })
         .await;
@@ -1571,11 +1577,14 @@ impl Node {
     }
 
     /// Whether a component app hosted here lists `hash` as a segment of one of its files; true
-    /// when the apps cannot be read, so nothing is deleted on a guess.
+    /// when the apps cannot be read, or one gets its copy or a newer one, so nothing is deleted on a
+    /// guess.
     pub(crate) fn holds_segment(&self, hash: &str) -> bool {
-        self.apps.read().map_or(true, |apps| {
-            apps.values()
-                .any(|g| g.read_local(|m, _| m.holds_segment(hash)))
+        let Ok(apps) = (self.apps.read()).map(|a| a.values().cloned().collect::<Vec<_>>()) else {
+            return true;
+        };
+        apps.iter().any(|g| {
+            g.applied() == 0 || g.installing() || g.read_local(|m, _| m.holds_segment(hash))
         })
     }
 

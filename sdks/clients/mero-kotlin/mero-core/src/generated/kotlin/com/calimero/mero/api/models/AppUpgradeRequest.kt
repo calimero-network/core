@@ -39,6 +39,7 @@ import kotlinx.serialization.Contextual
  * @param confirm 
  * @param migrate 
  * @param moveLineage 
+ * @param jointAccount 
  */
 @Serializable
 
@@ -63,7 +64,10 @@ data class AppUpgradeRequest (
     val migrate: kotlin.String? = null,
 
     @SerialName(value = "moveLineage")
-    val moveLineage: kotlin.Boolean? = null
+    val moveLineage: kotlin.Boolean? = null,
+
+    @SerialName(value = "jointAccount")
+    val jointAccount: kotlin.String? = null
 
 ) {
 

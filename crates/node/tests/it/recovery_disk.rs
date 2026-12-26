@@ -19,14 +19,18 @@ use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy};
+use calimero_control_plane::system::shard::SYSTEM_GROUP;
+use calimero_log::testing::{build_waiting, hold_build, release_build, BuildPoint};
 use calimero_node::recovery_disk::{self as disk, Kind};
-use calimero_node::system::{Authority, BackupHolder};
+use calimero_node::system::{Authority, BackupHolder, SystemState};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 
-use crate::common::{egress, ExportFile};
+use crate::common::egress::{self, join, post};
+use crate::common::ExportFile;
 use crate::harness;
 
+use harness::poll::EVENTUALLY;
 use harness::{home_org, kv_wasm, operator_sign, signed_up, typed, wire, Cluster};
 
 fn operator_upgrades(config: &mut calimero_node::Config) {
@@ -102,6 +106,40 @@ fn opened(dir: &Path, name: &str, secret: &[u8; 32]) -> Value {
     json!({ "file": name, "key": hex::encode(*key) })
 }
 
+/// A pass writes what changed since the last file, though both changes fell within one second and
+/// left root at one index.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_change_in_the_second_of_the_last_recovery_file_is_in_the_next() {
+    let c = Cluster::start_with(1, operator_upgrades).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (secret, public) = disk::new_keypair();
+    let _set = ops(&c.urls[0])
+        .await
+        .ops()
+        .set_backup_key(&hex::encode(public), Some(&operator_sign))
+        .await
+        .unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let into_second = Duration::from_nanos(now.unwrap().subsec_nanos().into());
+    tokio::time::sleep(Duration::from_secs(1) - into_second).await;
+    for _ in 0..2 {
+        let _token = alice.refresh().await.unwrap();
+        let _pass = node.write_recovery().await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let _pass = node.write_recovery().await.unwrap();
+
+    let at = disk::holder_dir(
+        node.config.recovery_dir.as_deref().unwrap(),
+        &BackupHolder::Operator,
+    );
+    let file = disk::read(&at.join(newest(&at, "system."))).unwrap();
+    let key = disk::open_key(&file.header, &secret).unwrap();
+    let state: SystemState = serde_json::from_slice(&file.whole(&key).unwrap()).unwrap();
+    assert_eq!(state.sessions.rotated_refresh.len(), 2);
+}
+
 /// Every mero-kms of a cluster is gone: no node's K_r, no copy of its K_c.
 /// The operator, who upgrades its apps, holds the key one surviving recovery
 /// disk opens with: the cluster is founded again from it under a new K_c,
@@ -135,21 +173,22 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     assert_eq!(set["apps"], 1);
 
     // The survivor's recovery disk, once it knows the key.
-    let mut written = 0;
-    for _ in 0..100 {
-        written += survivor.write_recovery().await.unwrap().written;
-        if written >= 3 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(written >= 3, "the system, the app and its code: {written}");
     let recovery: PathBuf = survivor.config.recovery_dir.clone().unwrap();
     let at = disk::holder_dir(&recovery, &BackupHolder::Operator);
-    // A second pass with nothing new writes nothing.
-    assert_eq!(survivor.write_recovery().await.unwrap().written, 0);
+    let app = format!("app-{kv}.");
+    let written = |kind: &str| disk::files_of(&at, kind).is_ok_and(|files| !files.is_empty());
+    let what =
+        "the system, the app and its code are written, and a pass with nothing new writes nothing";
+    harness::poll::eventually(harness::poll::EVENTUALLY, what, || async {
+        // A file is named by the second it was written in.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let wrote = survivor.write_recovery().await.unwrap().written;
+        let whole = ["system.", &app, "code-"].into_iter().all(written);
+        (whole && wrote == 0).then_some(()).ok_or((whole, wrote))
+    })
+    .await;
     // Only the holder's key opens a file.
-    let app_file = newest(&at, &format!("app-{kv}."));
+    let app_file = newest(&at, &app);
     let header = disk::read(&at.join(&app_file)).unwrap().header;
     assert_eq!(header.kind, Kind::App);
     let (stranger, _) = disk::new_keypair();
@@ -183,6 +222,10 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     let backups = tempfile::tempdir().unwrap();
     founder_config.backup_dir = Some(backups.path().to_owned());
     let founder = calimero_node::run(founder_config).await.unwrap();
+    let mut others = Vec::new();
+    for id in [2, 3] {
+        others.push(calimero_node::run(config(id)).await.unwrap());
+    }
     let op = ops(&peers[&1]).await;
     let e = founder.node.backup().await.unwrap_err();
     assert!(e.to_string().contains("waits to found"), "{e:#}");
@@ -203,15 +246,20 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("BAD_RECOVERY_FILE"), "{e}");
-    let out = op
-        .ops()
-        .recover(
-            typed(opened(&disk_at, &system, &secret)),
-            Some(typed(json!(code))),
-        )
-        .await
-        .map(wire)
-        .unwrap();
+    // The other nodes, up already, get the founder's state by snapshot.
+    let at_founder = dirs[0].path();
+    hold_build(at_founder, SYSTEM_GROUP, BuildPoint::Read);
+    let building = async {
+        let waiting = || build_waiting(at_founder, SYSTEM_GROUP);
+        harness::poll::until(EVENTUALLY, "the founder builds its snapshot", waiting).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        release_build(at_founder, SYSTEM_GROUP);
+    };
+    let ops_api = op.ops();
+    let system_file = typed(opened(&disk_at, &system, &secret));
+    let recovering = ops_api.recover(system_file, Some(typed(json!(code))));
+    let (out, ()) = tokio::join!(recovering, building);
+    let out = out.map(wire).unwrap();
     assert_eq!(out["apps"], 1, "{out}");
     // Once is all: the state is no longer empty.
     let e = op
@@ -224,17 +272,14 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         .unwrap_err();
     assert_eq!(e.code(), Some("NOT_RECOVERING"), "{e}");
 
-    let mut others = Vec::new();
-    for id in [2, 3] {
-        others.push(calimero_node::run(config(id)).await.unwrap());
-    }
     crate::harness::poll::until(
-        Duration::from_millis(30000),
-        "the restarted nodes know all three nodes",
+        EVENTUALLY,
+        "each other node holds the founder's state",
         || {
-            others
-                .iter()
-                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == 3))
+            others.iter().all(|r| {
+                r.node
+                    .sys(|s| s.fleet.nodes.len() == 3 && s.apps.records.contains_key(&kv))
+            })
         },
     )
     .await;
@@ -556,6 +601,54 @@ async fn a_pass_brings_the_file_an_earlier_one_lacked_and_keeps_an_unchanged_app
     );
 }
 
+/// A pass that fails on an app's code, after it listed the app's segments, drops none of them,
+/// not even one no list names; the next pass that ends does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pass_that_fails_after_it_listed_an_apps_segments_drops_none_of_them() {
+    let c = Cluster::start(1).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let mine = home_org(&alice).await;
+    let (_secret, public) = disk::new_keypair();
+    let _set = alice
+        .orgs()
+        .set_backup_key(&mine, &hex::encode(public), Some(&mut pk))
+        .await
+        .unwrap();
+    let app = deploy(&alice).await;
+    let _file = alice
+        .call_with_body(&app, "putBody", &json!({}), None, vec![7; 5_000])
+        .await
+        .unwrap();
+    let node = c.nodes[0].as_ref().unwrap().node.clone();
+    write_all(&node).await;
+
+    let at = disk::holder_dir(
+        node.config.recovery_dir.as_deref().unwrap(),
+        &BackupHolder::Org(mine),
+    );
+    let segment = at.join(format!("seg-{app}.{}", segments_of(&node, &app)[0]));
+    let unlisted = at.join(format!("seg-{app}.{}", "0".repeat(64)));
+    let _bytes = std::fs::copy(&segment, &unlisted).unwrap();
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 3600);
+    for file in [&segment, &unlisted] {
+        let opened = std::fs::File::options().write(true).open(file).unwrap();
+        opened.set_modified(long_ago).unwrap();
+    }
+
+    // A directory where the code's file is made: that write fails.
+    let code = newest(&at, "code-");
+    std::fs::remove_file(at.join(&code)).unwrap();
+    let in_the_way = at.join(format!(".{code}.body"));
+    std::fs::create_dir(&in_the_way).unwrap();
+    let _failed = node.write_recovery().await.unwrap_err();
+    assert!(segment.exists() && unlisted.exists());
+
+    std::fs::remove_dir(&in_the_way).unwrap();
+    write_all(&node).await;
+    assert!(at.join(&code).exists());
+    assert!(segment.exists() && !unlisted.exists());
+}
+
 /// An app restored into a new group is on the recovery disk at that group's low index, beside the
 /// files of the group before, which stand at higher ones.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -606,4 +699,184 @@ async fn a_restored_app_stays_on_the_recovery_disk_at_its_new_groups_index() {
     write_all(&node).await;
     let kept = groups();
     assert!(kept.contains(&now), "{kept:?} holds none of group {now}");
+}
+
+/// Every file each node holds for `holder`, segments included, by name.
+fn files_on_each_node(c: &Cluster, holder: &BackupHolder) -> Vec<BTreeMap<String, Vec<u8>>> {
+    c.nodes
+        .iter()
+        .flatten()
+        .map(|n| {
+            let dir = n.node.config.recovery_dir.clone().unwrap();
+            std::fs::read_dir(disk::holder_dir(&dir, holder))
+                .into_iter()
+                .flatten()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    (name, std::fs::read(entry.path()).unwrap())
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Whether the key or a value of any row of any of `app`'s files in `files`, opened with
+/// `secret`, holds `marker`.
+fn app_files_hold(
+    files: &BTreeMap<String, Vec<u8>>,
+    app: &str,
+    secret: &[u8; 32],
+    marker: &str,
+) -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    let mut held = false;
+    for (name, bytes) in files {
+        if !name.starts_with(&format!("app-{app}.")) {
+            continue;
+        }
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let file = disk::read(&path).unwrap();
+        let key = disk::open_key(&file.header, secret).unwrap();
+        let _meta = file
+            .app(&key, |row| {
+                let (calimero_log::PortableRow::Plain { key, value }
+                | calimero_log::PortableRow::Hidden { key, value, .. }) = row;
+                held |= [key, value]
+                    .iter()
+                    .any(|b| b.windows(marker.len()).any(|w| w == marker.as_bytes()));
+                Ok(())
+            })
+            .unwrap();
+    }
+    held
+}
+
+/// Waits until every replica of `app` has applied as much as the furthest one.
+async fn replicas_caught_up(c: &Cluster, app: &str) {
+    let applied = || -> Vec<u64> {
+        c.nodes
+            .iter()
+            .flatten()
+            .filter_map(|n| n.node.hosted(app))
+            .map(|g| g.applied())
+            .collect()
+    };
+    let target = applied().into_iter().max().unwrap();
+    harness::poll::until(
+        Duration::from_secs(10),
+        "every replica applies the write",
+        || applied().iter().all(|i| *i >= target),
+    )
+    .await;
+}
+
+/// An organization's owner sets its backup key, then hands the organization and its app to
+/// a joint account: what is written from then on reaches no recovery file, so the earlier
+/// owner's key opens only what was there before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_key_set_before_an_organization_went_joint_gets_no_new_recovery_file() {
+    const OLD: &str = "written-before-the-handover";
+    const NEW: &str = "written-after-the-handover";
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (dave, mut dave_pk) = signed_up(&c, 1, "dave").await;
+    let made = wire(alice.orgs().create("host org", None, None).await.unwrap());
+    let org = made["orgId"].as_str().unwrap().to_owned();
+    join(&alice, &mut alice_pk, &org, "member", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let created = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "org": org, "bundle": bundle })))
+        .await
+        .map(wire)
+        .unwrap();
+    let kv = created["appId"].as_str().unwrap().to_owned();
+    let (secret, public) = disk::new_keypair();
+    let _set = alice
+        .orgs()
+        .set_backup_key(&org, &hex::encode(public), Some(&mut alice_pk))
+        .await
+        .unwrap();
+
+    put(&alice, &kv, "old", OLD).await;
+    let _up = alice
+        .call_with_body(&kv, "putBody", &json!({}), None, vec![1; 5_000])
+        .await
+        .unwrap();
+    replicas_caught_up(&c, &kv).await;
+    let holder = BackupHolder::Org(org.clone());
+    // Control: before the handover every node writes the app's file, and the key opens it.
+    let mut before = Vec::new();
+    for _ in 0..100 {
+        for n in c.nodes.iter().flatten() {
+            let _pass = n.node.write_recovery().await.unwrap();
+        }
+        before = files_on_each_node(&c, &holder);
+        if before.iter().all(|f| app_files_hold(f, &kv, &secret, OLD)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(before.iter().all(|f| app_files_hold(f, &kv, &secret, OLD)));
+    // Control: the listing sees the uploaded file's segment too.
+    assert!(before
+        .iter()
+        .all(|f| f.keys().any(|n| n.starts_with("seg-"))));
+
+    let id = |me: Value| me["accountId"].as_str().unwrap().to_owned();
+    let alice_id = id(wire(alice.auth().me().await.unwrap()));
+    let dave_id = id(wire(dave.auth().me().await.unwrap()));
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let sign = Some(&operator_sign as &calimero_client::OperatorSigner);
+    let _ok = ops.ops().joint_accounts_set(true, sign).await.unwrap();
+    let both = json!({ "name": "A & B", "members": [alice_id, dave_id] });
+    let joint = id(post(&alice, &mut alice_pk, "joint-accounts", both)
+        .await
+        .unwrap());
+    let accept = format!("joint-accounts/{joint}/accept");
+    let _ok = (post(&dave, &mut dave_pk, &accept, json!({})).await).unwrap();
+    let members = format!("orgs/{org}/members");
+    let owns = json!({ "account": joint, "role": "owner" });
+    let _ok = (post(&alice, &mut alice_pk, &members, owns).await).unwrap();
+    let transfer = format!("apps/{kv}/transfer");
+    let _ok = (post(&alice, &mut alice_pk, &transfer, json!({ "to": joint })).await).unwrap();
+    let record = wire(alice.apps().get(&kv).await.unwrap());
+    assert_eq!(record["owner"], json!(joint), "{record}");
+
+    put(&alice, &kv, "new", NEW).await;
+    let _up = alice
+        .call_with_body(&kv, "putBody", &json!({}), None, vec![2; 5_000])
+        .await
+        .unwrap();
+    replicas_caught_up(&c, &kv).await;
+    assert_eq!(get(&alice, &kv, "new").await.unwrap(), json!(NEW));
+    for n in c.nodes.iter().flatten() {
+        let _pass = n.node.write_recovery().await.unwrap();
+        let forgotten = || {
+            n.node
+                .sys(|s| !s.recovery.backup_keys.contains_key(&holder.key()))
+        };
+        harness::poll::until(
+            Duration::from_secs(10),
+            "the handover's key goes",
+            forgotten,
+        )
+        .await;
+        let _pass = n.node.write_recovery().await.unwrap();
+    }
+
+    let after = files_on_each_node(&c, &holder);
+    let names = |all: &[BTreeMap<String, Vec<u8>>]| -> Vec<Vec<String>> {
+        all.iter().map(|f| f.keys().cloned().collect()).collect()
+    };
+    assert_eq!(names(&after), names(&before), "a new recovery file");
+    assert!(after == before, "a recovery file was rewritten");
+    for files in &after {
+        assert!(app_files_hold(files, &kv, &secret, OLD));
+        assert!(!app_files_hold(files, &kv, &secret, NEW));
+    }
 }

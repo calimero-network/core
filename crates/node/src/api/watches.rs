@@ -62,6 +62,7 @@ fn principal_of(holder: &Holder) -> Principal {
         issuer_release: holder.issuer_release.clone(),
         consent_page: false,
         sys_index: None,
+        joint_member: None,
     }
 }
 
@@ -109,7 +110,7 @@ pub(super) fn local_stream(
     resume: Option<&str>,
     last: Option<u64>,
 ) -> Result<Option<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    let Some(g) = node.hosted(app_id) else {
+    let Some(g) = node.hosted_even_empty(app_id) else {
         return Ok(None);
     };
     let kept = resume
@@ -130,7 +131,7 @@ pub(super) fn local_stream(
                         ),
                         _ => "this node holds as many watch streams as it can".to_owned(),
                     };
-                    ApiError::new(429, "RATE_LIMITED", &what)
+                    ApiError::at_cap("RATE_LIMITED", &what)
                 })?;
             let changes = g.read_local(|m, _| m.changes_tx.subscribe());
             let system = node.system.read_local(|m, _| m.effects.subscribe());
@@ -454,6 +455,7 @@ async fn refresh(
     judged_at: u64,
 ) {
     let Some(g) = node.hosted(&stream.app) else {
+        stream.remark(&d.sub, d.index, false);
         return;
     };
     let runs = &node.watches.runs;
@@ -845,9 +847,9 @@ async fn add_local(node: &Arc<Node>, add: AddWatch) -> Result<Value, ApiError> {
         .stream(&add.stream)
         .filter(|s| s.app == add.app && s.holder.same_credential(&add.holder))
         .ok_or_else(no_stream)?;
-    let g = node
-        .hosted(&add.app)
-        .ok_or_else(|| ApiError::unavailable("the app is no longer hosted here"))?;
+    let g = node.hosted(&add.app).ok_or_else(|| {
+        ApiError::unavailable("this node has no copy of the app to read now; retry")
+    })?;
     let app = node.app(&add.app).await?;
     let prepared = node.prepared_for(&node.running_bundle(&app)).await?;
     let Some(method) = prepared.abi.methods.get(&add.view) else {
@@ -996,10 +998,7 @@ pub(super) async fn watch_events(
     if let Some(last) = last {
         path.push_str(&format!("&last={last}"));
     }
-    let resp = node
-        .peer_stream(&addr, &path)
-        .await
-        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+    let resp = super::calls::relayed_events(node, &addr, &path).await?;
     let body = axum::body::Body::from_stream(resp.bytes_stream().map(move |b| {
         let _held = &slot;
         b

@@ -45,6 +45,7 @@ app's upgrade, replica move or restore), `org:<id>` (an organization's run) or
 `__register_node` (`{ id, addr, zone }`), `__remove_node` (`{ id }`),
 `__set_quotas` (`{ quotas }`, every limit after the change),
 `__set_org_quotas` (`{ payer, quotas }`), `__set_pools`, `__set_price_table`,
+`__set_joint_accounts` (`{ allowed }`),
 `__set_replicas` (`{ replicas }`, the target set sorted; one signature covers
 both writes of the move), `__restore_app` (`{ backup, sha256 }`, with `bundle` and
 `computeBundle` for a pinned instance),
@@ -76,6 +77,7 @@ refused by the log. With no key recorded, operator decisions are refused
 | `GET /ops/nodes/{id}/receipt-key` | The receipt key this node holds for a peer, to check an account proof from any node |
 | `GET` / `POST /ops/quotas` | Read or set the quotas (per account, per organization, and the developer's fuel per day); `{ org, … }` sets one organization's override. Setting is signed (`428` first; `operatorProof` beside the limits) |
 | `GET` / `POST /ops/pools`, `GET` / `POST /ops/prices` | Compute pools and the price table, setting signed ([Compute actions](/protocol/compute-actions/)) |
+| `GET` / `POST /ops/joint-accounts` | Whether accounts may make [joint accounts](/protocol/identities/#joint-accounts) (off until turned on), setting signed |
 | `GET /ops/served-origins` | Custom domains packages registered as served origins (`{ origin, host, label, addedAt }`, no package names), for certificates and routing |
 | `POST /ops/sign-up`, `/ops/sign-up/invites[/{key}]` | The sign-up policy and cluster sign-up invites, signed, until the cluster's owner is named ([Sign-up](/protocol/governance/#sign-up)) |
 | `POST /ops/backup` | Write sealed snapshots of the app groups this node leads (below) |
@@ -277,7 +279,8 @@ nothing of yet and does not lead, and the organizations' groups it left to their
 which answered while this node's copy was behind; `behind`, the groups whose fresh snapshot did not come
 within 5 seconds, backed up from the one before (`index`, or `null` when there
 was none) of what the node had applied (`applied`), and the control-plane groups
-no leader confirmed as current. A group leaves a node
+no leader confirmed as current; an app whose first copy is still on its way to the
+node is named there with `null`. A group leaves a node
 while a backup runs when an app is deleted or moves off it, and, on more than
 three nodes, when the node is no longer meant to hold an organization's tenant
 group and drops it: that group's snapshot fails, the group is skipped and
@@ -297,6 +300,8 @@ the states are written, with how many segments are still to be copied (`filesWai
 backup that fails answers `500` naming the groups that failed and the first
 failure. A caller that disconnects does not end it, and until it ends another one asked
 for is refused `409 BACKUP_IN_PROGRESS`.
+An app whose replica installs a snapshot is backed up last, once that ended.
+After 40 s of waiting it fails like any other group, with every other group written.
 
 Each pass also opens the copy of the cluster key it keeps for its release: one
 that does not open to K_c fails the pass, once the groups are backed up, and is
