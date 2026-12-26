@@ -190,6 +190,14 @@ pub fn reconnect(dir: &Path, group: GroupId) {
     }
 }
 
+/// Make the node that opens `dir` next go on leading a group it is voted out of, until
+/// `Trigger::refresh_server_state`.
+pub fn lead_after_removal(dir: &Path) {
+    if let Ok(mut l) = crate::store::LEADS_AFTER_REMOVAL.lock() {
+        l.push(dir.to_owned());
+    }
+}
+
 /// Make the syncs of the write-ahead log that an append or a restart asks for fail on the node at
 /// `dir`, as a disk answering EIO would, until [`heal_syncs`]: what was written stays readable. A
 /// write synced as it is made, such as a vote, still succeeds.
