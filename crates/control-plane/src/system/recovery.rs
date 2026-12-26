@@ -418,8 +418,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             public_key,
             actor,
             at,
+            standing,
             ..
-        } => set_backup_key(state, holder, public_key, actor, at),
+        } => set_backup_key(state, holder, public_key, (actor, standing.as_deref()), at),
         SystemCmd::SetAccountRecoveryKey {
             account,
             recovery_key,
@@ -478,13 +479,16 @@ fn set_backup_key(
     state: &mut SystemState,
     holder: BackupHolder,
     public_key: String,
-    actor: AccountId,
+    (actor, standing): (AccountId, Option<&crate::types::Org>),
     at: u64,
 ) -> Result<Value, Rejection> {
     if !backup_key_fits(&public_key) {
         return Err(BAD_BACKUP_KEY.into());
     }
-    if !state.may_set_backup_key(&holder, &actor) {
+    if matches!(&holder, BackupHolder::Org(org) if state.outlived(org, standing)) {
+        return Err(NO_SUCH_ORG);
+    }
+    if !state.may_set_backup_key(&holder, &actor, standing) {
         return Err(NOT_BACKUP_HOLDER.into());
     }
     let key = BackupKey {

@@ -18,16 +18,19 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   follower has an entry, for as long as it gets further, by its log or by the snapshot pieces it
   answered, `network::SnapshotsSent`), keeps this node's proposals out with
   `Group::hold_proposals` (the proposal lock, the pipeline drained and the whole log applied)
+  until the change ends (`Group::change_voters_held`, which names the hold's leader term)
   and, where the leader leaves, waits for `Group::wait_stepped_down`: a removed leader goes on
   committing for a moment. Regressions: `a_learner_is_waited_for_while_it_gets_further`,
-  `held_proposals_wait_and_the_ones_before_are_applied`.
+  `held_proposals_wait_and_the_ones_before_are_applied`,
+  `proposals_stay_held_until_a_voter_change_given_up_on_ends`.
 - Read leases (`Group::set_read_lease`, off by default): after a majority round that confirmed it
   leads, a leader serves `read_strong` at its commit index without a round until the round's start
   plus `lease_len` (the shortest election timeout less a tenth, at least 50 ms), while it still
   leads the same term with the same membership. It rests on openraft's followers refusing to vote
   within their leader lease, a restarted one too (openraft 0.10 reloads the stored vote with the
   time it loaded it): `a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`
-  guards that. Regressions: `tests/lease.rs`.
+  guards that. A leader ends its lease before it hands its lead on, takes none in that term again,
+  and takes none once voted out (`LeaseSlot`). Regressions: `tests/lease.rs`.
 - Every leadership confirmation (`confirm_leader`: `read_strong`, a `Reply`, a build's term)
   retries a round that missed a majority once per heartbeat, up to `election_max_ms`: one
   slow heartbeat round (each waits one `heartbeat_ms`) is not a lost leader. Regression:
@@ -283,17 +286,31 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   snapshot's record, or now if they shrank since (Sizes, below; the file's size for a record an
   earlier release wrote), so a growing state does not put its next snapshot off: a small state keeps the base cadence, a `k`-unit
   state re-seals every `k` intervals (so `k` times less often, capped), at the
-  cost of a longer log between snapshots. `snapshot_due` decides it; every
-  replica triggers its own builds (a snapshot and the log purge after it are each
-  replica's, as under `LogsSinceLast`, so replicas may differ in this setting)
+  cost of a longer log between snapshots. `snapshot_due` decides it, on
+  the leader only (a follower keeps no file; replicas may differ in this setting),
   and openraft serializes builds, so an extra trigger while one runs is a no-op.
   The 16 MiB default keeps a small state at the base cadence and bounds the
   re-seal to about 16 KiB per applied entry above it (the measurement behind it:
   [docs/design/core-performance.md](../../docs/design/core-performance.md), item 14).
   Regressions: `snapshot_cadence` (the policy math and the default),
   `the_engine_drives_snapshots_when_the_cadence_is_size_aware`,
-  `every_replica_snapshots_when_the_cadence_is_size_aware`,
   `snapshot_amplification` (the re-seal count, fixed vs size-aware).
+- The log is cut by its bytes (`cut.rs`), by each replica for itself, in the same 1 s loop
+  (`RpcTarget::cut_log`); openraft's own purge is off (`max_in_snapshot_log_to_keep`). `cut::decide`
+  is the whole rule: the budget, the cap, and the `Hold`s, which are the reasons to keep entries
+  longer (`Group::next_cut` lists them). The leader, whose snapshot writes a file, takes one for a
+  cut only once the log since the last outgrew the state (`file_bytes`). A new reason is one more
+  `Hold`. A follower is sent no file with more than a budget of log after it (`cut::fresh_from`):
+  the leader seals a new one first, unless its disk is nearly full
+  (`an_old_file_is_sent_while_a_new_one_leaves_the_log_no_room`). `trigger().purge_log` goes no
+  further than the snapshot openraft knows. Regressions: `cut::tests`,
+  `followers_are_sent_one_new_file_in_place_of_an_old_one`,
+  `a_file_with_over_a_budget_of_log_after_it_is_sealed_anew`, and in
+  `tests/cluster.rs` `every_replica_cuts_its_log_when_the_cadence_is_size_aware`,
+  `a_leader_writes_no_file_for_less_log_than_its_state`,
+  `a_transfer_holds_the_log_past_its_budget`,
+  `a_slow_transfer_holds_the_log_by_the_pieces_answered`, `a_node_joins_though_writes_outrun_its_first_transfer`,
+  `a_slow_follower_holds_the_log_until_the_cap`, `a_follower_that_is_down_does_not_hold_the_log`.
 - State digests (`digest.rs`): a disk machine's state has a digest, the sum mod 2^256 of
   `SHA-256(label ‖ len(key) ‖ key ‖ value)` over its rows (`StateDigest`), so it depends on
   the rows alone. `StateTx::put`/`delete` move it by the row written less the row replaced

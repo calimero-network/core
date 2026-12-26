@@ -21,7 +21,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::blobs::BlobRecord;
 use calimero_node::node::{CallRequest, PeerBlobs, SEGMENT_GRACE};
 use calimero_node::types::Caller;
-use common::{signed_up, stream, typed, wire, Cluster};
+use common::{cut_log, signed_up, stream, typed, wire, Cluster};
 use serde_json::{json, Value};
 
 mod bytes_bodies;
@@ -1395,7 +1395,7 @@ async fn a_replica_move_retried_after_its_voter_change_timed_out_still_hands_the
     let want: std::collections::BTreeSet<u64> = target.iter().copied().collect();
     let ops = f.c.client(leader);
     ops.use_api_key("ops-secret").await;
-    f.node(leader).set_move_voters_wait(Duration::ZERO);
+    f.node(leader).set_request_wait(Duration::ZERO);
     let e = ops
         .ops()
         .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))
@@ -1414,7 +1414,7 @@ async fn a_replica_move_retried_after_its_voter_change_timed_out_still_hands_the
     for h in f.segments_of(&id) {
         joined.engine.delete_segment(&h).unwrap();
     }
-    f.node(leader).set_move_voters_wait(Duration::from_secs(20));
+    f.node(leader).set_request_wait(Duration::from_secs(20));
     let _moved = ops
         .ops()
         .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))
@@ -1465,23 +1465,10 @@ async fn a_snapshot_install_carries_the_marks() {
         .unwrap();
     let id = r.result["id"].as_str().unwrap().to_owned();
     let index = r.index;
-    for _ in 0..300 {
-        let _r = writer
-            .apps()
-            .call(
-                &f.app,
-                "putFile",
-                Some(json!({ "len": "1", "seed": "1" })),
-                None,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
+    for i in [leader, (leader + 2) % 3] {
+        let g = f.node(i).hosted(&f.app).unwrap();
+        cut_log(&g, index).await;
     }
-    let g = f.node(leader).hosted(&f.app).unwrap();
-    g.snapshot_now().await.unwrap();
-    drop(g);
 
     f.c.restart(lagging, |cfg| cfg.raft.snapshot_every = 1_000_000)
         .await;

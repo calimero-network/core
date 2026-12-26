@@ -15,6 +15,9 @@ const LAST_HAND_OVER_PAUSE: Duration = Duration::from_millis(500);
 /// The longest a replica move holds the app's writes at a time: about three times the longest
 /// measured, and half of what a call waits for its own write.
 pub(crate) const HOLD_WRITES_WITHIN: Duration = Duration::from_secs(10);
+/// How long a replica move waits for a leader it removes to hand leadership on: three times what
+/// Raft takes for it.
+pub(crate) const LEAD_ON_WITHIN: Duration = Duration::from_secs(1);
 
 /// Prometheus metrics, behind the operator token: counts,
 /// this node's groups and its streams. Never names, state or credentials.
@@ -812,7 +815,7 @@ async fn all_follow(
     Ok(())
 }
 
-/// `step` of a move while it holds the app's writes, ended `503` at `until`.
+/// `step` of a move or a restore while it holds the app's writes, ended `503` at `until`.
 async fn while_held<T>(
     until: tokio::time::Instant,
     step: impl std::future::Future<Output = Result<T, ApiError>>,
@@ -820,9 +823,44 @@ async fn while_held<T>(
     let ended = tokio::time::timeout_at(until, step).await;
     ended.unwrap_or_else(|_| {
         Err(ApiError::unavailable(
-            "the move held the app's writes as long as it may; its voters are unchanged: send it again",
+            "the app's writes were held as long as they may be and its voters are unchanged; try again",
         ))
     })
+}
+
+/// Hands `to` the files of `app` they lack (`handed` are there) and holds back the writes of `g`,
+/// for its voters to change onto them: answers the hold, when it began and when it ends.
+pub(crate) async fn hold_with_files_on(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    g: &calimero_log::Group<crate::app::AppMachine>,
+    to: &[(u64, String)],
+    handed: &std::collections::HashSet<String>,
+) -> Result<
+    (
+        calimero_log::HeldProposals,
+        tokio::time::Instant,
+        tokio::time::Instant,
+    ),
+    ApiError,
+> {
+    crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
+        node.move_step("handing over").await?;
+        let most = node
+            .hand_over_bytes(app, g, to, handed, Duration::ZERO)
+            .await?;
+        let since = tokio::time::Instant::now();
+        let until = since + node.move_hold_limit();
+        let held = (g.hold_proposals(until).await).map_err(|e| membership_err(&e))?;
+        let rest = async {
+            node.move_step("holding").await?;
+            node.hand_over_bytes(app, g, to, &most, Duration::ZERO)
+                .await
+        };
+        let _all = while_held(until, rest).await?;
+        Ok((held, since, until))
+    })
+    .await
 }
 
 /// The body of [`ops_set_replicas`], on the app group's leader, under `_moving`.
@@ -835,7 +873,7 @@ async fn move_replicas(
 ) -> ApiResult {
     // The replica set as of now, not as of before the guard.
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, None).await?;
     // Asked of the nodes where the log does not say yet: a move without steps could undo another.
     let steps = node
         .require_features(&[crate::system::cluster_version::Feature::ReplicaMoveSteps])
@@ -914,50 +952,41 @@ async fn move_replicas(
         .await?;
     node.move_step("joining").await?;
     all_follow(&node, &g, &addrs).await?;
-    // From here to the voter change this leader commits nothing: each node handed files holds every
-    // file there is, and each file is on a majority of the nodes that vote after the change.
-    let held = crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
-        node.move_step("handing over").await?;
-        let most = node
-            .hand_over_bytes(&app, &g, &joining, &handed, Duration::ZERO)
-            .await?;
-        let since = tokio::time::Instant::now();
-        let until = since + node.move_hold_limit();
-        let held = (g.hold_proposals(until).await).map_err(|e| membership_err(&e))?;
-        let rest = async {
-            node.move_step("holding").await?;
-            node.hand_over_bytes(&app, &g, &joining, &most, Duration::ZERO)
-                .await
-        };
-        let _all = while_held(until, rest).await?;
-        Ok::<_, ApiError>((held, since, until))
-    });
-    let (held, since, until) = held.await?;
+    let (held, since, until) = hold_with_files_on(&node, &app, &g, &joining, &handed).await?;
     node.move_step("voting").await?;
-    let now = while_held(until, node.app_caught_up(&app_id)).await?;
+    let now = while_held(until, node.app_caught_up(&app_id, None)).await?;
     if steps && now.moving.as_deref() != began["move"].as_str() {
         return Err(crate::node::rejected(crate::system::MOVE_REPLACED));
     }
-    let change_by = until.min(tokio::time::Instant::now() + node.move_voters_wait());
-    (g.change_voters(target.clone(), change_by).await).map_err(|e| membership_err(&e))?;
-    if !target.contains(&node.config.node_id) {
-        (g.wait_stepped_down(until).await).map_err(|e| membership_err(&e))?;
-    }
-    drop(held);
+    let change_by = until.min(tokio::time::Instant::now() + node.request_wait());
+    let held = (g.change_voters_held(held, target.clone(), change_by).await)
+        .map_err(|e| membership_err(&e))?;
+    // A leader that leaves hands leadership on before the last write below takes it off the app.
+    let lead_by = until.min(tokio::time::Instant::now() + node.move_lead_on_wait());
+    let leads_on =
+        !target.contains(&node.config.node_id) && g.wait_stepped_down(lead_by).await.is_err();
+    // Until the hold runs out, a removed leader that still leads commits nothing.
+    let held = held.filter(|_| leads_on);
     info!(app = %app_id, held_ms = since.elapsed().as_millis() as u64, "replica move changed the voters");
     node.move_step("voted").await?;
     if steps || !grows {
-        let ended = node
-            .sys_write(&SystemCmd::SetReplicas {
-                app_id: app_id.clone(),
-                replicas: kept(&target),
-                step: steps.then_some(crate::system::MoveStep::Finish),
-                proof,
-            })
-            .await;
+        let end = SystemCmd::SetReplicas {
+            app_id: app_id.clone(),
+            replicas: kept(&target),
+            step: steps.then_some(crate::system::MoveStep::Finish),
+            proof,
+        };
+        // Beside the write, which has a longer limit of its own than what is left of the hold.
+        let let_go = async {
+            if leads_on {
+                let _led = g.wait_stepped_down(until).await;
+            }
+            drop(held);
+        };
+        let (ended, ()) = tokio::join!(node.sys_write(&end), let_go);
         if let Err(e) = ended {
             // Refused the second time where the first one's answer was lost: the record tells.
-            let done = node.app_caught_up(&app_id).await.is_ok_and(|a| {
+            let done = node.app_caught_up(&app_id, None).await.is_ok_and(|a| {
                 a.moving.is_none()
                     && a.group == app.group
                     && a.replicas
@@ -1338,7 +1367,7 @@ async fn ops_instance_cap_set(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BackupQuery {
-    /// Every group this node holds, leader or not (`Node::backup_everything`).
+    /// Every group this node holds, leader or not (`Node::backup_states`).
     #[serde(default)]
     all: bool,
 }
@@ -1350,7 +1379,7 @@ async fn ops_backup(
 ) -> ApiResult {
     operator(&node, &headers)?;
     // In a task of its own: a caller that disconnects, or waits no longer, does not end it.
-    let report = tokio::spawn(async move {
+    let (report, files_waiting) = tokio::spawn(async move {
         let Ok(_asked) = node.backup_asked.try_lock() else {
             return Err(ApiError::new(
                 409,
@@ -1358,16 +1387,13 @@ async fn ops_backup(
                 "a backup asked of this node still runs; ask again once it ends",
             ));
         };
-        let done = if q.all {
-            node.backup_everything().await
-        } else {
-            node.backup().await
-        };
         let opens = |r: crate::backup::BackupReport| match r.unreadable.join(", ") {
             s if s.is_empty() => Ok(r),
             s => Err(eyre::eyre!("the backup of {s} does not open")),
         };
-        done.and_then(opens).map_err(|e| {
+        let done = node.backup_states(q.all).await.and_then(opens);
+        let done = done.map(|report| (report, node.backup_files.counts().0));
+        done.map_err(|e| {
             tracing::warn!(error = %e, "a backup the operator asked for failed");
             // The whole chain: the group it failed on and why.
             ApiError::internal(&format!("{e:#}"))
@@ -1380,6 +1406,7 @@ async fn ops_backup(
         backed_up: report.backed_up,
         skipped: report.skipped,
         behind: report.behind,
+        files_waiting,
     })))
 }
 
@@ -2019,4 +2046,8 @@ pub(super) struct BackupWritten {
     skipped: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     behind: Vec<crate::backup::BehindGroup>,
+    /// How many pieces of files the backups on this node still wait for: the pass of each minute
+    /// copies them. Left out while that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files_waiting: Option<u64>,
 }

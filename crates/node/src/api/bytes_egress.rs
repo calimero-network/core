@@ -181,7 +181,7 @@ async fn admit(
     what: &str,
     may: fn(&Node, &AppRecord, Option<&str>) -> bool,
 ) -> Result<AppRecord, ApiError> {
-    require_caught_up(node.org_fresh(&app.org).await)?;
+    let app = node.app_caught_up(&app.app_id, p.sys_index).await?;
     if !may(node, &app, p.caller.account()) {
         let refused = ApiError::forbidden(&format!(
             "only the app's owner or an admin of its organization {what}"
@@ -427,7 +427,9 @@ impl Node {
         app: &AppRecord,
         log: bool,
     ) -> Result<EgressState, ApiError> {
-        if let Some(g) = self.hosted(&app.app_id) {
+        // Without a copy of the organization, its epoch is judged by a replica that has one.
+        let judges = !self.reads_org_remotely(&app.org);
+        if let Some(g) = self.hosted(&app.app_id).filter(|_| judges) {
             if let Ok(state) = g.read_strong(|m, _| m.bytes_egress(log)).await {
                 return Ok(state);
             }
@@ -445,6 +447,25 @@ impl Node {
             }
         }
         Err(ApiError::unavailable("no replica answered"))
+    }
+
+    /// Turns the switch of `state` off unless it was set under the epoch the app's organization has
+    /// for it: the node asking may hold no copy of that organization to judge it on.
+    pub(crate) async fn judge_switch(
+        &self,
+        app_id: &str,
+        state: &mut EgressState,
+    ) -> Result<(), ApiError> {
+        if let Some(switch) = state.switch.as_mut().filter(|s| s.on) {
+            let fresh = self.app_caught_up(app_id, None);
+            let app = tokio::time::timeout(self.config.read_wait, fresh)
+                .await
+                .map_err(|_| {
+                    ApiError::unavailable("the organization did not catch up in time")
+                })??;
+            switch.on = app.egress_epoch == switch.epoch;
+        }
+        Ok(())
     }
 
     /// Whether the release running `bundle` declares `bytes.egress` and the owner's switch is on
@@ -474,6 +495,12 @@ impl Node {
     pub(crate) async fn egress_open_strong(&self, app: &AppRecord) -> Result<bool, ApiError> {
         let state = self.bytes_egress_strong(app, false).await?;
         Ok(self.egress_open(&app.app_id, &app.bundle, state.on_under()))
+    }
+
+    /// [`Node::egress_open_strong`] of app `app_id`. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn egress_open_for_test(&self, app_id: &str) -> Result<bool, ApiError> {
+        self.egress_open_strong(&self.app(app_id).await?).await
     }
 
     /// `503` unless root and `app`'s organization are caught up and the app still belongs to

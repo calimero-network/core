@@ -2477,7 +2477,7 @@ export interface paths {
         put?: never;
         /**
          * Snapshot the apps this node leads
-         * @description Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or leading while it ran, holds nothing of yet, or left to their leader, which answered while this node's copy was behind (skipped, not an error), and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.
+         * @description Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or leading while it ran, holds nothing of yet, or left to their leader, which answered while this node's copy was behind (skipped, not an error), and the ones backed up from a snapshot behind what the node applied. It answers once the states are written: `filesWaiting` counts the pieces of files the node's next passes have yet to copy. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.
          *
          *     **Who:** the ops token.
          */
@@ -5087,13 +5087,15 @@ export interface components {
             items: components["schemas"]["ReportApp"][];
             next: string | null;
         };
-        /** @description What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, holds nothing of them yet, or left them to their leader, which answered while this node's copy was behind (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. */
+        /** @description What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, holds nothing of them yet, or left them to their leader, which answered while this node's copy was behind (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. `filesWaiting`: how many pieces of files the backups on this node still wait for, which its next passes copy; left out while that is not known. */
         BackupWritten: {
             /** Format: int64 */
             written: number;
             backedUp?: string[];
             skipped?: string[];
             behind?: components["schemas"]["BackupBehind"][];
+            /** Format: int64 */
+            filesWaiting?: number;
         };
         /** @description A group `POST /ops/backup` backed up behind what the node applied: the fresh snapshot it asked for did not come in time, so it took the one before (`index`; `null`: the group had none) of what the node had applied (`applied`). Where no leader confirmed that the node was current, `applied` is `index`. */
         BackupBehind: {
@@ -5427,7 +5429,7 @@ export interface components {
             /** Format: int64 */
             good: number;
         };
-        /** @description A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `unclear` (the backup written last is not the one at the highest log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied. */
+        /** @description A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied. */
         GroupBackup: {
             /** Format: int64 */
             index: number | null;
@@ -9826,7 +9828,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `TIMEOUT`: a `RetryAfter`. */
+            /** @description `NOT_CAUGHT_UP`; `TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `TIMEOUT`: a `RetryAfter`. */
             503: {
                 headers: {
                     [name: string]: unknown;

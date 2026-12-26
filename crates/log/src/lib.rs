@@ -27,9 +27,10 @@ use futures_util::{FutureExt, StreamExt as _};
 use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::impls::leader_id_adv::LeaderId;
 use openraft::raft::WriteOption;
-use openraft::{BasicNode, ReadPolicy, ServerState};
+use openraft::{BasicNode, Instant as _, Precondition, ReadPolicy, ServerState};
 use tokio::sync::{watch, Mutex, Semaphore};
 
+mod cut;
 pub mod digest;
 mod flush;
 pub mod format;
@@ -47,13 +48,14 @@ pub mod timings;
 pub mod tuning;
 pub mod types;
 
+pub use cut::LogBudget;
 pub use digest::{Comparison, DigestAt, Digests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use leases::SnapshotLease;
 pub use machine::replay::{Replay, ReplayError};
 pub use machine::{
-    filter_snapshot_file, read_snapshot, read_snapshot_file, read_snapshot_rows, Applied, Machine,
-    PortableRow, Shared, SNAPSHOT_FORMAT,
+    filter_snapshot_file, read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow,
+    Shared, SNAPSHOT_FORMAT,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use machine::{hidden_state_row, write_snapshot_file};
@@ -92,10 +94,11 @@ pub struct Config {
     /// cadence, a `k`-unit state snapshots every `k` intervals (capped at
     /// [`MAX_SNAPSHOT_SCALE`]), so the re-seal stays a bounded fraction of the
     /// bytes written. The engine drives these builds itself, since openraft's
-    /// policies are only `LogsSinceLast(n)` and `Never`; each replica builds
-    /// its own, as under `LogsSinceLast`. The trade is a longer log between
-    /// snapshots (more to replay for a catch-up, more log on disk).
+    /// policies are only `LogsSinceLast(n)` and `Never`, on the leader alone:
+    /// a follower snapshots when it needs one to cut its log ([`LogBudget`]).
     pub snapshot_scale_bytes: Option<u64>,
+    /// The bytes a group's log may take before a replica cuts it.
+    pub log_budget: LogBudget,
     /// The memory the node's database may use for its block cache and memtables,
     /// shared by every group ([`store::MemoryBudget`]).
     pub memory: store::MemoryBudget,
@@ -109,6 +112,7 @@ impl Default for Config {
             election_max_ms: 2400,
             snapshot_every: 1000,
             snapshot_scale_bytes: Some(DEFAULT_SNAPSHOT_SCALE_BYTES),
+            log_budget: LogBudget::default(),
             memory: store::MemoryBudget::default(),
         }
     }
@@ -163,6 +167,12 @@ pub enum WriteError {
 /// machine's base check refuses one built on a state the earlier entry changes, should it
 /// commit after all.
 pub type Deadline = tokio::time::Instant;
+/// This node's proposals on a group, held back until it drops ([`Group::hold_proposals`]).
+#[derive(Debug)]
+pub struct HeldProposals {
+    _lock: tokio::sync::OwnedMutexGuard<()>,
+    leader: LeaderId<u64, NodeId>, // the group's as the hold began
+}
 
 // What a write was waiting for when its deadline passed ([`WriteError::TimedOut`]).
 const LOCK: &str = "waiting for the group's earlier proposal";
@@ -520,6 +530,10 @@ pub struct Status {
     /// group started here (a try that re-applies the failing batch fails too).
     #[serde(skip)]
     pub restarts: u64,
+    /// How many times this node, leading, cut the log past what a follower still needed since
+    /// it outgrew its cap.
+    #[serde(skip)]
+    pub holds_broken: u64,
 }
 
 /// How long a group whose Raft core stopped (a write the disk refused, a
@@ -542,9 +556,11 @@ struct Reopen {
     /// Set once the engine stops or removes the group: no restart after that.
     closed: AtomicBool,
     restarts: AtomicU64,
-    /// Whether this group's leader serves strong reads from a lease
-    /// ([`Group::set_read_lease`]).
-    read_lease: AtomicBool,
+    broken_holds: cut::BrokenHolds,
+    /// See [`Group::set_read_lease`].
+    read_lease: RwLock<ReadLease>,
+    /// See [`Group::confirmations`].
+    confirmations: AtomicU64,
     log: LogStore,
     /// See [`Engine::counting`].
     counting: Arc<Semaphore>,
@@ -557,7 +573,92 @@ struct Reopen {
 struct Lease {
     term: u64,
     membership: Option<u64>,
-    until: tokio::time::Instant,
+    until: LeaseTime,
+}
+
+/// When a group's leader may take a read lease ([`Group::set_read_lease`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ReadLease {
+    #[default]
+    Off,
+    /// Whichever nodes vote in the group.
+    On,
+    /// While every voter of the group is one of these nodes, each until its time.
+    Among(Arc<BTreeMap<NodeId, LeaseTime>>),
+}
+
+impl ReadLease {
+    fn allows(&self, mut voters: impl Iterator<Item = NodeId>) -> bool {
+        match self {
+            Self::Off => false,
+            Self::On => true,
+            Self::Among(nodes) => lease_clock()
+                .is_some_and(|now| voters.all(|v| nodes.get(&v).is_some_and(|until| now < *until))),
+        }
+    }
+}
+
+impl From<bool> for ReadLease {
+    fn from(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+}
+
+/// A time on [`lease_clock`].
+#[cfg(target_os = "linux")]
+pub type LeaseTime = Duration;
+/// A time on [`lease_clock`].
+#[cfg(not(target_os = "linux"))]
+pub type LeaseTime = tokio::time::Instant;
+
+/// Now, on the clock that times a lease; `None` when it cannot be read. On Linux it is a clock that
+/// counts suspended time.
+#[must_use]
+pub fn lease_clock() -> Option<LeaseTime> {
+    let now = boot_clock();
+    #[cfg(feature = "testing")]
+    let now = testing::moved_lease_clock(now);
+    now
+}
+
+#[cfg(target_os = "linux")]
+fn boot_clock() -> Option<LeaseTime> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes only the `timespec` it is handed, which outlives the call.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut ts) };
+    let (secs, nanos) = (u64::try_from(ts.tv_sec), u32::try_from(ts.tv_nsec));
+    (rc == 0).then_some(Duration::new(secs.ok()?, nanos.ok()?))
+}
+
+#[cfg(not(target_os = "linux"))]
+#[expect(clippy::unnecessary_wraps, reason = "as on Linux")]
+fn boot_clock() -> Option<LeaseTime> {
+    Some(tokio::time::Instant::now())
+}
+
+/// A leader's lease, and the terms it takes none in: a voter asked to take the lead is elected
+/// without waiting for the lease to end.
+#[derive(Debug, Default)]
+struct LeaseSlot {
+    lease: Option<Lease>,
+    /// Transfers on their way to the core, which names the term it takes each in.
+    asking: u32,
+    /// The newest term a transfer was asked in; openraft takes none back within its term.
+    given_up: Option<u64>,
+}
+
+impl LeaseSlot {
+    /// Whether a leader of `term` may hold a lease.
+    fn open_in(&self, term: u64) -> bool {
+        self.asking == 0 && self.given_up.is_none_or(|t| term > t)
+    }
 }
 
 /// How long a read lease lasts after the majority round that confirmed leadership began:
@@ -582,16 +683,19 @@ trait RpcTarget: Send + Sync {
     /// (`enable_heartbeat: false`), so every group's go out together and
     /// those to one peer join one batch.
     fn tick(&self) -> BoxFuture<()>;
-    /// The size-aware snapshot check ([`snapshot_supervisor`]): if this node's
-    /// replica of the group has applied enough entries past its last snapshot
+    /// The size-aware snapshot check ([`snapshot_supervisor`]): if this node
+    /// has applied enough entries past the group's last snapshot
     /// for the state's size (`snapshot_every * clamp(state_bytes / scale, 1,
-    /// MAX_SNAPSHOT_SCALE)`), trigger a build. Every replica builds its own,
-    /// leader or follower, so each purges its own log. A stopped core or a
+    /// MAX_SNAPSHOT_SCALE)`), trigger a build. A follower keeps no file and records a
+    /// snapshot only to cut its log ([`RpcTarget::cut_log`]). A stopped core or a
     /// group without the entries does nothing.
     fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()>;
     /// Keep the snapshot file at rest only where the group is led ([`snapshot_supervisor`]).
     /// While no leader is known, whatever was kept stays.
     fn follow_leader(&self) -> BoxFuture<()>;
+    /// Cut this replica's log if it outgrew its budget ([`cut::decide`]), after a snapshot when
+    /// the last one is too old to cut to.
+    fn cut_log(&self, budget: LogBudget) -> BoxFuture<()>;
     /// What quieting reads of the group on a tick ([`quiet::View`]); its members and their
     /// matched indexes only when `full` (a group about to be quieted), so the per-tick check
     /// of every group copies no membership.
@@ -613,13 +717,13 @@ pub struct Group<M: Machine> {
     shared: Shared<M>,
     state: GroupState,
     applied_rx: watch::Receiver<u64>,
-    propose_lock: Mutex<()>,
+    propose_lock: Arc<Mutex<()>>,
     /// Entries proposed ahead of the log ([`Group::propose_pipelined`]): the machine as they
     /// leave it, while any is in flight.
     spec: std::sync::Mutex<Option<Spec<M>>>,
     pipeline: Arc<Pipeline>,
     /// This leader's read lease, while it has one ([`Lease`]).
-    lease: std::sync::Mutex<Option<Lease>>,
+    lease: Arc<std::sync::Mutex<LeaseSlot>>,
     /// The term this node last caught up in ([`Group::propose_led`]): it applied
     /// its whole log once after taking the lead in that term. 0: never.
     caught_up: std::sync::atomic::AtomicU64,
@@ -677,14 +781,12 @@ impl<M: Machine> Group<M> {
     /// not lead or has heard from none yet.
     #[must_use]
     pub fn quorum_ack_age(&self) -> Option<Duration> {
-        use openraft::Instant as _;
         self.metrics().last_quorum_acked.map(|at| at.elapsed())
     }
 
     /// On the leader: itself and the members that answered it within an election timeout.
     #[must_use]
     pub fn answering(&self) -> BTreeSet<NodeId> {
-        use openraft::Instant as _;
         let within = Duration::from_millis(self.raft().config().election_timeout_max);
         let heard = self.metrics().heartbeat.into_iter().flatten();
         heard
@@ -692,6 +794,55 @@ impl<M: Machine> Group<M> {
             .map(|(id, _)| id)
             .chain([self.node])
             .collect()
+    }
+
+    /// The log's last purged index and the cut it needs now, if any.
+    fn next_cut(&self, raft: &Raft<M>, budget: LogBudget) -> Option<(u64, cut::Cut)> {
+        let bytes = self.reopen.db.log_bytes(self.id).ok()?;
+        let fresh_from = &self.state.flags.fresh_from;
+        let within = cut::reachable_within(&self.reopen.config);
+        if bytes.is_some_and(|b| b <= budget.min) {
+            fresh_from.set(0, within);
+            return None;
+        }
+        let state_bytes = self.reopen.db.state_bytes(self.id).ok()?;
+        let recorded = machine::last_snapshot(&self.reopen.db, self.id).ok()?;
+        let watched = raft.metrics();
+        let m = watched.borrow_watched();
+        if m.running_state.is_err() {
+            return None;
+        }
+        let purged = m.purged.map_or(0, |l| l.index);
+        // Just after a start openraft has not reported the snapshot it holds.
+        let covered = m.snapshot.map(|l| l.index).or(recorded.map(|(at, _)| at));
+        let covered = covered.unwrap_or(0);
+        let (Some(bytes), Some(state_bytes)) = (bytes, state_bytes) else {
+            // Being counted, which takes hours for a large state and starts over with the node.
+            fresh_from.set(0, within);
+            return Some((purged, cut::decide_uncounted(purged, covered)?));
+        };
+        let applied = self.applied();
+        let log = cut::Extent {
+            purged,
+            applied,
+            last: m.last_log_index.unwrap_or(0).max(applied),
+            bytes,
+        };
+        let sealed = fresh_from.last_sealed();
+        fresh_from.set(cut::fresh_from(log, state_bytes, budget, sealed), within);
+        let answers = |id: NodeId| answers_heartbeats(&m, id, within);
+        let sent = self.reopen.batcher.indexes_sent(self.id, within, answers);
+        let sent = sent.into_iter().map(|after| cut::Hold {
+            after,
+            fixed: true,
+            why: "it is being sent a snapshot",
+        });
+        // Every reason to keep the log longer is one more of these.
+        let holds = sent.chain(entries_needed(&m, self.node, within));
+        let follows = self.state.flags.led_elsewhere.load(Ordering::Acquire);
+        let file_bytes = if follows { 0 } else { state_bytes };
+        let cut = cut::decide(log, state_bytes, file_bytes, covered, budget, holds)?;
+        Some((purged, cut))
     }
 
     /// Why this node's Raft core of the group stopped, while it is stopped.
@@ -785,10 +936,7 @@ impl<M: Machine> Group<M> {
             return Ok(false);
         }
         // A new core holds no lease.
-        *self
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.lease_slot().lease = None;
         // A new core is a new leadership: catch up again before proposing.
         self.caught_up.store(0, Ordering::Release);
         Ok(true)
@@ -848,6 +996,7 @@ impl<M: Machine> Group<M> {
             tokio::time::Instant::now() + Duration::from_millis(config.election_timeout_max);
         loop {
             let round = tokio::time::Instant::now();
+            let lease_from = lease_clock();
             let before = self.leadership_now().await;
             // Not `ensure_linearizable`: on openraft 0.10 it then waits for this node to apply
             // the read index with no time limit, so a leader whose applies stall (a disk that
@@ -861,7 +1010,17 @@ impl<M: Machine> Group<M> {
                 self.reopen.db.lose(self.id, testing::Asked::Read).await;
                 raft.get_read_linearizer(ReadPolicy::ReadIndex).await
             };
-            match from_core(&raft, asked).await? {
+            let confirmed = from_core(&raft, asked).await?;
+            let forwards = matches!(
+                &confirmed,
+                Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(
+                    _
+                )))
+            );
+            if !forwards {
+                let _before = self.reopen.confirmations.fetch_add(1, Ordering::Relaxed);
+            }
+            match confirmed {
                 Ok(linearizer) => {
                     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
                     let ready = linearizer
@@ -873,7 +1032,9 @@ impl<M: Machine> Group<M> {
                             "this node did not apply the read index in time".into(),
                         ));
                     };
-                    self.renew_lease(before, round + lease_len(&config)).await;
+                    if let Some(from) = lease_from {
+                        self.renew_lease(before, from + lease_len(&config)).await;
+                    }
                     return Ok(read.read_log_id().index());
                 }
                 Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(f))) => {
@@ -894,33 +1055,64 @@ impl<M: Machine> Group<M> {
     /// for the longest election timeout after it starts. Off by default: the lease assumes
     /// this node's monotonic clock runs at the followers' rate, which the caller vouches for
     /// (the node checks its clock source). Every replica of a group must set it alike: the
-    /// vote hold is what keeps another leader from being elected inside a lease.
+    /// vote hold is what keeps another leader from being elected inside a lease. The voters
+    /// [`ReadLease::Among`] names are compared with the group's each time a lease is taken or used.
     /// ([Strong views](https://calimero-network.github.io/core/protocol/reads/))
-    pub fn set_read_lease(&self, on: bool) {
-        self.reopen.read_lease.store(on, Ordering::Release);
-        if !on {
-            *self
-                .lease
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    pub fn set_read_lease(&self, lease: impl Into<ReadLease>) {
+        let lease = lease.into();
+        let off = lease == ReadLease::Off;
+        *self
+            .reopen
+            .read_lease
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = lease;
+        if off {
+            self.lease_slot().lease = None;
         }
     }
 
-    /// Whether this group's leader may serve strong reads from a lease
-    /// ([`Group::set_read_lease`]), as last set.
-    #[must_use]
-    pub fn read_lease(&self) -> bool {
-        self.reopen.read_lease.load(Ordering::Acquire)
+    fn lease_setting(&self) -> ReadLease {
+        self.reopen
+            .read_lease
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
-    /// This node's leadership as its Raft core holds it now: whether it leads, its term, its
-    /// commit index and the log index of its effective membership. Asks the local core, no
-    /// round to the followers.
+    fn lease_slot(&self) -> std::sync::MutexGuard<'_, LeaseSlot> {
+        self.lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether this group's leader may serve strong reads from a lease
+    /// ([`Group::set_read_lease`]), as last set and with the voters it has now.
+    #[must_use]
+    pub fn read_lease(&self) -> bool {
+        self.lease_setting()
+            .allows(self.counted_voters().into_iter())
+    }
+
+    /// How many majority rounds this node took as the leader to confirm that it leads.
+    #[must_use]
+    pub fn confirmations(&self) -> u64 {
+        self.reopen.confirmations.load(Ordering::Relaxed)
+    }
+
+    /// This node's leadership as its Raft core holds it now: whether it leads and may hold a lease
+    /// (it votes, as a leader voted out does not, and its voters allow one), its term, its commit
+    /// index and the log index of its effective membership. Asks the local core, no round to the
+    /// followers.
     async fn leadership_now(&self) -> Option<(bool, u64, u64, Option<u64>)> {
+        let (me, setting) = (self.node, self.lease_setting());
         let raft = self.raft();
-        let state = raft.with_raft_state(|st| {
+        let state = raft.with_raft_state(move |st| {
+            let members = st.membership_state.effective();
+            let votes = members.voter_ids().any(|v| v == me);
             (
-                st.server_state == ServerState::Leader,
+                votes
+                    && setting.allows(members.voter_ids())
+                    && st.server_state == ServerState::Leader,
                 st.vote_ref().leader_id().term,
                 st.cluster_committed().map_or(0, |l| l.index),
                 st.membership_state.effective().log_id().map(|l| l.index),
@@ -932,12 +1124,8 @@ impl<M: Machine> Group<M> {
     /// After a majority round that began while this node was `before` and confirmed it
     /// leads: a lease until `until`, if leases are on and it still leads the same term with
     /// the same membership.
-    async fn renew_lease(
-        &self,
-        before: Option<(bool, u64, u64, Option<u64>)>,
-        until: tokio::time::Instant,
-    ) {
-        if !self.reopen.read_lease.load(Ordering::Acquire) {
+    async fn renew_lease(&self, before: Option<(bool, u64, u64, Option<u64>)>, until: LeaseTime) {
+        if self.lease_setting() == ReadLease::Off {
             return;
         }
         let (Some((true, term, _, membership)), Some((true, term_now, _, membership_now))) =
@@ -948,12 +1136,9 @@ impl<M: Machine> Group<M> {
         if term != term_now || membership != membership_now {
             return;
         }
-        let mut lease = self
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if lease.is_none_or(|l| l.until < until) {
-            *lease = Some(Lease {
+        let mut slot = self.lease_slot();
+        if slot.open_in(term) && slot.lease.is_none_or(|l| l.until < until) {
+            slot.lease = Some(Lease {
                 term,
                 membership,
                 until,
@@ -965,26 +1150,22 @@ impl<M: Machine> Group<M> {
     /// index, while its lease holds, it still leads the lease's term and its membership is
     /// the lease's. `None` otherwise (the lease is dropped when the term or membership moved).
     async fn leased_read_index(&self) -> Option<u64> {
-        if !self.reopen.read_lease.load(Ordering::Acquire) {
+        if self.lease_setting() == ReadLease::Off {
             return None;
         }
-        let lease = (*self
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
-        if tokio::time::Instant::now() >= lease.until {
+        let lease = self.lease_slot().lease?;
+        let runs = || lease_clock().is_some_and(|now| now < lease.until);
+        if !runs() {
             return None;
         }
         let (leads, term, committed, membership) = self.leadership_now().await?;
+        let mut slot = self.lease_slot();
         if !leads || term != lease.term || membership != lease.membership {
-            *self
-                .lease
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            slot.lease = None;
             return None;
         }
-        // Checked again after asking the core, which may have waited.
-        (tokio::time::Instant::now() < lease.until).then_some(committed)
+        // Checked again after asking the core, which may have waited, or taken a transfer.
+        (slot.open_in(term) && runs()).then_some(committed)
     }
 
     /// Whether this node leads, without a majority round when its metrics
@@ -1621,6 +1802,18 @@ impl<M: Machine> Group<M> {
         Ok(self.read_local(f))
     }
 
+    /// Wait until this node's Raft state names another leader than `old`, in a term after `term`.
+    pub async fn led_anew(&self, old: NodeId, term: u64) {
+        let anew = move |m: &types::Metrics| {
+            m.current_term > term && m.current_leader.is_some_and(|leader| leader != old)
+        };
+        let raft = self.raft();
+        // A core that stops names none.
+        if (raft.wait(None).metrics(anew, "a new leader").await).is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// Whether this node is a voter and knows no voter that leads.
     fn electing(&self) -> bool {
         electing(self.node, &self.raft().metrics().borrow_watched())
@@ -1799,9 +1992,31 @@ impl<M: Machine> Group<M> {
     }
 
     /// Ask voter `to` to take the lead from this leader now. Asked, not done: a voter that is
-    /// down or behind does not take it, and this node can win again.
+    /// down or behind does not take it, and this node can win again. From
+    /// here on this node holds no read lease in this term.
     pub async fn hand_lead_to(&self, to: NodeId) -> Result<(), WriteError> {
-        let asked = self.raft().trigger().transfer_leader(to).await;
+        {
+            let mut slot = self.lease_slot();
+            slot.asking += 1;
+            slot.lease = None;
+        }
+        let (raft, slot) = (self.raft(), Arc::clone(&self.lease));
+        // In its own task: a caller that gives up leaves no transfer counted as on its way.
+        let asked = tokio::spawn(async move {
+            let asked = raft.trigger().transfer_leader(to).await;
+            // Queued behind the transfer, so the core answers the term it took it in or a later one.
+            let term = raft.with_raft_state(|st| st.vote_ref().leader_id().term);
+            let term = from_core(&raft, term).await.ok().and_then(Result::ok);
+            let term = term.unwrap_or_else(|| raft.metrics().borrow_watched().current_term);
+            let mut slot = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.asking -= 1;
+            slot.given_up = slot.given_up.max(Some(term));
+            asked
+        });
+        let asked = asked.await;
+        let asked = asked.map_err(|e| WriteError::Unavailable(e.to_string()))?;
         asked.map_err(|e| WriteError::Unavailable(e.to_string()))
     }
 
@@ -1840,6 +2055,7 @@ impl<M: Machine> Group<M> {
             learners,
             stopped: self.stopped(),
             restarts: self.reopen.restarts.load(Ordering::Acquire),
+            holds_broken: self.reopen.broken_holds.count(),
         }
     }
 
@@ -1936,16 +2152,17 @@ impl<M: Machine> Group<M> {
 
     /// Hold back this node's proposals on the group until the answer drops: every entry it
     /// proposed before is applied here, and a later one waits its own deadline.
-    pub async fn hold_proposals(
-        &self,
-        deadline: Deadline,
-    ) -> Result<tokio::sync::MutexGuard<'_, ()>, WriteError> {
-        let held = by(deadline, LOCK, self.propose_lock.lock()).await?;
+    pub async fn hold_proposals(&self, deadline: Deadline) -> Result<HeldProposals, WriteError> {
+        let lock = Arc::clone(&self.propose_lock).lock_owned();
+        let lock = by(deadline, LOCK, lock).await?;
         by(deadline, DRAIN, self.pipeline.drained()).await?;
         // A proposal whose caller gave up may have left its entry in the log.
         let raft = self.raft();
-        let last = raft.with_raft_state(|st| st.log_ids.last().map_or(0, |id| id.index));
-        let last = (by(deadline, DRAIN, last).await?)
+        let state = raft.with_raft_state(|st| {
+            let last = st.log_ids.last().map_or(0, |id| id.index);
+            (last, *st.vote_ref().leader_id())
+        });
+        let (last, leader) = (by(deadline, DRAIN, state).await?)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if !self.wait_applied(last, left).await {
@@ -1954,7 +2171,10 @@ impl<M: Machine> Group<M> {
                 late: Late::never(),
             });
         }
-        Ok(held)
+        Ok(HeldProposals {
+            _lock: lock,
+            leader,
+        })
     }
 
     /// Wait, until `deadline`, for this node to lead the group no more: a leader voted out goes
@@ -2010,22 +2230,65 @@ impl<M: Machine> Group<M> {
         voters: BTreeSet<NodeId>,
         deadline: Deadline,
     ) -> Result<(), WriteError> {
+        self.change_voters_with(None, voters, deadline)
+            .await
+            .map(drop)
+    }
+
+    /// [`Self::change_voters`] with this node's proposals held back until the change ends, past
+    /// `deadline` too: it may still come then, and an entry before it would not count its voters.
+    /// Refused where the group has had another leader since the hold began, which held nothing.
+    /// Answers the hold, or none where this node leads no more, which ends it at once.
+    pub async fn change_voters_held(
+        &self,
+        held: HeldProposals,
+        voters: BTreeSet<NodeId>,
+        deadline: Deadline,
+    ) -> Result<Option<HeldProposals>, WriteError> {
+        self.change_voters_with(Some(held), voters, deadline).await
+    }
+
+    async fn change_voters_with(
+        &self,
+        mut held: Option<HeldProposals>,
+        voters: BTreeSet<NodeId>,
+        deadline: Deadline,
+    ) -> Result<Option<HeldProposals>, WriteError> {
         by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
         let raft = self.raft();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "in its own task so the two steps finish together; the caller's wait for \
-                      it is bounded by `deadline`"
-        )]
-        let change =
-            tokio::spawn(
-                async move { from_core(&raft, raft.change_membership(voters, false)).await },
+        let led = held.as_ref().map(|h| h.leader);
+        let term = led.map_or_else(|| raft.metrics().borrow_watched().current_term, |l| l.term);
+        let still_led = led.map(|committed_leader_id| Precondition::CommittedLeaderId {
+            committed_leader_id,
+        });
+        let change = tokio::spawn(async move {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "in its own task so the two steps finish together; the caller's wait for \
+                          it is bounded by `deadline`"
+            )]
+            let mut change = from_core(&raft, raft.change_membership_if(voters, false, still_led));
+            let wait = raft.wait(None);
+            let led_on = wait.metrics(
+                |m| m.state != ServerState::Leader || m.current_term != term,
+                "it leads this term no more",
             );
-        match by(deadline, MEMBERSHIP, change)
+            let changed = tokio::select! {
+                biased;
+                changed = &mut change => changed,
+                // Raft answers a change left undecided in the log only once a leader decides it.
+                _ = led_on => {
+                    drop(held.take());
+                    change.await
+                }
+            };
+            (changed, held)
+        });
+        let (changed, held) = by(deadline, MEMBERSHIP, change)
             .await?
-            .map_err(|e| WriteError::Unavailable(e.to_string()))??
-        {
-            Ok(_) => Ok(()),
+            .map_err(|e| WriteError::Unavailable(e.to_string()))?;
+        match changed? {
+            Ok(_) => Ok(held),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
                 forward(f.leader_id, f.leader_node)
             }
@@ -2365,9 +2628,15 @@ impl<M: Machine> RpcTarget for Group<M> {
 
     fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()> {
         let status = self.status();
-        // Every replica builds its own snapshot, as under openraft's
-        // `LogsSinceLast`; a stopped core would answer an error.
-        if status.stopped.is_some() {
+        // A follower takes one when its log's size asks for it ([`Self::cut_log`]).
+        let by_size = || {
+            let db = &self.reopen.db;
+            let known = |size: eyre::Result<Option<u64>>| size.is_ok_and(|s| s.is_some());
+            known(db.log_bytes(self.id)) && known(db.state_bytes(self.id))
+        };
+        let follows = self.state.flags.led_elsewhere.load(Ordering::Acquire);
+        // A stopped core would answer an error.
+        if status.stopped.is_some() || (follows && by_size()) {
             return Box::pin(std::future::ready(()));
         }
         // No snapshot yet: both 0, so the first build lands at the base cadence, as
@@ -2407,6 +2676,38 @@ impl<M: Machine> RpcTarget for Group<M> {
             });
             if let Err(e) = done.await {
                 tracing::warn!(group, error = %e, "the snapshot file was not let go; tried again");
+            }
+        })
+    }
+
+    fn cut_log(&self, budget: LogBudget) -> BoxFuture<()> {
+        let raft = self.raft();
+        let Some((purged, cut)) = self.next_cut(&raft, budget) else {
+            return Box::pin(std::future::ready(()));
+        };
+        if let Some(hold) = cut.broken {
+            if self.reopen.broken_holds.note(purged, cut.through) {
+                tracing::warn!(
+                    group = self.id,
+                    held_after = hold.after,
+                    cut_through = cut.through,
+                    reason = hold.why,
+                    "the log outgrew its cap: it is cut past what a follower still needs, which gets a new snapshot"
+                );
+            }
+        }
+        let (group, log) = (self.id, self.reopen.log.clone());
+        Box::pin(async move {
+            if cut.snapshot {
+                let _ = raft.trigger().snapshot().await;
+            }
+            if cut.through > purged {
+                let measured =
+                    store::off_workers(move || log.measure(cut.through).map_err(store::io));
+                if let Err(e) = measured.await {
+                    tracing::warn!(group, error = %e, "the entries to cut could not be measured");
+                }
+                let _ = raft.trigger().purge_log(cut.through).await;
             }
         })
     }
@@ -2898,7 +3199,8 @@ impl Engine {
             } else {
                 openraft::SnapshotPolicy::LogsSinceLast(self.config.snapshot_every)
             },
-            max_in_snapshot_log_to_keep: 100,
+            // The engine cuts the log itself, by its size ([`cut`]).
+            max_in_snapshot_log_to_keep: u64::MAX,
             // Snapshot chunks travel as JSON RPC bodies: keep each well under
             // the node's body limit and give it time to arrive.
             snapshot_max_chunk_size: SNAPSHOT_CHUNK_BYTES,
@@ -2906,6 +3208,8 @@ impl Engine {
             // The engine's ticker sends every group's heartbeats at once, so
             // those to one peer travel in one batch ([`heartbeat_ticker`]).
             enable_heartbeat: false,
+            #[cfg(feature = "testing")]
+            removed_leader_step_down: self.db.removed_leader_step_down(),
             ..Default::default()
         }
         .validate()?;
@@ -2948,6 +3252,7 @@ impl Engine {
                 Arc::downgrade(&self.groups),
                 self.config.snapshot_every,
                 self.config.snapshot_scale_bytes,
+                self.config.log_budget,
             )));
         }
         let group = Arc::new(Group {
@@ -2961,20 +3266,22 @@ impl Engine {
                 applied_tx,
                 closed: AtomicBool::new(false),
                 restarts: AtomicU64::new(0),
-                read_lease: AtomicBool::new(false),
+                broken_holds: cut::BrokenHolds::default(),
+                read_lease: RwLock::default(),
+                confirmations: AtomicU64::new(0),
                 log,
                 counting: Arc::clone(&self.counting),
             },
             shared,
             state,
             applied_rx,
-            propose_lock: Mutex::new(()),
+            propose_lock: Arc::default(),
             spec: std::sync::Mutex::new(None),
             pipeline: Arc::new(Pipeline {
                 inflight: watch::channel(0).0,
                 broken: AtomicBool::new(false),
             }),
-            lease: std::sync::Mutex::new(None),
+            lease: Arc::default(),
             caught_up: std::sync::atomic::AtomicU64::new(0),
             receiving: Arc::new(Mutex::new(None)),
             sent,
@@ -3284,6 +3591,30 @@ async fn heartbeat_ticker(
     }
 }
 
+/// On the leader: whether `follower` answered a heartbeat `within` this time.
+fn answers_heartbeats(m: &types::Metrics, follower: NodeId, within: Duration) -> bool {
+    let last = || m.heartbeat.as_ref()?.get(&follower)?.as_ref();
+    last().is_some_and(|last| last.elapsed() < within)
+}
+
+/// On the leader, `node`: how far each follower that still answers has the log.
+fn entries_needed(
+    m: &types::Metrics,
+    node: NodeId,
+    within: Duration,
+) -> impl Iterator<Item = cut::Hold> + '_ {
+    let followers = m.replication.iter().flatten();
+    followers
+        .filter(move |(id, _)| **id != node && answers_heartbeats(m, **id, within))
+        .filter_map(|(_, matched)| {
+            Some(cut::Hold {
+                after: matched.as_ref()?.index,
+                fixed: false,
+                why: "it still needs entries",
+            })
+        })
+}
+
 /// What the snapshot cadence counts from: the record's index `at`, or openraft's where that is
 /// older. Just after a start openraft has not reported one yet.
 fn cadence_from(at: u64, known: Option<u64>) -> u64 {
@@ -3311,11 +3642,13 @@ const CHECKS_AT_ONCE: usize = 8; // groups
 /// ([`RpcTarget::follow_leader`]) and, under a size-aware cadence
 /// ([`Config::snapshot_scale_bytes`]; openraft's own policy is then `Never`), build a snapshot if
 /// it has applied enough entries here past its last one for the state's size
-/// ([`RpcTarget::snapshot_if_due`]). Spawned once; ends when the engine drops.
+/// ([`RpcTarget::snapshot_if_due`]); then have it cut its log if that outgrew its budget
+/// ([`RpcTarget::cut_log`]). Spawned once; ends when the engine drops.
 async fn snapshot_supervisor(
     groups: Weak<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
     every: u64,
     scale: Option<u64>,
+    budget: LogBudget,
 ) {
     let mut tick = tokio::time::interval(SNAPSHOT_CHECK_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -3339,6 +3672,7 @@ async fn snapshot_supervisor(
             if let Some(scale) = scale {
                 t.snapshot_if_due(every, scale).await;
             }
+            t.cut_log(budget).await;
         };
         checks.for_each_concurrent(CHECKS_AT_ONCE, check).await;
     }
@@ -3385,6 +3719,9 @@ mod heartbeat_ticks {
             unreachable!()
         }
         fn follow_leader(&self) -> BoxFuture<()> {
+            unreachable!()
+        }
+        fn cut_log(&self, _: LogBudget) -> BoxFuture<()> {
             unreachable!()
         }
         fn quiet_view(&self, _: bool) -> quiet::View {
@@ -3562,5 +3899,48 @@ mod ahead_rows {
         ahead.applied(2);
         assert_eq!(view.get(b"a".as_slice()), Some(&Some(b"1".to_vec())));
         assert!(ahead.rows.is_empty());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod lease_clock_tests {
+    use std::io;
+    use std::process::{Command, Output};
+
+    use super::{lease_clock, Duration};
+
+    const BEFORE: &str = "LEASE_CLOCK_BEFORE_SECS";
+    const NAME: &str = "lease_clock_tests::the_lease_clock_counts_suspended_time";
+    const SUSPENDED: u64 = 1_000_000;
+
+    /// `args` run in a time namespace, which moves only the clocks that count suspended time.
+    fn with_time_added(args: &[&str]) -> io::Result<Output> {
+        Command::new("sudo")
+            .args(["-n", "unshare", "--time", "--fork", "--boottime"])
+            .arg(SUSPENDED.to_string())
+            .args(args)
+            .output()
+    }
+
+    #[test]
+    fn the_lease_clock_counts_suspended_time() {
+        let now = lease_clock().unwrap();
+        if let Ok(before) = std::env::var(BEFORE) {
+            let before = Duration::from_secs(before.parse().unwrap());
+            assert!(now >= before + Duration::from_secs(SUSPENDED), "{now:?}");
+            return;
+        }
+        let allowed = with_time_added(&["true"]);
+        if !allowed.as_ref().is_ok_and(|a| a.status.success()) {
+            assert!(std::env::var_os("CI").is_none(), "{allowed:?}");
+            eprintln!("SKIPPED: this machine allows no time namespace: {allowed:?}");
+            return;
+        }
+        let before = format!("{BEFORE}={}", now.as_secs());
+        let this = std::env::current_exe().unwrap();
+        let run = with_time_added(&["env", &before, this.to_str().unwrap(), "--exact", NAME]);
+        let run = run.unwrap();
+        let one_passed = String::from_utf8_lossy(&run.stdout).contains("1 passed");
+        assert!(run.status.success() && one_passed, "{run:?}");
     }
 }

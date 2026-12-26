@@ -58,7 +58,7 @@ use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stor
 use super::{has_copy, status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
-use crate::component::action::Admit;
+use crate::component::action::{attempt_end, retry_after_ms, ActionRecord, Admit, RunKey};
 use crate::component::blobs::{
     sources_overflow, Blobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS, MAX_REF_SOURCES,
     MAX_UNREFERENCED_PER_SOURCE,
@@ -919,8 +919,8 @@ impl Node {
             wait;
     }
 
-    /// Makes a call or a view here try replicas for `wait` instead of `APP_WRITE_TIMEOUT`. Tests
-    /// only.
+    /// Makes a call, a view, an app's upgrade and a replica move here give up after `wait` instead
+    /// of `APP_WRITE_TIMEOUT`. Tests only.
     #[cfg(feature = "testing")]
     pub fn set_request_wait(&self, wait: Duration) {
         *(self.probes.request_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -946,14 +946,6 @@ impl Node {
     }
 
     /// How long creating an app here waits for its `init` to commit.
-    /// Make a replica move wait `wait` for its voter change to commit, instead of all that is
-    /// left of the time it may hold writes. Tests only.
-    #[cfg(feature = "testing")]
-    pub fn set_move_voters_wait(&self, wait: Duration) {
-        *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
-            wait;
-    }
-
     /// Make a replica move hold the app's writes for `limit` at most, instead of
     /// `HOLD_WRITES_WITHIN`. Tests only.
     #[cfg(feature = "testing")]
@@ -971,6 +963,25 @@ impl Node {
     #[allow(clippy::unused_self)]
     pub(crate) fn move_hold_limit(&self) -> Duration {
         crate::api::ops::HOLD_WRITES_WITHIN
+    }
+
+    /// Make a replica move wait `wait` for a leader it removes to lead no more, instead of
+    /// `LEAD_ON_WITHIN`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_move_lead_on_wait(&self, wait: Duration) {
+        *(self.probes.move_lead_on_wait.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = wait;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn move_lead_on_wait(&self) -> Duration {
+        *(self.probes.move_lead_on_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(crate) fn move_lead_on_wait(&self) -> Duration {
+        crate::api::ops::LEAD_ON_WITHIN
     }
 
     /// Make a replica move give up on a node that got no further for `stall`, instead of
@@ -1029,17 +1040,6 @@ impl Node {
     #[allow(clippy::unused_self, clippy::unused_async)]
     pub(crate) async fn move_step(&self, _step: &'static str) -> Result<(), ApiError> {
         Ok(())
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn move_voters_wait(&self) -> Duration {
-        *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    #[cfg(not(feature = "testing"))]
-    #[allow(clippy::unused_self)]
-    pub(crate) fn move_voters_wait(&self) -> Duration {
-        crate::node::APP_WRITE_TIMEOUT
     }
 
     #[cfg(feature = "testing")]
@@ -1653,6 +1653,7 @@ impl Node {
                 ran: prepared.hash.clone(),
                 deadline,
                 ahead: extras.ahead.clone(),
+                of_action: false,
             }) as Arc<dyn calimero_app_host::XcallHost>)
         });
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
@@ -2280,7 +2281,7 @@ impl Node {
         };
         self.deliver_xcalls(g, &app_id, &prepared).await;
         self.deliver_job_files(g, &app_id).await;
-        self.run_actions(g, &app_id, &prepared);
+        self.start_actions(g, &app_id, &prepared);
         let now = self.clock.now_ms();
         for (timer, method) in &prepared.abi.methods {
             if method.kind != MethodKind::Timer {
@@ -2293,6 +2294,11 @@ impl Node {
             else {
                 continue;
             };
+            // A tick may read its organization's roles and teams. Behind, none runs: the next
+            // poll finds the slot still due.
+            if !self.caught_up_for(&app_id, None, None).await {
+                return;
+            }
             if let Err(e) = self.tick(g, &app_id, &prepared, timer, slot).await {
                 debug!(app = %app_id, timer, slot, error = %e, "tick not proposed");
             }
@@ -2551,19 +2557,26 @@ impl Node {
             .await
             .map_err(|e| WriteError::Unavailable(e.message))?;
         self.prepare_linked(&req.app_id).await;
-        // The caller's standing (org role, teams, read-only rows) is read from the
-        // system state below: it includes every change committed before the call,
-        // wherever it was committed. A client's call carries the index of the
-        // round its gate made (`CallRequest::sys_index`), which covers that
-        // (`Node::sys_fresh_from`); a timer, delivery or action runs a round.
-        let sys_index = match req.sys_index {
-            Some(i) => {
-                let _caught_up = self.sys_fresh_from(Some(i)).await;
-                Some(i)
-            }
-            None => self.sys_fresh_index().await.0,
-        };
-        let app = self.sys(|s| s.apps.records.get(&req.app_id).cloned());
+        // Another node leads: it may be caught up where this one is not, so it is asked first.
+        if !g.status().is_leader {
+            let leader = g.leader().await;
+            return Err(WriteError::NotLeader { leader }.into());
+        }
+        // The caller's standing (org role, teams, read-only rows) is read below, from root and
+        // from the app's organization, and a run may read anyone's: never from copies older than
+        // those its gate judged it on (`CallRequest::sys_index`, `CallRequest::org_index`), nor,
+        // for an action, a delivery or a call as the app, which carry none, than a round run now.
+        if !self
+            .caught_up_for(&req.app_id, req.sys_index, req.org_index)
+            .await
+        {
+            // A client is told at once; the node's own work is tried again.
+            return Err(match req.sys_index {
+                Some(_) => LocalError::Refused(crate::node::not_caught_up()),
+                None => WriteError::Unavailable("not caught up to judge this call".into()).into(),
+            });
+        }
+        let app = self.app_here(&req.app_id);
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
         let visitor_out = match &req.caller {
@@ -2624,7 +2637,7 @@ impl Node {
         // A read-only member's call runs, but one that would write keys or emit
         // events is refused (v1 discarded such writes; a client is told).
         let read_only = match &app {
-            Some(app) => crate::api::read_only_in(self, app, req.caller.account(), sys_index).await,
+            Some(app) => crate::api::read_only_in(self, app, req.caller.account()),
             None => false,
         };
         // A developer over its daily fuel cap (`max_fuel_per_developer_per_day`) is
@@ -3550,6 +3563,7 @@ impl Node {
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
         let until = tokio::time::Instant::now() + self.request_wait();
+        let mut last = ApiError::unavailable("the call could not be logged in time; try again");
         let mut tried = Vec::new();
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
@@ -3578,6 +3592,7 @@ impl Node {
                     })) if id != self.config.node_id && !addr.is_empty() => Some(addr),
                     Err(LocalError::Write(e)) => {
                         debug!(error = %e, "call not yet possible here");
+                        last = status_of(&e);
                         None
                     }
                 }
@@ -3594,15 +3609,14 @@ impl Node {
                     }
                     Err(e) => match e.downcast::<ApiError>() {
                         Ok(api) if api.code != "UNAVAILABLE" => return Err(api),
-                        _ => {}
+                        Ok(api) => last = api,
+                        Err(_) => {}
                     },
                 }
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        Err(ApiError::unavailable(
-            "the call could not be logged in time; try again",
-        ))
+        Err(last)
     }
 
     /// The most blobs an app holds and the most refs one app may leave unreferenced in another.
@@ -4038,31 +4052,92 @@ impl Node {
         Ok(to_host_applied(a))
     }
 
-    /// Start the app's pending actions this node is not running yet, as its leader, in the
-    /// node's worker pool: each runs off the async workers and logs its end. See
-    /// [Actions](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps).
-    fn run_actions(&self, g: &Arc<Group<AppMachine>>, app_id: &str, prepared: &Prepared) {
+    /// Start the app's pending actions ([`Self::run_actions`]) once this node caught up on the
+    /// app's organization, whose roles and teams they read: in a task of its own, one per app, so
+    /// the wait holds no worker, timer or delivery. Behind, none starts, nothing is logged and no
+    /// attempt counts: the next round tries again.
+    fn start_actions(&self, g: &Arc<Group<AppMachine>>, app_id: &str, prepared: &Prepared) {
+        let none_due = self.action_slots.available_permits() == 0
+            || self.due_actions(g, app_id, prepared).is_empty();
         let Some(node) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
             return;
         };
+        let first = |mut s: std::sync::MutexGuard<'_, HashSet<String>>| s.insert(app_id.to_owned());
+        if none_due || !self.actions_starting.lock().is_ok_and(first) {
+            return;
+        }
+        let (g, app_id, prepared) = (Arc::clone(g), app_id.to_owned(), prepared.clone());
+        self.spawn_until_stopped(async move {
+            if node.caught_up_for(&app_id, None, None).await && g.status().is_leader {
+                node.run_actions(&g, &app_id, &prepared);
+            }
+            if let Ok(mut s) = node.actions_starting.lock() {
+                let _was = s.remove(&app_id);
+            }
+        });
+    }
+
+    /// Whether an action of app `app` runs on this node now. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn runs_an_action(&self, app: &str) -> bool {
+        self.actions_running.lock().is_ok_and(|r| r.runs(app))
+    }
+
+    /// The app's pending actions a worker may take now.
+    fn due_actions(
+        &self,
+        g: &Group<AppMachine>,
+        app_id: &str,
+        prepared: &Prepared,
+    ) -> Vec<DueAction> {
         let pending = g.read_local(|m, _| m.pending_actions());
+        if pending.is_empty() {
+            return Vec::new();
+        }
         let now = self.clock.now_ms();
         let own = self.meter(app_id, &prepared.hash).billed.developer;
-        for record in pending {
+        let due = |record: ActionRecord| {
             let key = (app_id.to_owned(), record.id.clone());
-            let waiting = self
-                .action_retry
-                .lock()
-                .ok()
-                .and_then(|r| r.get(&key).copied());
-            if waiting.is_some_and(|at| now < at) {
-                continue;
+            let retry = self.action_retry.lock().ok()?.get(&key).copied();
+            if retry.is_some_and(|at| now < at) {
+                return None;
             }
             let wall_secs = action_wall_secs(prepared, &record.method);
             let owner = match crate::component::action::charged_app(app_id, &record) {
                 app if app == app_id => own.clone(),
                 sender => self.meter(sender, &prepared.hash).billed.developer,
             };
+            let secs = wall_secs.unwrap_or_default();
+            let runner = self.actions_running.lock().ok()?;
+            let waits = runner.would_admit(&key, &owner, secs, now) == Admit::Wait;
+            (!waits).then_some(DueAction {
+                key,
+                owner,
+                wall_secs,
+                record,
+            })
+        };
+        pending.into_iter().filter_map(due).collect()
+    }
+
+    /// Start the app's pending actions this node is not running yet, as its leader, in the
+    /// node's worker pool: each runs off the async workers and logs its end. See
+    /// [Actions](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps).
+    fn run_actions(
+        self: &Arc<Self>,
+        g: &Arc<Group<AppMachine>>,
+        app_id: &str,
+        prepared: &Prepared,
+    ) {
+        let now = self.clock.now_ms();
+        for due in self.due_actions(g, app_id, prepared) {
+            let DueAction {
+                key,
+                owner,
+                wall_secs,
+                record,
+            } = due;
             let admitted = self.actions_running.lock().map_or(Admit::Wait, |mut r| {
                 r.admit(key.clone(), &owner, wall_secs.unwrap_or_default(), now)
             });
@@ -4079,7 +4154,7 @@ impl Node {
                     }
                 },
             };
-            let (node, g, prepared) = (Arc::clone(&node), Arc::clone(g), prepared.clone());
+            let (node, g, prepared) = (Arc::clone(self), Arc::clone(g), prepared.clone());
             self.spawn_until_stopped(async move {
                 let started = node.clock.now_ms();
                 node.run_action(&g, &prepared, record, wall_secs, refused)
@@ -4101,11 +4176,10 @@ impl Node {
         self: &Arc<Self>,
         g: &Group<AppMachine>,
         prepared: &Prepared,
-        record: crate::component::action::ActionRecord,
+        record: ActionRecord,
         wall_secs: Option<u32>,
         refused: Option<String>,
     ) {
-        use crate::component::action::{attempt_end, retry_after_ms};
         let app_id = g.read_local(|m, _| m.app_id.clone());
         let (failed, retry, used) = match (refused, wall_secs) {
             (Some(why), _) => (Some(why), false, None),
@@ -4189,7 +4263,7 @@ impl Node {
         self: &Arc<Self>,
         app_id: &str,
         prepared: &Prepared,
-        record: &crate::component::action::ActionRecord,
+        record: &ActionRecord,
         wall_secs: u32,
     ) -> Outcome {
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
@@ -4219,6 +4293,7 @@ impl Node {
             ran: prepared.hash.clone(),
             deadline,
             ahead: None,
+            of_action: true,
         });
         let meter = self.meter(app_id, &prepared.hash);
         // What the action reports counts toward the operator's limited secrets its requests
@@ -4309,12 +4384,12 @@ impl Node {
     }
 
     /// The app's `onActionFailed`, if its ABI has a call by that name: told which action
-    /// failed and why, as the action's caller. Best effort, once.
+    /// failed and why, as the action's caller ([`Self::tell_app`]).
     async fn on_action_failed(
         &self,
         app_id: &str,
         prepared: &Prepared,
-        record: &crate::component::action::ActionRecord,
+        record: &ActionRecord,
         why: &str,
     ) {
         const HANDLER: &str = "onActionFailed";
@@ -4339,9 +4414,7 @@ impl Node {
                 record.caller.clone(),
             )
         };
-        if let Err(e) = self.call_component(&req).await {
-            debug!(app = %app_id, action = %record.id, error = %e.message, "onActionFailed did not run");
-        }
+        self.tell_app(req).await;
     }
 
     /// Deliver the head of `source`'s outbox, in order, at most [`DELIVER_BATCH`] messages
@@ -4611,7 +4684,7 @@ impl Node {
     }
 
     /// The source's `onXcallFailed`, if its ABI has one the system may call: told which
-    /// message was dead-lettered and why. Best effort, once. The run takes the message's
+    /// message was dead-lettered and why ([`Self::tell_app`]). The run takes the message's
     /// budget, so the xcalls it sends share that chain's
     /// ([Chain budget](https://calimero-network.github.io/core/protocol/xcall/#chain-budget)).
     async fn on_xcall_failed(
@@ -4648,9 +4721,37 @@ impl Node {
                 Caller::System,
             )
         };
-        if let Err(e) = self.call_component(&req).await {
-            debug!(app = %source, seq = msg.seq, error = %e.message, "onXcallFailed did not run");
+        self.tell_app(req).await;
+    }
+
+    /// Run a failure handler of an app. One the cluster cannot serve now is tried again in the
+    /// background, for as long as a message is ([`XCALL_WINDOW_MS`]); its idempotency key keeps
+    /// it to one run.
+    async fn tell_app(&self, req: CallRequest) {
+        let told = |ran: Result<Applied, ApiError>| match ran {
+            Ok(_) => true,
+            Err(e) => {
+                debug!(app = %req.app_id, handler = %req.method, error = %e.message, "a failure handler did not run");
+                e.status < 500
+            }
+        };
+        if told(self.call_component(&req).await) {
+            return;
         }
+        let Some(node) = self.shared() else {
+            return;
+        };
+        self.spawn_until_stopped(async move {
+            let until = Instant::now() + Duration::from_millis(XCALL_WINDOW_MS);
+            let mut attempts = 1;
+            while Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(backoff_ms(attempts))).await;
+                match node.call_component(&req).await {
+                    Err(e) if e.status >= 500 => attempts += 1,
+                    _ => return,
+                }
+            }
+        });
     }
 
     /// Collect the bytes of blobs the app forgot (idle past their time), at most
@@ -4768,7 +4869,7 @@ impl Node {
                 };
                 let (entry, _replaced) = entry_bytes(&mut cmd);
                 Proposal::Append(entry)
-            }, crate::node::app_write_deadline())
+            }, tokio::time::Instant::now() + self.request_wait())
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
@@ -4887,6 +4988,7 @@ impl calimero_app_host::ActionHost for NodeAction {
         let args = parse_args(args)?;
         let req = ViewRequest {
             action: Some(self.key.clone()),
+            own_round: true,
             ..ViewRequest::new(
                 self.app_id.clone(),
                 method.to_owned(),
@@ -5401,6 +5503,18 @@ struct NodeXcall {
     deadline: Instant,
     /// A run built ahead of the log ([`RunExtras::ahead`]): a call sets it and fails.
     ahead: Option<Arc<AtomicBool>>,
+    /// The run is an action, which may last hours.
+    of_action: bool,
+}
+
+/// A pending action a worker may take now (`Node::due_actions`).
+struct DueAction {
+    key: RunKey,
+    /// The developer it counts against.
+    owner: String,
+    /// The wall clock its method declares; `None` for a method the release no longer has.
+    wall_secs: Option<u32>,
+    record: ActionRecord,
 }
 
 /// The node's refusal of a synchronous xcall, for the guest: the target's ABI refusal as
@@ -5474,15 +5588,19 @@ impl NodeXcall {
         let node = Arc::clone(&self.node);
         let (source, person, ran) = (self.source.clone(), self.person.clone(), self.ran.clone());
         let (method, key) = (method.to_owned(), key.to_owned());
+        let of_action = self.of_action;
         Ok(Box::pin(async move {
             let declared = node.declared_by(&source, &target, &method, &ran);
             let (caller, via) = node
                 .caller_for(&source, &target, &method, person.as_ref(), true, declared)
                 .await
                 .map_err(|e| refusal_text(&e))?;
+            // This copy may have stopped since an action started: its target runs its own round.
+            let org_index = node.org_index_of_app(&target).filter(|_| !of_action);
             let req = CallRequest {
                 idempotency_key: Some(key),
                 sync_from: Some(source),
+                org_index,
                 via,
                 ..CallRequest::new(target, method, args, caller)
             };
@@ -5506,6 +5624,7 @@ impl NodeXcall {
             method.to_owned(),
             self.ran.clone(),
         );
+        let own_round = self.of_action;
         Ok(Box::pin(async move {
             let declared = node.declared_by(&source, &target, &method, &ran);
             let (caller, via) = node
@@ -5514,6 +5633,7 @@ impl NodeXcall {
                 .map_err(|e| refusal_text(&e))?;
             let req = ViewRequest {
                 via,
+                own_round,
                 ..ViewRequest::new(target, method, args, caller)
             };
             match node.view(&req).await {

@@ -212,13 +212,15 @@ impl Holder {
     /// ref), on an organization state that is caught up, and the leader still lists `files` as
     /// ones that may leave.
     async fn holds(&mut self, node: &Node, files: &[[u8; 32]]) -> bool {
-        if !(node.org_fresh_from(None, &self.app.org).await
-            && if self.whole {
-                manages_app(node, &self.app, Some(&self.account))
-            } else {
-                may_handle_files(node, &self.app, Some(&self.account))
-            })
-        {
+        let Ok(app) = node.app_caught_up(&self.app.app_id, None).await else {
+            return false;
+        };
+        let may = if self.whole {
+            manages_app
+        } else {
+            may_handle_files
+        };
+        if !may(node, &app, Some(&self.account)) {
             return false;
         }
         for id in files {
@@ -723,7 +725,7 @@ fn collect(snapshot: &Snapshot<'_>, dir: &FsPath, limits: &BuildLimits) -> eyre:
         snapshot.key,
         snapshot.group,
         snapshot.id,
-        snapshot.file,
+        std::fs::File::open(snapshot.file)?,
         |row| {
             match classify(&row)? {
                 Row::Skip => return Ok(()),

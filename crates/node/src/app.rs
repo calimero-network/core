@@ -613,17 +613,11 @@ impl AppMachine {
     }
 
     /// The segments the sealed files of this app list.
-    #[must_use]
-    pub fn listed_segments(&self) -> Vec<String> {
-        if !self.is_component() {
-            return Vec::new();
-        }
-        self.state
-            .component
-            .blobs
-            .listed_segments()
-            .cloned()
-            .collect()
+    pub fn listed_segments(&self) -> impl Iterator<Item = &String> {
+        (self.is_component())
+            .then(|| self.state.component.blobs.listed_segments())
+            .into_iter()
+            .flatten()
     }
 
     fn is_component(&self) -> bool {

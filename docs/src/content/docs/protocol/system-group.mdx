@@ -248,7 +248,8 @@ three strengths:
   waits up to 2 seconds to apply it. Every request that carries a credential,
   every gated request without one, and every client call on the app's leader
   read the state this way, so a revocation or removal committed through any
-  node holds before the next request anywhere.
+  node holds before the next request anywhere. The organization's group is read
+  the same way (`Node::org_fresh`).
 
 ### One round per request
 
@@ -260,6 +261,9 @@ index the round named (`Principal::sys_index`, `CallRequest::sys_index` on
 index (`Node::sys_fresh_from`) instead of asking the system leader again. A
 client's call or strong view costs one round, about one round trip to the
 system leader, wherever it enters and wherever the app's leader is.
+Its roles, teams and members are in the organization's own group, which root's index says nothing about: the call also carries how far the entry node applied that group (`CallRequest::org_index`), and the app's leader waits to be as far before it judges the caller.
+A view a node hands to another replica carries both indexes the same way, and a synchronous call to another app the second.
+Both are what the entry node had applied when it judged, which can be past the index its round named, so a grant it saw is a grant the leader sees.
 `calimero_system_read_rounds_total` in `/ops/metrics` counts the rounds each
 node begins.
 
@@ -281,9 +285,20 @@ Why the carried index is as fresh as a round of the leader's own:
    ordered it either way too.
 
 If a replica cannot apply the index within 2 seconds, a round of its own would
-name an index at least as high, which it could not apply either; the check goes
-ahead best effort, as `sys_fresh` does. Calls nobody's request started (timers,
-deliveries, actions) carry no index and run a round of their own.
+name an index at least as high, which it could not apply either: whatever judges
+a caller answers `503` (`NOT_CAUGHT_UP` for a call or a view), never on the older copy.
+A request that carries no index (a delivery, an action) is judged after a round the leader
+runs itself, and work of the node's own is tried again until it catches up.
+That holds for a run that serves nobody too (a timer, a delivery, a call as another app), as its code may read anyone's roles and teams: a due tick stays due, and an action that waits is not charged, uses up no attempt and holds none of its developer's running slots (`Node::start_actions` waits once per app).
+A replica that does not lead the app names the leader before it waits, and a view goes on to the app's other replicas when the first could not catch up.
+An app's gate waits longer, up to 5 seconds however many groups it asks (`Config::gate_wait`): nothing of the call has started, and an election with what follows it fits.
+A node that asks a group's leader and learns of a newer one before the answer asks that one instead, within the same wait.
+An organization's group that cannot confirm its leader holds up the rounds sent together with its own once, for at most half a second; from then on it is asked on its own until it answers ([Rounds of several groups](/protocol/reads/#rounds-of-several-groups)).
+A normal election takes 1.2 to 2.4 seconds, which can be longer than the 2 second wait of the other checks: a client that calls the HTTP API directly may then see one `503`, while the client libraries retry it.
+A call whose groups name no leader within its gate's wait is answered `503` too, and nothing of it has run.
+`calimero_catch_up_failures_total` counts the waits that failed, by family of group.
+All of this holds once every node runs a release with it.
+Regressions: `org_standing::*`.
 
 ## Writes
 

@@ -258,6 +258,7 @@ To read a compute method's log lines, run it on your own machine with `meroctl l
   Outage time is forgiven for at most `QUEUED_RUN_TIMEOUT`, and the lost and cancel clocks also end in wall time at ten times their limit.
   Whatever the leader sees or holds, a running run with no final by its attempt's timestamp plus its wall cap plus `DEADLINE_GRACE` plus `QUEUED_RUN_TIMEOUT` ends as failed with reason `timeout`.
   That ceiling is measured on the app clock from the attempt's timestamp, so it survives leader changes.
+  A run with a result method waits past any of these ends while its leader cannot catch up with the system group and the app's organization, whose roles and teams that method may read, and ends once it can.
   The unplaced and cancel clocks start when the current leader first sees the run in that state, and restart with each leader term.
   A granted run no job node takes ends `refused` after `QUEUED_RUN_TIMEOUT` of healthy time, and at most `QUEUED_RUN_TIMEOUT` plus as much again of app time.
   A held report also stands when the job node restarts or forgets the attempt, while the final waits on the leader's own writes.

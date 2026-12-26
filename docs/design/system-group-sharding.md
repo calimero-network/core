@@ -708,7 +708,11 @@ Two mechanisms make that consistent:
    command that judges an actor (`GrantDeployer`, `RevokeDeployer`,
    `CreateDeployment`, `OfferApp`, `WithdrawApp`, `DeleteDeployment`,
    `OfferDeployment`, `AcceptDeployment`, `CancelDeploymentTransfer`,
-   `SetDeploymentSecret`, `ClearDeploymentSecret`). The field is absent with the
+   `SetDeploymentSecret`, `ClearDeploymentSecret`), and, from the
+   `carriedStandings` feature on, `SetBackupKey`, `BindPublisher`,
+   `HandOverPackage` and the commands that add and
+   remove a package's or an app's origin (an app's with its teams, which hold
+   its owner: `Org::standing_on`). The field is absent with the
    cutover off, so those entries keep their bytes. Its trust is the baked-`org`
    trust of `CreateApp`: the attested leader read it; the consent signature is
    still verified against root's credential.

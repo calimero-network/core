@@ -80,7 +80,7 @@ pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
 };
 pub use packages::Packages;
-pub use packages::{PublisherBound, Uninstalled};
+pub use packages::{PublisherBound, Uninstalled, HANDOVER_NEEDS_APPROVE_RELEASES};
 pub use prejudge::{prejudge, refused_without_role};
 pub use recovery::Recovery;
 pub use recovery::{RecoveryFinished, RecoveryStarted};
@@ -3603,7 +3603,8 @@ impl SystemState {
     /// caller resolved from their own shards (their tenant groups) and passed in
     /// — over this (root) state. Release visibility reads an organization's
     /// membership, which lives in its tenant group once the control plane is
-    /// sharded, so the node fans those organizations out and passes them here
+    /// sharded, so the node fans those organizations out and passes them here.
+    /// Who acts for an organization is judged by [`Self::org_judged`] instead
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     fn org_for<'a>(&'a self, org: &str, extra: &'a BTreeMap<OrgId, Org>) -> Option<&'a Org> {
         extra.get(org).or_else(|| self.orgs.records.get(org))
@@ -4238,7 +4239,7 @@ impl SystemState {
         }
         self.deployments.deployers.iter().any(|(key, g)| {
             g.live(now)
-                && matches!(Deployer::from_key(key), Some(Deployer::Org(o)) if self.manages_apps(self.org_for(&o, extra), account, None))
+                && matches!(Deployer::from_key(key), Some(Deployer::Org(o)) if self.manages_apps(self.org_judged(&o, extra.get(&o)), account, None))
         })
     }
 
@@ -4335,7 +4336,7 @@ impl SystemState {
     ) -> bool {
         match owner {
             Deployer::Account(a) => a == account,
-            Deployer::Org(o) => self.manages_apps(self.org_for(o, extra), account, None),
+            Deployer::Org(o) => self.manages_apps(self.org_judged(o, extra.get(o)), account, None),
         }
     }
 
@@ -4410,7 +4411,7 @@ impl SystemState {
     ) -> bool {
         match owner {
             Deployer::Account(a) => a == actor,
-            Deployer::Org(o) => self.is_org_admin(self.org_for(o, extra), actor),
+            Deployer::Org(o) => self.is_org_admin(self.org_judged(o, extra.get(o)), actor),
         }
     }
 
@@ -5445,11 +5446,18 @@ impl SystemState {
     /// a backup opens every app's state, as new code reads it), and an account
     /// its own.
     #[must_use]
-    pub fn may_set_backup_key(&self, holder: &BackupHolder, actor: &str) -> bool {
+    pub fn may_set_backup_key(
+        &self,
+        holder: &BackupHolder,
+        actor: &str,
+        standing: Option<&Org>,
+    ) -> bool {
         let by_operator = self.governance().app_upgrades == Authority::Operator;
         match holder {
             BackupHolder::Operator => by_operator && actor == OPERATOR,
-            BackupHolder::Org(org) => !by_operator && self.approves_upgrades(org, actor),
+            BackupHolder::Org(org) => {
+                !by_operator && self.approves_upgrades_at(self.org_judged(org, standing), actor)
+            }
             BackupHolder::Account(account) => {
                 !by_operator && actor == account && self.accounts.records.contains_key(account)
             }
@@ -5614,16 +5622,25 @@ impl SystemState {
     /// group at propose) when it is this organization's, else this state's own
     /// copy, when no standing is carried. A standing of another
     /// organization is never used, nor any standing on the organization's own tenant
-    /// group, whose record is newer than one read at propose.
+    /// group, whose record is newer than one read at propose, nor, once the cluster version
+    /// brings `CarriedStandings`, one of an organization a joint account owns here.
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>)
     #[must_use]
     pub fn org_judged<'a>(&'a self, org: &str, standing: Option<&'a Org>) -> Option<&'a Org> {
-        if self.own_org.as_deref() == Some(org) {
-            return self.orgs.records.get(org);
+        let own = self.orgs.records.get(org);
+        if self.own_org.as_deref() == Some(org)
+            || (self.cluster_brings(cluster_version::Feature::CarriedStandings)
+                && self.joint_owns(own))
+        {
+            return own;
         }
-        standing
-            .filter(|o| o.org_id == org)
-            .or_else(|| self.orgs.records.get(org))
+        standing.filter(|o| o.org_id == org).or(own)
+    }
+
+    /// Whether `standing` is of an organization deleted since it was read. Apart from
+    /// [`Self::org_judged`], whose answer older entries replay on.
+    pub(crate) fn outlived(&self, org: &str, standing: Option<&Org>) -> bool {
+        standing.is_some() && !self.orgs.records.contains_key(org)
     }
 
     /// Organization `org` as a command that carries a copy of it (`carried`, read from its tenant
@@ -8008,6 +8025,10 @@ pub enum SystemCmd {
         actor: AccountId,
         at: u64,
         proof: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// A sign-in's refresh token: carries the sign-in's assertion, whose
     /// challenge states [`sign_in_args`] (`session / __sign_in`).
@@ -8212,6 +8233,10 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// A package's current signing key hands it to `to`: releases signed by `to` are accepted
     /// from then on, the old key's no longer, and the package's pinned instances follow. The
@@ -8228,6 +8253,10 @@ pub enum SystemCmd {
         /// its private half.
         to_proof: PublisherProof,
         actor: AccountId,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// The operator sets (`Some`, Unix seconds) or lifts (`None`) the
     /// deadline after which a scope that has not approved `version` (or a
@@ -8438,6 +8467,10 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// Remove a registered origin (`package:{package} / __remove_origin /
     /// { origin }`): the sessions opened there end with it.
@@ -8447,6 +8480,10 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// Register `origin` for app instance `app_id` (`{app_id} / __add_origin /
     /// { origin, rpId }`, the passkey `consent` of a manager of the instance):
@@ -8461,6 +8498,10 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// Remove an instance's origin (`{app_id} / __remove_origin / { origin }`).
     RemoveAppOrigin {
@@ -8469,6 +8510,10 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// A manager of `deployment` offers it to `to`, another owner
     /// (`deployment:{id} / __offer_deployment / { to }`); one offer waits at a time.

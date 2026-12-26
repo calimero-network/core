@@ -1,9 +1,25 @@
 //! Hooks for tests that need a crash, a slow apply or a held snapshot build at
 //! an exact moment (feature `testing`; never in a release build).
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::types::GroupId;
+use crate::LeaseTime;
+
+thread_local! {
+    static LEASE_CLOCK_AHEAD: Cell<Option<Duration>> = const { Cell::new(Some(Duration::ZERO)) };
+}
+
+/// Set [`crate::lease_clock`] `ahead` of its time on this thread; `None`: it cannot be read.
+pub fn move_lease_clock(ahead: Option<Duration>) {
+    LEASE_CLOCK_AHEAD.set(ahead);
+}
+
+pub(crate) fn moved_lease_clock(now: Option<LeaseTime>) -> Option<LeaseTime> {
+    Some(now? + LEASE_CLOCK_AHEAD.get()?)
+}
 
 /// Hold back every apply of `group` on the node whose data directory is `dir`
 /// (what it passed to [`crate::Engine::open`]), from its next start or now,
@@ -124,7 +140,7 @@ pub enum BuildPoint {
     /// Not a build: a piece of a snapshot sent to this node, before it writes it. The sender
     /// waits for the answer.
     Receive,
-    /// Not a build: a background count of the state's rows, after its first row.
+    /// Not a build: a background count of the state's or the log's rows, after its first row.
     Count,
     /// After a count or a build read the state's rows, before it sets their size.
     Settle,
@@ -187,6 +203,14 @@ pub fn cut_off(dir: &Path, group: GroupId) {
 pub fn reconnect(dir: &Path, group: GroupId) {
     if let Ok(mut c) = crate::store::CUT_OFF.lock() {
         c.retain(|(d, g)| !(*g == group && d == dir));
+    }
+}
+
+/// Make the node that opens `dir` next go on leading a group it is voted out of, until
+/// `Trigger::refresh_server_state`.
+pub fn lead_after_removal(dir: &Path) {
+    if let Ok(mut l) = crate::store::LEADS_AFTER_REMOVAL.lock() {
+        l.push(dir.to_owned());
     }
 }
 

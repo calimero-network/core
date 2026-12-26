@@ -15,6 +15,8 @@ use calimero_node::testing::{self, RemovalStep};
 use reqwest::StatusCode;
 use serde_json::to_value;
 
+use crate::harness::poll::{until, EVENTUALLY};
+
 /// Every node of `c` that runs, but `gone`.
 fn others(c: &Cluster, gone: u64) -> Vec<Arc<Node>> {
     let on = c.nodes.iter().flatten().map(|r| Arc::clone(&r.node));
@@ -41,8 +43,17 @@ async fn three_voters_and_a_learner() -> (Cluster, u64) {
 /// [`three_voters_and_a_learner`] whose cluster version stays at `version`. Every node but the
 /// first joined through the operator.
 async fn three_voters_and_a_learner_at(version: Option<&str>) -> (Cluster, u64) {
-    let configure = |cfg: &mut calimero_node::Config| {
+    three_voters_and_a_learner_with(|cfg| {
         testing::advertise_cluster_version(&cfg.public_url, version);
+    })
+    .await
+}
+
+async fn three_voters_and_a_learner_with(
+    also: impl Fn(&mut calimero_node::Config),
+) -> (Cluster, u64) {
+    let configure = |cfg: &mut calimero_node::Config| {
+        also(cfg);
         let me = cfg.node_id;
         cfg.peers.retain(|id, _| *id == 1 || *id == me);
         cfg.backup_dir = Some(cfg.data_dir.join("backups"));
@@ -1237,6 +1248,107 @@ async fn a_half_done_removal_waits_for_the_groups_that_vote_on_the_node() {
     goes_on_without(&c, gone).await;
     let now = system_leader(&c).await as u64 + 1;
     assert_eq!(waiting_removals(&c, now).await, [0; 0]);
+}
+
+/// The clock of a node struck from the fleet counts for the read lease of each group that still
+/// votes on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_struck_node_that_still_votes_counts_for_its_groups_lease() {
+    let (c, leader) = three_voters_and_a_learner_with(|cfg| {
+        cfg.app_read_lease = None;
+        testing::report_clock_source(&cfg.public_url, Some("tsc"));
+        testing::ask_clock_sources_every(&cfg.public_url, Duration::ZERO);
+    })
+    .await;
+    let gone = (1..=3).find(|id| *id != leader).unwrap();
+    testing::hold_placed_voters(&c.name, true);
+    let _ = strike(&c, leader, gone).await;
+    struck_everywhere(&c, gone).await;
+    let clock = |source| testing::report_clock_source(&at(&c, gone).config.public_url, source);
+    let led = |leased: bool| {
+        let nodes = others(&c, gone);
+        let sessions = (0..4).filter_map(|k| {
+            let mut held = nodes.iter().filter_map(|n| n.session_replica(k));
+            held.find(|g| g.status().is_leader)
+        });
+        let led: Vec<_> = sessions.collect();
+        assert!(led.iter().all(|g| g.counted_voters().contains(&gone)));
+        !led.is_empty() && led.iter().all(|g| g.read_lease() == leased)
+    };
+    for (source, leased) in [("tsc", true), ("kvm-clock", false), ("tsc", true)] {
+        clock(Some(source));
+        harness::poll::until(harness::poll::EVENTUALLY, source, || led(leased)).await;
+    }
+    testing::hold_placed_voters(&c.name, false);
+}
+
+/// A node registered again is asked for its clock source again, whenever it last answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_registered_again_is_asked_for_its_clock_again() {
+    let (c, leader) = three_voters_and_a_learner_with(|cfg| {
+        cfg.app_read_lease = None;
+        testing::report_clock_source(&cfg.public_url, Some("tsc"));
+        testing::ask_clock_sources_every(&cfg.public_url, Duration::ZERO);
+    })
+    .await;
+    let again = (1..=3).find(|id| *id != leader).unwrap();
+    let leased = |on: bool| {
+        let held = others(&c, again).into_iter().map(|n| n.session_replica(0));
+        let replicas: Option<Vec<_>> = held.collect();
+        replicas.is_some_and(|r| r.iter().all(|g| g.read_lease() == on))
+    };
+    let votes = || at(&c, leader).session_replica(0).unwrap().counted_voters();
+    harness::poll::until(harness::poll::EVENTUALLY, "leased", || leased(true)).await;
+    assert!(votes().contains(&again));
+    for n in others(&c, 0) {
+        testing::ask_clock_sources_every(&n.config.public_url, Duration::from_secs(3600));
+    }
+    testing::report_clock_source(&at(&c, again).config.public_url, Some("kvm-clock"));
+    tokio::time::sleep(Duration::from_secs(1)).await; // two passes, neither of which asks
+    assert!(leased(true));
+    register(&c, leader, again).await;
+    harness::poll::until(harness::poll::EVENTUALLY, "asked again", || leased(false)).await;
+}
+
+/// A node registered again ends its groups' lease before it is asked again, whether its last report
+/// is held already or still on the way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_registered_again_ends_the_lease_before_it_is_asked_again() {
+    let (c, leader) = three_voters_and_a_learner_with(|cfg| {
+        cfg.app_read_lease = None;
+        testing::report_clock_source(&cfg.public_url, Some("tsc"));
+        testing::ask_clock_sources_every(&cfg.public_url, Duration::ZERO);
+    })
+    .await;
+    let again = (1..=3).find(|id| *id != leader).unwrap();
+    let (asker, url) = (at(&c, leader), at(&c, again).config.public_url.clone());
+    let leased = || asker.session_replica(0).is_some_and(|g| g.read_lease());
+    let asks = || testing::clock_asks(&url, leader);
+    until(EVENTUALLY, "leased", leased).await;
+
+    // On the way.
+    testing::hold_clock_answers(&url, true);
+    until(EVENTUALLY, "asked", || asks() == 1).await;
+    register(&c, leader, again).await;
+    assert_eq!(asks(), 1, "the answer is still on the way");
+    testing::let_clock_answers_go(&url);
+    until(EVENTUALLY, "the lease ends", || !leased()).await;
+    let ended = std::time::Instant::now();
+    until(EVENTUALLY, "asked again", || asks() == 2).await;
+    // The passes are 500 ms apart: the lease ended with the answer, not with the next pass.
+    let before = ended.elapsed();
+    assert!(before > Duration::from_millis(250), "{before:?}");
+
+    // Held already.
+    testing::hold_clock_answers(&url, false);
+    until(EVENTUALLY, "leased", leased).await;
+    testing::ask_clock_sources_every(&asker.config.public_url, Duration::from_secs(3600));
+    tokio::time::sleep(Duration::from_secs(1)).await; // an ask under way ends
+    testing::hold_clock_answers(&url, true);
+    assert!(leased());
+    register(&c, leader, again).await;
+    until(EVENTUALLY, "asked again", || asks() == 1).await;
+    assert!(!leased(), "on the report of before");
 }
 
 /// A removal is not done, and the node is named, until no session group votes on the node.

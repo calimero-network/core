@@ -203,6 +203,8 @@ meroctl call -i my-kv get --args '{"key":"a"}' --view --min-index 42
   moves to its next node); the Python client leaves such a node for its next one. A call
   that did commit is answered from its record, never run twice. Give your own
   key when the call must not repeat across restarts of your program.
+  A `503` that is left after the retries does not prove that nothing was written: an earlier try may have committed.
+  Send the call again with the same key, or read the state, before you treat it as not done.
 - **Calling an action** (`#[app::action]`) only starts it: the result is
   `{ "actionId": "a.…" }` and the work happens later on the leader
   ([Timers and actions](/build/guides/timers-and-actions/)).
@@ -239,7 +241,7 @@ call` takes `--dev-passkey FILE` on a development cluster.
 | `413 ARGS_TOO_LARGE` | arguments over 512 KiB | `ArgsTooLarge` |
 | `403 FORBIDDEN` | a read-only team member's call that would write, or a credential that may not do this | `CalimeroError` |
 | `429 QUOTA_EXCEEDED` | the app's developer is over its fuel for the day | `QuotaExceeded` |
-| `503` | the node could not serve it now (`NOT_CAUGHT_UP`, no leader, a timeout); the clients retry | `UnavailableError` (`committed`: `false` or `'unknown'`) |
+| `503` | the node could not serve it now (`NOT_CAUGHT_UP`, no leader, a timeout), as during an election; the clients retry, a caller of the HTTP API does so itself | `UnavailableError` (`committed`: `false` or `'unknown'`) |
 | `400 RESERVED_METHOD` | a method name starting `__` | `CalimeroError` |
 
 Python raises `CloudError(message, status, code, details)` and Rust returns

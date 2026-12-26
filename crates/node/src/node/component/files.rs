@@ -195,6 +195,8 @@ pub(crate) struct Probes {
     /// Names a bogus source in the next call's publish marks, as a faulty leader would.
     pub forge_next_publish: std::sync::atomic::AtomicBool,
     pub run_open_cap: std::sync::atomic::AtomicUsize,
+    /// How long a backup pass copies file bytes, in ms.
+    pub segment_copy_ms: std::sync::atomic::AtomicU64,
     /// Fails the next mark commit: 1 before it is proposed, 2 after it applied, 3 after
     /// another upload committed under the same key.
     pub commit_fault: std::sync::atomic::AtomicU8,
@@ -204,6 +206,22 @@ pub(crate) struct Probes {
     pub replica_behind: std::sync::atomic::AtomicBool,
     /// While set, this node does not send the hand-over command after an app transfer.
     pub hand_over_lost: std::sync::atomic::AtomicBool,
+    /// `Node::hold_confirmed`: 0 off, 1 asked for, 2 while a request waits.
+    pub confirmed_held: std::sync::atomic::AtomicU8,
+    /// The next read of an organization's standing answers `503`.
+    pub standings_lag: std::sync::atomic::AtomicBool,
+    /// While set, the upgrade runs this node drives begin no further pass (`Node::hold_runs`).
+    pub runs_held: std::sync::atomic::AtomicBool,
+    /// Passes after which an upgrade run went back to apps it found behind (`Node::run_passes`).
+    pub run_passes: std::sync::atomic::AtomicU64,
+    /// While set, this node seeds no organization's group it leads (`Node::hold_seeds`).
+    pub seeds_held: std::sync::atomic::AtomicBool,
+    /// The next `UpgradeApp` this node writes answers `503` once it committed.
+    pub upgrade_answer_lost: std::sync::atomic::AtomicBool,
+    /// The writes `Node::write_routed` brought to their group.
+    pub routed_writes: std::sync::atomic::AtomicU64,
+    /// The next `UpgradeApp` this node writes is sent again once it committed.
+    pub upgrade_sent_twice: std::sync::atomic::AtomicBool,
     /// While set, this node's system reads fail.
     pub system_outage: std::sync::atomic::AtomicBool,
     /// While set, this node answers `internal/read-index` `404`, as a release before the route.
@@ -211,6 +229,8 @@ pub(crate) struct Probes {
     /// While set, this node's read-index requests to other groups' leaders wait in their
     /// queues unsent (`Node::hold_leader_indexes`).
     pub leader_indexes_held: std::sync::atomic::AtomicBool,
+    /// How long an upgrade run retries (`Node::retry_runs_for`), in ms; as in production at `u64::MAX`.
+    pub run_retry_ms: std::sync::atomic::AtomicU64,
     /// Wakes the senders [`Probes::leader_indexes_held`] holds once it is lifted.
     pub leader_indexes_go: tokio::sync::Notify,
     /// While set, the leader's delivery round waits before each job delivery.
@@ -234,17 +254,17 @@ pub(crate) struct Probes {
     pub upload_op_wait: std::sync::Mutex<Duration>,
     /// How long creating an app waits for its `init` to commit.
     pub app_start_wait: std::sync::Mutex<Duration>,
-    /// How long a replica move waits for its voter change to commit.
-    pub move_voters_wait: std::sync::Mutex<Duration>,
     /// How long a replica move may hold the app's writes.
     pub move_hold_limit: std::sync::Mutex<Duration>,
+    /// How long a replica move waits for a leader it removes to lead no more.
+    pub move_lead_on_wait: std::sync::Mutex<Duration>,
     /// How long a replica move waits for a node that gets no further.
     pub move_join_stall: std::sync::Mutex<Duration>,
     /// The step a replica move stops at (`Node::stop_move_at`), and whether it fails there.
     pub move_stop: std::sync::Mutex<Option<(&'static str, bool)>>,
     /// The step a replica move is held at now.
     pub move_held: std::sync::Mutex<Option<&'static str>>,
-    /// How long a call or a view here tries replicas.
+    /// How long a call, a view, an app's upgrade and a replica move here try before they give up.
     pub request_wait: std::sync::Mutex<Duration>,
     /// Fails the next segment a body session stores.
     pub segment_store_fault: std::sync::atomic::AtomicBool,
@@ -314,13 +334,25 @@ impl Default for Probes {
             never_placed: std::sync::atomic::AtomicBool::new(false),
             forge_next_publish: std::sync::atomic::AtomicBool::new(false),
             run_open_cap: std::sync::atomic::AtomicUsize::new(MAX_RUN_OPEN_BYTES),
+            segment_copy_ms: std::sync::atomic::AtomicU64::new(
+                crate::node::SEGMENT_COPY_PER_PASS.as_millis() as u64,
+            ),
             commit_fault: std::sync::atomic::AtomicU8::new(0),
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
             replica_behind: std::sync::atomic::AtomicBool::new(false),
             hand_over_lost: std::sync::atomic::AtomicBool::new(false),
+            confirmed_held: std::sync::atomic::AtomicU8::new(0),
+            standings_lag: std::sync::atomic::AtomicBool::new(false),
+            runs_held: std::sync::atomic::AtomicBool::new(false),
+            run_passes: std::sync::atomic::AtomicU64::new(0),
+            seeds_held: std::sync::atomic::AtomicBool::new(false),
+            upgrade_answer_lost: std::sync::atomic::AtomicBool::new(false),
+            routed_writes: std::sync::atomic::AtomicU64::new(0),
+            upgrade_sent_twice: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),
             read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_held: std::sync::atomic::AtomicBool::new(false),
+            run_retry_ms: std::sync::atomic::AtomicU64::new(u64::MAX),
             leader_indexes_go: tokio::sync::Notify::new(),
             deliveries_held: std::sync::atomic::AtomicBool::new(false),
             deliveries_go: tokio::sync::Notify::new(),
@@ -334,8 +366,8 @@ impl Default for Probes {
             ),
             upload_op_wait: std::sync::Mutex::new(super::uploads::PART_FORWARD_TIMEOUT),
             app_start_wait: std::sync::Mutex::new(crate::api::apps::APP_START_WAIT),
-            move_voters_wait: std::sync::Mutex::new(crate::node::APP_WRITE_TIMEOUT),
             move_hold_limit: std::sync::Mutex::new(crate::api::ops::HOLD_WRITES_WITHIN),
+            move_lead_on_wait: std::sync::Mutex::new(crate::api::ops::LEAD_ON_WITHIN),
             move_join_stall: std::sync::Mutex::new(crate::node::restore::JOIN_WAIT),
             move_stop: std::sync::Mutex::new(None),
             move_held: std::sync::Mutex::new(None),
@@ -1220,13 +1252,18 @@ impl Node {
     }
 
     /// Deletes this node's copy of each of `hashes` that no file of an app hosted here lists,
-    /// nothing pins and only one write stored. A file is named by its content, so another
-    /// writer's segment may not be listed yet: that one is left to the sweep.
+    /// nothing pins, no backup waits to copy and only one write stored. A file is named by its
+    /// content, so another writer's segment may not be listed yet: that one is left to the sweep.
     pub(crate) fn delete_unheld_segments<'h>(&self, hashes: impl IntoIterator<Item = &'h str>) {
-        let unheld: Vec<&str> = hashes
+        let mut unheld: Vec<&str> = hashes
             .into_iter()
             .filter(|hash| !self.segment_pinned(hash) && !self.holds_segment(hash))
             .collect();
+        // Asked once: while a note does not read, each time reads the backup directory.
+        if unheld.is_empty() || !self.knows_all_waiting() {
+            return;
+        }
+        unheld.retain(|hash| !self.backup_files.waits_for(hash));
         // Every run ends here, most with no file: nothing to leave the async worker for.
         if unheld.is_empty() {
             return;

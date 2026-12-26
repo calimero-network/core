@@ -16,6 +16,7 @@ futures-util.workspace = true
 openraft = { version = "0.10.2", features = ["serde", "type-alias"] }
 ring.workspace = true
 rocksdb.workspace = true
+rustix.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 hex.workspace = true
@@ -23,6 +24,9 @@ imbl.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "fs", "io-util", "macros"] }
 tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 # Itself with `testing`, for the tests that slow a store's close.

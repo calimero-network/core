@@ -94,6 +94,97 @@ pub(crate) fn clock_ask_every(public_url: &str) -> Option<Duration> {
         .map(|(_, d)| *d)
 }
 
+/// How long a clock answer counts for nodes, by public URL, in place of `CLOCK_ANSWER_LASTS`.
+static CLOCK_LASTS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make an answer about a clock source count for `lasts` at the node at `public_url`.
+pub fn clock_answers_last(public_url: &str, lasts: Duration) {
+    if let Ok(mut c) = CLOCK_LASTS.lock() {
+        c.retain(|(u, _)| u != public_url);
+        c.push((public_url.to_owned(), lasts));
+    }
+}
+
+pub(crate) fn clock_answer_lasts(public_url: &str) -> Option<Duration> {
+    let lasts = CLOCK_LASTS.lock().ok()?;
+    let mine = lasts.iter().find(|(u, _)| u == public_url);
+    mine.map(|(_, d)| *d)
+}
+
+/// Nodes that name another in their answer to `internal/clock`, by public URL.
+static CLOCK_ANSWERED_AS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` answer `internal/clock` as node `id`; `None` lifts it.
+pub fn answer_clock_as(public_url: &str, id: Option<u64>) {
+    if let Ok(mut c) = CLOCK_ANSWERED_AS.lock() {
+        c.retain(|(u, _)| u != public_url);
+        c.extend(id.map(|id| (public_url.to_owned(), id)));
+    }
+}
+
+/// Who asked for a clock source, and whether that answer may go.
+type ClockAsks = Vec<(u64, bool)>;
+
+/// Nodes that hold back their answers to `internal/clock`, by public URL.
+static CLOCK_ANSWERS_HELD: Mutex<Vec<(String, ClockAsks)>> = Mutex::new(Vec::new());
+
+/// Hold back each answer the node at `public_url` gives to `internal/clock` from now on, until
+/// `hold` is `false` or [`let_clock_answers_go`]; its clock source is read before.
+pub fn hold_clock_answers(public_url: &str, hold: bool) {
+    if let Ok(mut h) = CLOCK_ANSWERS_HELD.lock() {
+        h.retain(|(u, _)| u != public_url);
+        if hold {
+            h.push((public_url.to_owned(), Vec::new()));
+        }
+    }
+}
+
+/// Let the answers held back so far at the node at `public_url` go, and no later one.
+pub fn let_clock_answers_go(public_url: &str) {
+    if let Ok(mut h) = CLOCK_ANSWERS_HELD.lock() {
+        for (_, asks) in h.iter_mut().filter(|(u, _)| u == public_url) {
+            asks.iter_mut().for_each(|(_, goes)| *goes = true);
+        }
+    }
+}
+
+/// How often node `asker` asked the node at `public_url` for its clock source since
+/// [`hold_clock_answers`].
+#[must_use]
+pub fn clock_asks(public_url: &str, asker: u64) -> usize {
+    CLOCK_ANSWERS_HELD.lock().map_or(0, |h| {
+        let asks = h.iter().filter(|(u, _)| u == public_url);
+        asks.flat_map(|(_, a)| a)
+            .filter(|(by, _)| *by == asker)
+            .count()
+    })
+}
+
+pub(crate) async fn clock_answer_goes(public_url: &str, asker: u64) {
+    let nth = CLOCK_ANSWERS_HELD.lock().ok().and_then(|mut h| {
+        let (_, asks) = h.iter_mut().find(|(u, _)| u == public_url)?;
+        asks.push((asker, false));
+        Some(asks.len() - 1)
+    });
+    let Some(nth) = nth else { return };
+    let held = || {
+        CLOCK_ANSWERS_HELD.lock().is_ok_and(|h| {
+            let asks = h.iter().find(|(u, _)| u == public_url);
+            asks.and_then(|(_, a)| a.get(nth))
+                .is_some_and(|(_, goes)| !goes)
+        })
+    };
+    while held() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+pub(crate) fn clock_answered_as(public_url: &str) -> Option<u64> {
+    let answers = CLOCK_ANSWERED_AS.lock().ok()?;
+    let mine = answers.iter().find(|(u, _)| u == public_url);
+    mine.map(|(_, id)| *id)
+}
+
 /// Nodes that advertise an older cluster version than this build's, by public URL.
 static ADVERTISED_VERSION: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
@@ -446,6 +537,15 @@ pub(crate) fn segment_read_delay(public_url: &str) -> Option<Duration> {
         .map(|(_, d)| *d)
 }
 
+/// How long the segments of an app without a backup stay in a backup directory, by node.
+pub(crate) static ORPHANED_AFTER: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` delete the segments in its backup directory of
+/// an app without a backup there `after` the directory last changed, not a day.
+pub fn orphaned_after(data_dir: &std::path::Path, after: Duration) {
+    ORPHANED_AFTER.set(data_dir, after);
+}
+
 /// How long a stopped restore waits before its group's leader takes it up again, by node.
 pub(crate) static RESTORE_RESUME: PerNode<Duration> = PerNode::new();
 
@@ -565,20 +665,57 @@ pub(crate) fn files_hidden(data_dir: &std::path::Path) -> bool {
     is_on(&HIDDEN_FILES, data_dir)
 }
 
+/// Backup directories where a backup's rename is not made durable.
+static UNSYNCED_BACKUPS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Have each backup written into `dir` fail once its file has its name, or not.
+pub fn fail_backup_sync(dir: &std::path::Path, on: bool) {
+    toggle(&UNSYNCED_BACKUPS, dir, on);
+}
+
+pub(crate) fn backup_renamed(dir: &std::path::Path) -> std::io::Result<()> {
+    if is_on(&UNSYNCED_BACKUPS, dir) {
+        return Err(std::io::ErrorKind::Other.into());
+    }
+    Ok(())
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =
     Mutex::new(Vec::new());
 
-/// Make each file a backup writes into `dir` (a snapshot copy, kept code, the
-/// kept cluster key) hold the thread that writes it for `delay`, or until
-/// [`heal_backup_files`], as a slow or contended disk's copy and fsync would.
+/// Make each file a backup writes into `dir` (a snapshot copy, kept code, a
+/// segment, the kept cluster key) hold the thread that writes it for `delay`, or until
+/// [`heal_backup_files`], as a slow or contended disk's copy and fsync would; a new `delay` counts
+/// for a write held now too.
 /// [`backup_file_waiting`] says whether one waits meanwhile.
 pub fn slow_backup_files(dir: &std::path::Path, delay: Duration) {
     if let Ok(mut s) = SLOW_BACKUP_FILES.lock() {
         s.retain(|(d, ..)| d != dir);
         s.push((dir.to_owned(), delay, 0));
     }
+}
+
+/// Data directories a test says are on a disk that is low, or is not.
+static LOW_DISKS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Has the node of `data_dir` find its disk low, or not; not, unless a test said so.
+pub fn low_disk(data_dir: &std::path::Path, low: bool) {
+    if let Ok(mut s) = LOW_DISKS.lock() {
+        s.retain(|d| d != data_dir);
+        if low {
+            s.push(data_dir.to_owned());
+        }
+    }
+}
+
+/// What [`low_disk`] said of `data_dir`, never how full the machine that runs the tests is.
+pub(crate) fn disk_low(data_dir: &std::path::Path) -> Option<bool> {
+    LOW_DISKS
+        .lock()
+        .ok()
+        .map(|s| s.iter().any(|d| d == data_dir))
 }
 
 /// Let backup files into `dir` be written at the disk's speed again, a write
@@ -614,11 +751,11 @@ pub(crate) fn backup_file_write(dir: &std::path::Path) {
         e.2 = e.2.saturating_add_signed(n);
         Some(e.1)
     };
-    let Some(delay) = slowed(1) else {
+    if slowed(1).is_none() {
         return;
-    };
+    }
     let started = std::time::Instant::now();
-    while started.elapsed() < delay && slowed(0).is_some() {
+    while slowed(0).is_some_and(|delay| started.elapsed() < delay) {
         std::thread::sleep(Duration::from_millis(1));
     }
     let _left = slowed(-1);
@@ -629,7 +766,8 @@ pub(crate) fn backup_file_write(dir: &std::path::Path) {
 static HELD_BACKUPS: Mutex<Vec<(std::path::PathBuf, usize)>> = Mutex::new(Vec::new());
 
 /// Make a backup into `dir` hold once it has listed the groups it backs up, until
-/// [`release_backups`]: a test changes which groups the node holds meanwhile.
+/// [`release_backups`]: a test changes which groups the node holds meanwhile. With the directory
+/// of one subject in it, only that subject's backup holds, before its snapshot is taken.
 /// [`backup_held`] says whether one waits there.
 pub fn hold_backups(dir: &std::path::Path) {
     if let Ok(mut h) = HELD_BACKUPS.lock() {
@@ -914,6 +1052,30 @@ pub async fn peer_answers(node: &crate::Node, addr: &str) -> eyre::Result<(u16, 
     );
     let answer = asked.await?;
     Ok((answer.status().as_u16(), answer.text().await?))
+}
+
+/// Nodes that answer no other node, by public URL.
+static FROZEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` take every request of another node and answer none, as a
+/// suspended process, until `on` is `false`. What it sends itself still goes out.
+pub fn freeze(public_url: &str, on: bool) {
+    if let Ok(mut f) = FROZEN.lock() {
+        f.retain(|u| u != public_url);
+        if on {
+            f.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Waits while [`freeze`] holds the node at `public_url`.
+pub(crate) async fn frozen(public_url: &str) {
+    while FROZEN
+        .lock()
+        .is_ok_and(|f| f.iter().any(|u| u == public_url))
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Nodes that take each Raft request late, by public URL.

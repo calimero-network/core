@@ -76,8 +76,8 @@ async fn proxy(listen: TcpListener, upstream: String, held: watch::Receiver<bool
     }
 }
 
-struct ProxiedCluster {
-    nodes: Vec<Running>,
+pub(crate) struct ProxiedCluster {
+    pub(crate) nodes: Vec<Running>,
     /// Each node's own address: what clients connect to.
     direct: Vec<String>,
     /// Holds peers' traffic towards each node.
@@ -90,7 +90,7 @@ impl ProxiedCluster {
         Self::start_with(|_| {}).await
     }
 
-    async fn start_with(configure: impl Fn(&mut calimero_node::Config)) -> Self {
+    pub(crate) async fn start_with(configure: impl Fn(&mut calimero_node::Config)) -> Self {
         let deadline = tokio::time::Instant::now() + harness::FORMS_WITHIN;
         // `free_port` hands the port back before the node binds it, so another
         // test can take it meanwhile: a start that loses that race tries again
@@ -131,6 +131,11 @@ impl ProxiedCluster {
                     .unwrap()
                     .socket_addrs(|| None)
                     .unwrap()[0];
+                // One cache of compiled components: each is compiled once here, not on every node.
+                if let Some(first) = dirs.first().map(tempfile::TempDir::path) {
+                    let shared = first.join("components");
+                    std::os::unix::fs::symlink(shared, dir.path().join("components")).unwrap();
+                }
                 config.raft.election_min_ms = ELECTION_MIN_MS;
                 config.raft.election_max_ms = ELECTION_MAX_MS;
                 configure(&mut config);
@@ -168,7 +173,7 @@ impl ProxiedCluster {
         c
     }
 
-    fn client(&self, i: usize) -> Client {
+    pub(crate) fn client(&self, i: usize) -> Client {
         Client::connect(
             &self.direct[i],
             Policy {
@@ -179,7 +184,7 @@ impl ProxiedCluster {
         .unwrap()
     }
 
-    fn system_leader(&self) -> usize {
+    pub(crate) fn system_leader(&self) -> usize {
         (0..3)
             .find(|i| self.nodes[*i].node.system.status().is_leader)
             .expect("a system leader")
@@ -188,7 +193,7 @@ impl ProxiedCluster {
     /// A node that leads neither root nor `org`'s tenant group: holding it holds back no
     /// leader. Their leaders spread over the voters, so the node that leads root need not
     /// lead the organization's group.
-    async fn follower_of(&self, org: &str) -> usize {
+    pub(crate) async fn follower_of(&self, org: &str) -> usize {
         let mut found = None;
         crate::harness::poll::until(
             crate::harness::poll::EVENTUALLY,
@@ -207,6 +212,30 @@ impl ProxiedCluster {
         )
         .await;
         found.expect("a node that leads neither")
+    }
+
+    /// Signs `client` in until node `held` does not lead the group its session lives in, now or
+    /// once each session group is with the voter it settles on (they take turns): a node that
+    /// waits for that leader refuses the session, so holding it holds back every request.
+    async fn sign_in_apart(&self, held: usize, client: &Client, pk: &mut SoftAuthenticator) {
+        let held_back = |shard: usize| {
+            let leads = self.nodes[held].node.session_leads();
+            shard % self.nodes.len() == held || leads.get(shard).is_some_and(|(_, leads)| *leads)
+        };
+        for _ in 0..64 {
+            let session = client.sign_in(pk).await.unwrap();
+            let shard = calimero_node::system::shard::refresh_shard(&session.refresh_token);
+            let shard = shard.expect("a session token names its group");
+            if !held_back(shard as usize) {
+                // The held node has the sign-ins too, or it would be behind from the start.
+                let at = self.client(held);
+                at.use_session(session).await;
+                assert!(self.nodes[held].node.sys_fresh().await);
+                let _me = at.auth().me().await.unwrap();
+                return;
+            }
+        }
+        panic!("every session landed in a group the held node leads");
     }
 
     /// A node that leads neither root nor the session group of `refresh`, a refresh token:
@@ -239,7 +268,11 @@ impl ProxiedCluster {
     }
 }
 
-async fn signed_up(c: &ProxiedCluster, i: usize, name: &str) -> (Client, SoftAuthenticator) {
+pub(crate) async fn signed_up(
+    c: &ProxiedCluster,
+    i: usize,
+    name: &str,
+) -> (Client, SoftAuthenticator) {
     let client = c.client(i);
     let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
     let _s = client.sign_up(&mut pk, name).await.unwrap();
@@ -248,19 +281,23 @@ async fn signed_up(c: &ProxiedCluster, i: usize, name: &str) -> (Client, SoftAut
 
 /// An organization `owner` makes with `who` as a member: an `accounts` list reaches the
 /// organization's members (a sign-up makes no organization any more).
-async fn shared_org(owner: &Client, pk: &mut SoftAuthenticator, who: &Client) -> String {
-    let org = owner
-        .orgs()
-        .create("Acme", None, None)
-        .await
-        .map(wire)
-        .unwrap()["orgId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+pub(crate) async fn shared_org(owner: &Client, pk: &mut SoftAuthenticator, who: &Client) -> String {
+    let org = org_of(owner).await;
+    join(owner, pk, who, &org).await;
+    org
+}
+
+pub(crate) async fn org_of(owner: &Client) -> String {
+    let made = owner.orgs().create("Acme", None, None).await;
+    let made = made.map(wire).unwrap();
+    made["orgId"].as_str().unwrap().to_owned()
+}
+
+/// `who` joins `owner`'s organization `org` as a member.
+pub(crate) async fn join(owner: &Client, pk: &mut SoftAuthenticator, who: &Client, org: &str) {
     let token = owner
         .orgs()
-        .invite_create(&org, typed(json!({ "role": "member" })), Some(pk))
+        .invite_create(org, typed(json!({ "role": "member" })), Some(pk))
         .await
         .map(wire)
         .unwrap()["token"]
@@ -268,7 +305,6 @@ async fn shared_org(owner: &Client, pk: &mut SoftAuthenticator, who: &Client) ->
         .unwrap()
         .to_owned();
     let _r = who.orgs().invite_redeem(&token).await.unwrap();
-    org
 }
 
 /// `k` as `cl` reads it, through a strong view, or the refusal as text.
@@ -384,6 +420,7 @@ async fn a_grant_is_honoured_by_a_follower_that_has_not_applied_it_yet() {
 
     // Hold the leader's appends to the follower, then grant Bob through the
     // leader: the other follower's ack commits it.
+    c.sign_in_apart(follower, &alice, &mut a).await;
     c.hold[follower].send_replace(true);
     let _ok = alice
         .apps()
@@ -493,6 +530,7 @@ async fn a_revocation_holds_on_a_follower_that_has_not_applied_it_yet() {
     assert!(read.is_ok(), "granted: {:?}", read.err());
 
     // Hold the follower, revoke Bob through the leader, call through the follower.
+    c.sign_in_apart(follower, &alice, &mut a).await;
     c.hold[follower].send_replace(true);
     let _ok = alice.apps().access(&app, vec![]).await.unwrap();
     assert!(
@@ -522,6 +560,28 @@ async fn a_revocation_holds_on_a_follower_that_has_not_applied_it_yet() {
     let read = call.await.unwrap();
     let err = read.expect_err("a revocation committed before the request must hold");
     assert_eq!(err.code(), Some("NOT_FOUND"), "{err}");
+}
+
+/// A session ended through another node is never accepted by a node that has not applied that yet
+/// and cannot catch up: it answers `503`, not as the session it still holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_is_behind_accepts_no_session_ended_elsewhere() {
+    let c = ProxiedCluster::start().await;
+    let leader = c.system_leader();
+    let follower = (leader + 1) % 3;
+    let (bob, mut b) = signed_up(&c, leader, "bob").await;
+    c.sign_in_apart(follower, &bob, &mut b).await;
+    let elsewhere = c.client(follower);
+    elsewhere.use_session(bob.session().await.unwrap()).await;
+    let me = elsewhere.auth().me().await;
+    assert!(me.is_ok(), "before it ends: {:?}", me.err());
+
+    c.hold[follower].send_replace(true);
+    let _ended = bob.auth().logout().await.unwrap();
+    let held = elsewhere.auth().me().await.map(wire);
+    c.hold[follower].send_replace(false);
+    let refused = held.expect_err("the session ended before this request");
+    assert!(refused.to_string().starts_with("503"), "{refused}");
 }
 
 /// A member removed from an organization through the leader no longer reaches the
@@ -725,6 +785,7 @@ async fn a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfe
     let applied =
         |n: &calimero_node::Node| n.sys(|s| s.apps.records.get(&app).map(|r| r.owner.clone()));
     assert_eq!(applied(follower_node), Some(bob_account.clone()));
+    c.sign_in_apart(follower, &bob_on_leader, &mut b).await;
     c.hold[follower].send_replace(true);
     bob_on_leader
         .apps()
@@ -965,6 +1026,7 @@ async fn a_deployment_deleted_through_the_leader_is_gone_on_a_follower_behind() 
 
     // Hold the follower, delete through the leader, then read anonymously
     // on the follower.
+    c.sign_in_apart(follower, &alice, &mut alice_pk).await;
     c.hold[follower].send_replace(true);
     let _deleted = alice
         .deployments()
@@ -987,7 +1049,7 @@ async fn a_deployment_deleted_through_the_leader_is_gone_on_a_follower_behind() 
 
 /// Read-index rounds every node began on the system group so far
 /// (`calimero_system_read_rounds_total`).
-fn rounds(c: &ProxiedCluster) -> u64 {
+pub(crate) fn rounds(c: &ProxiedCluster) -> u64 {
     c.nodes
         .iter()
         .map(|r| r.node.sys_rounds.load(std::sync::atomic::Ordering::SeqCst))
@@ -1164,6 +1226,7 @@ async fn a_revocation_committed_before_the_round_holds_on_a_leader_behind() {
 
     // Hold the app's leader, revoke Bob through the system leader, then make
     // the round a request would make now.
+    c.sign_in_apart(app_leader, &alice, &mut a).await;
     c.hold[app_leader].send_replace(true);
     let _ok = alice.apps().access(&app, vec![]).await.unwrap();
     let (index, _caught_up) = c.nodes[sys_leader].node.sys_fresh_index().await;
@@ -1345,8 +1408,10 @@ async fn an_undo_counts_lost_writes_from_a_majority_where_the_restore_points_nod
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    // Held, the holder misses a write the other two commit.
-    c.hold[holder].send_replace(true);
+    // Held, the holder has not applied a write the other two commit. Only the app's group: a node
+    // cut off from the system groups judges no request.
+    let dir = holder_node.config.data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, holder_group.id());
     let _r = at_leader
         .apps()
         .call(
@@ -1371,7 +1436,7 @@ async fn an_undo_counts_lost_writes_from_a_majority_where_the_restore_points_nod
             format!("apps/{app}/undo").as_str(),
         ))
         .await;
-    c.hold[holder].send_replace(false);
+    calimero_log::testing::release_apply(&dir, holder_group.id());
     let plan: serde_json::Value = plan.unwrap();
     assert_eq!(plan["available"], true, "{plan}");
     let lost = &plan["apps"][0]["lostWrites"];
@@ -1556,6 +1621,7 @@ async fn under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once() {
     // Hold the leader's appends to the follower; Bob's view of the app through
     // it now, refused before the grant, confirms root's and the organization's
     // rounds, which the lease lets the next checks reuse.
+    c.sign_in_apart(follower, &alice, &mut a).await;
     c.hold[follower].send_replace(true);
     let refused = bob
         .apps()
@@ -1644,6 +1710,7 @@ async fn under_a_lease_an_app_granted_elsewhere_is_readable_at_once() {
     // Hold the leader's appends to the follower; Bob's view of the app through
     // it now, refused before the grant, confirms root's and the organization's
     // rounds, which the lease lets the next checks reuse.
+    c.sign_in_apart(follower, &alice, &mut a).await;
     c.hold[follower].send_replace(true);
     let refused = bob
         .apps()
@@ -1724,6 +1791,7 @@ async fn under_a_lease_a_key_made_elsewhere_is_accepted_at_once() {
     let warm = c.client(follower);
     let _s = warm.sign_in(&mut pk).await.unwrap();
 
+    c.sign_in_apart(follower, &alice, &mut pk).await;
     c.hold[follower].send_replace(true);
     warm.auth().me().await.unwrap();
     let key = alice

@@ -251,8 +251,9 @@ alike: their state is rows too ([The system group's tables](/protocol/storage/#t
 | --- | --- |
 | Heartbeat | 200 ms |
 | Election timeout | 1.2–2.4 s |
-| Snapshot after | 1000 applied entries |
-| Log entries kept behind a snapshot | 100 |
+| Snapshot after | 1000 applied entries, more for a state over 16 MiB (on the leader) |
+| Log kept (its budget) | a fifth of the state, from 4 to 256 MiB (`cut::STATE_PER_LOG`, `LOG_BUDGET_MIN`, `LOG_BUDGET_MAX`); on the leader up to the state's size while no newer snapshot is due |
+| Log kept for a follower that needs it | at most twice the budget, so 8 to 512 MiB (`cut::HELD_BUDGETS`) |
 | Snapshot chunk on the wire | 1 MiB (`SNAPSHOT_CHUNK_BYTES`) |
 | Snapshot install timeout | 10 s per chunk RPC |
 
@@ -333,9 +334,32 @@ A backup, an export, a restore point or the recovery disk gets a file of everyth
 On a replica that does not lead, that file goes with its last reader.
 A file sealed for one of them also serves as the group's next snapshot: openraft takes it without a second file being written, and may cut the log up to it.
 Whoever reads the file (a transfer to a follower, a backup, an export, a restore point, the recovery disk) holds a **lease** on it: a newer snapshot replaces it in the group's record at once, and the file is deleted when its last reader is done.
-If the leader has no file when a follower needs one, it asks the follower whether it answers, seals a new file and sends that one.
+If the leader has no file when a follower needs one, or its file is older than one budget of log (below), it asks the follower whether it answers, seals a new file and sends that one.
+A file just sealed for a follower is sent for four election timeouts, whatever was written meanwhile, and while no seal succeeds, the old file is.
+The old file is also sent while the data disk has less free space than a new file and 256 MiB for the log (`leases::SEAL_RESERVE_BYTES`).
+That space is read when the file is asked for, not while it is written, and two groups that seal at once each count the same space.
+Each new file writes the whole state once, so after one sealed for a follower the next waits until the log written since is larger than the state, and than one budget; until then the file there is sent, unless it is gone.
+A follower that answers, but whose transfers keep failing, thus costs the leader about as many bytes of files as of log, and one file.
+Another follower that joins meanwhile may get a file with more than a budget of log after it, and may need a second one.
 Followers that wait together share one seal, a node seals at most two files at once for followers, and the group goes on taking writes meanwhile.
 A seal that fails (a full disk) is tried again after a second, then ever less often, up to once a minute.
+
+**Cutting the log.** Each replica checks its own log once a second, by its size in bytes.
+A log over its budget loses its oldest entries until it is an eighth of the budget under it, after a new snapshot if the last one is too old for that.
+Where a snapshot writes a file, on the leader, one is taken for a cut only when the log since the last is larger than the state, so a cut never writes more than the log it lets go.
+Until then, or until the next regular snapshot, the log stays longer.
+The leader keeps entries longer for two reasons: a snapshot is being sent, whose receiver needs every entry after it next, and a follower still needs entries.
+Either counts only while the node in question answers: a heartbeat, or a piece of the snapshot, within the last four election timeouts.
+A node answers neither while it installs a snapshot, so an install that takes longer than that no longer holds the log.
+The node may then need another snapshot after each install, for as long as writes outrun its installs.
+The entries before a file being sent are let go first, so only those after it count.
+Both hold the log only until it takes twice its budget.
+Then the leader cuts it all the same, logs that once with the group and the reason, counts it in `calimero_group_log_holds_broken_total`, and the follower gets a new snapshot.
+A follower that is down, or hangs, holds nothing: back soon, it gets the entries it missed; back after a cut, one snapshot and the entries since.
+A log whose size is still being counted (after an upgrade from a release that did not keep it) is cut up to 100 entries behind its last snapshot, as those releases cut it, until the size is known.
+Where a cut lands is worked out from the average entry, so a log of very uneven entries is cut a little early or late.
+A follower cuts by its own budget without knowing what others need, so after a change of leader a follower that lags may need a snapshot the old leader would have spared it.
+
 A file no group's record names, left by a crash during a seal, a transfer or a receive, is deleted when the node opens its store.
 
 ## Groups come and go with the directory
@@ -419,14 +443,18 @@ before writing anything. The leader:
    ones in flight finish, a new one waits. It hands over what is left and changes
    the voter set to the new replicas (joint consensus). A leader that leaves
    steps down before the hold ends, so no file is committed through it that the
-   new voters lack. A hand-over that fails is tried again for 5 s, then ends the
+   new voters lack.
+   The move waits up to 1 s (`LEAD_ON_WITHIN`) for that.
+   Past it the move goes on to its last step with the hold kept until that leader steps down, within the 10 s below.
+   A hand-over that fails is tried again for 5 s, then ends the
    move `503` with the voters unchanged.
    Writes are held for at most 10 s at a time (`HOLD_WRITES_WITHIN`), from before
    the hold is taken until the old leader stepped down: a call made meanwhile waits and
    then commits, within the 20 s it waits for its own write.
    Past the 10 s before the voter change the writes go on, the voters are as they were and the
    move answers `503`: send it again.
-   Past them during the change it answers `503` too, and the change may still commit;
+   Past them during the change it answers `503` too, and the change may still commit: this
+   node's writes stay held until it ended or the node leads no more (`Group::change_voters_held`);
 6. records the new replica list (the replicas that stay first, in their
    order), after which reconcile stops the group on nodes that left.
 

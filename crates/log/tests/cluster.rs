@@ -13,9 +13,9 @@ use calimero_log::store::Db;
 use calimero_log::testing::Asked;
 use calimero_log::types::LogId;
 use calimero_log::{
-    BoxFuture, Comparison, Config, Digests, Engine, Group, GroupId, GroupState, Machine, NodeId,
-    PortableRow, Proposal, RpcRequest, RpcResponse, Stage, Staged, StateDigest, StateTx, Transport,
-    WatchReceiver as _, WriteError,
+    BoxFuture, Comparison, Config, Digests, Engine, Group, GroupId, GroupState, LogBudget, Machine,
+    NodeId, PortableRow, Proposal, RpcRequest, RpcResponse, Stage, Staged, StateDigest, StateTx,
+    Transport, WatchReceiver as _, WriteError,
 };
 
 /// A key-value machine: command `key=value` sets, output is the previous value.
@@ -83,6 +83,12 @@ struct Net {
     snapshots: Mutex<Vec<(NodeId, String)>>,
     /// Nodes whose snapshots stop after the first piece until they are taken out.
     paused: Mutex<BTreeSet<NodeId>>,
+    /// Nodes that answer heartbeats and get no entries.
+    behind: Mutex<BTreeSet<NodeId>>,
+    /// Nodes that take snapshots and answer no append.
+    mute: Mutex<BTreeSet<NodeId>>,
+    /// Nodes that take every request and never answer.
+    hung: Mutex<BTreeSet<NodeId>>,
     /// How long each piece of a snapshot takes, in milliseconds.
     piece_ms: std::sync::atomic::AtomicU64,
     /// From whom to whom nothing arrives, and nothing says so.
@@ -112,7 +118,15 @@ impl Transport for Wire {
             RpcRequest::Snapshot(piece) => Some((piece.id.clone(), piece.offset)),
             _ => None,
         };
+        let append = matches!(&request, RpcRequest::Append(_));
+        let entries = matches!(&request, RpcRequest::Append(rpc) if !rpc.entries.is_empty());
         Box::pin(async move {
+            if append && net.mute.lock().unwrap().contains(&target) {
+                return Err("no answer to an append".into());
+            }
+            if entries && net.behind.lock().unwrap().contains(&target) {
+                return Err("too slow for entries".into());
+            }
             if piece.is_some() {
                 let ms = net.piece_ms.load(std::sync::atomic::Ordering::Relaxed);
                 tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -125,6 +139,9 @@ impl Transport for Wire {
                     }
                 }
                 None => {}
+            }
+            if net.hung.lock().unwrap().contains(&target) {
+                return std::future::pending().await;
             }
             let down = net.down.lock().unwrap().clone();
             if down.contains(&target) || down.contains(&me) {
@@ -166,6 +183,12 @@ struct Cluster {
 const KEY: [u8; 32] = [7; 32];
 const LATE: Duration = Duration::from_millis(100); // twice `config()`'s heartbeat
 
+/// About twenty small entries.
+const SMALL_LOG: LogBudget = LogBudget {
+    min: 4096,
+    max: 1 << 20,
+};
+
 fn config() -> Config {
     Config {
         heartbeat_ms: 50,
@@ -173,6 +196,7 @@ fn config() -> Config {
         election_max_ms: 600,
         snapshot_every: 20,
         snapshot_scale_bytes: None,
+        log_budget: SMALL_LOG,
         memory: Default::default(),
     }
 }
@@ -1025,6 +1049,7 @@ struct DiskCluster {
     applies: HashMap<NodeId, Arc<Mutex<Vec<u64>>>>,
     /// Nodes whose machine applies with `skew`.
     skewed: BTreeSet<NodeId>,
+    config: Config,
 }
 
 impl DiskCluster {
@@ -1034,7 +1059,7 @@ impl DiskCluster {
             dir.path(),
             &KEY,
             Arc::new(Wire(Arc::clone(&self.net), id)),
-            config(),
+            self.config.clone(),
         )
         .unwrap();
         let applies = Arc::new(Mutex::new(Vec::new()));
@@ -1073,17 +1098,22 @@ impl DiskCluster {
     }
 
     async fn new(n: u64) -> Self {
-        Self::skewed(n, &[]).await
+        Self::with(n, &[], config()).await
     }
 
     /// A cluster whose nodes `skewed` apply differently from the others.
     async fn skewed(n: u64, skewed: &[NodeId]) -> Self {
+        Self::with(n, skewed, config()).await
+    }
+
+    async fn with(n: u64, skewed: &[NodeId], config: Config) -> Self {
         let mut c = Self {
             net: Arc::new(Net::default()),
             dirs: HashMap::new(),
             groups: HashMap::new(),
             applies: HashMap::new(),
             skewed: skewed.iter().copied().collect(),
+            config,
         };
         for id in 1..=n {
             let _g = c.start_node(id, tempfile::tempdir().unwrap()).await;
@@ -1476,7 +1506,8 @@ async fn portable_rows_seed_a_group_under_another_clusters_key() {
     let engine = Arc::clone(&c.net.engines.read().unwrap()[&lid]);
     let (_index, snapshot_id, file) = engine.snapshot_file(1).unwrap().unwrap();
     let mut rows = Vec::new();
-    calimero_log::read_snapshot_rows(&KEY, 1, &snapshot_id, &file, |row| {
+    let file = std::fs::File::open(&file).unwrap();
+    calimero_log::read_snapshot_rows(&KEY, 1, &snapshot_id, file, |row| {
         rows.push(row);
         Ok(())
     })
@@ -2192,11 +2223,10 @@ async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
     engine.shutdown().await;
 }
 
-/// Snapshots are each replica's own: under a size-aware cadence every replica,
-/// not only the leader, takes one, as openraft's `LogsSinceLast` does under the
-/// fixed cadence, so a follower's log is purged too.
+/// Under a size-aware cadence only the leader snapshots by its entries, yet every replica cuts
+/// its own log once that outgrows its budget.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn every_replica_snapshots_when_the_cadence_is_size_aware() {
+async fn every_replica_cuts_its_log_when_the_cadence_is_size_aware() {
     let net = Arc::new(Net::default());
     let cfg = Config {
         snapshot_scale_bytes: Some(4096),
@@ -2225,25 +2255,21 @@ async fn every_replica_snapshots_when_the_cadence_is_size_aware() {
     groups[&1].initialize(voters).await.unwrap();
     let c = Cluster { net, dirs, groups };
 
-    // The base cadence is snapshot_every = 20 and the state is far under one
-    // 4 KiB unit, so each replica's first build is due once 20 entries applied.
-    for i in 0..30 {
-        let _index = put(&c, &format!("k{i}"), &format!("v{i}")).await;
+    let value = "v".repeat(200);
+    for i in 0..40 {
+        let _index = put(&c, "k", &format!("{i}{value}")).await;
     }
-    for (id, _) in &engines {
-        let mut snapped = None;
+    for (id, engine) in &engines {
+        let cut = || c.groups[id].metrics().purged.is_some();
         for _ in 0..80 {
-            snapped = c.groups[id].metrics().snapshot.map(|l| l.index);
-            if snapped.is_some() {
+            if cut() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let at = snapped.unwrap_or_else(|| panic!("node {id} never took a snapshot"));
-        assert!(
-            at >= 20,
-            "node {id}'s snapshot covers the applied entries: {at}"
-        );
+        assert!(cut(), "node {id} never cut its log");
+        let left = engine.log_bytes(1).unwrap().unwrap();
+        assert!((1024..=SMALL_LOG.min).contains(&left), "node {id}: {left}");
     }
     for (_, engine) in &engines {
         engine.shutdown().await;
@@ -3222,11 +3248,13 @@ mod snapshot_leases {
             kept(&c, old) == 1 && others.iter().all(|id| kept(&c, *id) == 0)
         })
         .await;
-        for id in &others {
-            let m = c.groups[id].metrics();
-            assert!(m.snapshot.is_some_and(|l| l.index >= 100), "node {id}");
-            assert!(m.purged.is_some(), "node {id} cut its log");
-        }
+        wait_for("a snapshot and a log cut on each follower", || {
+            others.iter().all(|id| {
+                let m = c.groups[id].metrics();
+                m.snapshot.is_some_and(|l| l.index >= 100) && m.purged.is_some()
+            })
+        })
+        .await;
 
         // A follower without a file starts again from its point, and writes none.
         let dir = c.stop(others[0]).await;
@@ -3382,60 +3410,392 @@ mod snapshot_leases {
         assert!(at >= last && file.exists());
     }
 
-    /// Entries, snapshots and log cuts go on while a new node is sent a file, which is replaced
-    /// several times over before it has arrived: the node still gets there.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_node_catches_up_while_entries_and_log_cuts_go_on() {
+    /// Write `writes` entries of 10 KiB (as the log stores them) to a state of 3 MiB while a new node is sent it, slower
+    /// than they come; the files it was sent until it had all, the holds broken for it, and the most
+    /// the log held before the first of them, in the state's budgets.
+    async fn joins_during(writes: usize) -> (usize, u64, f64) {
         let mut c = DiskCluster::new(3).await;
         let value = "v".repeat(256 * 1024);
         for i in 0..12 {
             let _index = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
         }
-        for i in 0..130 {
-            let _index = c.put("n", &format!("{i}")).await;
-        }
         let leader = c.leader().await;
-        let purged = |c: &DiskCluster| {
-            let metrics = c.groups[&leader].raft().metrics();
-            let purged = metrics.borrow_watched().purged;
-            purged.map_or(0, |l| l.index)
-        };
+        let purged = |c: &DiskCluster| c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
         wait_for("a log cut", || purged(&c) > 0).await;
-        let cut = purged(&c);
-        c.net
-            .piece_ms
-            .store(150, std::sync::atomic::Ordering::Relaxed);
-        let engine = c.engine(leader);
         let _held = c.net.paused.lock().unwrap().insert(4);
         let adding = c.join(leader, 4).await;
         let first_piece = || !c.net.snapshots.lock().unwrap().is_empty();
         wait_for("the transfer", first_piece).await;
-        let since = std::time::Instant::now();
+
+        let engine = c.engine(leader);
+        let small = &value[..5 * 1024];
+        let broken = || c.groups[&leader].status().holds_broken;
         let mut served = BTreeSet::new();
-        let mut i = 0;
-        while !adding.is_finished() || purged(&c) <= cut {
-            assert!(
-                since.elapsed() < Duration::from_secs(15),
-                "not there after {i} entries and {} files",
-                served.len()
-            );
-            let _index = c.put("n", &format!("during {i}")).await;
-            i += 1;
-            let _new = served.insert(engine.snapshot_file(1).unwrap().unwrap().1);
-            if served.len() > 3 {
-                let _go = c.net.paused.lock().unwrap().remove(&4);
+        let mut held = 0;
+        for i in 0..writes {
+            let _index = c.put("n", &format!("{i}{small}")).await;
+            let log = engine.log_bytes(1).unwrap().unwrap();
+            if broken() == 0 {
+                held = held.max(log);
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            let _new = served.insert(engine.snapshot_file(1).unwrap().unwrap().1);
         }
         assert!(served.len() > 3, "replaced several times over");
-        adding.await.unwrap().unwrap();
+        // The log is checked once a second.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let before = broken();
+        let _go = c.net.paused.lock().unwrap().remove(&4);
+        caught_up(adding).await;
+        assert_eq!(broken(), before, "it is there");
         let last = c.put("n", "last").await;
+        let joined = &c.groups[&4];
+        assert!(joined.wait_applied(last, Duration::from_secs(10)).await);
+        let kept = joined.read_local(|m, _| m.get("k11"));
+        assert!(kept.is_some_and(|v| v == format!("11{value}")));
+        let sent = c.net.snapshots.lock().unwrap().clone();
+        let files: BTreeSet<_> = sent.into_iter().map(|(_, id)| id).collect();
+        let budget = engine.state_bytes(1).unwrap().unwrap() / 5;
+        (files.len(), before, held as f64 / budget as f64)
+    }
+
+    /// The state's budget is about 610 KiB: the log grows to 900 KiB for the transfer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_transfer_holds_the_log_past_its_budget() {
+        let (files, broken, _held) = joins_during(90).await;
+        assert_eq!((files, broken), (1, 0));
+    }
+
+    /// Past twice the budget the hold is broken, and the node gets a newer file: once or more, by
+    /// when the once-a-second checks fall between the writes, and never for less than a budget.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_joins_though_writes_outrun_its_first_transfer() {
+        let (files, broken, held) = joins_during(300).await;
+        assert!((1..=3).contains(&broken), "{broken}");
+        assert_eq!(files as u64, broken + 1);
+        assert!(held > 1.9, "broken at {held} budgets");
+    }
+
+    impl DiskCluster {
+        /// Writes of about 200 bytes each.
+        async fn put_small(&self, writes: usize) {
+            for i in 0..writes {
+                let _index = self.put("n", &format!("{i:0100}")).await;
+            }
+        }
+
+        async fn follower(&self) -> (NodeId, NodeId) {
+            let leader = self.leader().await;
+            (leader, leader % 3 + 1)
+        }
+
+        /// How many snapshots `id` was sent until it had everything.
+        async fn sent_to(&self, id: NodeId) -> usize {
+            let last = self.put("n", "last").await;
+            let all = self.groups[&id].wait_applied(last, Duration::from_secs(10));
+            assert!(all.await, "node {id}");
+            let sent = self.net.snapshots.lock().unwrap();
+            sent.iter().filter(|(to, _)| *to == id).count()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_slow_follower_holds_the_log_until_the_cap() {
+        let c = DiskCluster::new(3).await;
+        c.put_small(5).await;
+        let (leader, slow) = c.follower().await;
+        let log = || c.engine(leader).log_bytes(1).unwrap().unwrap();
+        let broken = || c.groups[&leader].status().holds_broken;
+
+        let _held = c.net.behind.lock().unwrap().insert(slow);
+        while log() < SMALL_LOG.min * 3 / 2 {
+            c.put_small(1).await;
+        }
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(log() > SMALL_LOG.min, "held");
+        let _go = c.net.behind.lock().unwrap().remove(&slow);
+        assert_eq!((c.sent_to(slow).await, broken()), (0, 0));
+
+        let _held = c.net.behind.lock().unwrap().insert(slow);
+        // No further: each cap's worth of log more breaks the hold again.
+        while broken() == 0 {
+            c.put_small(1).await;
+        }
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(log() <= SMALL_LOG.min * 2, "{}", log());
+        let _go = c.net.behind.lock().unwrap().remove(&slow);
+        assert_eq!((c.sent_to(slow).await, broken()), (1, 1));
+    }
+
+    /// One back soon gets the entries it missed; one down for long holds nothing, and gets one
+    /// snapshot instead.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_follower_that_is_down_does_not_hold_the_log() {
+        let c = DiskCluster::new(3).await;
+        c.put_small(5).await;
+        let (leader, down) = c.follower().await;
+        let _cut = c.net.down.lock().unwrap().insert(down);
+        c.put_small(5).await;
+        let _back = c.net.down.lock().unwrap().remove(&down);
+        assert_eq!(c.sent_to(down).await, 0);
+
+        let had = c.groups[&down].applied();
+        let _cut = c.net.down.lock().unwrap().insert(down);
+        let log = || c.engine(leader).log_bytes(1).unwrap().unwrap();
+        while log() < SMALL_LOG.min * 3 / 2 {
+            c.put_small(1).await;
+        }
+        let purged = || c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
+        wait_for("the log to be cut past it", || purged() > had).await;
+        assert_eq!(c.groups[&leader].status().holds_broken, 0);
+        // Those tried while it was down.
+        c.net.snapshots.lock().unwrap().clear();
+        let _back = c.net.down.lock().unwrap().remove(&down);
+        let sent = c.sent_to(down).await;
+        assert_eq!(sent, 1, "{:?}", c.net.snapshots.lock().unwrap());
+    }
+
+    /// The leader writes the whole state for a snapshot, a follower only a record.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_leader_writes_no_file_for_less_log_than_its_state() {
+        const STATE: u64 = 2 * 1024 * 1024;
+        let mut config = config();
+        config.snapshot_every = 1_000_000;
+        config.snapshot_scale_bytes = Some(u64::MAX);
+        let c = DiskCluster::with(3, &[], config).await;
+        let value = "v".repeat(32 * 1024);
+        for i in 0..STATE / value.len() as u64 {
+            let _index = c.put(&format!("k{i}"), &value).await;
+        }
+        let (leader, follower) = c.follower().await;
+        let covered = |id: NodeId| c.groups[&id].metrics().snapshot.map_or(0, |l| l.index);
+        while covered(leader) == 0 {
+            let _index = c.put("k0", &value).await;
+        }
+        let (file, record) = (covered(leader), covered(follower));
+        let writes = |part: u64| part * STATE / 4 / value.len() as u64;
+        for _ in 0..writes(3) {
+            let _index = c.put("k0", &value).await;
+        }
+        wait_for("the follower's cut", || covered(follower) > record).await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(covered(leader), file, "a file for less than the state");
+        for _ in 0..writes(2) {
+            let _index = c.put("k0", &value).await;
+        }
+        wait_for("the leader's file", || covered(leader) > file).await;
+    }
+
+    /// Holds each count of a size on one node, until dropped: a test that fails would wait for it.
+    struct HeldCount(PathBuf);
+
+    impl HeldCount {
+        fn at(dir: PathBuf) -> Self {
+            hold_build(&dir, 1, BuildPoint::Count);
+            Self(dir)
+        }
+    }
+
+    impl Drop for HeldCount {
+        fn drop(&mut self) {
+            release_build(&self.0, 1);
+        }
+    }
+
+    /// A cut of a large log reads more than it may while appends wait: the size stays known all
+    /// the same, or the next cut goes by the snapshot alone, past what a follower needs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_large_cut_keeps_the_log_a_slow_follower_needs() {
+        const MIB: u64 = 1024 * 1024;
+        let mut config = config();
+        config.log_budget.min = 40 * MIB;
+        config.log_budget.max = 40 * MIB;
+        let c = DiskCluster::with(3, &[], config).await;
+        let (leader, slow) = c.follower().await;
+        let log = || c.engine(leader).log_bytes(1).unwrap();
+        let purged = || c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
+        let value = "v".repeat(32 * 1024);
+        let mut last = 0;
+        while log().unwrap() < 8 * MIB {
+            last = c.put("n", &value).await;
+        }
         assert!(
-            c.groups[&4]
+            c.groups[&slow]
                 .wait_applied(last, Duration::from_secs(10))
                 .await
         );
+        let _count = HeldCount::at(c.dir(leader));
+        let _held = c.net.behind.lock().unwrap().insert(slow);
+        while purged() == 0 {
+            let _index = c.put("n", &value).await;
+        }
+        let until = tokio::time::Instant::now() + Duration::from_millis(2500);
+        while tokio::time::Instant::now() < until {
+            assert!(log().is_some(), "the size was lost");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let _go = c.net.behind.lock().unwrap().remove(&slow);
+        assert_eq!(c.sent_to(slow).await, 0);
+        assert_eq!(c.groups[&leader].status().holds_broken, 0);
     }
+
+    /// The leader keeps trying to send it a snapshot: that holds nothing while it never answers.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_follower_that_hangs_does_not_hold_the_log() {
+        let c = DiskCluster::new(3).await;
+        c.put_small(5).await;
+        let (leader, hangs) = c.follower().await;
+        let had = c.groups[&hangs].applied();
+        let _hung = c.net.hung.lock().unwrap().insert(hangs);
+        let purged = || c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
+        let log = || c.engine(leader).log_bytes(1).unwrap().unwrap();
+        while log() < SMALL_LOG.min * 3 / 2 {
+            c.put_small(1).await;
+        }
+        wait_for("the log to be cut past it", || purged() > had).await;
+        let tried = || {
+            let sent = c.net.snapshots.lock().unwrap();
+            sent.iter().any(|(to, _)| *to == hangs)
+        };
+        wait_for("a transfer to it", tried).await;
+        while log() < SMALL_LOG.min * 7 / 4 {
+            c.put_small(1).await;
+        }
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(log() <= SMALL_LOG.min, "held at {}", log());
+        assert_eq!(c.groups[&leader].status().holds_broken, 0);
+    }
+
+    /// A node that answers the pieces it is sent, though no heartbeat, holds the log.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_slow_transfer_holds_the_log_by_the_pieces_answered() {
+        let mut c = DiskCluster::new(3).await;
+        let value = "v".repeat(256 * 1024);
+        for i in 0..48 {
+            let _index = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
+        }
+        let leader = c.leader().await;
+        let purged = |c: &DiskCluster| c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
+        wait_for("a log cut", || purged(&c) > 0).await;
+        (c.net.piece_ms).store(750, std::sync::atomic::Ordering::Relaxed);
+        let adding = c.join(leader, 4).await;
+        wait_for("the transfer", || {
+            !c.net.snapshots.lock().unwrap().is_empty()
+        })
+        .await;
+        // Only now: the leader learns from an append's answer that it needs a snapshot.
+        let _mute = c.net.mute.lock().unwrap().insert(4);
+        let (at, _, _file) = c.engine(leader).snapshot_file(1).unwrap().unwrap();
+        let small = &value[..16 * 1024];
+        // Past the time a heartbeat's answer counts, so only the pieces hold the log.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        // More than the log's budget of 1 MiB after the snapshot, less than twice that.
+        for _ in 0..84 {
+            let _index = c.put("n", small).await;
+        }
+        let sending = |c: &DiskCluster| c.groups[&4].applied() < at;
+        while sending(&c) {
+            assert!(purged(&c) <= at, "cut to {} while {at} is sent", purged(&c));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _heard = c.net.mute.lock().unwrap().remove(&4);
+        c.net
+            .piece_ms
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        caught_up(adding).await;
+    }
+}
+
+/// A voter change that outlasts its caller holds back this node's proposals until it came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn proposals_stay_held_until_a_voter_change_given_up_on_ends() {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let g = &c.groups[&lid];
+    let within = |ms| tokio::time::Instant::now() + Duration::from_millis(ms);
+    let held = g.hold_proposals(within(5_000)).await.unwrap();
+    let others = c.groups.keys().copied().filter(|id| *id != lid);
+    c.net.down.lock().unwrap().extend(others);
+    let changed = g.change_voters_held(held, [lid].into(), within(300)).await;
+    assert!(matches!(changed, Err(WriteError::TimedOut { .. })));
+    let e = g.hold_proposals(within(300)).await.unwrap_err();
+    assert!(e.to_string().contains("earlier proposal"), "{e}");
+    c.net.down.lock().unwrap().clear();
+    let _held = g.hold_proposals(within(10_000)).await.unwrap();
+    assert_eq!(g.status().voters, [lid]);
+}
+
+/// A hold of the proposals vouches for no later term: another leader may have written in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hold_from_before_the_lead_was_lost_and_won_again_changes_no_voters() {
+    let c = cluster(1).await;
+    let _first = put(&c, "a", "1").await;
+    let g = &c.groups[&leader(&c).await];
+    let within = |ms| tokio::time::Instant::now() + Duration::from_millis(ms);
+    let held = g.hold_proposals(within(5_000)).await.unwrap();
+    let term = g.metrics().current_term;
+    let engine = c.net.engines.read().unwrap()[&g.node_id()].clone();
+    let other = openraft::raft::AppendEntriesRequest {
+        vote: openraft::Vote::new_committed(term + 1, 99),
+        prev_log_id: None,
+        entries: Vec::new(),
+        leader_commit: None,
+    };
+    let _answer = engine.handle_rpc(1, RpcRequest::Append(other)).await;
+    for _ in 0..200 {
+        if g.metrics().current_term > term + 1 && g.status().is_leader {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(g.status().is_leader, "it leads no more");
+    let voters: std::collections::BTreeSet<_> = [g.node_id()].into();
+    let changed = g
+        .change_voters_held(held, voters.clone(), within(5_000))
+        .await;
+    assert!(
+        matches!(changed, Err(WriteError::Unavailable(_))),
+        "{changed:?}"
+    );
+    let held = g.hold_proposals(within(5_000)).await.unwrap();
+    let _held = (g.change_voters_held(held, voters, within(5_000)).await).unwrap();
+}
+
+/// A leader voted down leaves a voter change undecided in its log, which Raft does not answer:
+/// its proposals are held no longer. Meanwhile each one ends at its own deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_voted_down_holds_no_proposals_for_an_undecided_voter_change() {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let g = &c.groups[&lid];
+    let within = |ms| tokio::time::Instant::now() + Duration::from_millis(ms);
+    let written = |deadline| g.propose(|_, _| Proposal::Append(b"a=2".to_vec()), deadline);
+    let held = g.hold_proposals(within(5_000)).await.unwrap();
+    let others = c.groups.keys().copied().filter(|id| *id != lid);
+    c.net.down.lock().unwrap().extend(others.clone());
+    let changed = g.change_voters_held(held, [lid].into(), within(500)).await;
+    assert!(matches!(changed, Err(WriteError::TimedOut { .. })));
+    let locked = "earlier proposal";
+    let e = written(within(300)).await.unwrap_err();
+    assert!(e.to_string().contains(locked), "{e}");
+
+    let raft = g.raft();
+    let last = raft.with_raft_state(|st| st.log_ids.last().cloned());
+    let last = last.await.unwrap();
+    let candidate = openraft::Vote::new(1_000, others.clone().next().unwrap());
+    let engine = c.net.engines.read().unwrap()[&lid].clone();
+    for _ in 0..50 {
+        let vote = openraft::raft::VoteRequest::new(candidate, last);
+        let _answer = engine.handle_rpc(1, RpcRequest::Vote(vote)).await;
+        if !g.status().is_leader {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!g.status().is_leader, "it still leads");
+    let e = written(within(1_000)).await.unwrap_err();
+    assert!(!e.to_string().contains(locked), "{e}");
 }
 
 /// A follower whose install of a snapshot takes longer than its leader waits for one answer.

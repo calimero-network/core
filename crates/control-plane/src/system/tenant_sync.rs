@@ -270,6 +270,37 @@ pub fn root_diff(
     out
 }
 
+/// Another organization's record as root has it, but in each run root does not call finished the
+/// apps this replica (`held`) noted as moved stay so: root hears of a move here from the run's
+/// own organization, once the run comes back to it.
+fn keep_moved(mut org: Org, held: Option<&Org>) -> Org {
+    let open = org.upgrade_runs.iter_mut().filter(|(_, r)| !r.finished);
+    for (id, run) in open {
+        let moved = held.and_then(|h| h.upgrade_runs.get(id)).map(|r| &r.done);
+        for app in moved.into_iter().flatten() {
+            if run.apps.contains(app) && !run.done.contains(app) {
+                let _failure = run.failed.remove(app);
+                run.done.push(app.clone());
+            }
+        }
+    }
+    org
+}
+
+/// Keeps in `records` a sync brings the apps their open runs moved on the replica as it is when
+/// they are written: an app may have moved since they were worked out.
+pub fn keep_moved_since(records: &mut [RootRecord], held: &SystemState) {
+    for record in records {
+        if let RootRecord::Org {
+            id,
+            record: Some(org),
+        } = record
+        {
+            **org = keep_moved((**org).clone(), held.orgs.records.get(id));
+        }
+    }
+}
+
 /// The part of [`root_diff`] that scans root's registries whole (the other
 /// organizations they name, packages, bundles, nodes, deployments, publishers,
 /// origins, the cluster's records): skipped when the caller knows the replica
@@ -304,7 +335,10 @@ fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mu
         .collect();
     let source: BTreeMap<OrgId, Org> = named
         .into_iter()
-        .filter_map(|id| root.orgs.records.get(id).map(|o| (id.clone(), o.clone())))
+        .filter_map(|id| {
+            let o = root.orgs.records.get(id)?;
+            Some((id.clone(), keep_moved(o.clone(), held.get(id))))
+        })
         .collect();
     out.extend(
         diff_map(&held, &source)
@@ -827,6 +861,66 @@ mod tests {
             "{narrow:?}"
         );
         assert!(root_diff(&tenant, &root, "acme", &named, true, None).len() > 1);
+    }
+
+    /// A sync keeps the apps a replica noted as moved by another organization's run while root has
+    /// that run open, and nothing else of the replica's; it then finds nothing more to bring.
+    /// Once root calls the run finished, or has it no more, root's record is taken whole.
+    #[test]
+    fn a_sync_keeps_what_an_open_run_moved_here() {
+        let org = |runs: serde_json::Value| -> Org {
+            serde_json::from_value(serde_json::json!({
+                "orgId": "pub", "name": "Pub", "members": {}, "teams": {}, "createdAt": 1,
+                "upgradeRuns": runs,
+            }))
+            .unwrap()
+        };
+        let run = |done: &[&str], failed: serde_json::Value, finished: bool| {
+            serde_json::json!({
+                "runId": "r", "package": "p", "version": "2.0.0", "by": "a", "startedAt": 1,
+                "apps": ["a1", "a2", "a3"], "done": done, "failed": failed, "finished": finished,
+            })
+        };
+        let mut root = SystemState::default();
+        let package = serde_json::json!({
+            "name": "p", "signerId": "did:key:z", "owner": "a", "versions": { "1.0.0": {
+                "version": "1.0.0", "mpk": "m", "mpkSize": 1, "source": "upload",
+                "services": { "": "b" }, "installedBy": "a", "installedAt": 0, "orgs": ["pub"],
+            } },
+        });
+        let package = serde_json::from_value(package).unwrap();
+        let _prev = root.packages.records.insert("p".into(), package);
+        let mut tenant = SystemState::default();
+        let none = serde_json::json!({});
+        let sync = |tenant: &mut SystemState, runs: serde_json::Value, at: u64| {
+            let mut root = root.clone();
+            let _prev = root.orgs.records.insert("pub".into(), org(runs));
+            let diff = |tenant: &_| root_diff(tenant, &root, "acme", &BTreeSet::new(), true, None);
+            apply_sync(tenant, "acme", at - 1, at, diff(tenant)).unwrap();
+            assert!(diff(tenant).is_empty(), "sync {at} is not the last");
+            tenant.orgs.records["pub"].upgrade_runs.clone()
+        };
+        let open = |done: &[&str], failed| serde_json::json!({ "r": run(done, failed, false) });
+        let _first = sync(&mut tenant, open(&[], none.clone()), 1);
+        let hold = |tenant: &mut SystemState, moved: &[&str]| {
+            let held = tenant.orgs.records.get_mut("pub").unwrap();
+            let r = held.upgrade_runs.get_mut("r").unwrap();
+            r.done = moved.iter().map(|a| (*a).to_owned()).collect();
+            r.failed = [("a3".to_owned(), serde_json::json!("here"))].into();
+        };
+        // `other` is no app of the run.
+        hold(&mut tenant, &["a1", "other"]);
+        let failed = serde_json::json!({ "a1": "late" });
+        let kept = sync(&mut tenant, open(&["a2"], failed), 2);
+        assert_eq!(kept["r"].done, ["a2", "a1"]);
+        assert!(kept["r"].failed.is_empty(), "{kept:?}");
+
+        let finished = serde_json::json!({ "r": run(&["a2"], none.clone(), true) });
+        let ended = sync(&mut tenant, finished, 3);
+        assert_eq!(ended["r"].done, ["a2"]);
+        let _again = sync(&mut tenant, open(&[], none), 4);
+        hold(&mut tenant, &["a1"]);
+        assert!(sync(&mut tenant, serde_json::json!({}), 5).is_empty());
     }
 
     /// With the accounts root changed since the replica last matched it known, a diff reads

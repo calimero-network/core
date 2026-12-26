@@ -18,7 +18,7 @@ use crate::machine::{
 use crate::store::{log_key, LogStore, CUT_READ_BYTES};
 use crate::types::{Bytes, Entry, LogId};
 use crate::{BoxFuture, Config, Engine, Machine, NodeId, Proposal, RpcRequest, RpcResponse};
-use crate::{StateTx, Transport};
+use crate::{LogBudget, StateTx, Transport};
 
 const KEY: [u8; 32] = [3; 32];
 const GROUP: GroupId = 7;
@@ -425,6 +425,30 @@ async fn a_cut_of_much_log_leaves_its_size_to_a_count() {
     }
 }
 
+/// What a cut measured before says the size, also when openraft makes it at an earlier index
+/// first, or only at a later one.
+#[tokio::test]
+async fn a_cut_of_much_log_measured_before_keeps_its_size() {
+    let big = "x".repeat(CUT_READ_BYTES as usize / 4);
+    for cuts in [&[6, 10][..], &[10]] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &KEY).unwrap();
+        let mut log = open_log(&db, GROUP);
+        let entries: Vec<Entry> = (1..=24).map(|i| entry(i, &big)).collect();
+        log.append(entries, IOFlushed::noop()).await.unwrap();
+        for through in [6, 10] {
+            log.measure(through).unwrap();
+        }
+        for through in cuts {
+            log.purge(log_id(*through)).await.unwrap();
+            assert_log_counted(&db);
+        }
+        log.measure(17).unwrap();
+        log.purge(log_id(17)).await.unwrap();
+        assert_log_counted(&db);
+    }
+}
+
 /// A size row that does not decode is a missing one: the group opens and counts again.
 #[tokio::test]
 async fn a_size_row_that_does_not_decode_is_counted_again() {
@@ -730,10 +754,15 @@ impl Transport for Nowhere {
 }
 
 async fn engine(dir: &Path) -> (Arc<Engine>, Arc<crate::Group<Rows>>) {
-    let engine = Engine::open(1, dir, &KEY, Arc::new(Nowhere), Config::default()).unwrap();
+    engine_with(dir, Config::default()).await
+}
+
+async fn engine_with(dir: &Path, config: Config) -> (Arc<Engine>, Arc<crate::Group<Rows>>) {
+    let engine = Engine::open(1, dir, &KEY, Arc::new(Nowhere), config).unwrap();
     let group = engine.start_group(GROUP, Rows).await.unwrap();
     let voters = BTreeMap::from([(1, "node-1".to_owned())]);
     group.initialize(voters).await.unwrap();
+    until("it leads", || crate::RpcTarget::leads(&*group)).await;
     (engine, group)
 }
 
@@ -811,12 +840,241 @@ async fn a_size_that_falls_below_zero_is_counted_again() {
     assert_log_counted(&engine.db);
 }
 
+/// Holds the counts of the group's rows; a test that fails lets go too, or its runtime never ends.
+struct HeldCount<'a>(&'a Path);
+
+impl<'a> HeldCount<'a> {
+    fn at(dir: &'a Path) -> Self {
+        crate::testing::hold_build(dir, GROUP, crate::testing::BuildPoint::Count);
+        Self(dir)
+    }
+}
+
+impl Drop for HeldCount<'_> {
+    fn drop(&mut self) {
+        crate::testing::release_build(self.0, GROUP);
+    }
+}
+
+/// A count can take hours, and starts over with the node: the log is cut meanwhile. The
+/// snapshot and that cut settle both sizes, so the budget holds from there on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_group_whose_count_never_ends_still_cuts_its_log() {
+    let dir = tempfile::tempdir().unwrap();
+    older_store(dir.path()).await;
+    let held = HeldCount::at(dir.path());
+    let (engine, group) = engine(dir.path()).await;
+    assert_eq!(engine.log_bytes(GROUP).unwrap(), None);
+    let fresh_from = &group.state.flags.fresh_from;
+    fresh_from.set(u64::MAX, Duration::ZERO);
+    crate::RpcTarget::cut_log(&*group, LogBudget::default()).await;
+    assert_eq!(fresh_from.get(), 0, "any file is sent meanwhile");
+    for i in 0..1100 {
+        propose(&group, &format!("a={i}")).await;
+    }
+    let entries = || engine.db.summary().unwrap().groups[&GROUP].log_entries;
+    until("the log is cut", || entries() < 300).await;
+    until("both sizes are known", || both_known(&engine)).await;
+    drop(held);
+    engine.shutdown().await;
+}
+
+/// Which file a follower is sent, by the log after it: the one there is, or one sealed for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_with_over_a_budget_of_log_after_it_is_sealed_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    let log_budget = LogBudget {
+        min: 4096,
+        max: 1 << 20,
+    };
+    let config = Config {
+        // A file just sealed is sent for four of these: longer than this test takes.
+        election_max_ms: 5000,
+        log_budget,
+        ..Config::default()
+    };
+    let (engine, group) = engine_with(dir.path(), config).await;
+    // A budget of 12 KiB, and a file larger than all the log written after it here.
+    propose(&group, &format!("a={}", "v".repeat(60 * 1024))).await;
+    group.snapshot_now().await.unwrap();
+    until("the log is cut up to the file", || {
+        engine.log_bytes(GROUP).unwrap().is_some_and(|b| b < 1024)
+    })
+    .await;
+    let mut asked = StateMachine::reopened(
+        GROUP,
+        Arc::clone(&engine.db),
+        group.state.clone(),
+        Arc::clone(&group.shared),
+        Arc::new(watch::channel(0).0),
+    );
+    let check = || crate::RpcTarget::cut_log(&*group, log_budget);
+    let small = format!("b={}", "v".repeat(1024));
+
+    propose(&group, &small).await;
+    group.state.flags.fresh_from.set(u64::MAX, Duration::ZERO);
+    check().await;
+    let file = asked.get_current_snapshot().await.unwrap().unwrap();
+    assert!(
+        matches!(file.snapshot, SnapshotData::File(_)),
+        "a short log"
+    );
+
+    for _ in 0..20 {
+        propose(&group, &small).await;
+    }
+    check().await;
+    let old = asked.get_current_snapshot().await.unwrap().unwrap();
+    let SnapshotData::Pending(new) = old.snapshot else {
+        panic!("a file with 20 KiB of log after it is sent");
+    };
+    new.seal().await.unwrap();
+    // Over a budget again before openraft asks for the file it had sealed.
+    for _ in 0..14 {
+        propose(&group, &small).await;
+    }
+    check().await;
+    let file = asked.get_current_snapshot().await.unwrap().unwrap();
+    assert!(
+        matches!(file.snapshot, SnapshotData::File(_)),
+        "the new file"
+    );
+    engine.shutdown().await;
+}
+
+/// A follower whose transfers all fail asks again and again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_sealed_for_a_follower_is_sent_until_the_log_outgrew_the_state_or_it_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let log_budget = LogBudget {
+        min: 4096,
+        max: 1 << 20,
+    };
+    let config = Config {
+        heartbeat_ms: 20,
+        election_min_ms: 50,
+        election_max_ms: 100,
+        log_budget,
+        ..Config::default()
+    };
+    let (engine, group) = engine_with(dir.path(), config).await;
+    // A budget of 12 KiB.
+    propose(&group, &format!("a={}", "v".repeat(60 * 1024))).await;
+    group.snapshot_now().await.unwrap();
+    until("the log is cut up to the file", || {
+        engine.log_bytes(GROUP).unwrap().is_some_and(|b| b < 1024)
+    })
+    .await;
+    let asked = StateMachine::reopened(
+        GROUP,
+        Arc::clone(&engine.db),
+        group.state.clone(),
+        Arc::clone(&group.shared),
+        Arc::new(watch::channel(0).0),
+    );
+    let after_20_kib = async || {
+        for _ in 0..20 {
+            propose(&group, &format!("b={}", "v".repeat(1024))).await;
+        }
+        crate::RpcTarget::cut_log(&*group, log_budget).await;
+        let current = asked.clone().get_current_snapshot().await;
+        current.unwrap().unwrap().snapshot
+    };
+    let SnapshotData::Pending(first) = after_20_kib().await else {
+        panic!("the first is sealed after a budget of log");
+    };
+    first.seal().await.unwrap();
+    tokio::time::sleep(crate::cut::reachable_within(&group.reopen.config)).await;
+    let SnapshotData::File(file) = after_20_kib().await else {
+        panic!("another is sealed before the log outgrew the state");
+    };
+
+    let path = file.path.to_path_buf();
+    std::fs::remove_file(&path).unwrap();
+    let gone = asked.clone().get_current_snapshot().await.unwrap().unwrap();
+    let SnapshotData::Pending(new) = gone.snapshot else {
+        panic!("a file that is gone is sent");
+    };
+    new.seal().await.unwrap();
+    let new = asked.clone().get_current_snapshot().await.unwrap().unwrap();
+    assert!(matches!(new.snapshot, SnapshotData::File(f) if f.path.exists()));
+    engine.shutdown().await;
+}
+
+/// One whose entries are cut, or are cut next, hides no newer one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_snapshot_being_sent_holds_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, group) = engine(dir.path()).await;
+    // The node's own checks go by the default budget, which this log never reaches.
+    let budget = LogBudget {
+        min: 4096,
+        max: 4096,
+    };
+    let write = async || {
+        for _ in 0..20 {
+            propose(&group, &format!("a={}", "v".repeat(1024))).await;
+        }
+        group.snapshot_now().await.unwrap();
+        let taken = || group.metrics().snapshot.map(|l| l.index);
+        until("the snapshot", || taken() == Some(group.applied())).await;
+    };
+    write().await;
+    crate::RpcTarget::cut_log(&*group, budget).await;
+    let purged = || group.metrics().purged.map_or(0, |l| l.index);
+    until("the log is cut", || purged() > 1).await;
+    write().await;
+
+    let raft = group.raft();
+    let cut = || group.next_cut(&raft, budget).unwrap().1.through;
+    let first = purged();
+    let newer = first + 2;
+    assert!(cut() > newer);
+    for older in [first - 1, first] {
+        let sent = [older, newer].map(|at| group.reopen.batcher.sending(GROUP, 2, at));
+        sent.iter().for_each(|s| s.heard());
+        assert_eq!(cut(), newer, "with one at {older}, cut through {first}");
+    }
+    engine.shutdown().await;
+}
+
+/// A follower snapshots when its log's size asks for it, and by its entries while that is
+/// being counted: no log grows without a bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follower_snapshots_by_its_entries_only_while_a_size_is_counted() {
+    for counting in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        older_store(dir.path()).await;
+        let held = counting.then(|| HeldCount::at(dir.path()));
+        let (engine, group) = engine(dir.path()).await;
+        if !counting {
+            until("the sizes are counted", || both_known(&engine)).await;
+        }
+        propose(&group, "b=two").await;
+        let snapshot = || group.metrics().snapshot;
+        assert_eq!(snapshot(), None);
+        group
+            .state
+            .flags
+            .led_elsewhere
+            .store(true, Ordering::Release);
+        crate::RpcTarget::snapshot_if_due(&*group, 1, u64::MAX).await;
+        if counting {
+            until("the snapshot", || snapshot().is_some()).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(snapshot(), None);
+        }
+        drop(held);
+        engine.shutdown().await;
+    }
+}
+
 /// A group removed as a count of its log is about to write: no row of it is left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_group_removed_during_a_count_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     older_store(dir.path()).await;
-    // The engine's own count waits, so the one below is the only one.
     crate::testing::hold_build(dir.path(), GROUP, crate::testing::BuildPoint::Count);
     let (engine, group) = engine(dir.path()).await;
     until("the count is held", || {
@@ -824,6 +1082,8 @@ async fn a_group_removed_during_a_count_leaves_nothing() {
     })
     .await;
     crate::RpcTarget::shutdown(&*group).await;
+    // The engine's own count ends here, as its group is closed: the one below is the only one.
+    crate::testing::release_build(dir.path(), GROUP);
     let entries = engine.db.summary().unwrap().groups[&GROUP].log_entries;
     let (asked, removal) = (Cell::new(0), RefCell::new(None));
     let counting = group.reopen.log.clone();
@@ -845,7 +1105,6 @@ async fn a_group_removed_during_a_count_leaves_nothing() {
         .unwrap();
     let run = removal.into_inner().expect("the removal ran");
     run.join().unwrap().unwrap();
-    crate::testing::release_build(dir.path(), GROUP);
     assert_eq!(engine.db.log_bytes(GROUP).unwrap(), None);
     assert!(!engine.db.summary().unwrap().groups.contains_key(&GROUP));
 }
@@ -890,10 +1149,10 @@ async fn an_unreadable_snapshot_record_makes_no_snapshot_due() {
     assert!(!built);
 }
 
-/// A seal for a follower moves the record and not openraft's view, which the log is cut by: the
+/// A seal for a follower moves the record and not openraft's view, which the log is cut to: the
 /// cadence counts from the older of the two.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_seal_for_a_follower_does_not_put_off_the_next_log_cut() {
+async fn a_seal_for_a_follower_does_not_put_off_the_next_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let (engine, group) = engine(dir.path()).await;
     propose(&group, "a=one").await;
@@ -922,8 +1181,9 @@ async fn a_seal_for_a_follower_does_not_put_off_the_next_log_cut() {
     assert_eq!(sealed, group.applied());
 
     crate::RpcTarget::snapshot_if_due(&*group, 100, u64::MAX).await;
-    until("the log is cut", || {
-        group.raft().metrics().borrow_watched().purged.is_some()
+    until("openraft knows a snapshot as new", || {
+        let known = group.raft().metrics().borrow_watched().snapshot;
+        known.is_some_and(|l| l.index >= sealed)
     })
     .await;
     engine.shutdown().await;

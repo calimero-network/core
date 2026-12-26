@@ -7,6 +7,8 @@ use common::UploadBytes as _;
 use calimero_client::Client;
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::{RunRecord, RunState};
+use calimero_node::node::{CallRequest, OrgIndex};
+use calimero_node::types::Caller;
 use calimero_node::Node;
 use common::{home_org, mpk_with, signed_up, typed, wire, Cluster, PUBLISHER};
 use serde_json::json;
@@ -407,4 +409,72 @@ async fn an_upgrade_that_drops_the_result_method_of_an_active_run_is_refused() {
         format!("{:?}", e.details()).contains("RunNeedsResultMethod"),
         "{e}"
     );
+}
+
+/// The result method of a run may read its organization's roles and teams: on a leader behind it
+/// the run stays open, and ends once the leader caught up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runs_result_method_waits_for_the_organization() {
+    let r = releases();
+    let (c, owner, _pk) = cluster_with_releases(&r).await;
+    let org = home_org(&owner).await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let mut placed = None;
+    for _ in 0..12 {
+        let app = create(&owner, "1.0.0").await;
+        let leader = c.app_leader(&app).unwrap();
+        if !node(leader).leads_org(&org) && !node(leader).system.status().is_leader {
+            placed = Some((app, leader));
+            break;
+        }
+    }
+    let (app, leader) = placed.expect("an app led by a follower of its organization");
+    let leader = node(leader);
+    let call = |method: &'static str, args: serde_json::Value| {
+        (owner.apps()).call(&app, method, Some(args), None, None, None)
+    };
+    let run = call("startDigest", json!({ "inputs": [] })).await.unwrap();
+    let run = run.result.as_str().unwrap().to_owned();
+    let _ok = call("cancel", json!({ "run": run })).await;
+
+    let ended = |run: &str| !leader_record(&c, &app, run).1.contains(&run.to_owned());
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "nothing held back, it ends",
+        || ended(&run),
+    )
+    .await;
+
+    let run = call("startDigest", json!({ "inputs": [] })).await.unwrap();
+    let run = run.result.as_str().unwrap().to_owned();
+    let group = leader.sys(|s| s.tenant_groups[&org]);
+    let dir = leader.config.data_dir.clone();
+    let index = leader.tenant_status(&org).unwrap().applied;
+    calimero_log::testing::hold_apply(&dir, group);
+    let _ok = (owner.orgs()).metadata(&org, json!({ "after": 1 })).await;
+    let account = leader.sys(|s| s.apps.records[&app].owner.clone());
+    // As a gate that judged the caller just before the change hands it over.
+    let cancel = CallRequest {
+        sys_index: Some(0),
+        org_index: Some(OrgIndex { group, index }),
+        ..CallRequest::new(
+            app.clone(),
+            "cancel".into(),
+            json!({ "run": run }),
+            Caller::Account { account },
+        )
+    };
+    let out = leader.call_component(&cancel).await.unwrap();
+    assert!(out.error.is_null(), "{:?}", out.error);
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    let early = ended(&run);
+    calimero_log::testing::release_apply(&dir, group);
+    assert!(!early, "ended on a leader behind");
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "it ends once the leader caught up",
+        || ended(&run),
+    )
+    .await;
+    assert_eq!(leader_record(&c, &app, &run).0.state, RunState::Cancelled);
 }

@@ -190,8 +190,10 @@ passkeys, organizations and teams, packages, the app directory, governance,
 the operator key), with the code the directory names (`code/{hash}`, sealed).
 Every node also keeps the cluster key K_c wrapped under its own release's
 storage key, once per release (`cluster-key/{release}`). Force a backup now on
-a node with `meroctl ops backup` (it answers `{ written }`); `meroctl ops
+a node with `meroctl ops backup` (it answers `{ written, filesWaiting }`); `meroctl ops
 backup --all` backs up every group the node holds, leader or not.
+Either answers once the states are written. `filesWaiting` is how many pieces of apps'
+files the node's backups still lack: its own pass, once a minute, copies them. Ask again until it is 0.
 
 - Snapshots are the Raft snapshot files as written, sealed frame by frame under
   the cluster key K_c. The manifest names the app, group, log index, the
@@ -221,15 +223,39 @@ backup --all` backs up every group the node holds, leader or not.
   next two passes (the node writes its own last backup again; a file that stays
   damaged is one it does not replace: move it away, unless `ops backup` fails and names
   the group: then its snapshot does not open either, and it needs a newer one, which the
-  node takes as the group goes on writing), and `unclear` for moving older
-  backups away. The status reads the node's own directory, not
-  where you copied it, and does not cover the contents of apps' files (no backup
-  holds them) or code damaged in `code/`. It tells of the last pass only: after `ops backup
-  --all` on a survivor, read that command's answer, or the status within a minute, before the
+  node takes as the group goes on writing; the app's `segments/.waiting`, which the log
+  line `does not read` names, is also moved away), and
+  `unclear` for moving older backups away. `files` means some bytes of the app's
+  files are not in the directory yet: a pass copies them for 20 seconds at most and
+  rests between them, so an app with many takes several passes, and 100 GiB
+  about four hours at 130 MB a second, twice as long on a disk half as fast. The metric
+  `calimero_backup_segments_waiting` counts what is still to be copied, for older
+  backups too. One that does not fall has one of three causes, while state backups go on:
+  less than 15 % of the directory's disk is free (log line `the backup directory's disk is low`);
+  the directory takes no files (log line `the bytes of an app's files were not backed up`, with the app);
+  or no replica gives bytes this node lacks (no log line: look at the other replicas' `/health` and `calimero_segments_missing`).
+  The metric is absent without `--backup-dir`, and after a start until the node read what waits.
+  It is absent too while a `segments/.waiting` does not read: backups and copying go on, but the node deletes no file bytes until it reads or is moved away.
+  The node keeps
+  the bytes of a deleted file for a backup that waits for them, for 7 days at most and
+  only while 15 % of its data disk is free; after that
+  `calimero_backup_segments_lost_total` rises, and a restore of a backup that lists them is refused and names the nearest
+  complete one. It reads the node's own directory, not
+  where you copied it, and does not read again the file contents in `segments/` or
+  the code in `code/` it wrote before. It tells of the last pass only: after `ops backup
+  --all` on a survivor, ask again until it answers `filesWaiting: 0`, and read that command's answer, or the status within a minute, before the
   next pass, which covers only the groups the node leads, replaces it. A key copy that
   is not good is never overwritten: move `cluster-key/{release}` away and the
   next backup writes a new one.
+- An app's directory holds the bytes of its files too, sealed, in `segments/`: copy
+  it with the backups, and delete from a copy only what the node's own directory no
+  longer holds. The node drops a segment once no backup left in its directory may
+  need it, so delete old backups (`.snap` and `.manifest`) and leave `segments/` to it.
 - Copy them off the machine; the directory stands in for object storage.
+  A file whose name starts with `.` or ends in `.tmp` is unfinished or the node's own
+  note: skip it. Every other file is complete and sealed once it is there, and the node
+  does not change it afterwards. A manifest appears just before its snapshot and is
+  final once that is there: copy a manifest only then, and the two together.
 
 ### Schedule, RPO and RTO
 
@@ -268,7 +294,9 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
 1. Pick the backup: `{backup-dir}/{app}/{name}` and its `.manifest`, the
    newest one before the damage. Put both into the `--backup-dir` of a node
    that holds app replicas, under `{backup-dir}/{app}/` (the node that wrote
-   it already has them). That node will seed the restore and become the
+   it already has them). For an app with files, put the files of `segments/` under
+   `{backup-dir}/{app}/segments/` too, without those whose names start with a dot: they are
+   the notes of the node that wrote them. That node will seed the restore and become the
    app's first replica.
 
 2. Restore, against that node:
@@ -296,11 +324,11 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    state runs is still installed (`409 BUNDLE_GONE`: install that release
    again), and every node runs this release (`409 UPGRADE_PENDING`).
 
-4. The node puts every segment the backup's files list in its own store,
-   from the nodes hosting the app now, so any node that holds the backup can
+4. The node puts every segment the backup's files list in its own store, from
+   `segments/` beside the backup, else from the nodes hosting the app now, so any node that holds the backup can
    take the restore, a replica of the app or not (`409
-   RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is on no
-   node that serves it).
+   RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is in neither: the
+   answer names the nearest complete backup, if there is one).
 
 5. The app moves to a new group: the node seeds it from the backup alone,
    then adds the app's other replicas, which copy the restored state, and
@@ -361,9 +389,13 @@ cluster (the cluster identity and every app's keys derive from K_c).
    `system/`, `session-*/`, `tenant-*/`, `cluster-key/`, `code/` and one directory
    per app. Where nodes were lost, add what `ops backup --all` writes on the survivors.
    Then copy what you want to found from into a fresh directory, `/backups` below: all of
-   `cluster-key/` and `code/`, and for each group one `.snap` file, the newest you want,
-   with its `.snap.manifest`. One file per group leaves no doubt about which is taken, and
-   leaves out backups from before the cluster was last founded again. Do not found from one
+   `cluster-key/` and `code/`, and for the system and each session and tenant group one
+   `.snap` file, the newest you want, with its `.snap.manifest`. One file per group leaves
+   no doubt about which is taken, and
+   leaves out backups from before the cluster was last founded again. For each app take
+   several backups, all you have since then, and its whole `segments/` (the nodes' files of
+   one name are the same): the bytes of files follow the backup that lists them, so the
+   newest one may not be complete, least of all in a copy made while the nodes ran. Do not found from one
    node's directory: it holds only the groups that node backed up, and an organization's file
    there may be old or missing, which nothing refuses. That organization's pending invites and
    used proofs are then as of that file; its members, teams and roles are in the system backup.
@@ -441,6 +473,11 @@ cluster (the cluster identity and every app's keys derive from K_c).
    the nodes that wrote the backups.
    Where those clocks differ, or a node that was behind wrote the last one, that may be an
    earlier group: if another holds the state you want, restore again with its name.
+
+   Each app is restored or refused on its own. One refused `409
+   RECOVERY_SEGMENTS_MISSING` lacks bytes of its files in that backup, and nothing was
+   changed: restore it again with `--backup` and the complete backup the answer names. It
+   looks at the three nearest; where it names none, try an older one by name.
 
    Then check each app's nodes in `meroctl ops placement`, and [move](#move-an-apps-replicas) one that is not on the nodes it should be on.
 
@@ -621,7 +658,9 @@ without a majority: the surviving nodes found the cluster again.
 
    Each survivor writes the system group, the session groups, and every
    organization's and app's group it holds, as far as it applied them, and its
-   copy of the cluster key.
+   copy of the cluster key. It answers how many pieces of apps' files are still to be
+   copied (`filesWaiting`): ask again, a minute apart, until it is 0. Where it stays above 0,
+   no survivor may hold those bytes; `ops status` then says `files` for the apps that lack them.
 
 3. Collect the survivors' backups with the regular ones, then keep one file per
    group (`system/`, each `session-*/`, `tenant-*/` and app): the one at the highest

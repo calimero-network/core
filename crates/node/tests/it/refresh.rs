@@ -282,7 +282,9 @@ async fn an_exchange_whose_last_answer_is_lost_too_keeps_its_session() {
 async fn an_exchange_is_answered_at_once_on_a_node_that_is_behind() {
     use calimero_node::system::shard::{refresh_shard, session_group};
 
-    let (c, _leader, asking, session) = signed_in_beside_the_leader().await;
+    // Longer than the refresh may take: one that waited for its node would be too late.
+    let read_wait = SYSTEM_WRITE_TIMEOUT / 2 + Duration::from_secs(1);
+    let (c, _leader, asking, session) = signed_in_beside_the_leader_waiting(read_wait).await;
     let group = session_group(refresh_shard(&session.refresh_token).unwrap());
     testing::hold_raft(&c.urls[asking], group, true);
     let owner = holding(&c, asking, session).await;
@@ -290,9 +292,17 @@ async fn an_exchange_is_answered_at_once_on_a_node_that_is_behind() {
     let _next = owner.refresh().await.unwrap();
     let took = asked.elapsed();
     assert!(took < SYSTEM_WRITE_TIMEOUT / 2, "{took:?}");
-    let _me = owner.auth().me().await.unwrap();
+    // The new token's session is judged at its group's index, which this node cannot reach yet.
+    let failures = || calimero_node::metrics::catch_up_failures_of("session");
+    let before = failures();
+    assert_eq!(
+        owner.auth().me().await.unwrap_err().code(),
+        Some("UNAVAILABLE")
+    );
+    assert!(failures() > before, "the wait that failed is counted");
     testing::hold_raft(&c.urls[asking], group, false);
     let _again = refresh_caught_up(&owner).await.unwrap();
+    let _me = owner.auth().me().await.unwrap();
 }
 
 /// The exchanges and the reuses, for [`testing::refuse_writes`]: undecided, or refused by the
@@ -371,8 +381,8 @@ async fn exchanged_with_lost_answers(answers: u32, behind: bool) {
     assert!(to_lose < answers, "no answer was lost");
     testing::lose_exchange_answers(&c.urls[leader], 0);
     testing::hold_raft(&c.urls[asking], group, false);
-    let _me = owner.auth().me().await.unwrap();
     let _again = refresh_caught_up(&owner).await.unwrap();
+    let _me = owner.auth().me().await.unwrap();
     let copy = refresh_raw(&c, asking, json!({ "refreshToken": token })).await;
     assert!(copy.unwrap_err().contains("already used"));
     assert!(refused(&owner).await, "a real second use still ends it");

@@ -365,7 +365,8 @@ Operator-signed (`<app> / __restore_app / { backup, sha256 }`, and for a pinned 
 (`backup::find`, `Found::check_release`, the bundle the backup's head names still installed,
 `require_current_release`).
 Before it is logged, the receiving node fetches every segment the backup's files list
-(`Node::fetch_backup_segments`) from the nodes hosting the app's current group, which serve a
+(`Node::fetch_backup_segments`) from `segments/` beside the backup (`backup::kept_segment`), else
+from the nodes hosting the app's current group, which serve a
 segment only while a group they host lists it: after, none does but the seed's, which a node
 that held no replica of the app would otherwise lack (`409 RECOVERY_SEGMENTS_MISSING` while one
 is not to be had).
@@ -375,7 +376,8 @@ inits it); the seed `Group::replace_state`s the backup into it (rows opened and 
 new group, hidden keys re-hidden), appends `componentRestored` (sets `ComponentHead::id_term_base`
 past every restored id term: the new group's terms restart at 1, D52), `snapshot_through` +
 `purge_log_through` that entry so the others can only catch up from that snapshot, adds them as
-learners, makes them voters and logs `FinishRestore`.
+learners, hands them the files a timer wrote meanwhile and makes them voters while it holds the
+group's writes, as a replica move does (`hold_with_files_on`), and logs `FinishRestore`.
 Calls and views answer `409 APP_RESTORING` meanwhile (`restore::refuse_while_restoring`).
 A restore that stopped is taken up again by its seed (`Node::resume_restore`, from `reconcile`)
 once it has stopped for `restore::RESUME_AFTER`, while the seed leads the new group: from the

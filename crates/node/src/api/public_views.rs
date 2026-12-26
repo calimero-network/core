@@ -23,7 +23,7 @@ use serde_json::Value;
 use super::calls::{component_failure, not_reserved};
 use super::{view_stream, ExportLimits, Reach};
 use crate::error::ApiError;
-use crate::node::{Node, ViewRequest};
+use crate::node::{require_caught_up, Node, ViewRequest};
 use crate::types::{AppRecord, Caller};
 use crate::watch::MAX_PUSHED_ANSWER_BYTES;
 
@@ -118,24 +118,53 @@ async fn replica_says_open(node: &Node, limits: &ExportLimits, app: &AppRecord) 
     ) && require_egress(node, app).await.is_ok()
 }
 
-/// Whether `app` declares `bytes.egress` and its release marks `method` a public view: a
-/// refusal before this says only `404`, so nothing tells an installed app from a missing one.
-async fn marked_view(node: &Node, app_id: &str, method: &str) -> Result<AppRecord, ApiError> {
-    let app = node.app(&node.canonical_app_id(app_id)).await?;
-    crate::types::require_app_component(&app)?;
+/// The app `app_id` once this node caught up with root and the app's organization, if its release
+/// declares `bytes.egress`. A node that holds no copy of the organization judges root's record.
+async fn declaring(node: &Node, app_id: &str) -> Result<AppRecord, ApiError> {
+    let org = node.app(app_id).await?.org;
+    node.await_org_placed(&org).await;
+    let app = if node.reads_org_remotely(&org) {
+        require_caught_up(node.sys_fresh().await)?;
+        node.app(app_id).await?
+    } else {
+        node.app_caught_up(app_id, None).await?
+    };
+    declared(node, app)
+}
+
+fn declared(node: &Node, app: AppRecord) -> Result<AppRecord, ApiError> {
     if !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(not_found());
     }
-    let prepared = node.prepared_for(&node.running_bundle(&app)).await?;
-    if !prepared
-        .abi
-        .methods
-        .get(method)
-        .is_some_and(|m| m.public_view)
-    {
-        return Err(not_found());
-    }
     Ok(app)
+}
+
+/// Whether `app` declares `bytes.egress` and its release marks `method` a public view: a
+/// refusal before this says only `404`, so no answer tells an installed app from a missing one
+/// (how long it takes may, while the organization's group has no leader).
+/// And whether this node caught up: one that did not says what its own copy does.
+async fn marked_view(
+    node: &Node,
+    app_id: &str,
+    method: &str,
+) -> Result<(AppRecord, bool), ApiError> {
+    // An app nobody has is refused here, so it costs one shared round.
+    let app_id = node.app(&node.canonical_app_id(app_id)).await?.app_id;
+    let (app, caught_up) = match node.gated(|| declaring(node, &app_id)).await {
+        Ok(app) => (app, true),
+        Err(e) if e.status == 503 => (declared(node, node.app(&app_id).await?)?, false),
+        Err(e) => return Err(e),
+    };
+    crate::types::require_app_component(&app)?;
+    // This replica may still run the release before the one the organization names.
+    for bundle in [&app.bundle, &node.running_bundle(&app)] {
+        let prepared = node.prepared_for(bundle).await?;
+        let marked = prepared.abi.methods.get(method);
+        if !marked.is_some_and(|m| m.public_view) {
+            return Err(not_found());
+        }
+    }
+    Ok((app, caught_up))
 }
 
 /// Runs the public view `method` as the anonymous caller and answers its value or its stream.
@@ -156,7 +185,7 @@ async fn serve(
     };
     let limits = node.api_limits.exports();
     not_reserved(method).map_err(|_| not_found())?;
-    let app = marked_view(node, app_id, method)
+    let (app, caught_up) = marked_view(node, app_id, method)
         .await
         .map_err(|_| not_found())?;
     let local = node.egress_open_here(&app);
@@ -166,6 +195,7 @@ async fn serve(
     if !app_may_run(limits, &app.app_id) {
         return Err(too_many());
     }
+    require_caught_up(caught_up)?;
     if local.is_some() {
         require_egress(node, &app).await?;
     }
