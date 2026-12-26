@@ -64,6 +64,15 @@ pub fn slow_close(dir: &Path, delay: std::time::Duration) {
     }
 }
 
+/// Make every install of a snapshot on the node at `dir` take `delay` longer, as a large one on
+/// a slow disk does.
+pub fn slow_installs(dir: &Path, delay: std::time::Duration) {
+    if let Ok(mut d) = crate::store::INSTALL_DELAYS.lock() {
+        d.retain(|(at, _)| at != dir);
+        d.push((dir.to_owned(), delay));
+    }
+}
+
 /// Make every read of `group`'s state rows on the node at `dir` fail, as a
 /// disk answering EIO would, until [`heal_state_reads`].
 pub fn fail_state_reads(dir: &Path, group: GroupId) {
@@ -112,6 +121,9 @@ pub enum BuildPoint {
     /// After its file is written, before it records the file as the snapshot
     /// the group serves.
     Record,
+    /// Not a build: a piece of a snapshot sent to this node, before it writes it. The sender
+    /// waits for the answer.
+    Receive,
     /// Not a build: a background count of the state's rows, after its first row.
     Count,
     /// After a count or a build read the state's rows, before it sets their size.

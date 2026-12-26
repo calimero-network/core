@@ -72,12 +72,8 @@ impl Node {
         let internal = |e: &dyn std::fmt::Display| {
             ApiError::internal(&format!("the restore point was not taken: {e}"))
         };
-        let no_snapshot = || ApiError::unavailable("the app's group has no snapshot yet");
-        let (mut index, snapshot_id, file) = self
-            .fresh_snapshot(&g)
-            .await
-            .map_err(|e| internal(&e))?
-            .ok_or_else(no_snapshot)?;
+        let (mut index, snapshot_id, file) =
+            self.fresh_snapshot(&g).await.map_err(|e| internal(&e))?;
         let holds = off_workers(|| {
             super::restore::holds_app(self.cluster_key(), g.id(), &snapshot_id, &file)
         })
@@ -87,7 +83,7 @@ impl Node {
             // state is elsewhere. Index 0 marks its point, which no undo goes back to.
             let never_started = g.read_strong(|m, _| m.state.bundle.is_none()).await;
             if !matches!(never_started, Ok(true)) {
-                return Err(no_snapshot());
+                return Err(ApiError::unavailable("the app's group has no snapshot yet"));
             }
             index = 0;
         }

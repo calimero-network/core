@@ -1392,7 +1392,11 @@ async fn ops_backup(
         } else {
             node.backup().await
         };
-        done.map_err(|e| {
+        let opens = |r: crate::backup::BackupReport| match r.unreadable.join(", ") {
+            s if s.is_empty() => Ok(r),
+            s => Err(eyre::eyre!("the backup of {s} does not open")),
+        };
+        done.and_then(opens).map_err(|e| {
             tracing::warn!(error = %e, "a backup the operator asked for failed");
             // The whole chain: the group it failed on and why.
             ApiError::internal(&format!("{e:#}"))
@@ -2032,7 +2036,7 @@ pub(super) struct OpsPools {
 /// What `POST /ops/backup` answers: how many backups were written, and which groups it
 /// backed up, skipped (the node stopped holding them meanwhile, holds nothing of them yet, or
 /// left them to their leader, which answered while this node's copy was behind) and backed up
-/// behind what the node applied ([`crate::backup::BackupReport`]).
+/// though no leader confirmed them as current ([`crate::backup::BackupReport`]).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BackupWritten {

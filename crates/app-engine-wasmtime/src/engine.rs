@@ -249,19 +249,30 @@ impl EpochTicker {
         let stopped = Arc::clone(&stop);
         let _thread = thread::Builder::new()
             .name("wasm-epoch".to_owned())
-            .spawn(move || tick_while(&stopped, EPOCH_TICK, || engine.increment_epoch()))?;
+            .spawn(move || {
+                let start = Instant::now();
+                let wake = || {
+                    thread::sleep(EPOCH_TICK);
+                    start.elapsed()
+                };
+                tick_while(&stopped, EPOCH_TICK, wake, || engine.increment_epoch());
+            })?;
         Ok(Self { stop })
     }
 }
 
 /// Calls `on_tick` once per `tick` of wall time until `stop`. A late wake-up makes up the
 /// ticks it missed, so a run's wall clock in epochs does not stretch under load.
-fn tick_while(stop: &AtomicBool, tick: Duration, mut on_tick: impl FnMut()) {
-    let start = Instant::now();
+/// `wake` sleeps and answers the time since the start.
+fn tick_while(
+    stop: &AtomicBool,
+    tick: Duration,
+    mut wake: impl FnMut() -> Duration,
+    mut on_tick: impl FnMut(),
+) {
     let mut fired: u128 = 0;
     while !stop.load(Ordering::Relaxed) {
-        thread::sleep(tick);
-        let due = start.elapsed().as_nanos() / tick.as_nanos();
+        let due = wake().as_nanos() / tick.as_nanos();
         while fired < due {
             on_tick();
             fired += 1;
@@ -281,23 +292,21 @@ mod tests {
 
     #[test]
     fn the_ticker_keeps_wall_time_when_its_wake_ups_run_late() {
-        let stop = Arc::new(AtomicBool::new(false));
-        let ticks = Arc::new(AtomicU64::new(0));
-        let counted = Arc::clone(&ticks);
-        let stopper = Arc::clone(&stop);
-        let started = Instant::now();
-        let handle = thread::spawn(move || {
-            tick_while(&stopper, Duration::from_millis(10), || {
-                // A wake-up that costs as much as a loaded host's.
-                thread::sleep(Duration::from_millis(4));
-                let _prev = counted.fetch_add(1, Ordering::Relaxed);
-            });
+        let stop = AtomicBool::new(false);
+        let ticks = AtomicU64::new(0);
+        // On time, late, far behind, and too early for another tick.
+        let mut wakes = [10, 24, 500, 505, 1_000].into_iter().peekable();
+        let mut seen = Vec::new();
+        let wake = || {
+            seen.push(ticks.load(Ordering::Relaxed));
+            let at = wakes.next().unwrap();
+            stop.store(wakes.peek().is_none(), Ordering::Relaxed);
+            Duration::from_millis(at)
+        };
+        tick_while(&stop, Duration::from_millis(10), wake, || {
+            let _prev = ticks.fetch_add(1, Ordering::Relaxed);
         });
-        thread::sleep(Duration::from_millis(1_000));
-        stop.store(true, Ordering::Relaxed);
-        handle.join().unwrap();
-        let due = started.elapsed().as_millis() / 10;
-        let seen = u128::from(ticks.load(Ordering::Relaxed));
-        assert!(seen + 3 >= due, "{seen} ticks in {due} tick lengths");
+        assert_eq!(seen, [0, 1, 2, 50, 50]);
+        assert_eq!(ticks.into_inner(), 100);
     }
 }
