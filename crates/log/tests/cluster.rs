@@ -3179,6 +3179,8 @@ mod snapshot_leases {
         let left = files(image.path());
         let nowhere = Arc::new(Wire(Arc::new(Net::default()), 9));
         let engine = Engine::open(9, image.path(), &KEY, nowhere, config()).unwrap();
+        // Before its group starts: a node that does not lead soon lets the file go.
+        let opened = files(image.path());
         let machine = DiskKv {
             state: None,
             applies: Arc::default(),
@@ -3186,7 +3188,6 @@ mod snapshot_leases {
         };
         let group = engine.start_group(1, machine).await.unwrap();
         let held = group.read_local(|m, _| m.get(key));
-        let opened = files(image.path());
         engine.shutdown().await;
         (held, left, opened)
     }
@@ -3316,7 +3317,11 @@ mod snapshot_leases {
 
         // A crash here keeps the file the group serves, and not the one that was being sent.
         let (held, left, opened) = after_a_crash(&c.dir(leader), "k0").await;
-        assert_eq!((held.as_deref(), left.len()), (Some("newer"), 2));
+        assert_eq!(held.as_deref(), Some("newer"));
+        // A third may be there, of a build that is thrown away.
+        for id in [&id, &now] {
+            assert!(left.iter().any(|f| f.contains(id.as_str())), "{left:?}");
+        }
         assert_eq!(opened.len(), 1);
         assert!(opened[0].contains(&now), "{opened:?}");
 
