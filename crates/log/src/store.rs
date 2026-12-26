@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::ops::{Bound, RangeBounds};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -529,6 +529,12 @@ pub(crate) static SYNCED_TO: std::sync::Mutex<Vec<(PathBuf, PathBuf, u64)>> =
 #[cfg(feature = "testing")]
 static NEXT_SLOWED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// How long installing a snapshot takes longer, by the directory the node opened (feature
+/// `testing`; see [`crate::testing::slow_installs`]).
+#[cfg(feature = "testing")]
+pub(crate) static INSTALL_DELAYS: std::sync::Mutex<Vec<(PathBuf, std::time::Duration)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// How long closing a store waits first, by the directory it was opened in
 /// (feature `testing`; see [`crate::testing::slow_close`]).
 #[cfg(feature = "testing")]
@@ -763,6 +769,17 @@ impl Db {
             self.note_synced(covers);
         }
         synced
+    }
+
+    /// Wait as long as a test has this node's installs take. Blocks the calling thread.
+    #[cfg(feature = "testing")]
+    pub(crate) fn wait_installing(&self) {
+        let delays = INSTALL_DELAYS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let delay = delays.iter().find(|(d, _)| *d == self.dir).map(|(_, t)| *t);
+        drop(delays);
+        std::thread::sleep(delay.unwrap_or_default());
     }
 
     /// Whether a test has this node refuse `group`'s messages.
@@ -1581,6 +1598,12 @@ pub(crate) struct GroupFlags {
     /// it instead of writing its own.
     pub(crate) sealing: Arc<tokio::sync::Mutex<()>>,
     pub(crate) seal_retry: crate::leases::SealRetry,
+    /// Wakes the seals that wait their turn: the group has a new file.
+    pub(crate) file_recorded: tokio::sync::Notify,
+    /// Another node leads the group: this one keeps no snapshot file at rest.
+    pub(crate) led_elsewhere: AtomicBool,
+    /// The index of the snapshot openraft last heard of: it cuts the log no further.
+    pub(crate) reported: AtomicU64,
     /// Set (under the snapshot-record lock and the applied-state write lock)
     /// when the engine removes the group: a snapshot build still running then
     /// writes and records nothing more for it.

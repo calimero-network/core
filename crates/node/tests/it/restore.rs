@@ -146,7 +146,7 @@ fn backup_dir(c: &Cluster, i: usize) -> PathBuf {
         .unwrap()
 }
 
-async fn restore(
+pub(crate) async fn restore(
     c: &Cluster,
     at: usize,
     app: &str,
@@ -373,7 +373,8 @@ async fn a_restore_is_never_filled_from_the_group_it_fills() {
 }
 
 /// A backup pass makes no snapshot of a group a restore still fills: one it waited for could
-/// be there only once the restore is done, and hold the state of before.
+/// be there only once the restore is done, and hold the state of before. It skips the app on a
+/// replica that has nothing of the group yet, too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_backup_makes_no_snapshot_of_a_group_a_restore_fills() {
     use crate::common::egress::open;
@@ -410,8 +411,21 @@ async fn a_backup_makes_no_snapshot_of_a_group_a_restore_fills() {
         let report = node.backup_everything().await.unwrap();
         let built = build_waiting(data, group);
         release_build(data, group);
+        let other = (0..w.c.nodes.len()).find(|i| *i != at).unwrap();
+        let new = &w.c.nodes[other].as_ref().unwrap().node;
+        poll::until(
+            poll::EVENTUALLY,
+            "a new replica has the empty group",
+            || {
+                let empty = new.hosted_even_empty(&w.app);
+                empty.is_some_and(|g| g.id() == group && g.applied() == 0)
+            },
+        )
+        .await;
+        let on_new = new.backup_everything().await.unwrap();
         hold(false);
         assert!(report.skipped.contains(&w.app), "{report:?}");
+        assert!(on_new.skipped.contains(&w.app), "{on_new:?}");
         assert!(!built, "the pass made a snapshot of the group");
     };
     let (restored, ()) = tokio::join!(restore, backup);
@@ -936,9 +950,29 @@ async fn a_cluster_is_founded_again_from_its_backups() {
     };
     assert!(format!("{e:#}").contains("no cluster key"), "{e:#}");
 
+    // The store's newest system backup is far ahead of where the new cluster's log starts.
+    let key = old_key(store.path());
+    let system = calimero_node::backup::SYSTEM;
+    let newest =
+        calimero_node::backup::find_newest(store.path(), &key, system, |_, _| true).unwrap();
+    let mut ahead = newest.manifest.clone().unwrap();
+    ahead.index += 1_000_000;
+    assert!(calimero_node::backup::write(store.path(), &key, &newest.path, &ahead).unwrap());
+
+    let system_files = || {
+        std::fs::read_dir(store.path().join(system))
+            .unwrap()
+            .count()
+    };
+    let before = system_files();
     let new = found_again(&name, store.path()).await;
     let founder = &new.nodes[0].as_ref().unwrap().node;
     assert_eq!(founder.cluster_key(), &old_key(store.path()));
+    let _own = founder.backup_everything().await.unwrap();
+    assert!(
+        system_files() > before,
+        "the new cluster's own system backup"
+    );
     alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1"), ("b", "2")]).await;
 }
 

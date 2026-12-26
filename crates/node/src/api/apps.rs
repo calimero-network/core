@@ -713,15 +713,9 @@ async fn create_instance(
                         from_frontend: body.from_frontend,
                     }
                     .body(&name, package, version, None);
-                    let made = Box::pin(create_instance(
-                        node,
-                        p,
-                        owner.clone(),
-                        member,
-                        depth + 1,
-                        None,
-                    ))
-                    .await?;
+                    let made =
+                        boxed(|| create_instance(node, p, owner.clone(), member, depth + 1, None))
+                            .await?;
                     let id = made["appId"].as_str().unwrap_or_default().to_owned();
                     let _prev = links.insert(name, id);
                 }
@@ -1127,15 +1121,8 @@ pub(crate) async fn add_unit_members(
             name: name.clone(),
         };
         let body = member.body(name, package.clone(), version.clone(), Some(join));
-        let _made = Box::pin(create_instance(
-            node,
-            p,
-            instance.owner.clone(),
-            body,
-            depth,
-            None,
-        ))
-        .await?;
+        let _made =
+            boxed(|| create_instance(node, p, instance.owner.clone(), body, depth, None)).await?;
     }
     Ok(())
 }

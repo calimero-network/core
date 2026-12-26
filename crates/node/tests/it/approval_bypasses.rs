@@ -361,19 +361,16 @@ fn consent(pk: &mut SoftAuthenticator, subject: &str, method: &str, args: &Value
 }
 
 /// Every node's view of alice's approvals (her app's organization's, made with it) and
-/// her app's owner.
-async fn settled(c: &Cluster, app: &str) -> Vec<(Value, String)> {
-    tokio::time::sleep(Duration::from_millis(500)).await;
+/// her app's owner; `None` on a node that does not hold the app yet.
+fn decisions(c: &Cluster, app: &str) -> Vec<Option<(Value, String)>> {
     c.nodes
         .iter()
         .flatten()
         .map(|r| {
             r.node.sys(|s| {
-                let mine = &s.apps.records[app].org;
-                (
-                    json!(s.orgs.records[mine].approved_releases),
-                    s.apps.records[app].owner.clone(),
-                )
+                let app = s.apps.records.get(app)?;
+                let org = s.orgs.records.get(&app.org)?;
+                Some((json!(org.approved_releases), app.owner.clone()))
             })
         })
         .collect()
@@ -393,8 +390,15 @@ async fn forged_decisions_are_refused_where_they_apply_on_every_node() {
         .as_str()
         .unwrap()
         .to_owned();
-    let before = settled(&c, &app).await;
-    assert_eq!(before[0], (json!(["1.0.0"]), alice.clone()));
+    let on_every_node = |approved: Value| vec![Some((approved, alice.clone())); 3];
+    let before = on_every_node(json!(["1.0.0"]));
+    harness::poll::settles(
+        harness::poll::EVENTUALLY,
+        "every node's approvals and owner",
+        before.clone(),
+        || async { decisions(&c, &app) },
+    )
+    .await;
 
     let mine = c.nodes[0]
         .as_ref()
@@ -471,32 +475,34 @@ async fn forged_decisions_are_refused_where_they_apply_on_every_node() {
     )
     .await;
     assert_eq!(status, 400, "{v}");
-    assert_eq!(settled(&c, &app).await, before, "nothing applied anywhere");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(decisions(&c, &app), before, "nothing applied anywhere");
 
     // Alice's own consent over exactly this decision applies, once.
     let real = approve(consent(&mut alice_pk, &subject, "__approve_release", &args));
     let _ok = append(&c, &real).await.unwrap();
     let e = append(&c, &real).await.unwrap_err();
     assert!(e.contains("used already"), "{e}");
-    let after = settled(&c, &app).await;
-    assert!(
-        after.iter().all(|(r, _)| *r == json!(["1.0.0", "2.0.0"])),
-        "{after:?}"
-    );
+    harness::poll::settles(
+        harness::poll::EVENTUALLY,
+        "every node's approvals and owner",
+        on_every_node(json!(["1.0.0", "2.0.0"])),
+        || async { decisions(&c, &app) },
+    )
+    .await;
 }
 
-/// Every node's view of `account`'s passkeys and `org`'s members.
-async fn credentials_and_members(c: &Cluster, account: &str, org: &str) -> Vec<(usize, Value)> {
-    tokio::time::sleep(Duration::from_millis(500)).await;
+/// Every node's view of `account`'s passkeys and `org`'s members; `None` on a node that
+/// does not hold both yet.
+fn credentials_and_members(c: &Cluster, account: &str, org: &str) -> Vec<Option<(usize, Value)>> {
     c.nodes
         .iter()
         .flatten()
         .map(|r| {
             r.node.sys(|s| {
-                (
-                    s.accounts.records.get(account).unwrap().passkeys.len(),
-                    json!(s.orgs.records[org].members),
-                )
+                let account = s.accounts.records.get(account)?;
+                let org = s.orgs.records.get(org)?;
+                Some((account.passkeys.len(), json!(org.members)))
             })
         })
         .collect()
@@ -554,8 +560,14 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
         },
     )
     .await;
-    let before = credentials_and_members(&c, &alice, &org).await;
-    assert_eq!(before[0].0, 1);
+    let before = vec![Some((1, json!({ alice.as_str(): "owner" }))); 3];
+    harness::poll::settles(
+        harness::poll::EVENTUALLY,
+        "every node's passkeys and members",
+        before.clone(),
+        || async { credentials_and_members(&c, &alice, &org) },
+    )
+    .await;
 
     // The leader's own passkey for alice's account.
     let mut theirs = SoftAuthenticator::new("localhost", harness::ORIGIN);
@@ -639,8 +651,9 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
             .unwrap_err();
         assert!(!e.starts_with("malformed"), "{what}: {e}");
     }
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
-        credentials_and_members(&c, &alice, &org).await,
+        credentials_and_members(&c, &alice, &org),
         before,
         "nothing applied anywhere"
     );
@@ -657,15 +670,14 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
 
 /// What every node holds of alice's sign-ins and keys: her passkey's
 /// counter, whether a refresh token is kept under `hash`, whether her API key
-/// `key_id` is live, and whether `account` exists.
-async fn sign_ins(
+/// `key_id` is live, and whether `account` exists; `None` on a node without her account yet.
+fn sign_ins(
     c: &Cluster,
     alice: &str,
     tokens: &[&str],
     key_id: &str,
     account: &str,
-) -> Vec<Value> {
-    tokio::time::sleep(Duration::from_millis(500)).await;
+) -> Vec<Option<Value>> {
     c.nodes
         .iter()
         .flatten()
@@ -683,12 +695,13 @@ async fn sign_ins(
                 })
                 .collect();
             r.node.sys(|s| {
-                json!({
-                    "counter": s.accounts.records.get(alice).unwrap().passkeys[0].sign_count,
+                let alice = s.accounts.records.get(alice)?;
+                Some(json!({
+                    "counter": alice.passkeys[0].sign_count,
                     "refresh": refresh,
                     "key": s.accounts.api_keys.values().any(|k| k.key_id == key_id),
                     "account": s.accounts.records.contains_key(account),
-                })
+                }))
             })
         })
         .collect()
@@ -746,9 +759,20 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
         calimero_identity::verify_registration(&rp, &challenge, &victim.register(&challenge))
             .unwrap();
     let tokens = [theirs, also_theirs, alices_refresh.as_str()];
-    let before = sign_ins(&c, &alice, &tokens, &key_id, "made-by-the-leader").await;
-    assert_eq!(before[0]["key"], json!(true));
-    assert_eq!(before[0]["refresh"][2], json!(alice));
+    let passkey: Value = serde_json::from_str(&alice_pk.to_json()).unwrap();
+    let before = vec![
+        Some(json!({
+            "counter": passkey["counter"], "refresh": [null, null, alice], "key": true, "account": false,
+        }));
+        3
+    ];
+    harness::poll::settles(
+        harness::poll::EVENTUALLY,
+        "every node's sign-ins and keys",
+        before.clone(),
+        || async { sign_ins(&c, &alice, &tokens, &key_id, "made-by-the-leader") },
+    )
+    .await;
 
     let expires = calimero_node::types::now_secs() + 3600;
     let record = json!({
@@ -788,8 +812,9 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
         let e = append(&c, cmd).await.unwrap_err();
         assert!(!e.starts_with("malformed"), "{what}: {e}");
     }
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
-        sign_ins(&c, &alice, &tokens, &key_id, "made-by-the-leader").await,
+        sign_ins(&c, &alice, &tokens, &key_id, "made-by-the-leader"),
         before,
         "nothing applied anywhere"
     );

@@ -921,7 +921,8 @@ async fn moving_by_snapshot() -> Moving {
     m
 }
 
-/// A backup of everything names an app whose first copy is still being written.
+/// A backup of everything names an app whose first copy is still being written, and the status
+/// says whether it is on its way or the group has stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_backup_names_an_app_whose_first_copy_is_still_written() {
     let m = moving_by_snapshot().await;
@@ -943,6 +944,24 @@ async fn a_backup_names_an_app_whose_first_copy_is_still_written() {
     };
     assert!(report.behind.contains(&named), "{report:?}");
     assert!(!report.backed_up.contains(&m.app), "{report:?}");
+    let ops = m.c.client(m.new[0]);
+    ops.use_api_key("ops-secret").await;
+    let why = || async {
+        let status = ops.ops().status(None, None).await.map(wire).unwrap();
+        let mut items = status["items"].as_array().unwrap().iter();
+        items.find(|i| i["app"] == *m.app).unwrap()["backup"]["reason"].clone()
+    };
+    assert_eq!(why().await, "behind");
+
+    let raft = g.raft();
+    let _stopping = tokio::spawn(async move { raft.shutdown().await });
+    poll::until(EVENTUALLY, "the app's group stops", || {
+        g.stopped().is_some()
+    })
+    .await;
+    let report = node.backup_everything().await.unwrap();
+    assert!(report.behind.contains(&named), "{report:?}");
+    assert_eq!(why().await, "stopped");
     drop(copying);
 }
 

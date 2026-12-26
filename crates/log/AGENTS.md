@@ -79,6 +79,10 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   waits for one to answer. Regressions (`tests/pipeline.rs`): `pipelined_increments_lose_none`,
   `an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment`,
   `an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log`.
+- `Proposal::ReplyAfter` is a `Reply` that leaves entries: confirmed as a reply is, then its
+  entries are appended with the proposal lock still held, so its caller does not wait behind the
+  proposals queued after it (the node's calls that timed out: what they used). The answer
+  stands whether or not the entries commit; `Proposed::left` says which did.
 - A stopped Raft core restarts (`supervise`, one task per group, ended with it):
   openraft stops a group's core for good on a storage error, a failed apply or a
   panic, so as it stops `StateMachine::apply` drops what it applied in memory and
@@ -219,7 +223,10 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `SNAPSHOT_CHUNK_BYTES` pieces (`RpcRequest::Snapshot`, a `SnapshotChunk`), each answered
   before the next, and the receiver writes them in order to `g<group>-recv-*.snap` and
   installs the file whole on the last (`Raft::install_full_snapshot`); a piece out of
-  order is refused and the leader starts again (`a_snapshot_of_several_pieces_reaches_a_new_node_whole`). Every node of a cluster shares K_r, so a follower opens a leader's file.
+  order is refused and the leader starts again (`a_snapshot_of_several_pieces_reaches_a_new_node_whole`).
+  An install may outlast the wait for that last answer: the leader then lets go of the file and
+  asks, with an empty append that follows the snapshot, until the follower has installed it
+  (`Connection::wait_installed`; regressions: `slow_installs` in `tests/cluster.rs`). Every node of a cluster shares K_r, so a follower opens a leader's file.
   Installing writes the next state generation (`group ‖ generation ‖ key`) and
   switches in one batch: a crash mid-install keeps the old state. From the switch until the
   machine has read its state back, seconds for a large one, `Group::installing` is true and
@@ -242,18 +249,26 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   being deleted, a removed group's), before any group starts
   (`machine::clean_snapshot_dir`). Regressions: `tests/snapshot_files.rs`.
   Whoever reads a snapshot file holds a `SnapshotLease` (`leases.rs`: a transfer, a receive,
-  whoever called `Engine::snapshot_file`). The group's record keeps the file it names, with or
-  without a lease; a file it names no more, or never named, goes with its last lease.
+  whoever called `Engine::snapshot_file` or `Group::sealed_snapshot`, which seals a file of all
+  this node applied unless there is one, and fails rather than answer an older one). On the leader
+  the group's record keeps the file it names, with or without a lease; a file it names no more, or
+  never named, goes with its last lease. A replica that knows another leader
+  (`GroupFlags::led_elsewhere`, set by `snapshot_supervisor` through `follow_leader`) keeps none:
+  its builds record a point (`StateMachine::record_point`, the record without a file), and what it
+  seals or receives goes with its last lease.
   A record whose file is gone is answered as `SnapshotData::Pending`, never `None`: openraft
   stops a leader's core when a follower needs a snapshot and there is none.
   `Connection::seal_first` then asks the follower with an empty append (one that is down costs no
   seal), has the file sealed and answers a timeout, so openraft asks again at once and gets the
   file. One seal runs per group (`GroupFlags::sealing`, which every build openraft starts takes
   too), and `leases::MAX_SEALS` run for followers on a node; none waits for the group's turn while
-  it holds one of those places, nor the other way round, so a build waits for no other group. After
+  it holds one of those places, nor the other way round, so a build waits for no other group. A file
+  recorded meanwhile (`GroupFlags::file_recorded`) ends the wait. After
   a failed seal the group tries none for a second, doubled with each failure up to a minute
-  (`leases::SealRetry`). openraft does not hear of such a seal, so `Group::snapshot_through` waits
-  for both the record and openraft's metrics, and the size-aware cadence counts from the older.
+  (`leases::SealRetry`). openraft does not hear of a seal for a follower, so `Group::snapshot_through` waits
+  for both the record and openraft's metrics, and the size-aware cadence counts from the older. The
+  next build openraft asks for hands it that file instead of writing another
+  (`GroupFlags::reported`), and `Group::sealed_snapshot` (backups) asks for it at once.
   Regressions: `tests/cluster.rs`'s `snapshot_leases`, `machine::seals`, `leases::tests`.
   A group builds a full snapshot every `Config::snapshot_every` (1,000) applied
   entries whatever the state's size (`openraft::SnapshotPolicy::LogsSinceLast`).
@@ -262,7 +277,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `DEFAULT_SNAPSHOT_SCALE_BYTES` = 16 MiB; `None` is the fixed cadence, merod's
   `--snapshot-scale-bytes 0`) makes the cadence size-aware: openraft's policy
   becomes `Never` and the engine drives builds itself (`snapshot_supervisor`, a
-  per-engine 1 s loop; spawned only when the option is set). A group then snapshots every
+  per-engine 1 s loop). A group then snapshots every
   `snapshot_every * clamp(state_bytes / scale, 1, MAX_SNAPSHOT_SCALE)` applied
   entries, where `state_bytes` is the size of its state rows at its last snapshot, kept in the
   snapshot's record, or now if they shrank since (Sizes, below; the file's size for a record an
