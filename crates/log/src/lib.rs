@@ -2870,6 +2870,8 @@ impl Engine {
             // The engine's ticker sends every group's heartbeats at once, so
             // those to one peer travel in one batch ([`heartbeat_ticker`]).
             enable_heartbeat: false,
+            #[cfg(feature = "testing")]
+            removed_leader_step_down: self.db.removed_leader_step_down(),
             ..Default::default()
         }
         .validate()?;

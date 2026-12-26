@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 
 use calimero_client::Request;
+use calimero_node::node::SYSTEM_GROUP;
 use calimero_node::proof::{OperatorProof, Statement};
 use calimero_node::system::cluster_version::Feature;
 use calimero_node::system::{MoveStep, SystemCmd};
@@ -207,37 +208,28 @@ async fn a_leader_moved_away_hands_the_app_on_without_an_election() {
     assert!(f.leader() != leader);
 }
 
-/// Raft lets a removed leader lead for a heartbeat and 150 ms more.
-fn slow_to_leave(cfg: &mut calimero_node::Config) {
+/// A leader a move removes leads until the test hands leadership on ([`hand_on`]). Heartbeats
+/// are slow so that the group, which goes quiet after ten of them, does not meanwhile.
+fn leads_on(cfg: &mut calimero_node::Config) {
     more_fuel(cfg);
-    cfg.raft.heartbeat_ms = 2_000;
-    cfg.raft.election_min_ms = 6_000;
-    cfg.raft.election_max_ms = 7_000;
+    cfg.raft.heartbeat_ms = 1_000;
+    cfg.raft.election_min_ms = 3_000;
+    cfg.raft.election_max_ms = 4_000;
+    calimero_log::testing::lead_after_removal(&cfg.data_dir);
 }
 
-/// The node that leads the app, once it leads the system group too: the move's own writes then
-/// wait for no heartbeat.
-async fn leads_both(f: &Fixture) -> usize {
-    crate::harness::poll::eventually(Duration::from_secs(20), "one node leads both", || async {
-        let app = f.c.app_leader(&f.app).ok_or("no app leader")?;
-        let system = (0..f.c.nodes.len())
-            .find(|i| f.node(*i).system.status().is_leader)
-            .ok_or("no system leader")?;
-        if app != system {
-            let raft = f.node(system).system.raft();
-            let _sent = raft.trigger().transfer_leader(app as u64 + 1).await;
-            return Err("two leaders");
-        }
-        Ok(app)
-    })
-    .await
+/// Makes the leader the move removed, node index `from`, hand the app on to `to` and step down.
+async fn hand_on(f: &Fixture, from: usize, to: usize) {
+    let raft = f.node(from).hosted(&f.app).unwrap().raft();
+    let trigger = raft.trigger();
+    trigger.transfer_leader(to as u64 + 1).await.unwrap();
+    trigger.refresh_server_state(None, None).await.unwrap();
 }
 
 /// A leader the move removed, and that still leads when the move goes on, commits nothing more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_leader_that_still_leads_commits_nothing() {
-    let f = start_with(Cluster::start_with(4, slow_to_leave).await).await;
-    let _leader = leads_both(&f).await;
+    let f = start_with(Cluster::start_with(4, leads_on).await).await;
     let (leader, target) = away(&f);
     f.node(leader)
         .set_move_lead_on_wait(Duration::from_millis(100));
@@ -252,8 +244,49 @@ async fn a_removed_leader_that_still_leads_commits_nothing() {
         assert!(before.is_leader && after.is_leader, "it stepped down");
         assert!(written.is_err(), "it answered a write");
         assert_eq!(after.last_log, before.last_log);
+        hand_on(&f, leader, target[0]).await;
     };
     let (moved, ()) = tokio::join!(moved(&f, leader, &target), write);
+    let _moved = moved.unwrap();
+}
+
+/// The writes a move holds go on once the leader it removed stepped down, also while the move's
+/// last write waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_go_on_once_the_removed_leader_stepped_down() {
+    let f = start_with(Cluster::start_with(4, leads_on).await).await;
+    let (leader, target) = away(&f);
+    f.node(leader)
+        .set_move_lead_on_wait(Duration::from_millis(100));
+    f.node(leader).stop_move_at(Some("voted"), false);
+    let g = f.node(leader).hosted(&f.app).unwrap();
+    let hold_system = |hold| {
+        for url in &f.c.urls {
+            calimero_node::testing::hold_raft(url, SYSTEM_GROUP, hold);
+        }
+    };
+    let ended = std::sync::atomic::AtomicBool::new(false);
+    let moves = async {
+        let moved = moved(&f, leader, &target).await;
+        ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        moved
+    };
+    let looks = async {
+        until_held(&f, leader, "voted").await;
+        assert!(g.status().is_leader, "it leads no more");
+        hold_system(true);
+        f.node(leader).stop_move_at(None, false);
+        hand_on(&f, leader, target[0]).await;
+        f.until("the removed leader steps down", || !g.status().is_leader)
+            .await;
+        let free = g.hold_proposals(tokio::time::Instant::now() + Duration::from_secs(2));
+        let free = free.await.map(drop);
+        let waits = !ended.load(std::sync::atomic::Ordering::SeqCst);
+        hold_system(false);
+        assert!(waits, "the last write did not wait");
+        assert!(free.is_ok(), "the hold outlasts the step-down: {free:?}");
+    };
+    let (moved, ()) = tokio::join!(moves, looks);
     let _moved = moved.unwrap();
 }
 
@@ -781,7 +814,7 @@ async fn a_record_that_names_the_node_again_once_it_caught_up_keeps_the_app() {
         .node(0)
         .sys(|s| s.tenant_groups[&s.apps.records[&f.app].org]);
     let dir = f.node(back).config.data_dir.clone();
-    let behind = [calimero_node::node::SYSTEM_GROUP, tenant];
+    let behind = [SYSTEM_GROUP, tenant];
     let (id, ..) = f.put(150_000, 61).await;
     for group in behind {
         calimero_log::testing::hold_apply(&dir, group);
@@ -913,18 +946,18 @@ async fn a_record_check_that_hangs_ends_with_the_hold() {
 /// new replicas.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_move_ends_though_the_step_down_outlasts_the_hold() {
-    let f = start_with(Cluster::start_with(4, slow_to_leave).await).await;
-    let _leader = leads_both(&f).await;
+    let f = start_with(Cluster::start_with(4, leads_on).await).await;
     let (leader, target) = away(&f);
-    f.node(leader).set_move_hold_limit(Duration::from_secs(1));
+    f.node(leader).set_move_hold_limit(Duration::from_secs(5));
     let g = f.node(leader).hosted(&f.app).unwrap();
     // The node drops the group once the move ends.
     let dir = f.node(leader).config.data_dir.clone();
     calimero_node::testing::keep_app_groups(&dir, true);
     let _moved = moved(&f, leader, &target).await.unwrap();
     assert!(g.status().is_leader, "it stepped down within the hold");
-    calimero_node::testing::keep_app_groups(&dir, false);
     let (id, ..) = f.put(150_000, 64).await;
+    hand_on(&f, leader, target[0]).await;
+    calimero_node::testing::keep_app_groups(&dir, false);
     f.until("a new replica leads", || {
         f.c.app_leader(&f.app).is_some_and(|l| target.contains(&l))
     })
@@ -999,48 +1032,56 @@ async fn put_while_restored(f: &Fixture, leader: usize, seed: u64) -> String {
 }
 
 /// What the app writes while a restore adds its replicas is on each of them once the restore
-/// answers. While they do not take it the restore is refused and holds no writes, and it is taken
-/// up again.
+/// answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_written_while_a_restore_adds_the_replicas_is_on_each() {
-    for taken in [true, false] {
-        let configure = |cfg: &mut calimero_node::Config| {
-            more_fuel(cfg);
-            calimero_node::testing::restore_resume_after(&cfg.data_dir, Duration::from_secs(1));
-        };
-        let f = start_with(Cluster::start_with(3, configure).await).await;
-        let leader = f.leader();
-        let others = [(leader + 1) % 3, (leader + 2) % 3];
-        let peers = |blobs: PeerBlobs| others.map(|i| f.node(i).set_peer_blobs(blobs));
-        let _backup = f.node(leader).backup().await.unwrap();
-        let ops = f.c.client(leader);
-        ops.use_api_key("ops-secret").await;
-        f.node(leader).stop_move_at(Some("handing over"), false);
-        let written = async {
-            until_held(&f, leader, "handing over").await;
-            let _set = peers(PeerBlobs::Refuse);
-            let id = put_while_restored(&f, leader, 43).await;
-            if taken {
-                let _set = peers(PeerBlobs::Accept);
-            }
-            // The replicas cannot get it by themselves in time.
-            (f.node(leader)).set_peer_blobs(PeerBlobs::DelayServe(60_000));
-            f.node(leader).stop_move_at(None, false);
-            id
-        };
-        let restored = (ops.ops()).restore(&f.app, None, None, Some(&common::operator_sign));
-        let (restored, id) = tokio::join!(restored, written);
+    written_while_a_restore_adds_the_replicas(true).await;
+}
+
+/// While the replicas do not take what the app wrote the restore is refused and holds no writes,
+/// and it is taken up again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_whose_replicas_refuse_a_file_is_taken_up_again() {
+    written_while_a_restore_adds_the_replicas(false).await;
+}
+
+async fn written_while_a_restore_adds_the_replicas(taken: bool) {
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_fuel(cfg);
+        calimero_node::testing::restore_resume_after(&cfg.data_dir, Duration::from_secs(1));
+    };
+    let f = start_with(Cluster::start_with(3, configure).await).await;
+    let leader = f.leader();
+    let others = [(leader + 1) % 3, (leader + 2) % 3];
+    let peers = |blobs: PeerBlobs| others.map(|i| f.node(i).set_peer_blobs(blobs));
+    let _backup = f.node(leader).backup().await.unwrap();
+    let ops = f.c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    f.node(leader).stop_move_at(Some("handing over"), false);
+    let written = async {
+        until_held(&f, leader, "handing over").await;
+        let _set = peers(PeerBlobs::Refuse);
+        let id = put_while_restored(&f, leader, 43).await;
         if taken {
-            let _restored = restored.unwrap();
-        } else {
-            assert!(restored.unwrap_err().is_unavailable());
-            let _second = put_while_restored(&f, leader, 44).await;
             let _set = peers(PeerBlobs::Accept);
-            f.until("the restore ended", || {
-                (f.node(leader)).sys(|s| s.apps.records[&f.app].restore.is_none())
-            })
-            .await;
         }
-        assert_eq!(f.holders(&id), [0, 1, 2]);
+        // The replicas cannot get it by themselves in time.
+        (f.node(leader)).set_peer_blobs(PeerBlobs::DelayServe(60_000));
+        f.node(leader).stop_move_at(None, false);
+        id
+    };
+    let restored = (ops.ops()).restore(&f.app, None, None, Some(&common::operator_sign));
+    let (restored, id) = tokio::join!(restored, written);
+    if taken {
+        let _restored = restored.unwrap();
+    } else {
+        assert!(restored.unwrap_err().is_unavailable());
+        let _second = put_while_restored(&f, leader, 44).await;
+        let _set = peers(PeerBlobs::Accept);
+        f.until("the restore ended", || {
+            (f.node(leader)).sys(|s| s.apps.records[&f.app].restore.is_none())
+        })
+        .await;
     }
+    assert_eq!(f.holders(&id), [0, 1, 2]);
 }

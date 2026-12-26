@@ -970,18 +970,20 @@ async fn move_replicas(
     info!(app = %app_id, held_ms = since.elapsed().as_millis() as u64, "replica move changed the voters");
     node.move_step("voted").await?;
     if steps || !grows {
-        let ended = node
-            .sys_write(&SystemCmd::SetReplicas {
-                app_id: app_id.clone(),
-                replicas: kept(&target),
-                step: steps.then_some(crate::system::MoveStep::Finish),
-                proof,
-            })
-            .await;
-        if leads_on {
-            let _led = g.wait_stepped_down(until).await;
-        }
-        drop(held);
+        let end = SystemCmd::SetReplicas {
+            app_id: app_id.clone(),
+            replicas: kept(&target),
+            step: steps.then_some(crate::system::MoveStep::Finish),
+            proof,
+        };
+        // Beside the write, which has a longer limit of its own than what is left of the hold.
+        let let_go = async {
+            if leads_on {
+                let _led = g.wait_stepped_down(until).await;
+            }
+            drop(held);
+        };
+        let (ended, ()) = tokio::join!(node.sys_write(&end), let_go);
         if let Err(e) = ended {
             // Refused the second time where the first one's answer was lost: the record tells.
             let done = node.app_caught_up(&app_id).await.is_ok_and(|a| {

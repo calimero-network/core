@@ -485,6 +485,12 @@ pub(crate) static LOSING: std::sync::Mutex<Vec<(PathBuf, GroupId, crate::testing
 pub(crate) static CUT_OFF: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Nodes that go on leading a group they were voted out of, by the directory they opened
+/// (feature `testing`; see [`crate::testing::lead_after_removal`]).
+#[cfg(feature = "testing")]
+pub(crate) static LEADS_AFTER_REMOVAL: std::sync::Mutex<Vec<PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Groups whose synced writes take longer, by the directory their node opened
 /// (feature `testing`; see [`crate::testing::slow_synced_writes`]).
 #[cfg(feature = "testing")]
@@ -749,6 +755,18 @@ impl Db {
         CUT_OFF
             .lock()
             .is_ok_and(|c| c.iter().any(|(d, g)| *g == group && *d == self.dir))
+    }
+
+    /// When a leader voted out of its group steps down here.
+    #[cfg(feature = "testing")]
+    pub(crate) fn removed_leader_step_down(&self) -> openraft::StepDownPolicy {
+        let leads = LEADS_AFTER_REMOVAL
+            .lock()
+            .is_ok_and(|l| l.contains(&self.dir));
+        if leads {
+            return openraft::StepDownPolicy::Never;
+        }
+        openraft::Config::default().removed_leader_step_down
     }
 
     /// Note that a sync covered the write-ahead log's newest file this far (feature `testing`).
