@@ -2564,8 +2564,9 @@ async fn back_after_its_vote_moved() -> (Cluster, Client, Client, u64, String) {
 
     c.stop(gone as usize - 1).await;
     drain(&c, leader, gone).await;
-    let left = alice.orgs();
-    let left = left.remove_member(&org, bob_id, Some(&mut passkey));
+    // Alice's client may have been told that `gone` holds the organization.
+    let anew = anew_at(&c, &alice, leader).await;
+    let left = (anew.orgs()).remove_member(&org, bob_id, Some(&mut passkey));
     let _ = left.await.unwrap();
     c.start_again(gone as usize - 1).await;
 
