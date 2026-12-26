@@ -309,9 +309,10 @@ Where a [joint account](/protocol/identities/#joint-exports) owns the organizati
   It asks its replicas for every segment it lacks and keeps what it gets, for at most 30 seconds in all, the time one peer request may take.
   A file it cannot complete in that time is left out of `refs` while every other file is exported.
   The client writes `manifest.json` last, into an empty directory only, and `meroctl app export` exits non-zero when `complete` is false unless `--allow-incomplete` is given.
-- **One index.** The state and the list of refs come from one snapshot of the app's group, brought up to what the answering node applied, and the manifest names its log index.
+- **One index.** The state and the list of refs come from one snapshot of the app's group, and the manifest names its log index.
+  It holds every write confirmed before the request: the node asks the group's leader for the newest confirmed entry and waits for it, at most `read_wait` (2 s), before it asks for the passkey and again once it has the approval (`Node::applied_confirmed`).
   A file collected after that index cannot be fetched from any replica, and the stream then ends with an error, so an export never silently omits what its manifest lists.
-  The answering node must host the app, else `503`.
+  A node that does not host the app answers `503`, and one that cannot show in that time that it holds those writes `503 NOT_CAUGHT_UP`; another replica may answer.
 - **What is in it.** Every row of the app's state except its secrets, and every file the app's records list whose bytes may leave.
   A run's log is left out with its record.
   A job's records and its runs, which hold what its runner wrote, are left out too; a job's own files are held, so they never leave.
@@ -320,7 +321,7 @@ Where a [joint account](/protocol/identities/#joint-exports) owns the organizati
   An export is not held to the node's or the app's share of view streams, so other tenants' slow readers do not keep it waiting; a node streams at most `maxExportStreamsPerNode` exports at once (32), of which at most `maxRefExportStreamsPerNode` (24) are single-file ones so a whole-app export keeps a slot (both cluster quotas, read at each admission), and a further one is `429 RATE_LIMITED` with `Retry-After: 1` before it spends a token.
   A whole-app export of more than 200,000 files, 8 GiB of state or a state that takes over ten minutes to read is refused `413 TOO_LARGE` before any byte or log row.
   One whole-app export of an app runs at a time on a node (`503 BUSY`).
-  The passkey approval is consumed last: a whole-app export refused for the budget or by a node that does not host the app leaves it unused, and an approval that does not verify takes no token.
+  The passkey approval is consumed last: a whole-app export refused for the budget or by a node that does not host the app or is behind leaves it unused, and an approval that does not verify takes no token.
   It streams: the state is cut into segments on disk under the node's data directory while it is read, and nothing is buffered whole.
   Those segments are raw, as the store's own rows are: the data directory is on the disk the TD encrypts, and a node removes whatever a crash left under `exports/` when it starts.
   The stream's deadline is a stream's: 60 seconds plus the size at 64 KiB a second, at most 6 hours.

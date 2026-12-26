@@ -622,7 +622,36 @@ are kept.
 1. Make sure every node of the old cluster is stopped for good: `ops
    recover` is refused while one still answers (`409 OLD_CLUSTER_ANSWERS`).
 
-2. Attach a surviving recovery disk (or a copy of it) to a new node and found
+2. When several recovery disks survive, compare them first. Each holds what its
+   own node had applied, and only the apps that node hosted. Work on copies of
+   the disks, never on an only original. With the copies mounted side by side,
+   print what each file's header says:
+
+   ```bash
+   LC_ALL=C grep -aoEm1 '"group":[0-9]+,"index":[0-9]+,"writtenAt":[0-9]+' \
+     /mnt/*/operator/system.*.rbak /mnt/*/operator/app-*.rbak
+   ```
+
+   - Set aside everything from before the cluster was last founded: whole disks,
+     and on a copy that holds files of both, move each `system.*` and `app-*` file
+     whose `writtenAt` is earlier than that founding out of `operator/`. Each
+     founding starts the `system` log again at a low index under the same `group`,
+     so an older file can show a higher index. An app that was not restored after
+     that founding has only an older file: keep that one, with its `seg-<app>.*`
+     files.
+   - Among the `system` files left, the highest `index` holds the most, at the
+     same index the latest `writtenAt`. Attach the copy of that disk.
+   - Judge each app on its own. Within one `group` the higher `index` holds more.
+     A restore moves an app to a new group whose index starts low: take each
+     group's file with the highest `index` and compare their `writtenAt`; the
+     group where it is latest is the present one.
+   - Where another disk is further for an app, or alone has it, copy that disk's
+     `app-<app>.*` files into `operator/` on the attached copy before you restore
+     the app, and the app's `seg-<app>.*` files from every disk you kept. Copy
+     every `code-*` file the attached copy lacks before `ops recover`.
+   - Note the name and index of the file you chose for `system` and for each app.
+
+3. Attach a copy of that recovery disk to a new node and found
    the cluster on it with the same `--cluster`, governance flags and
    `--operator-key` as before, on an empty data directory:
 
@@ -634,7 +663,7 @@ are kept.
    It forms the system group alone under a new cluster key, writes no
    genesis, and waits.
 
-3. Bring the system state back from your machine:
+4. Bring the system state back from your machine:
 
    ```bash
    meroctl --api https://n1.eu1.example.com/ --ops-token "$OPS_TOKEN" \
@@ -645,6 +674,11 @@ are kept.
    one's signature and the attestation of the node that wrote it under your
    trust flags, opens the newest `system` file's and every `code` file's data
    key with the backup key, and sends only those (`POST /ops/recover`).
+   The answer's `index` must be that of the `system` file you chose. If it is
+   lower, that file was damaged and left out; if it is higher, a file you meant
+   to set aside is still there. In either case start no other node: stop the
+   founder, put the files right from the original disk, and begin again at step 3
+   on an empty data directory.
    People, organizations and packages are back; every app waits for its own
    file (`409 APP_RESTORING`). Start the other `--peers` without
    `--bootstrap`, each on an empty data directory too; they join as on any founding.
@@ -652,20 +686,25 @@ are kept.
    `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
    `voters` for every organization and session group, which get theirs later.
 
-4. Restore each app from its file, signed with the operator key:
+5. Restore each app from its file, signed with the operator key:
 
    ```bash
    meroctl --operator-key-file operator.key ops restore <app> \
      --recovery-key-file operator-backup.key            # the app's newest file
    ```
 
+   With files of several disks side by side, name the one you chose with
+   `--recovery-file <name>`: it is refused if the node cannot read it. The answer's
+   `backup.index` says which state is back.
+
    The app's files (uploads, compute outputs) come back with it: the node
    opens their segments beside the app's file with the old cluster's file key
    the app's file carries, checks each against its hash and stores it as it is
    (`409 RECOVERY_SEGMENTS_MISSING` while one is missing or altered).
 
-5. Check the backup key the restored state names (`meroctl ops backup-key`),
-   and give the new nodes a recovery disk of their own (`--recovery-dir`).
+6. Check the backup key the restored state names (`meroctl ops backup-key`),
+   and give each new node a new, empty recovery disk (`--recovery-dir`) and a
+   new, empty `--backup-dir`, so that no directory holds files of both clusters.
 
 </Steps>
 
