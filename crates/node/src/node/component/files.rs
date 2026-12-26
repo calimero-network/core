@@ -254,6 +254,8 @@ pub(crate) struct Probes {
     pub app_start_wait: std::sync::Mutex<Duration>,
     /// How long a replica move may hold the app's writes.
     pub move_hold_limit: std::sync::Mutex<Duration>,
+    /// How long a replica move waits for a leader it removes to lead no more.
+    pub move_lead_on_wait: std::sync::Mutex<Duration>,
     /// How long a replica move waits for a node that gets no further.
     pub move_join_stall: std::sync::Mutex<Duration>,
     /// The step a replica move stops at (`Node::stop_move_at`), and whether it fails there.
@@ -360,6 +362,7 @@ impl Default for Probes {
             upload_op_wait: std::sync::Mutex::new(super::uploads::PART_FORWARD_TIMEOUT),
             app_start_wait: std::sync::Mutex::new(crate::api::apps::APP_START_WAIT),
             move_hold_limit: std::sync::Mutex::new(crate::api::ops::HOLD_WRITES_WITHIN),
+            move_lead_on_wait: std::sync::Mutex::new(crate::api::ops::LEAD_ON_WITHIN),
             move_join_stall: std::sync::Mutex::new(crate::node::restore::JOIN_WAIT),
             move_stop: std::sync::Mutex::new(None),
             move_held: std::sync::Mutex::new(None),

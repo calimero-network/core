@@ -3438,6 +3438,99 @@ mod snapshot_leases {
     }
 }
 
+/// A voter change that outlasts its caller holds back this node's proposals until it came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn proposals_stay_held_until_a_voter_change_given_up_on_ends() {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let g = &c.groups[&lid];
+    let within = |ms| tokio::time::Instant::now() + Duration::from_millis(ms);
+    let held = g.hold_proposals(within(5_000)).await.unwrap();
+    let others = c.groups.keys().copied().filter(|id| *id != lid);
+    c.net.down.lock().unwrap().extend(others);
+    let changed = g.change_voters_held(held, [lid].into(), within(300)).await;
+    assert!(matches!(changed, Err(WriteError::TimedOut { .. })));
+    let e = g.hold_proposals(within(300)).await.unwrap_err();
+    assert!(e.to_string().contains("earlier proposal"), "{e}");
+    c.net.down.lock().unwrap().clear();
+    let _held = g.hold_proposals(within(10_000)).await.unwrap();
+    assert_eq!(g.status().voters, [lid]);
+}
+
+/// A hold of the proposals vouches for no later term: another leader may have written in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hold_from_before_the_lead_was_lost_and_won_again_changes_no_voters() {
+    let c = cluster(1).await;
+    let _first = put(&c, "a", "1").await;
+    let g = &c.groups[&leader(&c).await];
+    let within = |ms| tokio::time::Instant::now() + Duration::from_millis(ms);
+    let held = g.hold_proposals(within(5_000)).await.unwrap();
+    let term = g.metrics().current_term;
+    let engine = c.net.engines.read().unwrap()[&g.node_id()].clone();
+    let other = openraft::raft::AppendEntriesRequest {
+        vote: openraft::Vote::new_committed(term + 1, 99),
+        prev_log_id: None,
+        entries: Vec::new(),
+        leader_commit: None,
+    };
+    let _answer = engine.handle_rpc(1, RpcRequest::Append(other)).await;
+    for _ in 0..200 {
+        if g.metrics().current_term > term + 1 && g.status().is_leader {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(g.status().is_leader, "it leads no more");
+    let voters: std::collections::BTreeSet<_> = [g.node_id()].into();
+    let changed = g
+        .change_voters_held(held, voters.clone(), within(5_000))
+        .await;
+    assert!(
+        matches!(changed, Err(WriteError::Unavailable(_))),
+        "{changed:?}"
+    );
+    let held = g.hold_proposals(within(5_000)).await.unwrap();
+    let _held = (g.change_voters_held(held, voters, within(5_000)).await).unwrap();
+}
+
+/// A leader voted down leaves a voter change undecided in its log, which Raft does not answer:
+/// its proposals are held no longer. Meanwhile each one ends at its own deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_voted_down_holds_no_proposals_for_an_undecided_voter_change() {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let g = &c.groups[&lid];
+    let within = |ms| tokio::time::Instant::now() + Duration::from_millis(ms);
+    let written = |deadline| g.propose(|_, _| Proposal::Append(b"a=2".to_vec()), deadline);
+    let held = g.hold_proposals(within(5_000)).await.unwrap();
+    let others = c.groups.keys().copied().filter(|id| *id != lid);
+    c.net.down.lock().unwrap().extend(others.clone());
+    let changed = g.change_voters_held(held, [lid].into(), within(500)).await;
+    assert!(matches!(changed, Err(WriteError::TimedOut { .. })));
+    let locked = "earlier proposal";
+    let e = written(within(300)).await.unwrap_err();
+    assert!(e.to_string().contains(locked), "{e}");
+
+    let raft = g.raft();
+    let last = raft.with_raft_state(|st| st.log_ids.last().cloned());
+    let last = last.await.unwrap();
+    let candidate = openraft::Vote::new(1_000, others.clone().next().unwrap());
+    let engine = c.net.engines.read().unwrap()[&lid].clone();
+    for _ in 0..50 {
+        let vote = openraft::raft::VoteRequest::new(candidate, last);
+        let _answer = engine.handle_rpc(1, RpcRequest::Vote(vote)).await;
+        if !g.status().is_leader {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!g.status().is_leader, "it still leads");
+    let e = written(within(1_000)).await.unwrap_err();
+    assert!(!e.to_string().contains(locked), "{e}");
+}
+
 /// A follower whose install of a snapshot takes longer than its leader waits for one answer.
 mod slow_installs {
     use super::*;
