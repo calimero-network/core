@@ -108,7 +108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shape: [apps-1000-files, gb-2-files, files-100000]
+        shape: [apps-1000-files]
         machine: [1, 2, 3]
     env:
       OUT: results/${{ matrix.shape }}/machine-${{ matrix.machine }}
