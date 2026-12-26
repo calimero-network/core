@@ -140,7 +140,7 @@ pub enum BuildPoint {
     /// Not a build: a piece of a snapshot sent to this node, before it writes it. The sender
     /// waits for the answer.
     Receive,
-    /// Not a build: a background count of the state's rows, after its first row.
+    /// Not a build: a background count of the state's or the log's rows, after its first row.
     Count,
     /// After a count or a build read the state's rows, before it sets their size.
     Settle,

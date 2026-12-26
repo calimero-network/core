@@ -5281,6 +5281,7 @@ mod tests {
                 // Not serialized: the answer keeps the shape clients know.
                 stopped: Some("a disk error".to_owned()),
                 restarts: 1,
+                holds_broken: 1,
             })
             .expect("a status")
         };
