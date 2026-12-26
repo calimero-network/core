@@ -38,10 +38,11 @@ class OpsGroupsItemsItem:
             and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last
             pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this
             node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back
-            it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or
-            a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of
-            the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest
-            log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied.
+            it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, a
+            system, session or organization group no leader confirmed as current, or an app this node follows and could not
+            bring up to its leader, which it then does not back up), `unreadable`, `files` (some bytes of the app's files
+            are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index) or
+            `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied.
     """
 
     family: str

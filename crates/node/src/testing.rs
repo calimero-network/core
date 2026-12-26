@@ -820,6 +820,9 @@ pub(crate) fn backup_file_write(dir: &std::path::Path) {
     let _left = slowed(-1);
 }
 
+/// In a backup directory's place for [`hold_backups`]: the end of a pass.
+pub const PASS_END: &str = "pass-end";
+
 /// Backup directories where a backup holds once it has listed the groups it backs up, each
 /// with how many backups wait there now.
 static HELD_BACKUPS: Mutex<Vec<(std::path::PathBuf, usize)>> = Mutex::new(Vec::new());
@@ -827,6 +830,7 @@ static HELD_BACKUPS: Mutex<Vec<(std::path::PathBuf, usize)>> = Mutex::new(Vec::n
 /// Make a backup into `dir` hold once it has listed the groups it backs up, until
 /// [`release_backups`]: a test changes which groups the node holds meanwhile. With the directory
 /// of one subject in it, only that subject's backup holds, before its snapshot is taken.
+/// With [`PASS_END`] in it, a pass holds once every group is backed up and checked.
 /// [`backup_held`] says whether one waits there.
 pub fn hold_backups(dir: &std::path::Path) {
     if let Ok(mut h) = HELD_BACKUPS.lock() {
@@ -1213,6 +1217,22 @@ pub(crate) fn formed_marks_held(cluster: &str) -> bool {
     HELD_FORMED_MARKS
         .lock()
         .is_ok_and(|h| h.iter().any(|c| c == cluster))
+}
+
+/// Nodes whose address another node does not know, by its public URL.
+static UNKNOWN_ADDRESSES: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// Has the node at `public_url` know no address of node `peer` as it compares digests.
+pub fn forget_address(public_url: &str, peer: u64) {
+    if let Ok(mut unknown) = UNKNOWN_ADDRESSES.lock() {
+        unknown.push((public_url.to_owned(), peer));
+    }
+}
+
+pub(crate) fn address_unknown(public_url: &str, peer: u64) -> bool {
+    UNKNOWN_ADDRESSES
+        .lock()
+        .is_ok_and(|n| n.iter().any(|(u, p)| u == public_url && *p == peer))
 }
 
 /// Raft groups a node refuses every Raft message for, by its public URL.

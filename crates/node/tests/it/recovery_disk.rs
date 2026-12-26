@@ -768,7 +768,7 @@ async fn a_restored_app_is_written_to_the_recovery_disk_beside_its_older_files()
     // Files are kept by the second they were written in.
     tokio::time::sleep(Duration::from_millis(1100)).await;
 
-    let _written = node.backup().await.unwrap();
+    let _written = node.backup_everything().await.unwrap();
     let _out = crate::restore::restore(&c, leader, &kv, json!({}))
         .await
         .unwrap();

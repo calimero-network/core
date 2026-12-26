@@ -175,7 +175,7 @@ Generated from core's `docs/public/openapi.json`.
 | Method | Route | What it does |
 | --- | --- | --- |
 | `apps(cursor=…, limit=…)` | `GET /ops/apps` | What each app runs |
-| `backup(all_=…)` | `POST /ops/backup` | Snapshot the apps this node leads. *Refusals:* `409 BACKUP_IN_PROGRESS` |
+| `backup(all_=…)` | `POST /ops/backup` | Snapshot the groups this node backs up. *Refusals:* `409 BACKUP_IN_PROGRESS` |
 | `backup_key()` | `GET /ops/backup-key` | The operator's backup key |
 | `cluster()` | `GET /ops/cluster` | The cluster's identity |
 | `cluster_owner(owner, operator_proof=None)` | `POST /ops/cluster-owner` | Name the cluster's owner. **operator**. *Refusals:* `409 CONFLICT`, `415 UNSUPPORTED_MEDIA_TYPE` |

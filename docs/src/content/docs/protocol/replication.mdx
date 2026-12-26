@@ -728,6 +728,9 @@ Every `DIGEST_COMPARE_EVERY` (60 s, `lib.rs`) the leader of each app group asks 
 for its digests (`POST /internal/digests { groups }`, `Node::digests_for`: only groups the caller is
 a voter or learner of, at most `DIGEST_GROUPS_PER_ASK`) and compares them at the latest index both
 recorded (`Node::compare_digests`).
+The same request and answer carry what each knows of the apps' backups, and the request the index of
+each app's last own entry on the leader
+([who backs an app up](/protocol/operator/#who-backs-an-app-up)).
 A difference logs an error once per (group, peer) and sets `calimero_group_diverged{group,peer}`
 (the index) until a comparison agrees (`metrics::digest_compared`);
 `calimero_group_divergences_total` counts them, and `calimero_group_digest_comparisons_total{group}`

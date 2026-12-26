@@ -119,12 +119,12 @@ async fn leader_of(c: &Cluster, app: &str) -> usize {
 }
 
 /// Back `app` up on its leader; answers that node and the backup's file name.
-/// The leader backs up every app it leads, so a backup of `app` may be there
-/// already from backing up another app it leads, and this call writes none.
+/// The leader backs up every group it holds, so a backup of `app` may be there
+/// already from backing up another app, and this call writes none.
 async fn back_up(c: &Cluster, app: &str) -> (usize, String) {
     let at = leader_of(c, app).await;
     let node = &c.nodes[at].as_ref().unwrap().node;
-    let _written = node.backup().await.unwrap();
+    let _written = node.backup_everything().await.unwrap();
     let mut names: Vec<String> = std::fs::read_dir(backup_dir(c, at).join(app))
         .unwrap()
         .filter_map(Result::ok)
@@ -385,7 +385,7 @@ async fn a_backup_makes_no_snapshot_of_a_group_a_restore_fills() {
     let leader = || w.c.app_leader(&w.app);
     let at = poll::found(poll::EVENTUALLY, "the app has a leader", leader).await;
     let node = &w.c.nodes[at].as_ref().unwrap().node;
-    let _report = node.backup().await.unwrap();
+    let _report = node.backup_everything().await.unwrap();
     let ops = w.c.client(at);
     ops.use_api_key("ops-secret").await;
 
@@ -445,7 +445,7 @@ async fn a_restored_app_streams_the_bytes_of_its_files() {
     )
     .await;
     let node = &w.c.nodes[at].as_ref().unwrap().node;
-    let _written = node.backup().await.unwrap();
+    let _written = node.backup_everything().await.unwrap();
     let dir = node.config.backup_dir.clone().unwrap().join(&w.app);
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
@@ -597,7 +597,7 @@ async fn a_restore_sent_to_a_node_without_a_replica_finishes() {
         || w.c.app_leader(&w.app),
     )
     .await;
-    let _written = node(at).backup().await.unwrap();
+    let _written = node(at).backup_everything().await.unwrap();
     // The backup, as the node without a replica would hold it from before the app moved.
     let dir = |i: usize| node(i).config.backup_dir.clone().unwrap().join(&w.app);
     std::fs::create_dir_all(dir(out)).unwrap();
@@ -680,7 +680,7 @@ async fn stopped_restore(nodes: u64) -> (crate::common::egress::World, usize) {
         || w.c.app_leader(&w.app),
     )
     .await;
-    let _written = node(at).backup().await.unwrap();
+    let _written = node(at).backup_everything().await.unwrap();
     let mut names: Vec<String> =
         std::fs::read_dir(node(at).config.backup_dir.clone().unwrap().join(&w.app))
             .unwrap()
@@ -997,12 +997,14 @@ async fn alice_and_her_app_come_back(
 /// release, another cluster name) cannot found it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_is_founded_again_from_its_backups() {
+    use crate::backup_dropped_groups::{nodes, tenant_leaders_back_up};
     let mut old = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&old, 0, "alice").await;
     let kv = deploy(&alice, "kv").await;
     let _i = set(&alice, &kv, "a", "1").await;
     let _i = set(&alice, &kv, "b", "2").await;
-    // Every node backs up what it leads; together, the system group and every app.
+    tenant_leaders_back_up(&nodes(&old)).await;
+    // Together the nodes back up the system group and every app.
     let store = tempfile::tempdir().unwrap();
     for i in 0..3 {
         let _n = old.nodes[i].as_ref().unwrap().node.backup().await.unwrap();
@@ -1360,19 +1362,21 @@ async fn a_survivor_that_was_behind_does_not_pass_for_the_newest_backup() {
 /// backs up into the directory it is founded from.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_founded_from_an_older_system_backup_takes_an_apps_last_backup() {
+    use crate::backup_dropped_groups::{nodes, tenant_leaders_back_up};
     let mut old = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&old, 0, "alice").await;
     let kv = deploy(&alice, "kv").await;
     for n in 0..30 {
         let _i = set(&alice, &kv, "a", &format!("old{n}")).await;
     }
+    tenant_leaders_back_up(&nodes(&old)).await;
     let store = tempfile::tempdir().unwrap();
     let mut at = 0;
     for i in 0..3 {
         let node = &old.nodes[i].as_ref().unwrap().node;
         let _n = node.backup().await.unwrap();
         collect(&backup_dir(&old, i), store.path());
-        if old.app_leader(&kv) == Some(i) {
+        if backup_dir(&old, i).join(&kv).is_dir() {
             at = i;
         }
     }

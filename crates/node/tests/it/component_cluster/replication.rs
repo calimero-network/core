@@ -34,7 +34,7 @@ async fn backups_are_encrypted_and_restorable() {
     let leader = c.app_leader(&app).unwrap();
     let node = &c.nodes[leader].as_ref().unwrap().node;
     // The app's snapshot, and the system group's when this node leads it too.
-    let written = node.backup().await.unwrap().written;
+    let written = node.backup_everything().await.unwrap().written;
     assert!(written >= 1, "{written}");
     let dir = node.config.backup_dir.clone().unwrap();
     let file = std::fs::read_dir(dir.join(&app))
@@ -289,7 +289,7 @@ async fn a_backup_during_a_transfer_and_the_transfer_both_end_whole() {
     .await;
     last = put("k0", "newest").await;
     let node = Arc::clone(&c.nodes[leader].as_ref().unwrap().node);
-    let report = node.backup().await.unwrap();
+    let report = node.backup_everything().await.unwrap();
     assert!(report.backed_up.contains(&app), "{report:?}");
     let dir = node.config.backup_dir.clone().unwrap();
     let found =

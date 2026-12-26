@@ -101,7 +101,8 @@ pub struct BackupReport {
     /// directory now holds, written now or before.
     pub backed_up: Vec<String>,
     /// The subjects of the groups the node stopped holding while the backup ran, holds nothing of
-    /// yet, or left to their leader, which answered while this node's copy was behind.
+    /// yet, left to their leader, which answered while this node's copy was behind, or follows as an
+    /// app and is behind of.
     pub skipped: Vec<String>,
     /// The groups whose backup may be behind their leader: no leader confirmed what this node
     /// had applied, or the node still gets its first copy of the app and backed up nothing. A
@@ -153,7 +154,7 @@ pub struct GroupBackup {
 pub(crate) mod reason {
     pub(crate) const FAILED: &str = "failed"; // the pass could not back the group up
     pub(crate) const STOPPED: &str = "stopped"; // the group's Raft core is stopped on this node
-    pub(crate) const BEHIND: &str = "behind"; // backed up, though no leader confirmed it as current
+    pub(crate) const BEHIND: &str = "behind"; // no leader confirmed what the node holds as current
     pub(crate) const UNREADABLE: &str = "unreadable"; // it, its manifest or the note beside it does not read
     pub(crate) const FILES: &str = "files"; // some of its files' bytes are not in the directory
     pub(crate) const UNCLEAR: &str = "unclear"; // log indexes and times name different files
@@ -199,16 +200,42 @@ pub(crate) struct CheckedGroup {
     read_before: Vec<Opened>,
 }
 
+/// A backup's file and its manifest.
+pub(crate) type FileStamps = [Option<FileStamp>; 2];
+
+/// Whether both are as they were then.
+pub(crate) fn are_unchanged(files: &FileStamps) -> bool {
+    let same = |f: &Option<FileStamp>| f.is_some() && *f == f.clone().and_then(|f| stamp(f.0));
+    files.iter().all(same)
+}
+
 /// What reading a backup whole found.
 #[derive(Clone, Debug)]
 struct Opened {
-    /// The file and its manifest.
-    files: [Option<FileStamp>; 2],
+    files: FileStamps,
     /// The segments of the files its state lists.
     segments: Arc<[SegmentHash]>,
 }
 
 impl CheckedGroup {
+    pub(crate) const fn group(&self) -> u64 {
+        self.group
+    }
+
+    /// The newest backup's files, once it opened.
+    pub(crate) fn files(&self) -> Option<&FileStamps> {
+        self.opened.as_ref().map(|o| &o.files)
+    }
+
+    /// Whether the backup of `index` written at `written_at` is good no more: the newest does not
+    /// open, or it is the newest and its files' bytes are not known to be there.
+    pub(crate) fn disproves(&self, index: u64, written_at: u64) -> bool {
+        let found = &self.found;
+        let same = (found.index, found.written_at) == (Some(index), Some(written_at));
+        let wrong = found.reason.as_deref();
+        !self.newest_opens() || (same && matches!(wrong, Some(reason::FILES | reason::UNREADABLE)))
+    }
+
     /// The newest backup's segments and when it was written, once it opened.
     pub(crate) fn segments(&self) -> Option<(&Arc<[SegmentHash]>, u64)> {
         let opened = self.opened.as_ref()?;
@@ -318,10 +345,9 @@ impl CheckedGroup {
 
     /// Whether the newest file and its manifest opened, and are still as they were then.
     fn still_opens(&self) -> bool {
-        let same = |f: &Option<FileStamp>| f.is_some() && *f == f.clone().and_then(|f| stamp(f.0));
         self.opened
             .as_ref()
-            .is_some_and(|o| o.files.iter().all(same))
+            .is_some_and(|o| are_unchanged(&o.files))
     }
 }
 
@@ -350,6 +376,14 @@ impl Checked {
     #[must_use]
     pub fn group(&self, subject: &str) -> Option<GroupBackup> {
         self.groups.get(subject).map(|g| self.judged(g))
+    }
+
+    /// The log index of `subject`'s newest backup and when it was written, if it is of `group` and
+    /// good.
+    pub(crate) fn good_backup(&self, subject: &str, group: u64) -> Option<(u64, u64)> {
+        let of_group = self.groups.get(subject).filter(|g| g.group == group)?;
+        let found = self.judged(of_group);
+        found.index.zip(found.written_at).filter(|_| found.good)
     }
 
     /// How many groups the pass covered, and how many have a good newest backup.
@@ -1078,7 +1112,7 @@ pub struct Manifest {
     pub snapshot_id: String,
     /// SHA-256 of the snapshot file, hex.
     pub sha256: String,
-    /// When it was written, Unix seconds.
+    /// When writing it began, before its state was read, Unix seconds.
     pub written_at: u64,
     /// The node that wrote it.
     pub node: u64,
@@ -1895,6 +1929,35 @@ pub(crate) mod tests {
 
     /// For a search that every backup counts in.
     const ANY: fn(u64, &str) -> bool = |_, _| true;
+
+    #[test]
+    fn only_a_good_backup_of_the_group_itself_counts() {
+        let checked = |group, good| Checked {
+            at: 0,
+            key_copy: KeyCopy {
+                release: String::new(),
+                written_at: None,
+                good: true,
+            },
+            groups: BTreeMap::from([(
+                "app".to_owned(),
+                CheckedGroup {
+                    group,
+                    found: GroupBackup {
+                        index: Some(3),
+                        written_at: Some(9),
+                        good,
+                        reason: None,
+                    },
+                    ..CheckedGroup::default()
+                },
+            )]),
+        };
+        assert_eq!(checked(5, true).good_backup("app", 5), Some((3, 9)));
+        assert_eq!(checked(5, false).good_backup("app", 5), None);
+        // The app was restored into another group since.
+        assert_eq!(checked(4, true).good_backup("app", 5), None);
+    }
 
     #[test]
     fn a_backup_moves_after_its_manifest() {

@@ -28,6 +28,7 @@ use crate::system::{output, Rejection, SystemCmd, SystemMachine, SystemState};
 use crate::types::{AppRecord, Caller, Executor as Kind, NodeRecord, NodeRole};
 use crate::usage::{Meter, Usage};
 
+mod app_backups;
 mod auto_updates;
 mod backup_files;
 pub(crate) mod blob_guards;
@@ -43,6 +44,7 @@ pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
 pub(crate) mod restore;
 mod restore_points;
+pub(crate) use app_backups::BackupAt;
 pub use auto_updates::{AUTO_UPDATE_EVERY, AUTO_UPDATE_RETRY_MAX_SECS, MAX_AUTO_UPDATES_PER_PASS};
 pub use backup_files::SEGMENT_COPY_PER_PASS;
 pub use restore_points::{
@@ -819,6 +821,8 @@ pub struct Node {
     /// What this node's last backup pass found in `--backup-dir` (`GET /ops/status`).
     backups_checked: Mutex<Option<Arc<crate::backup::Checked>>>,
     pub(crate) backup_files: backup_files::BackupFiles,
+    /// Who backs up the apps held here, and their newest backups (`node/app_backups.rs`).
+    app_backups: app_backups::AppBackups,
     /// Held while this node places a new tenant or session group and records it
     /// (`FoundGroup`), so the groups it founds in one reconcile each count the ones before
     /// in their load rather than all picking the same voters.
@@ -1900,6 +1904,7 @@ impl Node {
             backup_asked: tokio::sync::Mutex::new(()),
             backups_checked: Mutex::new(None),
             backup_files: backup_files::BackupFiles::default(),
+            app_backups: app_backups::AppBackups::default(),
             placing: tokio::sync::Mutex::new(()),
             inflight,
             apps: RwLock::new(HashMap::new()),
@@ -9190,8 +9195,7 @@ impl Node {
         self.sys(|s| crate::placement::replicas(s, &allowed, &voters, self.config.replicas))
     }
 
-    /// Write encrypted snapshots of the app groups this node leads, and of
-    /// the system group when it leads it (`Self::back_up`).
+    /// Write encrypted snapshots of the groups this node backs up (`Self::back_up`).
     /// Then copy the bytes of files the backups there wait for.
     pub async fn backup(&self) -> eyre::Result<crate::backup::BackupReport> {
         self.back_up_with_files(false).await
@@ -9263,6 +9267,7 @@ impl Node {
     }
 
     fn tell_checked(&self, checked: crate::backup::Checked) {
+        self.keep_own_backups(&checked);
         *self
             .backups_checked
             .lock()
@@ -9270,14 +9275,14 @@ impl Node {
     }
 
     /// Write backups into `--backup-dir`: a snapshot of each group this node
-    /// leads (all of them with `everything`), each with its manifest
+    /// leads, and of each app it backs up (all of them with `everything`), each with its manifest
     /// ([`crate::backup`]), and beside them K_c wrapped under this node's K_r
     /// (once per release, `backup::keep_cluster_key`) and, with the system
     /// group's, the code its state names (`backup::keep_code`). Answers what
     /// it did with each group ([`crate::backup::BackupReport`]).
     ///
     /// It lists the groups first, then backs each up in turn, last the apps whose replica installs
-    /// a snapshot, each once that ended ([`Self::copy_to_back_up`]). A group the node
+    /// a snapshot: with `everything` each once that ended ([`Self::copy_to_back_up`]), else skipped. A group the node
     /// stopped holding meanwhile (an organization's tenant group it is no longer
     /// meant to hold, an app deleted or moved off) fails its snapshot with the
     /// group stopped: that group is skipped and named, as is one another node leads
@@ -9348,11 +9353,13 @@ impl Node {
             }
         }))
         .await;
-        let mut covered: Vec<Covered> = Vec::new();
         let mut until = None;
+        let mut catch_up = app_backups::CatchUp::default();
         for ((item, ours), fresh) in listed.iter().zip(ours).zip(fresh) {
-            let caught_up = fresh == Some(true);
+            let mut caught_up = fresh == Some(true);
             let subject = item.subject();
+            // Before the leader is asked: a state confirmed then is never the older of two dated so.
+            let began = crate::types::now_secs();
             // Its leader answered, and is another node: that one backs it up.
             if fresh.is_some() && !everything && self.led_elsewhere(item) {
                 if !caught_up {
@@ -9373,6 +9380,43 @@ impl Node {
                 report.skipped.push(subject);
                 continue;
             }
+            // One that is behind writes nothing unless asked for everything: an older state written
+            // later leaves unclear which backup is the newest.
+            let mut idle = None;
+            if let Listed::App(app, g) = item {
+                let asks = ours() && self.asks_before_backup(g, everything);
+                if asks && !everything {
+                    idle = self.idle_since_backup(&dir.join(&subject), g);
+                }
+                if asks && idle.is_none() {
+                    if everything {
+                        // Else a pass waits for no install: the leader stands in meanwhile.
+                        let _copy = self.copy_to_back_up(item, g, &mut until).await;
+                    }
+                    caught_up =
+                        !g.installing() && self.caught_up_to_back_up(app, g, &mut catch_up).await;
+                }
+                if !caught_up && !everything {
+                    warn!(
+                        group = g.id(),
+                        "skipped backing up an app this node could not bring up to its leader"
+                    );
+                    let behind = Covered {
+                        subject: subject.clone(),
+                        group: g.id(),
+                        app: true,
+                        index: None,
+                        fault: Some(if self.is_stopped(item) {
+                            reason::STOPPED
+                        } else {
+                            reason::BEHIND
+                        }),
+                    };
+                    self.check_covered(&dir, &behind, last.as_deref(), &mut checked, &mut report);
+                    report.skipped.push(subject);
+                    continue;
+                }
+            }
             let mut fault = (!caught_up).then_some(reason::BEHIND);
             if !caught_up {
                 warn!(
@@ -9382,8 +9426,15 @@ impl Node {
             }
             let done = match item {
                 Listed::Root => {
-                    let done =
-                        (self.back_up_group(&dir, &subject, &self.system, ours, || Ok(()))).await;
+                    let done = (self.back_up_group(
+                        &dir,
+                        &subject,
+                        (&self.system, applied_here(&self.system)),
+                        |_| began,
+                        ours,
+                        || Ok(()),
+                    ))
+                    .await;
                     if matches!(done, Ok(Some(_))) {
                         if let Err(e) = off_workers(|| self.keep_code(&dir)) {
                             failed.push(("code".to_owned(), e));
@@ -9398,8 +9449,18 @@ impl Node {
                 // its leader could be backed up by no one). A cluster founded again
                 // folds their sessions into root's state (`Node::refound`).
                 Listed::Session(_, g) | Listed::Tenant(_, g) => {
-                    self.back_up_group(&dir, &subject, g, ours, || Ok(())).await
+                    self.back_up_group(
+                        &dir,
+                        &subject,
+                        (g, applied_here(g)),
+                        |_| began,
+                        ours,
+                        || Ok(()),
+                    )
+                    .await
                 }
+                // Not looked at again: what was applied since was not asked about.
+                Listed::App(..) if idle.is_some() => Ok(idle.map(|index| (index, false))),
                 Listed::App(_, g) => {
                     let before = last.as_ref().and_then(|l| l.groups.get(&subject));
                     let waited = self.waits_of(&subject);
@@ -9416,7 +9477,12 @@ impl Node {
                     // group since the list was taken, and this group's snapshot is not the app's.
                     let done = if ours() {
                         match self.copy_to_back_up(item, g, &mut until).await {
-                            Ok(true) => self.back_up_group(&dir, &subject, g, ours, hold).await,
+                            Ok(true) => {
+                                let dated = |index| self.dated_backup(g.id(), index, began);
+                                let state = (&**g, app_backups::state_index(g));
+                                self.back_up_group(&dir, &subject, state, dated, ours, hold)
+                                    .await
+                            }
                             // No backup to name yet.
                             Ok(false) => {
                                 let (applied, stopped) = (applied_here(g), self.is_stopped(item));
@@ -9431,7 +9497,7 @@ impl Node {
                                     index: None,
                                     applied,
                                 });
-                                covered.push(Covered {
+                                let none = Covered {
                                     subject,
                                     group: g.id(),
                                     app: true,
@@ -9441,7 +9507,14 @@ impl Node {
                                     } else {
                                         reason::BEHIND
                                     }),
-                                });
+                                };
+                                self.check_covered(
+                                    &dir,
+                                    &none,
+                                    last.as_deref(),
+                                    &mut checked,
+                                    &mut report,
+                                );
                                 continue;
                             }
                             Err(e) => Err(e),
@@ -9506,37 +9579,52 @@ impl Node {
                     None
                 }
             };
-            covered.push(Covered {
+            let covered = Covered {
                 subject,
                 group: item.group().unwrap_or(self.system.id()),
                 app: matches!(item, Listed::App(..)),
                 index,
                 fault,
-            });
+            };
+            self.check_covered(&dir, &covered, last.as_deref(), &mut checked, &mut report);
         }
-        for c in covered {
-            let newest = off_workers(|| {
-                let last = last.as_ref().and_then(|l| l.groups.get(&c.subject));
-                crate::backup::check_newest(&dir, &self.cluster_key, &c, last)
-            });
-            let mut unreadable = newest.damaged.is_some() && newest.found.index == c.index;
-            if !newest.newest_opens() {
-                let at = dir.join(&c.subject);
-                let opens = |name: &str| {
-                    let whole =
-                        crate::backup::opens_whole(&at, &self.cluster_key, &c.subject, name, false);
-                    matches!(whole, Ok(Some(_)))
-                };
-                let damaged = newest.damaged.as_deref();
-                unreadable |= off_workers(|| self.backups_written.recheck(&at, damaged, opens));
-            }
-            if unreadable {
-                report.unreadable.push(c.subject.clone());
-            }
-            let _none = checked.groups.insert(c.subject, newest);
-        }
+        #[cfg(feature = "testing")]
+        crate::testing::backup_listed(&dir.join(crate::testing::PASS_END)).await;
         failed.extend(off_workers(|| self.note_backup_segments(&dir, checked)));
         Ok((report, failed))
+    }
+
+    /// Checks what `dir` holds of `c` now, and tells it at once if it is an app's. The backup this
+    /// node stored counts as unreadable in `report` if it does not open, not one of another node's.
+    fn check_covered(
+        &self,
+        dir: &std::path::Path,
+        c: &Covered,
+        last: Option<&crate::backup::Checked>,
+        checked: &mut crate::backup::Checked,
+        report: &mut crate::backup::BackupReport,
+    ) {
+        let newest = off_workers(|| {
+            let last = last.and_then(|l| l.groups.get(&c.subject));
+            crate::backup::check_newest(dir, &self.cluster_key, c, last)
+        });
+        if !newest.newest_opens() {
+            let at = dir.join(&c.subject);
+            let opens = |name: &str| {
+                let whole =
+                    crate::backup::opens_whole(&at, &self.cluster_key, &c.subject, name, false);
+                matches!(whole, Ok(Some(_)))
+            };
+            let damaged = newest.damaged.as_deref();
+            let unreadable = off_workers(|| self.backups_written.recheck(&at, damaged, opens));
+            if unreadable && c.index.is_some() {
+                report.unreadable.push(c.subject.clone());
+            }
+        }
+        let _none = checked.groups.insert(c.subject.clone(), newest);
+        if c.app {
+            off_workers(|| self.tell_backup(dir, &c.subject, checked));
+        }
     }
 
     /// Whether the Raft core of a group a backup listed is stopped here, so its snapshot stays
@@ -9571,12 +9659,14 @@ impl Node {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         listed.extend(tenants.into_iter().map(|(o, g)| Listed::Tenant(o, g)));
-        let mut groups: Vec<Arc<Group<AppMachine>>> = self
+        // A map of its own, so in another order each pass: the time to catch up is short for the last.
+        let groups: HashMap<GroupId, Arc<Group<AppMachine>>> = self
             .apps
             .read()
-            .map(|a| a.values().cloned().collect())
+            .map(|a| a.iter().map(|(id, g)| (*id, Arc::clone(g))).collect())
             .unwrap_or_default();
         listed.retain(|item| everything || self.backs_up(item));
+        let mut groups: Vec<_> = groups.into_values().collect();
         groups.sort_by_key(|g| g.installing());
         for g in groups {
             let Some(app_id) = self.served_app(&g) else {
@@ -9590,9 +9680,9 @@ impl Node {
         listed
     }
 
-    /// Whether this node backs `item` up while its cluster has its leaders: an app group's and a
-    /// tenant group's own leader, the system group's for that group and the session groups. The
-    /// system group's leader also stands in for a tenant group it is meant to hold, unless
+    /// Whether this node backs `item` up while its cluster has its leaders: an app group's writer
+    /// ([`Self::backs_app_up`]), a tenant group's own leader, the system group's for that group and
+    /// the session groups. The system group's leader also stands in for a tenant group it is meant to hold, unless
     /// another leader answers ([`Self::led_elsewhere`]); below
     /// [`Self::tenant_leaders_back_up`] it alone backs up tenant groups, every one it holds. A node
     /// that was told it is removed backs up none.
@@ -9607,7 +9697,7 @@ impl Node {
             Listed::Tenant(org, g) => {
                 g.status().is_leader || (leads_system && self.meant_to_hold(org))
             }
-            Listed::App(_, g) => g.status().is_leader,
+            Listed::App(_, g) => self.backs_app_up(g),
         }
     }
 
@@ -9766,14 +9856,15 @@ impl Node {
 
     /// Back up group `g` of `subject` (an app id, or `backup::SYSTEM`) into `dir`, as this node
     /// has applied it: the index of the backup there now, and whether it wrote one (`false`: one
-    /// of that state is there already, and good). `None`, with nothing written, when the group is
-    /// not `ours` once the snapshot is there. `hold` is called before a snapshot is taken, and
-    /// again after it if more was applied meanwhile.
+    /// of the state at index `state` is there already, and good). `None`, with nothing written, when the group is
+    /// not `ours` once the snapshot is there. `dated` says when one at an index was written; `hold`
+    /// is called before a snapshot is taken, and again after it if more was applied meanwhile.
     async fn back_up_group<M: calimero_log::Machine>(
         &self,
         dir: &std::path::Path,
         subject: &str,
-        g: &Group<M>,
+        (g, state): (&Group<M>, u64),
+        dated: impl Fn(u64) -> u64,
         ours: impl Fn() -> bool,
         hold: impl Fn() -> eyre::Result<()>,
     ) -> eyre::Result<Option<(u64, bool)>> {
@@ -9781,8 +9872,8 @@ impl Node {
             return Ok(None);
         }
         let (at, applied) = (dir.join(subject), applied_here(g));
-        if off_workers(|| self.backups_written.holds(&at, g.id(), applied)) {
-            return Ok(Some((applied, false)));
+        if let Some(index) = off_workers(|| self.backups_written.holds(&at, g.id(), state)) {
+            return Ok(Some((index, false)));
         }
         hold()?;
         #[cfg(feature = "testing")]
@@ -9803,7 +9894,7 @@ impl Node {
             index,
             snapshot_id,
             sha256: String::new(),
-            written_at: crate::types::now_secs(),
+            written_at: dated(index),
             node: self.config.node_id,
         };
         off_workers(|| {

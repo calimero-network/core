@@ -292,7 +292,7 @@ class BackupStatus(DeepCase):
                     break
             found = page["backups"]
             check(found["keyCopy"] and found["keyCopy"]["good"], f"node {node}'s key copy: {found}")
-            # The node's own pass (the groups it leads) may have ended since the one asked for. An app whose
+            # The node's own pass (the groups it backs up) may have ended since the one asked for. An app whose
             # new files that pass has yet to copy is not good.
             lack = sum((b or {}).get("reason") == "files" for b in apps)
             check(found["good"] + lack == found["groups"], f"node {node}'s newest backups: {found}")
@@ -302,6 +302,59 @@ class BackupStatus(DeepCase):
 
     def exercise(self, w, s):
         self.check(w, s)
+
+
+@case
+class BackupWriter(DeepCase):
+    name = "ops-backup-writer"
+    area = "Ops"
+    since = "1.0.0-rc.48"
+    seeds = "an app with a key"
+    verifies = ("the leader's status names the node that backs the app up (`backedUpBy`), whose own backup "
+                "(`POST /ops/backup`) takes the app and is then its newest (`newestBackup`); once every node runs the "
+                "new release and the app is written, that is a follower, and the leader's own backup does not take it")
+
+    def populate(self, w):
+        nora = person(w, "nora")
+        s = {"app": nora.deploy(kv_wasm(w, self.since), "backup-writer")}
+        nora.call(s["app"], "set", {"key": "k", "value": "backed up by a follower"})
+        self._until_backed_up(w, s, by_a_follower=True)
+        return s
+
+    def _hosted(self, w, s, node):
+        more = None
+        while True:
+            page = ops(w, "GET", "ops/status" + (f"?{more}" if more else ""), node=node)
+            for item in page["items"]:
+                if item["app"] == s["app"]:
+                    return item
+            more = next_page(page, "cursor")
+            check(more is not None, f"node {node} holds no replica of the app")
+
+    def _backed_up(self, w, s, by_a_follower):
+        leader = next((n for n in hosts(w, s["app"]) if self._hosted(w, s, n)["status"]["is_leader"]), None)
+        check(leader is not None, "the app has no leader")
+        writer = self._hosted(w, s, leader).get("backedUpBy")
+        check(writer is not None, f"node {leader} leads the app and names no node that backs it up")
+        if by_a_follower:
+            check(writer != leader, f"node {leader} leads the app and backs it up")
+            by_leader = _backup_answer(w, leader)
+            check(s["app"] not in by_leader.get("backedUp", []), f"the leader backs the app up: {by_leader}")
+        out = _backup_answer(w, writer)
+        check(s["app"] in out.get("backedUp", []), f"node {writer} does not back the app up: {out}")
+        newest = self._hosted(w, s, writer).get("newestBackup") or {}
+        eq(newest.get("node"), writer, "the node with the app's newest backup")
+
+    def _until_backed_up(self, w, s, by_a_follower):
+        # The leader stands in for a node that restarted until that one's backup is there.
+        until("a node backs the app up", lambda: self._backed_up(w, s, by_a_follower), 240, 5)
+
+    def check(self, w, s):
+        self._until_backed_up(w, s, by_a_follower=False)
+
+    def exercise(self, w, s):
+        person(w, "nora").call(s["app"], "set", {"key": "k", "value": "written again"})
+        self._until_backed_up(w, s, by_a_follower=True)
 
 
 @case
@@ -927,7 +980,7 @@ class RestoreBackup(DeepCase):
         return {k: rowan.result(s["app"], "get", {"key": k}) for k in s["want"]}
 
     def _back_up(self, w, app):
-        """Back up on every node; the app's leader, the one that lists it, must hold all it applied in the directory.
+        """Back up on every node; the one that backs the app up must hold all it applied in the directory.
         A snapshot can come late, and a backup another case asks for at the same time can write the file first."""
         answers = [_backup_answer(w, node) for node in w.members()]
         check(any(app in out.get("backedUp", []) and app not in [b["subject"] for b in out.get("behind", [])]

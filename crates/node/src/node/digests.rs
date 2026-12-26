@@ -13,6 +13,8 @@
 //! The system groups (root, the tenant groups, the session groups) are compared
 //! alike: their state is rows too
 //! ([The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)).
+//!
+//! The same ask and answer carry what each node knows of the apps' backups (`node/app_backups.rs`).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -21,6 +23,7 @@ use calimero_log::{Comparison, Digests, Group, GroupId, NodeId};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info};
 
+use super::app_backups::{BackupAt, BackupNote};
 use super::Node;
 use crate::app::AppMachine;
 
@@ -32,12 +35,15 @@ pub const DIGEST_COMPARE_EVERY: Duration = Duration::from_secs(60);
 pub const DIGEST_GROUPS_PER_ASK: usize = 256;
 
 /// How long a leader waits for a peer's digests.
-const DIGEST_WAIT: Duration = Duration::from_secs(10);
+pub(super) const DIGEST_WAIT: Duration = Duration::from_secs(10);
 
 /// `POST /internal/digests`: the groups a peer asks the digests of.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DigestsAsk {
     pub groups: Vec<GroupId>,
+    /// What the asking node, as their leader, knows of the backups of the app groups among them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) backups: BTreeMap<GroupId, BackupNote>,
 }
 
 /// The answer: this node's digests of each group it hosts and the caller
@@ -45,6 +51,10 @@ pub struct DigestsAsk {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct DigestsAnswer {
     pub groups: BTreeMap<GroupId, Digests>,
+    /// The newest good backup of each app group in this node's own directory
+    /// ([who backs an app up](https://calimero-network.github.io/core/protocol/operator/#who-backs-an-app-up)).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) backups: BTreeMap<GroupId, BackupAt>,
 }
 
 /// One comparison of a group's digests with a replica's.
@@ -106,6 +116,9 @@ impl Node {
             if !status.voters.contains(&caller) && !status.learners.contains(&caller) {
                 continue;
             }
+            if let Some(backup) = self.app_group(*group).and_then(|g| self.own_backup(&g)) {
+                let _prev = out.backups.insert(*group, backup);
+            }
             if let Some(d) = digests {
                 let _prev = out.groups.insert(*group, d);
             }
@@ -130,21 +143,23 @@ impl Node {
                 }
             }
         }
+        let writers = &self.other_backup_writers();
         let rounds = asks.into_iter().map(|(peer, groups)| async move {
             let mut out = Vec::new();
-            let Some(addr) = self.sys(|s| s.fleet.nodes.get(&peer).map(|n| n.addr.clone())) else {
-                return out;
-            };
+            // No address: the ask fails, as one a peer does not answer.
+            let addr = self.sys(|s| s.fleet.nodes.get(&peer).map(|n| n.addr.clone()));
+            #[cfg(feature = "testing")]
+            let addr =
+                addr.filter(|_| !crate::testing::address_unknown(&self.config.public_url, peer));
+            let addr = addr.unwrap_or_default();
             for chunk in groups.chunks(DIGEST_GROUPS_PER_ASK) {
+                let groups: Vec<GroupId> = chunk.iter().map(|(g, _)| *g).collect();
                 let ask = DigestsAsk {
-                    groups: chunk.iter().map(|(g, _)| *g).collect(),
+                    backups: self.backup_notes(&groups),
+                    groups,
                 };
-                let answer = match tokio::time::timeout(
-                    DIGEST_WAIT,
-                    self.peer_post(&addr, "internal/digests", &ask),
-                )
-                .await
-                {
+                let asked = self.peer_post(&addr, "internal/digests", &ask);
+                let answer = match tokio::time::timeout(DIGEST_WAIT, asked).await {
                     Ok(Ok(v)) => serde_json::from_value::<DigestsAnswer>(v).ok(),
                     Ok(Err(e)) => {
                         // A peer on a release before the route answers 404.
@@ -156,6 +171,11 @@ impl Node {
                         None
                     }
                 };
+                for (group, ours) in chunk.iter().filter(|(g, _)| self.app_group(*g).is_some()) {
+                    let told = answer.as_ref().map(|a| a.backups.get(group).copied());
+                    let at = (*group, ours.applied.index);
+                    self.heard_of_backup(at, peer, writers.get(group).copied(), told);
+                }
                 let Some(answer) = answer else { continue };
                 for (group, ours) in chunk {
                     let Some(theirs) = answer.groups.get(group) else {

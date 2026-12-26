@@ -25,6 +25,7 @@ package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.GroupBackup
 import com.calimero.mero.api.models.GroupStatus
+import com.calimero.mero.api.models.OpsStatusItemsInnerNewestBackup
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -36,6 +37,8 @@ import kotlinx.serialization.Contextual
  * @param app 
  * @param status 
  * @param backup 
+ * @param backedUpBy 
+ * @param newestBackup 
  */
 @Serializable
 
@@ -48,7 +51,13 @@ data class OpsStatusItemsInner (
     val status: GroupStatus,
 
     @SerialName(value = "backup")
-    val backup: GroupBackup? = null
+    val backup: GroupBackup? = null,
+
+    @SerialName(value = "backedUpBy")
+    val backedUpBy: kotlin.Long? = null,
+
+    @SerialName(value = "newestBackup")
+    val newestBackup: OpsStatusItemsInnerNewestBackup? = null
 
 ) {
 
