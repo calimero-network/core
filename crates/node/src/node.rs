@@ -8336,6 +8336,10 @@ impl Node {
                     let before = last.as_ref().and_then(|l| l.groups.get(&subject));
                     let waited = self.waits_of(&subject);
                     let hold = || {
+                        // The backup there is of this state: what it lists is known already.
+                        if before.is_some_and(|b| b.is_of(g.id(), g.applied())) {
+                            return Ok(());
+                        }
                         let segments = g.read_local(|m, _| {
                             let hashes = m.listed_segments().cloned();
                             hashes

@@ -197,6 +197,11 @@ impl CheckedGroup {
         Some((&opened.segments, self.found.written_at?))
     }
 
+    /// Whether the newest backup opened and is of `group` as it was at `index`.
+    pub(crate) fn is_of(&self, group: u64, index: u64) -> bool {
+        self.group == group && self.found.index == Some(index) && self.segments().is_some()
+    }
+
     /// When the oldest backup of the subject was written, if every one says.
     pub(crate) fn oldest(&self) -> Option<u64> {
         self.written.map(|(oldest, _)| oldest)
@@ -2304,6 +2309,24 @@ pub(crate) mod tests {
         assert!(next.relisted, "the clean-up is tried again");
         let read = |c: &CheckedGroup| Arc::clone(c.segments().unwrap().0);
         assert!(Arc::ptr_eq(&read(&first), &read(&next)));
+    }
+
+    #[test]
+    fn a_state_is_backed_up_only_by_one_that_opened_of_its_group_and_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let _name = add_backup(dir.path(), "app", 5, 3, 450);
+        let covered = Covered {
+            app: true,
+            subject: "app".to_owned(),
+            group: 3,
+            index: Some(5),
+            fault: None,
+        };
+        let mut checked = check_newest(dir.path(), &[7; 32], &covered, None);
+        let of = |c: &CheckedGroup| [c.is_of(3, 5), c.is_of(3, 6), c.is_of(4, 5)];
+        assert_eq!(of(&checked), [true, false, false]);
+        checked.read_again();
+        assert_eq!(of(&checked), [false; 3]);
     }
 
     #[test]
