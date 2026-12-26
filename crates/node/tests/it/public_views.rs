@@ -5,16 +5,19 @@
 //! Builds the files fixture `apps/fixture-files` from this checkout.
 
 use calimero_client::Request;
+use calimero_node::proof::{OperatorProof, Statement};
+use calimero_node::system::{MoveStep, SystemCmd};
 use futures_util::StreamExt;
 use reqwest::header::HeaderMap;
 use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::common::egress::{
-    applied_everywhere, big_file, file_bytes, log, open, open_with, s, set, set_everywhere, World,
-    BIG_LEN, BIG_PARTS, FILE_LEN, PACKAGE, SHORT_READ_WAIT,
+    applied_everywhere, big_file, file_bytes, hold_mirrors, log, open, open_in, open_with, s, set,
+    set_everywhere, World, BIG_LEN, BIG_PARTS, FILE_LEN, PACKAGE, SHORT_READ_WAIT,
 };
 use crate::common::{self, drain, sha256_hex, typed, wire};
+use crate::harness::poll::{self, EVENTUALLY};
 
 const CSP: &str = "sandbox; default-src 'none'";
 const RATE_BURST: usize = 7_000; // past the node's 6,000 reads a minute
@@ -792,6 +795,292 @@ async fn a_looping_public_view_is_stopped() {
             .status,
         200
     );
+}
+
+fn node_at(w: &World, i: usize) -> std::sync::Arc<calimero_node::Node> {
+    std::sync::Arc::clone(&w.c.nodes[i].as_ref().unwrap().node)
+}
+
+/// Makes node `i` read `orgs` as a node that holds no copy of them.
+fn without(w: &World, i: usize, orgs: &[&String]) {
+    for org in orgs {
+        node_at(w, i).read_org_remotely(org, true);
+    }
+}
+
+/// Hands the lead of the app's group to node `i`.
+async fn lead_app(w: &World, i: usize) {
+    let id = node_at(w, i).config.node_id;
+    let now = w.c.app_leader(&w.app).unwrap();
+    if now != i {
+        let group = node_at(w, now).hosted(&w.app).unwrap();
+        group.hand_lead_to(id).await.unwrap();
+    }
+    poll::until(EVENTUALLY, "it leads the app", || {
+        w.c.app_leader(&w.app) == Some(i)
+    })
+    .await;
+}
+
+/// `503` as no replica could judge the switch: the view itself did not run.
+fn not_judged(got: &Got) {
+    let error: Value = serde_json::from_slice(&got.body).unwrap();
+    assert_eq!((got.status, &error["error"]), (503, &json!("UNAVAILABLE")));
+}
+
+async fn move_to(w: &mut World, org: &str) {
+    let _moved = w
+        .alice
+        .apps()
+        .app_move(&w.app, org, Some(false), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+}
+
+/// What node `behind` answers, asked while it takes nothing of `group`: it says nothing until it does.
+async fn once_caught_up(w: &World, behind: usize, group: u64) -> Got {
+    let echo = args(&json!({ "text": "x" }));
+    let mut got = std::pin::pin!(get(w, behind, "publicEcho", &echo));
+    // Long enough for an answer that waits for nothing.
+    let early = tokio::time::timeout(SHORT_READ_WAIT, &mut got).await;
+    calimero_node::testing::hold_raft(&w.c.urls[behind], group, false);
+    assert!(early.is_err(), "answered {}", early.unwrap().status);
+    got.await
+}
+
+/// A node whose copy of the app's organization does not have the app yet serves its public view
+/// once the copy has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_public_view_waits_for_the_organizations_copy_to_have_the_app() {
+    let mut w = open_with(true, |c| c.read_wait = EVENTUALLY).await;
+    let behind = (1..3).find(|i| !node_at(&w, *i).leads_org(&w.org)).unwrap();
+    let at = node_at(&w, behind);
+    let group = at.sys(|s| s.tenant_groups[&w.org]);
+    calimero_node::testing::hold_raft(&w.c.urls[behind], group, true);
+    w.app = another_app(&w).await;
+    set(&mut w, true).await;
+    poll::until(EVENTUALLY, "root's record names the app", || {
+        at.sys(|s| s.apps.records.contains_key(&w.app))
+    })
+    .await;
+    assert_eq!(at.tenant_app_org(&w.org, &w.app), None);
+    let got = once_caught_up(&w, behind, group).await;
+    assert_eq!((got.status, got.json()), (200, json!("x")));
+}
+
+/// The switch counts under the epoch the organization's own group has for the app, which a move
+/// ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_public_view_is_judged_on_the_epoch_of_the_organizations_group() {
+    let mut w = open_with(true, |c| c.read_wait = EVENTUALLY).await;
+    set_everywhere(&mut w, true).await;
+    let target = w.alice.orgs().create("Target", None, None).await.unwrap();
+    let behind = (1..3).find(|i| !node_at(&w, *i).leads_org(&w.org)).unwrap();
+    let group = node_at(&w, behind).sys(|s| s.tenant_groups[&w.org]);
+    hold_mirrors(&w.c, true);
+    calimero_node::testing::hold_raft(&w.c.urls[behind], group, true);
+    let _moved = w
+        .alice
+        .apps()
+        .app_move(&w.app, &target.org_id, Some(false), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    let got = once_caught_up(&w, behind, group).await;
+    hold_mirrors(&w.c, false);
+    assert_eq!(got.status, 404);
+    guarded(&got, "no-store");
+}
+
+/// A node that holds no copy of the organization goes by the app's leader, which judges the epoch
+/// on the organization's group, whatever root's record says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_without_the_organization_serves_a_public_view_as_the_apps_leader_judges_it() {
+    let mut w = open_in(common::Cluster::start(5).await, true).await;
+    set_everywhere(&mut w, true).await;
+    let outside = |i: &usize| {
+        let at = node_at(&w, *i);
+        at.reads_org_remotely_for_test(&w.org) && at.hosted(&w.app).is_none()
+    };
+    poll::until(EVENTUALLY, "a node holds neither", || {
+        (0..5).any(|i| outside(&i))
+    })
+    .await;
+    let asked = (0..5).find(outside).unwrap();
+    let target = w.alice.orgs().create("Target", None, None).await.unwrap();
+    let echo = args(&json!({ "text": "x" }));
+    assert_eq!(get(&w, asked, "publicEcho", &echo).await.status, 200);
+    hold_mirrors(&w.c, true);
+    let _moved = w
+        .alice
+        .apps()
+        .app_move(&w.app, &target.org_id, Some(false), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    let got = get(&w, asked, "publicEcho", &echo).await;
+    let mirrored = node_at(&w, asked).sys(|s| s.apps.records[&w.app].org.clone());
+    hold_mirrors(&w.c, false);
+    assert_eq!(mirrored, w.org, "root's record is still the former one");
+    assert_eq!(got.status, 404);
+    guarded(&got, "no-store");
+}
+
+/// A node root no longer names a replica may lead the app's group a moment longer: with no copy
+/// of the organization it does not judge the switch on root's record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_leader_without_the_organization_does_not_judge_the_switch() {
+    let mut w = open(true).await;
+    set_everywhere(&mut w, true).await;
+    let target = w.alice.orgs().create("Target", None, None).await.unwrap();
+    let leader = w.c.app_leader(&w.app).unwrap();
+    let at = node_at(&w, leader);
+    calimero_node::testing::keep_app_groups(&at.config.data_dir, true);
+    let id = at.config.node_id;
+    let others: Vec<u64> = (1..=3).filter(|other| *other != id).collect();
+    let args_signed = json!({ "replicas": others });
+    let statement = Statement::new(&w.app, "__set_replicas", &args_signed);
+    let signature = hex::encode(common::operator_sign(
+        &statement.operator_message(&at.config.cluster),
+    ));
+    let signed = OperatorProof {
+        statement,
+        signature,
+    };
+    for (step, replicas) in [(MoveStep::Begin, vec![1, 2, 3]), (MoveStep::Finish, others)] {
+        let leaves = SystemCmd::SetReplicas {
+            app_id: w.app.clone(),
+            replicas,
+            step: Some(step),
+            proof: json!(signed),
+        };
+        let _ok = at.sys_write(&leaves).await.unwrap();
+    }
+    poll::until(EVENTUALLY, "root names it a replica no longer", || {
+        at.sys(|s| !s.apps.records[&w.app].replicas.contains(&id))
+    })
+    .await;
+    without(&w, leader, &[&w.org, &target.org_id]);
+    let echo = args(&json!({ "text": "x" }));
+    hold_mirrors(&w.c, true);
+    move_to(&mut w, &target.org_id).await;
+    assert!(at.hosted(&w.app).unwrap().status().is_leader);
+    let got = get(&w, leader, "publicEcho", &echo).await;
+    let switch = at.egress_open_for_test(&w.app).await;
+    hold_mirrors(&w.c, false);
+    calimero_node::testing::keep_app_groups(&at.config.data_dir, false);
+    assert_eq!(switch.unwrap_err().status, 503, "nobody could be asked");
+    // It is no replica any more: a switch nobody confirmed to it is off.
+    assert_eq!(got.status, 404);
+    guarded(&got, "no-store");
+}
+
+/// The app's leader that finds the app in another organization than the one it waited for does
+/// not say the switch is on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_moved_while_its_leader_caught_up_is_not_said_to_be_on() {
+    let mut w = open_with(true, |c| c.read_wait = EVENTUALLY).await;
+    let second = w.alice.orgs().create("Second", None, None).await.unwrap();
+    let third = w.alice.orgs().create("Third", None, None).await.unwrap();
+    let (second, third) = (second.org_id, third.org_id);
+    // It leads the app and none of the groups the moves write, which wait for root where they lead.
+    let leader = 1;
+    let at = node_at(&w, leader);
+    let first = node_at(&w, 0).config.node_id;
+    let mut orgs = Vec::new();
+    for org in [&w.org, &second, &third] {
+        let has = || {
+            at.tenant_replica(org)
+                .is_some_and(|g| g.status().leader.is_some())
+        };
+        poll::until(EVENTUALLY, "it has a copy", has).await;
+        orgs.push(at.tenant_replica(org).unwrap());
+    }
+    for group in orgs.iter().chain([&at.system]) {
+        if group.status().is_leader {
+            group.hand_lead_to(first).await.unwrap();
+        }
+        let led = || {
+            group
+                .status()
+                .leader
+                .is_some_and(|id| id != at.config.node_id)
+        };
+        poll::until(EVENTUALLY, "another node leads it", led).await;
+    }
+    // Another node takes the switch: this one's root is held then.
+    lead_app(&w, 2).await;
+    let dir = w.c.configs[leader].data_dir.clone();
+    without(&w, leader, &[&second, &third]);
+    calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    move_to(&mut w, &second).await;
+    set_everywhere(&mut w, true).await;
+    lead_app(&w, leader).await;
+    poll::until(EVENTUALLY, "root's record names the second", || {
+        node_at(&w, 0).sys(|s| s.apps.records[&w.app].org == second)
+    })
+    .await;
+    hold_mirrors(&w.c, true);
+    move_to(&mut w, &third).await;
+    without(&w, 0, &[&w.org, &second, &third]);
+    let echo = args(&json!({ "text": "x" }));
+    let mut got = std::pin::pin!(get(&w, 0, "publicEcho", &echo));
+    let early = tokio::time::timeout(SHORT_READ_WAIT, &mut got).await;
+    calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
+    assert!(early.is_err(), "answered {}", early.unwrap().status);
+    let got = got.await;
+    hold_mirrors(&w.c, false);
+    not_judged(&got);
+    guarded(&got, "no-store");
+}
+
+/// A view the organization's release does not mark is not served by a replica that still runs the
+/// release before, which marks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replica_behind_an_upgrade_serves_no_view_the_new_release_does_not_mark() {
+    let mut w = open(true).await;
+    set_everywhere(&mut w, true).await;
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let bare = common::component_without_public_views("fixture-files");
+    let mpk = common::mpk_with_bytes_egress(PACKAGE, "1.1.0", &bare, &key);
+    let _ok = w.alice.packages().upload(mpk, Some(&w.org)).await.unwrap();
+    let behind = (0..3).find(|i| w.c.app_leader(&w.app) != Some(*i)).unwrap();
+    let mut query = args(&json!({ "text": "x" }));
+    query.push(("minIndex", "1".to_owned()));
+    assert_eq!(get(&w, behind, "publicEcho", &query).await.status, 200);
+    let group = node_at(&w, behind).hosted(&w.app).unwrap().id();
+    calimero_node::testing::hold_raft(&w.c.urls[behind], group, true);
+    let to = typed(json!({ "version": "1.1.0" }));
+    let upgraded = w.alice.apps().upgrade(&w.app, to, Some(&mut w.alice_pk));
+    assert_eq!(wire(upgraded.await.unwrap())["status"], "ok");
+    let got = get(&w, behind, "publicEcho", &query).await;
+    calimero_node::testing::hold_raft(&w.c.urls[behind], group, false);
+    assert_eq!(got.status, 404);
+    guarded(&got, "no-store");
+}
+
+/// A node that cannot catch up says what its own copy does: `503` for a view that copy serves,
+/// else the `404` of an app nobody has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_cannot_catch_up_serves_no_public_view() {
+    let mut w = open_with(true, |cfg| cfg.read_wait = SHORT_READ_WAIT).await;
+    set_everywhere(&mut w, true).await;
+    let missing = missing_app(&w).await;
+    let behind = (1..3).find(|i| !node_at(&w, *i).leads_org(&w.org)).unwrap();
+    let at = node_at(&w, behind);
+    let group = at.sys(|s| s.tenant_groups[&w.org]);
+    calimero_node::testing::hold_raft(&w.c.urls[behind], group, true);
+    let new = another_app(&w).await;
+    poll::until(EVENTUALLY, "root's record names the app", || {
+        at.sys(|s| s.apps.records.contains_key(&new))
+    })
+    .await;
+    let echo = args(&json!({ "text": "x" }));
+    let served = get(&w, behind, "publicEcho", &echo).await;
+    let u = url(&w, behind, &new, "publicEcho", &echo);
+    let unknown = send(&reqwest::Client::new(), Method::GET, u).await;
+    calimero_node::testing::hold_raft(&w.c.urls[behind], group, false);
+    assert_eq!(served.status, 503);
+    guarded(&served, "no-store");
+    identical(&unknown, &missing, "an app its copy does not have");
 }
 
 /// A percent-escaped method or app is refused with the route's headers, never served without them.

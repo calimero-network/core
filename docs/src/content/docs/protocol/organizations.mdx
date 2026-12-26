@@ -803,6 +803,8 @@ The answer is `{ holder, key: { publicKey, setAt, setBy } | null, apps }`,
 routes answer `403` where the operator holds app upgrades. Until a key is set,
 nothing is written for that holder's apps. Handing an organization to a
 [joint account](/protocol/identities/#joint-accounts) removes its key.
+Once the cluster version brings `carriedStandings`, an organization's `SetBackupKey` carries the
+setter's role as the organization's own group has it, and is judged on that.
 
 An organization's apps come back on a cluster that does not hold them with
 `POST /recover/holder`: the holder's own device opens the data keys of its

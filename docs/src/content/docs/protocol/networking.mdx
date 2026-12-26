@@ -251,7 +251,7 @@ release gate on what a node sends:
 | `internal/app-members` | Any node of the cluster; answered only for the app groups this node leads, with the ids of their members |
 | `internal/await-leader` | A node that a move of the app under way names, as it names this one |
 | `internal/digests` | Any node of the cluster; answered only for the app groups it is a voter or learner of |
-| `internal/org-read` | Any identified node of the cluster; answered only by the organization's tenant group's leader, for at most 16 accounts, the organization as those accounts see it, and when asked one invite of it and its members' ids ([Reads](/protocol/reads/)) |
+| `internal/org-read` | Any identified node of the cluster; answered only by the organization's tenant group's leader, for at most 16 accounts, the organization as those accounts see it, and when asked one invite of it, its members' ids and one of its apps' records ([Reads](/protocol/reads/)) |
 | `internal/system`, `system/index`, `blob`, `PUT internal/segment/{hash}`, `challenge/take`, `runtime`, `usage`, `usage/today` | A registered node that is not removed (or a node still in the system group's membership while its removal commits); what it proposes is judged where it applies ([system group](/protocol/system-group/)), and a blob or segment it stores must hash to its name |
 
 An anonymous peer session (Noise NK) is refused on every internal route but

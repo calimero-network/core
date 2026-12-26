@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::digest::{DigestAt, StateDigest, DIGEST_EVERY, DIGEST_KEPT};
-use crate::leases::SnapshotLease;
+use crate::leases::{SnapshotLease, SEAL_RESERVE_BYTES};
 use crate::sizes::{
     row_bytes, settle_state, stage_state_bytes, StateBytesAt, Tally, STATE_BYTES_META,
 };
@@ -51,8 +51,9 @@ pub struct SnapshotFile {
 /// A group's snapshot as openraft hands it around.
 pub enum SnapshotData {
     File(SnapshotFile),
-    /// The group's record has no file here. Never "no snapshot", which stops a leader's core
-    /// when a follower needs one: the network has the file sealed first (`Pending::seal`).
+    /// The group's record has no file here, or one too old to send. Never "no snapshot", which
+    /// stops a leader's core when a follower needs one: the network has the file sealed first
+    /// (`Pending::seal`).
     Pending(Pending),
 }
 
@@ -60,7 +61,7 @@ pub enum SnapshotData {
 pub struct Pending {
     state: GroupState,
     /// What the file has to cover.
-    through: Option<LogId>,
+    through: u64,
     build: Box<dyn FnOnce() -> eyre::Result<()> + Send>,
 }
 
@@ -68,6 +69,14 @@ impl Pending {
     /// Seal the file, or wait for the one being sealed; the group then serves it. Given up on
     /// while it waits its turn, it seals nothing; once begun, a seal runs to its end.
     pub(crate) async fn seal(self) -> eyre::Result<()> {
+        let state = self.state.clone();
+        self.seal_or_wait().await?;
+        let index = served(&state.db, state.group)?.map_or(0, |(r, _)| index_of(&r.meta));
+        state.flags.fresh_from.sealed(index);
+        Ok(())
+    }
+
+    async fn seal_or_wait(self) -> eyre::Result<()> {
         let flags = Arc::clone(&self.state.flags);
         let (turn, place) = loop {
             eyre::ensure!(!self.waits_to_retry(), "the last seal failed just now");
@@ -114,8 +123,12 @@ impl Pending {
 
     fn is_sealed(&self) -> eyre::Result<bool> {
         let there = served(&self.state.db, self.state.group)?;
-        Ok(there.is_some_and(|(r, f)| f.is_some() && r.meta.last_log_id >= self.through))
+        Ok(there.is_some_and(|(r, f)| f.is_some() && index_of(&r.meta) >= self.through))
     }
+}
+
+fn index_of(meta: &SnapshotMeta) -> u64 {
+    meta.last_log_id.map_or(0, |l| l.index)
 }
 
 /// A snapshot with its meta.
@@ -996,6 +1009,18 @@ impl<M: Machine> StateMachine<M> {
         Ok(self.as_snapshot(record, file))
     }
 
+    /// Whether a file newer than `old` leaves the log its room. A size that cannot be read is no
+    /// reason to seal none.
+    fn has_room_to_seal(&self, old: &std::path::Path) -> bool {
+        let (Ok(Some(state)), Ok(free)) = (self.db.state_bytes(self.group), self.db.free_bytes())
+        else {
+            return true;
+        };
+        // A file takes more than the state's rows.
+        let file = std::fs::metadata(old).map_or(0, |m| m.len());
+        free >= state.max(file).saturating_add(SEAL_RESERVE_BYTES)
+    }
+
     /// The snapshot `record` names, as openraft hands it around.
     fn as_snapshot(&self, record: SnapshotRecord, file: Option<SnapshotLease>) -> Snapshot {
         let snapshot = match file {
@@ -1007,12 +1032,15 @@ impl<M: Machine> StateMachine<M> {
                 let mut sm = self.clone();
                 SnapshotData::Pending(Pending {
                     state: self.state.clone(),
-                    through: record.meta.last_log_id,
+                    through: index_of(&record.meta).max(self.state.flags.fresh_from.get()),
                     build: Box::new(move || {
                         // Only a leader is asked for one: a new one may not have noted yet
                         // that it leads, and would throw the file away.
                         sm.state.flags.led_elsewhere.store(false, Ordering::Release);
-                        sm.build().map(drop)
+                        let index = index_of(&sm.build()?.meta);
+                        // Here, as the transfer that asked may have ended meanwhile.
+                        sm.state.flags.fresh_from.sealed(index);
+                        Ok(())
                     }),
                 })
             }
@@ -1431,6 +1459,10 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         let Some((record, file)) = served(&self.db, self.group).map_err(io)? else {
             return Ok(None);
         };
+        // An old file is better than none while no new one can be sealed.
+        let flags = &self.state.flags;
+        let sendable = index_of(&record.meta) >= flags.fresh_from.get() || flags.seal_retry.waits();
+        let file = file.filter(|old| sendable || !self.has_room_to_seal(old));
         Ok(Some(self.as_snapshot(record, file)))
     }
 }
@@ -1608,6 +1640,7 @@ pub(crate) fn follow_leader(state: &GroupState, elsewhere: bool) -> eyre::Result
         {
             state.db.leases.retire(&state.db.snapshot_dir.join(r.file));
         }
+        state.flags.fresh_from.forget();
     }
     // Only once done: the supervisor tries again until the flag says so.
     state

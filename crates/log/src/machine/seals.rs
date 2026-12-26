@@ -33,6 +33,20 @@ impl Machine for Nothing {
     }
 }
 
+/// Its state is one row, the last command.
+struct Row;
+
+impl Machine for Row {
+    fn apply(&mut self, _index: u64, command: &[u8], state: &mut StateTx<'_>) -> Vec<u8> {
+        state.put(b"k".to_vec(), command.to_vec());
+        Vec::new()
+    }
+
+    fn restore(&mut self, _data: &[u8]) -> eyre::Result<()> {
+        Ok(())
+    }
+}
+
 /// A follower that is asked once.
 struct Answers(Answer);
 
@@ -151,6 +165,138 @@ async fn failed_seals_are_tried_ever_less_often_until_one_succeeds() {
     assert_eq!(files(dir.path()), 1);
 }
 
+/// The log after a transfer's file is kept for two budgets: an old one leaves it too little.
+#[tokio::test(start_paused = true)]
+async fn followers_are_sent_one_new_file_in_place_of_an_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let applied = Arc::new(watch::channel(0).0);
+    let sm = StateMachine::open(1, Arc::clone(&db), Nothing, applied).unwrap();
+    let id = CommittedLeaderId {
+        term: 1,
+        node_id: 1,
+    };
+    let entry = |index| Entry {
+        log_id: LogId::new(id, index),
+        payload: EntryPayload::Blank,
+    };
+    let fresh_from = |at| sm.state.flags.fresh_from.set(at, Duration::ZERO);
+    sm.clone().apply_entries(vec![entry(1)]).await.unwrap();
+    drop(sm.clone().build().unwrap());
+    let sent = |s: Snapshot| match s.snapshot {
+        SnapshotData::File(_) => index_of(&s.meta),
+        SnapshotData::Pending(_) => 0,
+    };
+    let mut ask = sm.clone();
+    fresh_from(1);
+    assert_eq!(sent(ask.get_current_snapshot().await.unwrap().unwrap()), 1);
+
+    sm.clone()
+        .apply_entries(vec![entry(2), entry(3)])
+        .await
+        .unwrap();
+    fresh_from(2);
+    // No seal succeeds: the old file is sent.
+    sm.state.flags.removed.store(true, Ordering::Release);
+    let follows = || Ok(RpcResponse::Append(Ok(None)));
+    let failed = send(&mut ask, follows()).await;
+    assert!(matches!(failed, Err(StreamingError::Unreachable(_))));
+    assert_eq!(sent(ask.get_current_snapshot().await.unwrap().unwrap()), 1);
+    sm.state.flags.removed.store(false, Ordering::Release);
+    sm.state.flags.seal_retry.note(false);
+
+    let mut both = Vec::new();
+    for _ in 0..2 {
+        let snapshot = ask.get_current_snapshot().await.unwrap().unwrap();
+        let SnapshotData::Pending(pending) = snapshot.snapshot else {
+            panic!("an old file is sent");
+        };
+        both.push(pending.seal());
+    }
+    hold_build(dir.path(), 1, BuildPoint::Record);
+    let sealed = tokio::spawn(futures_util::future::join_all(both));
+    while !build_waiting(dir.path(), 1) {
+        // The paused clock stands while a file is written.
+        tokio::task::yield_now().await;
+    }
+    // Writes outrun the seal: the file it makes is sent all the same.
+    sm.clone().apply_entries(vec![entry(4)]).await.unwrap();
+    fresh_from(4);
+    release_build(dir.path(), 1);
+    assert!(sealed.await.unwrap().iter().all(Result::is_ok));
+    assert_eq!(sent(ask.get_current_snapshot().await.unwrap().unwrap()), 3);
+    assert_eq!(files(dir.path()), 1);
+}
+
+/// The transfer that asked for it was given up on: the next one sends the file all the same.
+#[tokio::test(start_paused = true)]
+async fn a_file_whose_transfer_ended_while_it_was_sealed_is_sent_to_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let mut sm = without_file(&db, 1).await;
+    let snapshot = sm.get_current_snapshot().await.unwrap().unwrap();
+    let SnapshotData::Pending(pending) = snapshot.snapshot else {
+        panic!("the file is gone");
+    };
+    hold_build(dir.path(), 1, BuildPoint::Record);
+    let seal = tokio::spawn(pending.seal());
+    while !build_waiting(dir.path(), 1) {
+        // The paused clock stands while a file is written.
+        tokio::task::yield_now().await;
+    }
+    seal.abort();
+    assert!(seal.await.unwrap_err().is_cancelled());
+    // Writes outran the seal.
+    sm.state.flags.fresh_from.set(u64::MAX, Duration::ZERO);
+    release_build(dir.path(), 1);
+    drop(sm.state.flags.sealing.lock().await);
+    assert_eq!(files(dir.path()), 1);
+    let next = sm.get_current_snapshot().await.unwrap().unwrap();
+    assert!(matches!(next.snapshot, SnapshotData::File(_)));
+}
+
+/// A new file takes the disk space the log needs only where there is no old one to send.
+#[tokio::test]
+async fn an_old_file_is_sent_while_a_new_one_leaves_the_log_no_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let applied = Arc::new(watch::channel(0).0);
+    let mut sm = StateMachine::open(1, Arc::clone(&db), Row, applied).unwrap();
+    let write = |index, command: Vec<u8>| Entry {
+        log_id: LogId::new(
+            CommittedLeaderId {
+                term: 1,
+                node_id: 1,
+            },
+            index,
+        ),
+        payload: EntryPayload::Normal(Bytes(command)),
+    };
+    sm.apply_entries(vec![write(1, vec![1; 8])]).await.unwrap();
+    let file = sm.build().unwrap().snapshot.file().path.clone();
+    let file = std::fs::metadata(&*file).unwrap().len();
+    let state = || db.state_bytes(1).unwrap().unwrap();
+    sm.state.flags.fresh_from.set(u64::MAX, Duration::ZERO);
+    let sends_old = async |sm: &StateMachine<Row>, free| {
+        *db.free.lock().unwrap() = Some(free);
+        let sent = sm.clone().get_current_snapshot().await.unwrap().unwrap();
+        matches!(sent.snapshot, SnapshotData::File(_))
+    };
+    assert!(0 < state() && state() < file);
+    let enough = file + SEAL_RESERVE_BYTES;
+    assert!(sends_old(&sm, Ok(enough - 1)).await);
+    assert!(!sends_old(&sm, Ok(enough)).await);
+    assert!(!sends_old(&sm, Err(std::io::Error::other("unknown"))).await);
+    // The state outgrows the old file.
+    sm.apply_entries(vec![write(2, vec![2; 4096])])
+        .await
+        .unwrap();
+    assert!(state() > file);
+    let enough = state() + SEAL_RESERVE_BYTES;
+    assert!(sends_old(&sm, Ok(enough - 1)).await);
+    assert!(!sends_old(&sm, Ok(enough)).await);
+}
+
 /// A seal of `sm`'s missing file that runs `build` for it.
 fn seal_with(
     sm: &StateMachine<Nothing>,
@@ -158,7 +304,7 @@ fn seal_with(
 ) -> impl std::future::Future<Output = eyre::Result<()>> {
     let pending = Pending {
         state: sm.state.clone(),
-        through: None,
+        through: 0,
         build: Box::new(build),
     };
     pending.seal()
@@ -249,8 +395,10 @@ async fn a_replica_led_elsewhere_keeps_no_file() {
     assert!(follow_leader(&sm.state, true).is_err());
     assert!(!sm.state.flags.led_elsewhere.load(Ordering::Acquire));
     db.put_meta(1, "snapshot", &record).unwrap();
+    let sealed = &sm.state.flags.fresh_from;
+    sealed.sealed(1);
     follow_leader(&sm.state, true).unwrap();
-    assert_eq!(files(dir.path()), 0);
+    assert_eq!((files(dir.path()), sealed.last_sealed()), (0, None));
 
     let point = sm.get_snapshot_builder().await.build_snapshot().await;
     assert_eq!(point.unwrap().meta.last_log_id.unwrap().index, 1);

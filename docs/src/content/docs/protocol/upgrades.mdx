@@ -552,6 +552,7 @@ runs already, a compute-only app) records one without a file; an upgrade that
 took none leaves the app with none. A manual upgrade whose restore point
 could not be taken still runs (and logs a warning); an update on its own does
 not.
+A node that could not catch up with the cluster before it took one answers `503` instead, and the app stays where it is.
 
 For `UNDO_WINDOW_SECS` (7 days, judged on the upgrade's and the undo's logged
 times) an owner or admin may undo it: `POST /apps/{app}/undo` with a passkey
@@ -762,6 +763,12 @@ its customers' organizations never see it). Each keeps its newest 20
    runtime of every replica are judged as for any upgrade. A refusal at any
    point is `UpgradeFailed`, noted on the run's `failed` and on the app's
    `lastUpgrade`, and the run goes on with the next app.
+   A `503` is no failure of the release (the node, or a group it needs, is behind or has no leader): the run goes on with the other apps and comes back to that one, after half a second at first and at most 30 seconds, for some two minutes (`run_retry_after`).
+   A unit moves in order: while one of its apps waits this way, the ones after it wait too.
+   After that the app is noted in the run's `failed` only, never on its `lastUpgrade`, so automatic updates to the release go on; retry the run.
+   An app the run moved stays done, though the answer was lost: a failure noted for it later changes neither the run nor `lastUpgrade` (from cluster version 1.0.8).
+   Before it runs anything, the run asks the app's organization's group whether it upgraded the app already, through that group's leader where its node holds no copy.
+   A node that restarts while a run waits leaves it unfinished: start the upgrade again.
 6. **The end.** `FinishUpgradeRun` marks it finished.
 
 ### Status and retry
@@ -881,6 +888,7 @@ the cluster's system log; the other nodes go on.
 | `visitorBodies` | [bodies from visitors](/protocol/blobs/#bodies-from-visitors): `SetPublicLinkBodies`, a `CreatePublicLink` with `maxBodyBytes`, and a call entry whose body a visitor sent; below it all three are refused | 1.0.3 |
 | `eventByteBudget` | the leader puts the byte limit of an app's [event ring](/protocol/reads/#events) on its next call or tick entry (`eventBudget`), and each replica keeps it and trims the ring by it; below it no entry carries it and the ring is limited by count alone (nothing refused) | 1.0.4 |
 | `callUnits` | the leader puts a run's [call units](/protocol/execution/#call-units) on its entry and each replica adds them to the app's usage book; below it no entry carries them (nothing refused) | 1.0.4 |
+| `carriedStandings` | setting an organization's backup key, adding or removing a package's or an app's origin, binding a publisher's key and handing over a package: from cluster version 1.0.8 on, these commands carry the actor's standing in the organization's own group (`standing`), and every node applies them by it. From the same version on, who acts for an organization a joint account owns is judged by root's own record in every command that carries a standing, the deployment commands included. `MoveApp` is the exception: it applies on the target organization's group and is judged on the source's record as the request read it; the source's own record decides again when it releases the app. A failure noted for an app its run moved already changes nothing | 1.0.8 |
 | `repeatedRemovals` | a `RemoveNode` for a node the fleet already removed succeeds and changes nothing; any other carries the fleet version its checks were made on, and is refused once the fleet changed, or while a group that starts with the node's vote is not formed; a `FoundGroup` that names a removed node is ignored (apply rules; below it a repeated removal is refused, and the leader does not log it) | 1.0.5 |
 | `tenantLeaderBackups` | an organization's group is backed up by the node that leads it; below it the system group's leader backs up every one it holds, as earlier releases do (no command; nothing refused) | 1.0.6 |
 | `replicaMoveSteps` | the two steps of a [replica move](/protocol/replication/#replica-moves) (`step` in `SetReplicas`, whose beginning names the organization and the `replicasEpoch` it read), and in the app's record the move's id (`moving`) and `replicasEpoch`, which each step, restore, undo and move to another organization raises; below it a move runs without steps and the count stays 0 (nothing refused) | 1.0.9 |

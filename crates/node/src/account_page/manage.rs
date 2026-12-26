@@ -18,13 +18,13 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{change, confirm_of, Change};
-use crate::api::Principal;
+use crate::api::{manages_each, Principal};
 use crate::consent_page::{
     answered, guarded, inline_page, page_principal, page_script, serve_page,
 };
 use crate::error::ApiError;
 use crate::node::Node;
-use crate::types::{now_secs, OrgRole};
+use crate::types::{now_secs, AppRecord, OrgRole};
 
 pub const MANAGE_TTL: u64 = 15 * 60; // how long a sign-in lasts
 pub const MAX_MANAGE_GRANTS: usize = 1_000; // sign-ins one node holds at once
@@ -278,7 +278,7 @@ fn joint(node: &Node, account: &str) -> Result<Value, ApiError> {
 /// organizations, and the apps it owns or belongs to through one (at most
 /// [`MAX_LISTED_APPS`]), each saying whether the person manages it (and so may export it).
 fn model(node: &Node, account: &str, expires_at: u64) -> Value {
-    node.sys(|s| {
+    let ((apps, names), mut shown) = node.sys(|s| {
         let acc = s.accounts.records.get(account);
         let passkeys: Vec<Value> = acc
             .as_ref()
@@ -315,7 +315,7 @@ fn model(node: &Node, account: &str, expires_at: u64) -> Value {
                 }))
             })
             .collect();
-        let apps: Vec<Value> = s
+        let apps: (Vec<AppRecord>, Vec<Option<String>>) = s
             .apps
             .records
             .values()
@@ -323,24 +323,31 @@ fn model(node: &Node, account: &str, expires_at: u64) -> Value {
             .take(MAX_LISTED_APPS)
             .map(|a| {
                 let org = s.orgs.records.get(&a.org);
-                json!({
-                    "appId": a.app_id,
-                    "name": a.name,
-                    "org": a.org,
-                    "orgName": org.map(|o| o.name.clone()),
-                    "manages": s.manages_app(a, account, org),
-                })
+                (a.clone(), org.map(|o| o.name.clone()))
             })
-            .collect();
-        json!({
+            .unzip();
+        let shown = json!({
             "account": { "id": account, "name": acc.as_ref().map(|a| a.name.clone()) },
             "passkeys": passkeys,
             "recoveryCode": s.recovery.codes.values().any(|a| a == account),
             "orgs": orgs,
-            "apps": apps,
             "expiresAt": expires_at,
+        });
+        (apps, shown)
+    });
+    let manages = manages_each(node, &apps, account);
+    let listed = apps.iter().zip(names).zip(manages);
+    let listed = listed.map(|((a, org_name), manages)| {
+        json!({
+            "appId": a.app_id,
+            "name": a.name,
+            "org": a.org,
+            "orgName": org_name,
+            "manages": manages,
         })
-    })
+    });
+    shown["apps"] = listed.collect();
+    shown
 }
 
 #[cfg(test)]

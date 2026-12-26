@@ -64,6 +64,8 @@ pub(crate) async fn peer(
     headers: &HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
 ) -> Result<PeerCaller, ApiError> {
+    #[cfg(feature = "testing")]
+    crate::testing::frozen(&node.config.public_url).await;
     let (key, claimed) = claimed_peer(node, headers, key)?;
     node.identify_peer(key, claimed)
         .await
@@ -77,6 +79,8 @@ async fn raft_sender(
     headers: &HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
 ) -> Result<PeerCaller, ApiError> {
+    #[cfg(feature = "testing")]
+    crate::testing::frozen(&node.config.public_url).await;
     let (key, claimed) = claimed_peer(node, headers, key)?;
     node.identify_raft_sender(key, claimed)
         .await
@@ -547,7 +551,7 @@ async fn internal_system(
             "this node has not opened the session's group yet; try again",
         ));
     };
-    let written = group.write(bytes, deadline).await;
+    let written = node.write_shard(&group, &cmd, bytes, deadline).await;
     #[cfg(feature = "testing")]
     if written.is_ok()
         && matches!(cmd, SystemCmd::UseRefresh { .. })
@@ -882,10 +886,13 @@ async fn internal_storage(
     // `egress`: the app's bytes egress switch and, with `log`, its egress log instead.
     if body["egress"].as_bool().unwrap_or(false) {
         let log = body["log"].as_bool().unwrap_or(false);
-        let state = g
+        let mut state = g
             .read_strong(|m, _| m.bytes_egress(log))
             .await
             .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+        if !log {
+            node.judge_switch(app, &mut state).await?;
+        }
         return Ok(Json(json!(state)));
     }
     // `strong`: answered only by the app's leader, after it confirmed it leads.
@@ -1176,15 +1183,7 @@ async fn internal_org_read(
             ),
         ));
     }
-    let answer = node
-        .org_read_here(
-            &body.org,
-            &body.accounts,
-            body.invite.as_deref(),
-            body.members,
-        )
-        .await?;
-    Ok(Json(json!(answer)))
+    Ok(Json(json!(node.org_read_here(&body).await?)))
 }
 
 /// Several system-family groups' read indexes in one request, from a follower that asks this
@@ -1240,17 +1239,23 @@ async fn internal_app_index(
     Ok(Json(json!({ "group": group, "index": index })))
 }
 
-/// Whether this node's clock source is `tsc`, whose rate its host cannot change: a peer's `auto`
-/// read lease needs it of every node that can vote in an app group (`Node::clocks_trusted`).
+/// Which node this is and whether its clock source is `tsc`, whose rate its host cannot change: a
+/// peer's `auto` read lease needs it of every voter (`Node::clocks_trusted`).
 async fn internal_clock(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
 ) -> ApiResult {
-    let _caller = peer(&node, &headers, key).await?;
-    Ok(Json(
-        json!({ "tsc": crate::node::trusted_clock(&node.config.public_url) }),
-    ))
+    let caller = peer(&node, &headers, key).await?;
+    let id = node.config.node_id;
+    #[cfg(feature = "testing")]
+    let id = crate::testing::clock_answered_as(&node.config.public_url).unwrap_or(id);
+    let tsc = crate::node::trusted_clock(&node.config.public_url);
+    #[cfg(feature = "testing")]
+    crate::testing::clock_answer_goes(&node.config.public_url, caller.node).await;
+    #[cfg(not(feature = "testing"))]
+    let _ = caller;
+    Ok(Json(json!({ "node": id, "tsc": tsc })))
 }
 
 /// The voters and learners of each app group asked about that this node leads, for a peer that
@@ -1353,6 +1358,15 @@ async fn internal_view(
     let req: ViewRequest = serde_json::from_value(body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &format!("malformed view: {e}")))?;
     caller_may_hold_app(&node, &caller, &req.app_id).await?;
+    // Without a copy to catch up, the asking node tries the next replica.
+    node.refuse_without_copy(&node.app(&req.app_id).await?)?;
+    // The view runs on this replica's copies, not on those of the node that admitted its caller.
+    if !node
+        .caught_up_for(&req.app_id, req.sys_index, req.org_index)
+        .await
+    {
+        return Err(crate::node::not_caught_up());
+    }
     let a = node.view_answering(&req, true).await?;
     Ok(Json(serde_json::to_value(a).unwrap_or_default()))
 }

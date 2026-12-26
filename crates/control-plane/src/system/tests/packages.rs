@@ -300,7 +300,7 @@ fn an_uninstall_takes_only_the_releases_its_actor_may_use() {
         Err("no such package".into())
     );
     // Nor does the first installer manage the origins of releases it may not use.
-    assert!(!m.state.manages_package("p", "bob"));
+    assert!(!m.state.manages_package("p", "bob", None));
 }
 
 /// An app team is named, and a package named outright is found, only from the releases its
@@ -1128,6 +1128,7 @@ fn add_origin(actor: &str, package: &str, origin: &str, rp_id: &str, consent: Va
         actor: actor.into(),
         at: 1,
         consent,
+        standing: None,
     }
 }
 
@@ -1141,6 +1142,7 @@ fn add_served(actor: &str, origin: &str, rp_id: &str, consent: Value) -> SystemC
         actor: actor.into(),
         at: 1,
         consent,
+        standing: None,
     }
 }
 
@@ -1150,6 +1152,7 @@ fn remove_origin(actor: &str, origin: &str, consent: Value) -> SystemCmd {
         origin: origin.into(),
         actor: actor.into(),
         consent,
+        standing: None,
     }
 }
 
@@ -1246,10 +1249,10 @@ fn package_origins_carry_their_managers_consent() {
 fn a_bound_publisher_manages_its_packages_origins() {
     let (mut m, _alice, _bob) = two_accounts();
     let _ok = m.run_unproven(install_at("alice", "1.0.0", 1)).unwrap();
-    assert!(m.state.manages_package("p", "alice"));
-    assert!(!m.state.manages_package("p", "bob"));
-    assert!(!m.state.manages_package("p", OPERATOR));
-    assert!(!m.state.manages_package("nope", "alice"));
+    assert!(m.state.manages_package("p", "alice", None));
+    assert!(!m.state.manages_package("p", "bob", None));
+    assert!(!m.state.manages_package("p", OPERATOR, None));
+    assert!(!m.state.manages_package("nope", "alice", None));
     let _ok = m
         .run_unproven(SystemCmd::CreateOrg {
             org_id: "o".into(),
@@ -1269,8 +1272,8 @@ fn a_bound_publisher_manages_its_packages_origins() {
             generation: 1,
         },
     );
-    assert!(m.state.manages_package("p", "bob"));
-    assert!(!m.state.manages_package("p", "alice"));
+    assert!(m.state.manages_package("p", "bob", None));
+    assert!(!m.state.manages_package("p", "alice", None));
 }
 
 /// One package per origin; at most `MAX_ORIGINS_PER_PACKAGE` per
@@ -1540,6 +1543,7 @@ fn add_app_origin() -> SystemCmd {
         actor: "alice".into(),
         at: 1,
         consent: Value::Null,
+        standing: None,
     }
 }
 
@@ -1837,6 +1841,7 @@ fn a_site_grant_admits_its_own_instances_site_sessions_only() {
             origin: NOTES.into(),
             actor: "alice".into(),
             consent: Value::Null,
+            standing: None,
         })
         .unwrap();
     assert!(!reaches(&m, &site), "the origin removed");
@@ -1890,6 +1895,7 @@ fn handover(
         proof: proof(signer),
         to_proof: proof(taker.as_ref().unwrap_or(signer)),
         actor: actor.into(),
+        standing: None,
     }
 }
 
@@ -2418,8 +2424,8 @@ fn the_governance_outlives_the_trimmed_signer_history() {
     }
     m.state.packages.records.get_mut("p").unwrap().owner = "dan".into();
     assert_eq!(governs_p(&m).as_deref(), Some("pub"));
-    assert!(m.state.manages_package("p", "pam"));
-    assert!(!m.state.manages_package("p", "dan"));
+    assert!(m.state.manages_package("p", "pam", None));
+    assert!(!m.state.manages_package("p", "dan", None));
 }
 
 /// An organization that governs a package, or is the publisher of one, is not deleted.
@@ -2513,8 +2519,8 @@ fn a_handover_to_a_key_bound_to_the_same_organization_is_allowed() {
 fn the_previous_organization_manages_origins_in_the_window() {
     let (mut m, _kb, _b) = handed_over_in_a_window();
     m.state.packages.records.get_mut("p").unwrap().owner = "dan".into();
-    assert!(m.state.manages_package("p", "pam"));
-    assert!(!m.state.manages_package("p", "dan"));
+    assert!(m.state.manages_package("p", "pam", None));
+    assert!(!m.state.manages_package("p", "dan", None));
     assert!(m.state.reclaims_instance_origins("p"));
 }
 
@@ -2730,4 +2736,201 @@ fn an_ungoverned_package_is_handed_over_on_the_statement_alone() {
         .run_unproven(handover("test", ("p", &a, &b, 0), &ka, "cora"))
         .unwrap();
     assert_eq!(m.state.packages.records["p"].signer_id, b);
+}
+
+/// A change to a package's or an instance's origins, or to the organization's backup key, is
+/// judged on the standing it carries, whatever root's copy of the organization says.
+#[test]
+fn origins_and_backup_keys_are_judged_on_the_standing_a_command_carries() {
+    use crate::types::{Org, OrgRole};
+
+    let mut m = instance_of_a_shared_bundle();
+    let org = m.state.apps.records["a"].org.clone();
+    let _prev = m.state.packages.publishers.insert(
+        "did:key:z".into(),
+        super::PublisherBinding {
+            org: org.clone(),
+            generation: 1,
+        },
+    );
+    let _ok = m.run_authorized(account("dan")).unwrap();
+    let as_role = |role: OrgRole| -> Org {
+        serde_json::from_value(json!({
+            "orgId": org, "name": org, "members": { "dan": role }, "teams": {},
+        }))
+        .unwrap()
+    };
+    let on = json!({ "origin": NOTES, "rp_id": "notes.example.com", "registration": "r" });
+    let holder = super::BackupHolder::Org(org.clone());
+    let changes = [
+        ("addAppOrigin", json!({ "app_id": "a" })),
+        ("removeAppOrigin", json!({ "app_id": "a" })),
+        ("addPackageOrigin", json!({ "package": "q" })),
+        ("removePackageOrigin", json!({ "package": "q" })),
+        (
+            "setBackupKey",
+            json!({ "holder": holder, "public_key": "ab".repeat(32), "proof": null }),
+        ),
+    ];
+    for (roots, carried, allowed) in [
+        (OrgRole::Admin, Some(OrgRole::Member), false),
+        (OrgRole::Member, Some(OrgRole::Admin), true),
+        (OrgRole::Member, None, false),
+        (OrgRole::Admin, None, true),
+    ] {
+        let _prev = m
+            .state
+            .orgs
+            .records
+            .get_mut(&org)
+            .unwrap()
+            .members
+            .insert("dan".into(), roots);
+        for (op, of) in &changes {
+            let mut args = on.clone();
+            let fields = args.as_object_mut().unwrap();
+            fields.extend(of.as_object().unwrap().clone());
+            fields.extend([("actor".into(), json!("dan")), ("at".into(), json!(1))]);
+            if let Some(role) = carried {
+                let _none = fields.insert("standing".into(), json!(as_role(role)));
+            }
+            let cmd = serde_json::from_value(json!({ "op": op, "args": args })).unwrap();
+            let done = m.run_unproven(cmd);
+            assert_eq!(done.is_ok(), allowed, "{op}, {roots:?} on root: {done:?}");
+        }
+    }
+}
+
+/// The owner of an app on a team, no admin, is judged on their place in that team, or in an
+/// open team under one they are in: the standing for such an app carries both.
+#[test]
+fn an_owner_on_a_team_manages_the_origins_their_carried_team_says() {
+    use crate::types::Org;
+
+    let mut m = instance_of_a_shared_bundle();
+    let org = m.state.apps.records["a"].org.clone();
+    let _ok = m.run_authorized(account("dan")).unwrap();
+    let app = m.state.apps.records.get_mut("a").unwrap();
+    app.owner = "dan".into();
+    app.access = serde_json::from_value(json!([{ "kind": "team", "team": "sub" }])).unwrap();
+    let teams = app.access.teams().into_iter().cloned().collect::<Vec<_>>();
+    let record = |rows: serde_json::Value| -> Org {
+        serde_json::from_value(json!({
+            "orgId": org, "name": org, "members": { "dan": "member", "kim": "member" },
+            "teams": {
+                "top": { "teamId": "top", "name": "top", "join": "invite", "members": rows },
+                "sub": { "teamId": "sub", "name": "sub", "join": "everyone", "parent": "top" },
+                "far": { "teamId": "far", "name": "far", "join": "invite" },
+            },
+            "defaultCapabilities": crate::types::caps::JOIN_OPEN_TEAMS,
+        }))
+        .unwrap()
+    };
+    for (rows, allowed) in [
+        (json!({ "dan": false, "kim": false }), true),
+        (json!({ "kim": false }), false),
+    ] {
+        let whole = record(rows);
+        let carried = whole.standing_on("dan", teams.iter().map(String::as_str));
+        assert_eq!(carried.teams.keys().collect::<Vec<_>>(), ["sub", "top"]);
+        assert!(!json!(carried).to_string().contains("kim"), "{carried:?}");
+        let mut cmd = add_app_origin();
+        if let SystemCmd::AddAppOrigin {
+            actor, standing, ..
+        } = &mut cmd
+        {
+            *actor = "dan".into();
+            *standing = Some(Box::new(carried));
+        }
+        let done = m.run_unproven(cmd);
+        assert_eq!(done.is_ok(), allowed, "{done:?}");
+    }
+}
+
+/// Binding a publisher's key and handing over a package an organization governs are judged on
+/// the standing they carry, whichever way root's copy of the organization differs from it.
+#[test]
+fn a_binding_and_a_handover_are_judged_on_the_standing_they_carry() {
+    use crate::types::caps::APPROVE_RELEASES;
+
+    for (roots, carried, allowed) in [
+        (APPROVE_RELEASES, Some(0), false),
+        (0, Some(APPROVE_RELEASES), true),
+        (0, None, false),
+        (APPROVE_RELEASES, None, true),
+    ] {
+        let (mut m, ka, a) = governed_by_pub();
+        let (kb, b) = publisher_key(8);
+        let (_kc, c) = publisher_key(9);
+        let pub_org = m.state.orgs.records.get_mut("pub").unwrap();
+        let _prev = pub_org
+            .capabilities
+            .insert("bob".into(), carried.unwrap_or(0));
+        let carries = carried.map(|_| Box::new(pub_org.standing_of(["bob"])));
+        let _prev = pub_org.capabilities.insert("bob".into(), roots);
+        let mut hand = handover("test", ("p", &a, &c, 0), &ka, "bob");
+        if let SystemCmd::HandOverPackage { standing, .. } = &mut hand {
+            standing.clone_from(&carries);
+        }
+        let mut bound = bind(&kb, &b, ("pub", "pub"), 0, "bob");
+        if let SystemCmd::BindPublisher { standing, .. } = &mut bound {
+            *standing = carries;
+        }
+        for (what, cmd) in [("bind", bound), ("hand over", hand)] {
+            let done = m.run_unproven(cmd);
+            assert_eq!(done.is_ok(), allowed, "{what}: {done:?}");
+        }
+    }
+}
+
+/// A standing read just before its organization was deleted binds no key to it and sets it no
+/// backup key: the key stays free for another organization.
+#[test]
+fn a_standing_does_not_outlive_its_organization() {
+    let (mut m, ..) = governed_by_pub();
+    let (kb, b) = publisher_key(8);
+    let _prev = m.state.packages.records.remove("p");
+    let read = Some(Box::new(m.state.orgs.records["pub"].standing_of(["pam"])));
+    let _ok = m
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "pub".into(),
+            actor: "pam".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
+
+    let mut bound = bind(&kb, &b, ("pub", "pub"), 0, "pam");
+    if let SystemCmd::BindPublisher { standing, .. } = &mut bound {
+        standing.clone_from(&read);
+    }
+    let backup_key = SystemCmd::SetBackupKey {
+        holder: BackupHolder::Org("pub".into()),
+        public_key: "ab".repeat(32),
+        actor: "pam".into(),
+        at: 5,
+        proof: Value::Null,
+        standing: read,
+    };
+    for cmd in [bound, backup_key] {
+        assert_eq!(m.run_unproven(cmd).unwrap_err(), crate::system::NO_SUCH_ORG);
+    }
+    assert!(!m.state.packages.publishers.contains_key(&b));
+    assert!(m.state.recovery.backup_keys.is_empty());
+}
+
+/// Every node must know the handover, and one that carries a standing must apply that too.
+#[test]
+fn a_handover_with_a_standing_asks_for_both_features() {
+    use crate::system::cluster_version::Feature;
+
+    let ((ka, a), (_kb, b)) = (publisher_key(7), publisher_key(8));
+    let (m, ..) = governed_by_pub();
+    let mut hand = handover("test", ("p", &a, &b, 0), &ka, "pam");
+    assert_eq!(hand.features(), [Feature::PackageHandover]);
+    if let SystemCmd::HandOverPackage { standing, .. } = &mut hand {
+        *standing = Some(Box::new(m.state.orgs.records["pub"].standing_of(["pam"])));
+    }
+    let both = [Feature::PackageHandover, Feature::CarriedStandings];
+    assert_eq!(hand.features(), both);
 }

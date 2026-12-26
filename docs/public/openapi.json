@@ -3470,7 +3470,7 @@
             }
           },
           "503": {
-            "description": "`TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `TIMEOUT`: a `RetryAfter`.",
+            "description": "`NOT_CAUGHT_UP`; `TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `TIMEOUT`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3479,6 +3479,7 @@
               }
             },
             "x-calimero-codes": [
+              "NOT_CAUGHT_UP",
               "TIMEOUT",
               "UNAVAILABLE"
             ],

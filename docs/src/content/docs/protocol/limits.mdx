@@ -202,6 +202,7 @@ that, or for a declared length past 1 GiB or a client waiting on
 | Node idempotency record (`node:…`) | 10 minutes; the newest 1000 kept regardless |
 | Revoked session remembered | 1 hour |
 | `sys_until` / read-index wait | 2 seconds |
+| An app's gate, its read-index waits together | 5 seconds (`Config::gate_wait`) |
 
 ## Quotas
 

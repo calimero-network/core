@@ -939,7 +939,7 @@ async fn record_moved(
     };
     // Read until the other node's second write is in.
     crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
-        let now = node.app_caught_up(&app.app_id).await?;
+        let now = node.app_caught_up(&app.app_id, None).await?;
         let done = now.group == app.group && recorded(&now, target);
         done.then_some(()).ok_or_else(|| e.clone())
     })
@@ -998,7 +998,7 @@ async fn record_where_it_is(
     proof: &Value,
 ) -> Result<(), ApiError> {
     // The record before the members: a move that begins in between refuses the first write.
-    let app = node.app_caught_up(app_id).await?;
+    let app = node.app_caught_up(app_id, None).await?;
     let Some((leader, members)) = node.app_group_leader(app.group).await? else {
         return Ok(());
     };
@@ -1029,7 +1029,7 @@ async fn move_replicas(
 ) -> ApiResult {
     // The replica set as of now, not as of before the guard.
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, None).await?;
     // Asked of the nodes where the log does not say yet: a move without steps could undo another.
     let steps = node
         .require_features(&[crate::system::cluster_version::Feature::ReplicaMoveSteps])
@@ -1073,7 +1073,7 @@ async fn move_replicas(
         Ok(began) => began,
         // Another node may have recorded where the app is meanwhile.
         Err(e) => {
-            let now = node.app_caught_up(&app_id).await?;
+            let now = node.app_caught_up(&app_id, None).await?;
             if on_target && now.group == app.group && recorded(&now, &target) {
                 return answer(true);
             }
@@ -1122,7 +1122,7 @@ async fn move_replicas(
     all_follow(&node, &app_id, &g, &addrs).await?;
     let (held, since, until) = hold_with_files_on(&node, &app, &g, &joining, &handed).await?;
     node.move_step("voting").await?;
-    let now = while_held(until, node.app_caught_up(&app_id)).await?;
+    let now = while_held(until, node.app_caught_up(&app_id, None)).await?;
     if now.group != app.group || steps && now.moving.as_deref() != began["move"].as_str() {
         drop(held);
         if carried_away(&now, &app) {
@@ -1137,7 +1137,7 @@ async fn move_replicas(
         }
         return Err(crate::node::rejected(crate::system::MOVE_REPLACED));
     }
-    let change_by = until.min(tokio::time::Instant::now() + node.move_voters_wait());
+    let change_by = until.min(tokio::time::Instant::now() + node.request_wait());
     let held = (g.change_voters_held(held, target.clone(), change_by).await)
         .map_err(|e| membership_err(&e))?;
     // A leader that leaves hands leadership on before the last write below takes it off the app.
@@ -1166,7 +1166,7 @@ async fn move_replicas(
     if !matches!(ended, Ok(true)) {
         // Tried again: this node may still be joining the group of the app's new organization.
         let now = crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || {
-            node.app_caught_up(&app_id)
+            node.app_caught_up(&app_id, None)
         });
         let now = match (now.await, &ended) {
             (Err(_), Err(e)) => return Err(e.clone()),

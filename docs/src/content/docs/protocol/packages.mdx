@@ -148,8 +148,10 @@ to: `(package, signer)`.
   never a release a deployment offers.
   It takes only the releases it may use: one it may not answers as a missing
   version, and with none named, the others stay.
+  With none named it answers `503` while the system group's copy still shows a release that is no longer theirs to use, and takes nothing: try again.
   The same holds for registering the package's origins: a first installer does it
   only while a release of the package is theirs to use.
+  One removed from the organization they installed it for manages it again once they install the same release for another organization of theirs, until a publisher is bound.
 
 ## Who sees a release
 

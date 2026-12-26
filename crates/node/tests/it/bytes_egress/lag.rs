@@ -43,7 +43,7 @@ async fn a_node_behind_on_system_state_starts_no_stream_after_a_move() {
     let got = stream(&w, &w.carol[behind]).await;
     calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
     let e = got.expect_err("a stream on a node behind the move");
-    assert_eq!(e.code(), Some("EGRESS_UNCONFIRMED"), "{e}");
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "refused at the gate: {e}");
 }
 
 /// A leader whose organization state lags (an entry committed, not applied) cannot tell its

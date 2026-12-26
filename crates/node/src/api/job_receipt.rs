@@ -113,7 +113,7 @@ pub(super) async fn receipt(
     let app_id = node.canonical_app_id(&app_id);
     let p = person(&node, &headers).await?;
     let account = p.account()?;
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     p.within(&node, &app)?;
     if app.owner != account {
         let refused = ApiError::forbidden("only the app's owner reads a job's receipt here");

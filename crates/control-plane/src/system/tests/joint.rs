@@ -8,7 +8,7 @@ use crate::system::joint::{
     accept_args, approve_args, create_args, export_args, role_args, withdraw_args,
     JOINT_ACTION_TTL_SECS, JOINT_NOT_ACCEPTED,
 };
-use crate::system::JOINT_ACCOUNTS_OFF;
+use crate::system::{PendingTransfer, JOINT_ACCOUNTS_OFF};
 use crate::types::{caps, Account, AccountId, JointAction, JointConsent, JointRule, Org};
 
 const NOW: u64 = 1_000_000;
@@ -1650,4 +1650,191 @@ fn proposing_an_approved_action_again_takes_nothing_from_it() {
             json!(JointConsent { joint, at: NOW }),
         ))
         .unwrap();
+}
+
+/// The changes made for `org` that carry `standing`, one for each caller of `org_judged`.
+fn changes_carrying(standing: Option<Box<Org>>) -> Vec<(&'static str, SystemCmd)> {
+    let (key, signer) = publisher_key(8);
+    let mut bound = bind_on("", &key, &signer, ("org", "org"), 0, "alice");
+    if let SystemCmd::BindPublisher { standing: read, .. } = &mut bound {
+        read.clone_from(&standing);
+    }
+    vec![
+        (
+            "backup key",
+            SystemCmd::SetBackupKey {
+                holder: BackupHolder::Org("org".into()),
+                public_key: "ab".repeat(32),
+                actor: "alice".into(),
+                at: NOW,
+                proof: Value::Null,
+                standing: standing.clone(),
+            },
+        ),
+        (
+            "approval",
+            SystemCmd::SetEgress {
+                org: "org".into(),
+                app: None,
+                egress: false,
+                actor: "alice".into(),
+                consent: Value::Null,
+                standing: standing.clone(),
+            },
+        ),
+        ("package", bound),
+        (
+            "update",
+            SystemCmd::SetUpgradePolicy {
+                org: "org".into(),
+                app: None,
+                policy: None,
+                actor: "alice".into(),
+                consent: Value::Null,
+                standing: standing.clone(),
+            },
+        ),
+        (
+            "origin",
+            SystemCmd::RemoveAppOrigin {
+                app_id: "room".into(),
+                origin: NOTES.into(),
+                actor: "alice".into(),
+                consent: Value::Null,
+                standing: standing.clone(),
+            },
+        ),
+    ]
+    .into_iter()
+    .chain(deployments_carrying(
+        standing.map(|o| *o).into_iter().collect(),
+    ))
+    .collect()
+}
+
+/// The changes to deployments that carry `standings`: `org` owns the cluster and `d`, which
+/// alice offered to bob, and holds a deployer grant.
+fn deployments_carrying(standings: Vec<Org>) -> Vec<(&'static str, SystemCmd)> {
+    let carol = || Deployer::Account("carol".into());
+    vec![
+        (
+            "grant",
+            SystemCmd::GrantDeployer {
+                deployer: carol(),
+                until: None,
+                at: NOW,
+                actor: "alice".into(),
+                proof: None,
+                consent: None,
+                standings: standings.clone(),
+            },
+        ),
+        (
+            "revoke",
+            SystemCmd::RevokeDeployer {
+                deployer: Deployer::Account("bob".into()),
+                at: NOW,
+                actor: "alice".into(),
+                proof: None,
+                consent: None,
+                standings: standings.clone(),
+            },
+        ),
+        (
+            "the organization's grant",
+            SystemCmd::CreateDeployment {
+                id: "own".into(),
+                name: "own".into(),
+                owner: Deployer::Account("alice".into()),
+                actor: "alice".into(),
+                at: NOW,
+                consent: Value::Null,
+                standings: standings.clone(),
+            },
+        ),
+        (
+            "alice's offer",
+            SystemCmd::AcceptDeployment {
+                deployment: "d".into(),
+                to: Deployer::Account("bob".into()),
+                offered_at: NOW,
+                actor: "bob".into(),
+                at: NOW,
+                consent: Value::Null,
+                standings,
+            },
+        ),
+    ]
+}
+
+/// What [`deployments_carrying`] changes.
+fn with_deployments(state: &mut SystemState) {
+    *state.governance = Some(Governance {
+        deployments: Deployments::Granted,
+        deployers: Deployers::Owner,
+        ..Governance::default()
+    });
+    let org = || Deployer::Org("org".into());
+    *state.deployments.cluster_owner = Some(org());
+    for deployer in [org(), Deployer::Account("bob".into())] {
+        let grant = json!({ "grantedAt": 1, "grantedBy": "operator" });
+        let grant = serde_json::from_value(grant).unwrap();
+        let _prev = state.deployments.deployers.insert(deployer.key(), grant);
+    }
+    let offered = Deployment {
+        id: "d".into(),
+        name: "d".into(),
+        owner: org(),
+        apps: std::collections::BTreeMap::new(),
+        created_by: "alice".into(),
+        created_at: 1,
+        transfer: Some(PendingTransfer {
+            to: Deployer::Account("bob".into()),
+            offered_by: "alice".into(),
+            offered_at: NOW,
+        }),
+        transferred: None,
+        sign_up: None,
+    };
+    let _prev = state.deployments.records.insert("d".into(), offered);
+}
+
+/// A standing read before the handover to a joint account gives nobody that account's powers.
+/// An entry logged below the cluster version that brings carried standings applies as it did,
+/// and one of an organization a person owns is judged on the standing it carries.
+#[test]
+fn a_standing_read_before_the_handover_gives_nobody_a_joint_owners_powers() {
+    for (handed, version, applies) in [
+        (true, "1.0.8", false),
+        (true, "1.0.7", true),
+        (false, "1.0.8", true),
+    ] {
+        for at in 0..changes_carrying(None).len() {
+            let mut r = Room::made();
+            r.accept().unwrap();
+            let state = &mut r.m.state;
+            let mut app = state.apps.records["app"].clone();
+            (app.app_id, app.org, app.owner) = ("room".into(), "org".into(), "carol".into());
+            let _prev = state.apps.records.insert("room".into(), app);
+            let origin = json!({
+                "package": "p", "rpId": "notes.example.com", "app": "room",
+                "addedBy": "carol", "addedAt": 1
+            });
+            let origin = serde_json::from_value(origin).unwrap();
+            let _prev = state.packages.package_origins.insert(NOTES.into(), origin);
+            with_deployments(state);
+            let standing = Box::new(state.orgs.records["org"].standing_of(["alice"]));
+            if handed {
+                r.hand_org().unwrap();
+            }
+            *r.m.state.cluster_version = Some(version.into());
+            let (what, cmd) = changes_carrying(Some(standing)).swap_remove(at);
+            let done = r.m.run_unproven(cmd);
+            assert_eq!(
+                done.is_ok(),
+                applies,
+                "{what}, {handed} at {version}: {done:?}"
+            );
+        }
+    }
 }

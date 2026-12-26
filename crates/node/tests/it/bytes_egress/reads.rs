@@ -143,8 +143,10 @@ async fn a_watched_view_pushes_no_off_answer_while_its_node_cannot_confirm_the_s
     let mut w = open_with(true, |cfg| cfg.read_wait = SHORT_READ_WAIT).await;
     set(&mut w, true).await;
     let leader = w.c.app_leader(&w.app).unwrap();
-    let behind = (leader + 1) % 3;
-    let other = (leader + 2) % 3;
+    // Not the organization's leader: the other nodes go on judging access through it.
+    let leads_org = |i: usize| w.c.nodes[i].as_ref().unwrap().node.leads_org(&w.org);
+    let behind = (0..3).find(|i| *i != leader && !leads_org(*i)).unwrap();
+    let other = 3 - leader - behind;
     let client = w.c.client(behind);
     let _s = client.sign_in(&mut w.alice_pk).await;
     let mut stream = client.watch_stream(&w.app, None).await.unwrap();
@@ -178,6 +180,8 @@ async fn a_watched_view_pushes_no_off_answer_while_its_node_cannot_confirm_the_s
         .as_str()
         .unwrap()
         .to_owned();
+    let elsewhere = w.c.client(other);
+    let _s = elsewhere.sign_in(&mut w.alice_pk).await.unwrap();
 
     let node = w.c.nodes[behind].as_ref().unwrap().node.clone();
     let tenant = node.sys(|st| st.tenant_groups[&w.org]);
@@ -186,8 +190,7 @@ async fn a_watched_view_pushes_no_off_answer_while_its_node_cannot_confirm_the_s
     let joining = erin.orgs().invite_redeem(&token);
     let watching = async {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        let _put = w
-            .alice
+        let _put = elsewhere
             .call_with_body(&w.app, "putBody", &json!({}), None, file_bytes())
             .await
             .unwrap();
