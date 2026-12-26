@@ -350,7 +350,8 @@ Where a snapshot writes a file, on the leader, one is taken for a cut only when 
 Until then, or until the next regular snapshot, the log stays longer.
 The leader keeps entries longer for two reasons: a snapshot is being sent, whose receiver needs every entry after it next, and a follower still needs entries.
 Either counts only while the node in question answers: a heartbeat, or a piece of the snapshot, within the last four election timeouts.
-A node answers neither while it installs a snapshot, so an install that takes longer than that no longer holds the log, and may need a second snapshot.
+A node answers neither while it installs a snapshot, so an install that takes longer than that no longer holds the log.
+The node may then need another snapshot after each install, for as long as writes outrun its installs.
 The entries before a file being sent are let go first, so only those after it count.
 Both hold the log only until it takes twice its budget.
 Then the leader cuts it all the same, logs that once with the group and the reason, counts it in `calimero_group_log_holds_broken_total`, and the follower gets a new snapshot.
