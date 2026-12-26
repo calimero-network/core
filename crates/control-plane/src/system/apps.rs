@@ -816,6 +816,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             if !ours {
                 return Err(NO_SUCH_RUN);
             }
+            if error.is_some() && state.run_did(&run_id, &app_id) {
+                return Ok(json!({ "stale": true }));
+            }
             state.note_run(Some(&run_id), &app_id, error);
             Ok(Value::Null)
         }
@@ -1533,6 +1536,9 @@ fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Reje
         if done || moved {
             return Ok(json!({ "stale": true }));
         }
+    }
+    if run.as_deref().is_some_and(|r| state.run_did(r, &app_id)) {
+        return Ok(json!({ "stale": true }));
     }
     let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     app.last_upgrade = Some(crate::types::UpgradeRecord {
@@ -2399,6 +2405,21 @@ impl SystemState {
                     main == bundle && v.compute.get(service).is_some_and(|c| c == compute)
                 })
             })
+    }
+
+    /// Whether `run` moved `app` already, so that a failure of it noted later (the move's answer
+    /// was lost) changes nothing.
+    fn run_did(&self, run: &str, app: &str) -> bool {
+        self.cluster_brings(super::cluster_version::Feature::CarriedStandings)
+            && self.run_upgraded(run, app)
+    }
+
+    /// Whether `run` upgraded `app`, as this group's copy of the run has it.
+    #[must_use]
+    pub fn run_upgraded(&self, run: &str, app: &str) -> bool {
+        (self.orgs.records.values())
+            .filter_map(|o| o.upgrade_runs.get(run))
+            .any(|r| r.done.iter().any(|a| a == app))
     }
 
     /// Whether `bundle` and `compute` are what the service release `to` names ships, a compute

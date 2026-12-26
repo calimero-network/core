@@ -226,6 +226,8 @@ struct Registry {
     /// Fresh reads of an organization this node holds no copy of, refused rather than judged
     /// on root's mirror (`Node::org_fresh`): a route that should relay and does not.
     fresh_without_copy: u64,
+    /// Waits to catch up on a system-family group that failed, by family.
+    catch_up_failures: BTreeMap<&'static str, u64>,
     job_scratch_refused: u64,
     /// Live views' runs and answers, by [`LiveView`].
     live_views: [u64; LiveView::ALL.len()],
@@ -356,6 +358,17 @@ pub fn relayed_of(route: &str) -> u64 {
 /// Count one fresh read of an organization this node holds no copy of (`Node::org_fresh`).
 pub fn fresh_without_copy() {
     registry().fresh_without_copy += 1;
+}
+
+/// Count one wait to catch up on a group of `family` (`root`, `tenant`, `session`) that failed.
+pub fn catch_up_failed(family: &'static str) {
+    *registry().catch_up_failures.entry(family).or_default() += 1;
+}
+
+/// The failed waits on groups of `family` so far (every node of a test process together).
+pub fn catch_up_failures_of(family: &str) -> u64 {
+    let r = registry();
+    r.catch_up_failures.get(family).copied().unwrap_or_default()
 }
 
 /// Count one job node this node sent no work to because its attestation does not keep its runs'
@@ -778,6 +791,16 @@ pub fn render(out: &mut String) {
         "# HELP calimero_org_fresh_reads_without_copy_total Fresh reads of an organization this node holds no copy of, refused rather than judged on root's mirror: a route that should relay to a holder and does not. Anything but zero is a bug.\n# TYPE calimero_org_fresh_reads_without_copy_total counter\ncalimero_org_fresh_reads_without_copy_total {}",
         r.fresh_without_copy
     );
+    let _w = writeln!(
+        out,
+        "# HELP calimero_catch_up_failures_total Waits to catch up on a system-family group that failed within the read wait, by family (root, tenant: an organization's, session: a session group): a request answered 503, or a run put off, because this node could not tell what the group holds now, or a caller that stopped waiting. GET /ops/groups shows which group has no leader or lags.\n# TYPE calimero_catch_up_failures_total counter"
+    );
+    for (family, n) in &r.catch_up_failures {
+        let _w = writeln!(
+            out,
+            "calimero_catch_up_failures_total{{family=\"{family}\"}} {n}"
+        );
+    }
     let _w = writeln!(
         out,
         "# HELP calimero_job_nodes_refused_unprotected_scratch_total Job node attestations this node refused because the job node keeps its runs' files in the clear on a disk no mero-kms key encrypts (neither --kms-disk-evidence, memory, nor sealed scratch): no work goes to it. Anything but zero is a job node that does not keep its runs' files from the host.\n# TYPE calimero_job_nodes_refused_unprotected_scratch_total counter\ncalimero_job_nodes_refused_unprotected_scratch_total {}",

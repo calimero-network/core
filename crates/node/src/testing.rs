@@ -94,6 +94,97 @@ pub(crate) fn clock_ask_every(public_url: &str) -> Option<Duration> {
         .map(|(_, d)| *d)
 }
 
+/// How long a clock answer counts for nodes, by public URL, in place of `CLOCK_ANSWER_LASTS`.
+static CLOCK_LASTS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make an answer about a clock source count for `lasts` at the node at `public_url`.
+pub fn clock_answers_last(public_url: &str, lasts: Duration) {
+    if let Ok(mut c) = CLOCK_LASTS.lock() {
+        c.retain(|(u, _)| u != public_url);
+        c.push((public_url.to_owned(), lasts));
+    }
+}
+
+pub(crate) fn clock_answer_lasts(public_url: &str) -> Option<Duration> {
+    let lasts = CLOCK_LASTS.lock().ok()?;
+    let mine = lasts.iter().find(|(u, _)| u == public_url);
+    mine.map(|(_, d)| *d)
+}
+
+/// Nodes that name another in their answer to `internal/clock`, by public URL.
+static CLOCK_ANSWERED_AS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` answer `internal/clock` as node `id`; `None` lifts it.
+pub fn answer_clock_as(public_url: &str, id: Option<u64>) {
+    if let Ok(mut c) = CLOCK_ANSWERED_AS.lock() {
+        c.retain(|(u, _)| u != public_url);
+        c.extend(id.map(|id| (public_url.to_owned(), id)));
+    }
+}
+
+/// Who asked for a clock source, and whether that answer may go.
+type ClockAsks = Vec<(u64, bool)>;
+
+/// Nodes that hold back their answers to `internal/clock`, by public URL.
+static CLOCK_ANSWERS_HELD: Mutex<Vec<(String, ClockAsks)>> = Mutex::new(Vec::new());
+
+/// Hold back each answer the node at `public_url` gives to `internal/clock` from now on, until
+/// `hold` is `false` or [`let_clock_answers_go`]; its clock source is read before.
+pub fn hold_clock_answers(public_url: &str, hold: bool) {
+    if let Ok(mut h) = CLOCK_ANSWERS_HELD.lock() {
+        h.retain(|(u, _)| u != public_url);
+        if hold {
+            h.push((public_url.to_owned(), Vec::new()));
+        }
+    }
+}
+
+/// Let the answers held back so far at the node at `public_url` go, and no later one.
+pub fn let_clock_answers_go(public_url: &str) {
+    if let Ok(mut h) = CLOCK_ANSWERS_HELD.lock() {
+        for (_, asks) in h.iter_mut().filter(|(u, _)| u == public_url) {
+            asks.iter_mut().for_each(|(_, goes)| *goes = true);
+        }
+    }
+}
+
+/// How often node `asker` asked the node at `public_url` for its clock source since
+/// [`hold_clock_answers`].
+#[must_use]
+pub fn clock_asks(public_url: &str, asker: u64) -> usize {
+    CLOCK_ANSWERS_HELD.lock().map_or(0, |h| {
+        let asks = h.iter().filter(|(u, _)| u == public_url);
+        asks.flat_map(|(_, a)| a)
+            .filter(|(by, _)| *by == asker)
+            .count()
+    })
+}
+
+pub(crate) async fn clock_answer_goes(public_url: &str, asker: u64) {
+    let nth = CLOCK_ANSWERS_HELD.lock().ok().and_then(|mut h| {
+        let (_, asks) = h.iter_mut().find(|(u, _)| u == public_url)?;
+        asks.push((asker, false));
+        Some(asks.len() - 1)
+    });
+    let Some(nth) = nth else { return };
+    let held = || {
+        CLOCK_ANSWERS_HELD.lock().is_ok_and(|h| {
+            let asks = h.iter().find(|(u, _)| u == public_url);
+            asks.and_then(|(_, a)| a.get(nth))
+                .is_some_and(|(_, goes)| !goes)
+        })
+    };
+    while held() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+pub(crate) fn clock_answered_as(public_url: &str) -> Option<u64> {
+    let answers = CLOCK_ANSWERED_AS.lock().ok()?;
+    let mine = answers.iter().find(|(u, _)| u == public_url);
+    mine.map(|(_, id)| *id)
+}
+
 /// Nodes that advertise an older cluster version than this build's, by public URL.
 static ADVERTISED_VERSION: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
@@ -961,6 +1052,30 @@ pub async fn peer_answers(node: &crate::Node, addr: &str) -> eyre::Result<(u16, 
     );
     let answer = asked.await?;
     Ok((answer.status().as_u16(), answer.text().await?))
+}
+
+/// Nodes that answer no other node, by public URL.
+static FROZEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` take every request of another node and answer none, as a
+/// suspended process, until `on` is `false`. What it sends itself still goes out.
+pub fn freeze(public_url: &str, on: bool) {
+    if let Ok(mut f) = FROZEN.lock() {
+        f.retain(|u| u != public_url);
+        if on {
+            f.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Waits while [`freeze`] holds the node at `public_url`.
+pub(crate) async fn frozen(public_url: &str) {
+    while FROZEN
+        .lock()
+        .is_ok_and(|f| f.iter().any(|u| u == public_url))
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Nodes that take each Raft request late, by public URL.

@@ -557,9 +557,10 @@ struct Reopen {
     closed: AtomicBool,
     restarts: AtomicU64,
     broken_holds: cut::BrokenHolds,
-    /// Whether this group's leader serves strong reads from a lease
-    /// ([`Group::set_read_lease`]).
-    read_lease: AtomicBool,
+    /// See [`Group::set_read_lease`].
+    read_lease: RwLock<ReadLease>,
+    /// See [`Group::confirmations`].
+    confirmations: AtomicU64,
     log: LogStore,
     /// See [`Engine::counting`].
     counting: Arc<Semaphore>,
@@ -572,7 +573,92 @@ struct Reopen {
 struct Lease {
     term: u64,
     membership: Option<u64>,
-    until: tokio::time::Instant,
+    until: LeaseTime,
+}
+
+/// When a group's leader may take a read lease ([`Group::set_read_lease`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ReadLease {
+    #[default]
+    Off,
+    /// Whichever nodes vote in the group.
+    On,
+    /// While every voter of the group is one of these nodes, each until its time.
+    Among(Arc<BTreeMap<NodeId, LeaseTime>>),
+}
+
+impl ReadLease {
+    fn allows(&self, mut voters: impl Iterator<Item = NodeId>) -> bool {
+        match self {
+            Self::Off => false,
+            Self::On => true,
+            Self::Among(nodes) => lease_clock()
+                .is_some_and(|now| voters.all(|v| nodes.get(&v).is_some_and(|until| now < *until))),
+        }
+    }
+}
+
+impl From<bool> for ReadLease {
+    fn from(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+}
+
+/// A time on [`lease_clock`].
+#[cfg(target_os = "linux")]
+pub type LeaseTime = Duration;
+/// A time on [`lease_clock`].
+#[cfg(not(target_os = "linux"))]
+pub type LeaseTime = tokio::time::Instant;
+
+/// Now, on the clock that times a lease; `None` when it cannot be read. On Linux it is a clock that
+/// counts suspended time.
+#[must_use]
+pub fn lease_clock() -> Option<LeaseTime> {
+    let now = boot_clock();
+    #[cfg(feature = "testing")]
+    let now = testing::moved_lease_clock(now);
+    now
+}
+
+#[cfg(target_os = "linux")]
+fn boot_clock() -> Option<LeaseTime> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes only the `timespec` it is handed, which outlives the call.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut ts) };
+    let (secs, nanos) = (u64::try_from(ts.tv_sec), u32::try_from(ts.tv_nsec));
+    (rc == 0).then_some(Duration::new(secs.ok()?, nanos.ok()?))
+}
+
+#[cfg(not(target_os = "linux"))]
+#[expect(clippy::unnecessary_wraps, reason = "as on Linux")]
+fn boot_clock() -> Option<LeaseTime> {
+    Some(tokio::time::Instant::now())
+}
+
+/// A leader's lease, and the terms it takes none in: a voter asked to take the lead is elected
+/// without waiting for the lease to end.
+#[derive(Debug, Default)]
+struct LeaseSlot {
+    lease: Option<Lease>,
+    /// Transfers on their way to the core, which names the term it takes each in.
+    asking: u32,
+    /// The newest term a transfer was asked in; openraft takes none back within its term.
+    given_up: Option<u64>,
+}
+
+impl LeaseSlot {
+    /// Whether a leader of `term` may hold a lease.
+    fn open_in(&self, term: u64) -> bool {
+        self.asking == 0 && self.given_up.is_none_or(|t| term > t)
+    }
 }
 
 /// How long a read lease lasts after the majority round that confirmed leadership began:
@@ -637,7 +723,7 @@ pub struct Group<M: Machine> {
     spec: std::sync::Mutex<Option<Spec<M>>>,
     pipeline: Arc<Pipeline>,
     /// This leader's read lease, while it has one ([`Lease`]).
-    lease: std::sync::Mutex<Option<Lease>>,
+    lease: Arc<std::sync::Mutex<LeaseSlot>>,
     /// The term this node last caught up in ([`Group::propose_led`]): it applied
     /// its whole log once after taking the lead in that term. 0: never.
     caught_up: std::sync::atomic::AtomicU64,
@@ -850,10 +936,7 @@ impl<M: Machine> Group<M> {
             return Ok(false);
         }
         // A new core holds no lease.
-        *self
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.lease_slot().lease = None;
         // A new core is a new leadership: catch up again before proposing.
         self.caught_up.store(0, Ordering::Release);
         Ok(true)
@@ -913,6 +996,7 @@ impl<M: Machine> Group<M> {
             tokio::time::Instant::now() + Duration::from_millis(config.election_timeout_max);
         loop {
             let round = tokio::time::Instant::now();
+            let lease_from = lease_clock();
             let before = self.leadership_now().await;
             // Not `ensure_linearizable`: on openraft 0.10 it then waits for this node to apply
             // the read index with no time limit, so a leader whose applies stall (a disk that
@@ -926,7 +1010,17 @@ impl<M: Machine> Group<M> {
                 self.reopen.db.lose(self.id, testing::Asked::Read).await;
                 raft.get_read_linearizer(ReadPolicy::ReadIndex).await
             };
-            match from_core(&raft, asked).await? {
+            let confirmed = from_core(&raft, asked).await?;
+            let forwards = matches!(
+                &confirmed,
+                Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(
+                    _
+                )))
+            );
+            if !forwards {
+                let _before = self.reopen.confirmations.fetch_add(1, Ordering::Relaxed);
+            }
+            match confirmed {
                 Ok(linearizer) => {
                     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
                     let ready = linearizer
@@ -938,7 +1032,9 @@ impl<M: Machine> Group<M> {
                             "this node did not apply the read index in time".into(),
                         ));
                     };
-                    self.renew_lease(before, round + lease_len(&config)).await;
+                    if let Some(from) = lease_from {
+                        self.renew_lease(before, from + lease_len(&config)).await;
+                    }
                     return Ok(read.read_log_id().index());
                 }
                 Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(f))) => {
@@ -959,33 +1055,64 @@ impl<M: Machine> Group<M> {
     /// for the longest election timeout after it starts. Off by default: the lease assumes
     /// this node's monotonic clock runs at the followers' rate, which the caller vouches for
     /// (the node checks its clock source). Every replica of a group must set it alike: the
-    /// vote hold is what keeps another leader from being elected inside a lease.
+    /// vote hold is what keeps another leader from being elected inside a lease. The voters
+    /// [`ReadLease::Among`] names are compared with the group's each time a lease is taken or used.
     /// ([Strong views](https://calimero-network.github.io/core/protocol/reads/))
-    pub fn set_read_lease(&self, on: bool) {
-        self.reopen.read_lease.store(on, Ordering::Release);
-        if !on {
-            *self
-                .lease
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    pub fn set_read_lease(&self, lease: impl Into<ReadLease>) {
+        let lease = lease.into();
+        let off = lease == ReadLease::Off;
+        *self
+            .reopen
+            .read_lease
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = lease;
+        if off {
+            self.lease_slot().lease = None;
         }
     }
 
-    /// Whether this group's leader may serve strong reads from a lease
-    /// ([`Group::set_read_lease`]), as last set.
-    #[must_use]
-    pub fn read_lease(&self) -> bool {
-        self.reopen.read_lease.load(Ordering::Acquire)
+    fn lease_setting(&self) -> ReadLease {
+        self.reopen
+            .read_lease
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
-    /// This node's leadership as its Raft core holds it now: whether it leads, its term, its
-    /// commit index and the log index of its effective membership. Asks the local core, no
-    /// round to the followers.
+    fn lease_slot(&self) -> std::sync::MutexGuard<'_, LeaseSlot> {
+        self.lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether this group's leader may serve strong reads from a lease
+    /// ([`Group::set_read_lease`]), as last set and with the voters it has now.
+    #[must_use]
+    pub fn read_lease(&self) -> bool {
+        self.lease_setting()
+            .allows(self.counted_voters().into_iter())
+    }
+
+    /// How many majority rounds this node took as the leader to confirm that it leads.
+    #[must_use]
+    pub fn confirmations(&self) -> u64 {
+        self.reopen.confirmations.load(Ordering::Relaxed)
+    }
+
+    /// This node's leadership as its Raft core holds it now: whether it leads and may hold a lease
+    /// (it votes, as a leader voted out does not, and its voters allow one), its term, its commit
+    /// index and the log index of its effective membership. Asks the local core, no round to the
+    /// followers.
     async fn leadership_now(&self) -> Option<(bool, u64, u64, Option<u64>)> {
+        let (me, setting) = (self.node, self.lease_setting());
         let raft = self.raft();
-        let state = raft.with_raft_state(|st| {
+        let state = raft.with_raft_state(move |st| {
+            let members = st.membership_state.effective();
+            let votes = members.voter_ids().any(|v| v == me);
             (
-                st.server_state == ServerState::Leader,
+                votes
+                    && setting.allows(members.voter_ids())
+                    && st.server_state == ServerState::Leader,
                 st.vote_ref().leader_id().term,
                 st.cluster_committed().map_or(0, |l| l.index),
                 st.membership_state.effective().log_id().map(|l| l.index),
@@ -997,12 +1124,8 @@ impl<M: Machine> Group<M> {
     /// After a majority round that began while this node was `before` and confirmed it
     /// leads: a lease until `until`, if leases are on and it still leads the same term with
     /// the same membership.
-    async fn renew_lease(
-        &self,
-        before: Option<(bool, u64, u64, Option<u64>)>,
-        until: tokio::time::Instant,
-    ) {
-        if !self.reopen.read_lease.load(Ordering::Acquire) {
+    async fn renew_lease(&self, before: Option<(bool, u64, u64, Option<u64>)>, until: LeaseTime) {
+        if self.lease_setting() == ReadLease::Off {
             return;
         }
         let (Some((true, term, _, membership)), Some((true, term_now, _, membership_now))) =
@@ -1013,12 +1136,9 @@ impl<M: Machine> Group<M> {
         if term != term_now || membership != membership_now {
             return;
         }
-        let mut lease = self
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if lease.is_none_or(|l| l.until < until) {
-            *lease = Some(Lease {
+        let mut slot = self.lease_slot();
+        if slot.open_in(term) && slot.lease.is_none_or(|l| l.until < until) {
+            slot.lease = Some(Lease {
                 term,
                 membership,
                 until,
@@ -1030,26 +1150,22 @@ impl<M: Machine> Group<M> {
     /// index, while its lease holds, it still leads the lease's term and its membership is
     /// the lease's. `None` otherwise (the lease is dropped when the term or membership moved).
     async fn leased_read_index(&self) -> Option<u64> {
-        if !self.reopen.read_lease.load(Ordering::Acquire) {
+        if self.lease_setting() == ReadLease::Off {
             return None;
         }
-        let lease = (*self
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
-        if tokio::time::Instant::now() >= lease.until {
+        let lease = self.lease_slot().lease?;
+        let runs = || lease_clock().is_some_and(|now| now < lease.until);
+        if !runs() {
             return None;
         }
         let (leads, term, committed, membership) = self.leadership_now().await?;
+        let mut slot = self.lease_slot();
         if !leads || term != lease.term || membership != lease.membership {
-            *self
-                .lease
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            slot.lease = None;
             return None;
         }
-        // Checked again after asking the core, which may have waited.
-        (tokio::time::Instant::now() < lease.until).then_some(committed)
+        // Checked again after asking the core, which may have waited, or taken a transfer.
+        (slot.open_in(term) && runs()).then_some(committed)
     }
 
     /// Whether this node leads, without a majority round when its metrics
@@ -1686,6 +1802,18 @@ impl<M: Machine> Group<M> {
         Ok(self.read_local(f))
     }
 
+    /// Wait until this node's Raft state names another leader than `old`, in a term after `term`.
+    pub async fn led_anew(&self, old: NodeId, term: u64) {
+        let anew = move |m: &types::Metrics| {
+            m.current_term > term && m.current_leader.is_some_and(|leader| leader != old)
+        };
+        let raft = self.raft();
+        // A core that stops names none.
+        if (raft.wait(None).metrics(anew, "a new leader").await).is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// Whether this node is a voter and knows no voter that leads.
     fn electing(&self) -> bool {
         electing(self.node, &self.raft().metrics().borrow_watched())
@@ -1864,9 +1992,31 @@ impl<M: Machine> Group<M> {
     }
 
     /// Ask voter `to` to take the lead from this leader now. Asked, not done: a voter that is
-    /// down or behind does not take it, and this node can win again.
+    /// down or behind does not take it, and this node can win again. From
+    /// here on this node holds no read lease in this term.
     pub async fn hand_lead_to(&self, to: NodeId) -> Result<(), WriteError> {
-        let asked = self.raft().trigger().transfer_leader(to).await;
+        {
+            let mut slot = self.lease_slot();
+            slot.asking += 1;
+            slot.lease = None;
+        }
+        let (raft, slot) = (self.raft(), Arc::clone(&self.lease));
+        // In its own task: a caller that gives up leaves no transfer counted as on its way.
+        let asked = tokio::spawn(async move {
+            let asked = raft.trigger().transfer_leader(to).await;
+            // Queued behind the transfer, so the core answers the term it took it in or a later one.
+            let term = raft.with_raft_state(|st| st.vote_ref().leader_id().term);
+            let term = from_core(&raft, term).await.ok().and_then(Result::ok);
+            let term = term.unwrap_or_else(|| raft.metrics().borrow_watched().current_term);
+            let mut slot = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.asking -= 1;
+            slot.given_up = slot.given_up.max(Some(term));
+            asked
+        });
+        let asked = asked.await;
+        let asked = asked.map_err(|e| WriteError::Unavailable(e.to_string()))?;
         asked.map_err(|e| WriteError::Unavailable(e.to_string()))
     }
 
@@ -3117,7 +3267,8 @@ impl Engine {
                 closed: AtomicBool::new(false),
                 restarts: AtomicU64::new(0),
                 broken_holds: cut::BrokenHolds::default(),
-                read_lease: AtomicBool::new(false),
+                read_lease: RwLock::default(),
+                confirmations: AtomicU64::new(0),
                 log,
                 counting: Arc::clone(&self.counting),
             },
@@ -3130,7 +3281,7 @@ impl Engine {
                 inflight: watch::channel(0).0,
                 broken: AtomicBool::new(false),
             }),
-            lease: std::sync::Mutex::new(None),
+            lease: Arc::default(),
             caught_up: std::sync::atomic::AtomicU64::new(0),
             receiving: Arc::new(Mutex::new(None)),
             sent,
@@ -3748,5 +3899,48 @@ mod ahead_rows {
         ahead.applied(2);
         assert_eq!(view.get(b"a".as_slice()), Some(&Some(b"1".to_vec())));
         assert!(ahead.rows.is_empty());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod lease_clock_tests {
+    use std::io;
+    use std::process::{Command, Output};
+
+    use super::{lease_clock, Duration};
+
+    const BEFORE: &str = "LEASE_CLOCK_BEFORE_SECS";
+    const NAME: &str = "lease_clock_tests::the_lease_clock_counts_suspended_time";
+    const SUSPENDED: u64 = 1_000_000;
+
+    /// `args` run in a time namespace, which moves only the clocks that count suspended time.
+    fn with_time_added(args: &[&str]) -> io::Result<Output> {
+        Command::new("sudo")
+            .args(["-n", "unshare", "--time", "--fork", "--boottime"])
+            .arg(SUSPENDED.to_string())
+            .args(args)
+            .output()
+    }
+
+    #[test]
+    fn the_lease_clock_counts_suspended_time() {
+        let now = lease_clock().unwrap();
+        if let Ok(before) = std::env::var(BEFORE) {
+            let before = Duration::from_secs(before.parse().unwrap());
+            assert!(now >= before + Duration::from_secs(SUSPENDED), "{now:?}");
+            return;
+        }
+        let allowed = with_time_added(&["true"]);
+        if !allowed.as_ref().is_ok_and(|a| a.status.success()) {
+            assert!(std::env::var_os("CI").is_none(), "{allowed:?}");
+            eprintln!("SKIPPED: this machine allows no time namespace: {allowed:?}");
+            return;
+        }
+        let before = format!("{BEFORE}={}", now.as_secs());
+        let this = std::env::current_exe().unwrap();
+        let run = with_time_added(&["env", &before, this.to_str().unwrap(), "--exact", NAME]);
+        let run = run.unwrap();
+        let one_passed = String::from_utf8_lossy(&run.stdout).contains("1 passed");
+        assert!(run.status.success() && one_passed, "{run:?}");
     }
 }

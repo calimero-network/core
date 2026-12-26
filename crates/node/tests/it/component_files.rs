@@ -1395,7 +1395,7 @@ async fn a_replica_move_retried_after_its_voter_change_timed_out_still_hands_the
     let want: std::collections::BTreeSet<u64> = target.iter().copied().collect();
     let ops = f.c.client(leader);
     ops.use_api_key("ops-secret").await;
-    f.node(leader).set_move_voters_wait(Duration::ZERO);
+    f.node(leader).set_request_wait(Duration::ZERO);
     let e = ops
         .ops()
         .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))
@@ -1414,7 +1414,7 @@ async fn a_replica_move_retried_after_its_voter_change_timed_out_still_hands_the
     for h in f.segments_of(&id) {
         joined.engine.delete_segment(&h).unwrap();
     }
-    f.node(leader).set_move_voters_wait(Duration::from_secs(20));
+    f.node(leader).set_request_wait(Duration::from_secs(20));
     let _moved = ops
         .ops()
         .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))

@@ -25,6 +25,9 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "fs", "io-util", "macros"] }
 tracing.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 # Itself with `testing`, for the tests that slow a store's close.
 calimero-log = { workspace = true, features = ["testing"] }

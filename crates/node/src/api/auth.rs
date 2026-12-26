@@ -185,7 +185,7 @@ pub(crate) async fn refuse_sign_up(
     if through(node).is_ok() {
         return Ok(());
     }
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     through(node).map_err(crate::node::rejected)
 }
 
@@ -213,7 +213,7 @@ pub(crate) async fn refuse_deployment_for_site(
         return Ok(());
     }
     // An offer made through another node a moment ago, perhaps.
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     judge(node).map_err(crate::node::rejected)
 }
 
@@ -248,14 +248,24 @@ async fn refuse_by_policy(
                 )
         }))
     };
+    let judged = |node: &Node| on_tenant(node).unwrap_or_else(|| node.sys(judge));
+    let elsewhere = || {
+        let k = key.as_deref()?;
+        let org = node.sys(|s| s.orgs.invite_org.get(k).cloned())?;
+        node.reads_org_remotely(&org).then_some((org, k))
+    };
+    let mut asked = elsewhere();
+    if asked.is_none() {
+        if judged(node).is_ok() {
+            return Ok(());
+        }
+        crate::node::require_caught_up(node.sys_fresh().await)?;
+        asked = elsewhere();
+    }
     // An invite of an organization this node holds no copy of is asked of the organization's
     // leader, from a round begun after the request arrived: its uses and expiry as they stand,
     // then root's policy (`internal/org-read`).
-    if let Some((org, k)) = key.as_deref().and_then(|k| {
-        node.sys(|s| s.orgs.invite_org.get(k).cloned())
-            .filter(|org| node.reads_org_remotely(org))
-            .map(|org| (org, k))
-    }) {
+    if let Some((org, k)) = asked {
         let gone = || {
             crate::node::rejected(crate::system::Rejection::sign_up(
                 "this invite was used up, revoked or never existed",
@@ -271,14 +281,12 @@ async fn refuse_by_policy(
                 "the invite has expired",
             )));
         }
-        let _caught_up = node.sys_fresh().await;
-        return node.sys(judge).map_err(crate::node::rejected);
+        let caught_up = node.sys_fresh().await;
+        return node.sys(judge).or_else(|refused| {
+            crate::node::require_caught_up(caught_up)?;
+            Err(crate::node::rejected(refused))
+        });
     }
-    let judged = |node: &Node| on_tenant(node).unwrap_or_else(|| node.sys(judge));
-    if judged(node).is_ok() {
-        return Ok(());
-    }
-    let _caught_up = node.sys_fresh().await;
     // Root's round does not cover the organization's tenant group, where the invite lives
     // ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)):
     // an invite made through another node a moment ago must not read as gone on a replica
@@ -287,7 +295,7 @@ async fn refuse_by_policy(
         .as_deref()
         .and_then(|k| node.sys(|s| s.orgs.invite_org.get(k).cloned()))
     {
-        let _tenant_caught_up = node.org_fresh(&org).await;
+        crate::node::require_caught_up(node.org_fresh(&org).await)?;
     }
     judged(node).map_err(crate::node::rejected)
 }
@@ -2143,17 +2151,28 @@ struct UpgradesBody {
 
 /// The scope an upgrade key asked for `body` gets, its proof key left for
 /// the key it is made with: the app (by id or context id), its package by
-/// default, and that package's pinned signer as the log holds it now.
+/// default, and that package's pinned signer as the log holds it now. Every refusal reads as a
+/// missing app to an account that does not reach it.
 async fn upgrade_scope(
     node: &Node,
     account: &str,
     body: &UpgradesBody,
 ) -> Result<crate::types::UpgradeScope, ApiError> {
     let app = node.app(&node.canonical_app_id(&body.app)).await?;
+    let scope = scope_of(node, account, body, &app).await;
+    scope.map_err(|e| super::apps::hidden_from(node, &app, Some(account), e))
+}
+
+async fn scope_of(
+    node: &Node,
+    account: &str,
+    body: &UpgradesBody,
+    app: &crate::types::AppRecord,
+) -> Result<crate::types::UpgradeScope, ApiError> {
     let package = body
         .package
         .clone()
-        .or_else(|| node.release_of_app(&app).map(|r| r.at.package))
+        .or_else(|| node.release_of_app(app).map(|r| r.at.package))
         .ok_or_else(|| {
             ApiError::bad_request(
                 "NOT_A_PACKAGE",
@@ -2167,13 +2186,14 @@ async fn upgrade_scope(
                 .map(|p| p.signer_id.clone())
         })
         .ok_or_else(|| ApiError::not_found("no such package"))?;
-    if !node.sys(|s| s.may_upgrade(&app, account)) {
+    let standing = node.standing(&app.org, &[account]).await?;
+    if !node.sys(|s| s.approves_upgrades_at(standing.as_deref(), account)) {
         return Err(ApiError::forbidden(
             "an upgrade key is made by an owner or admin of the app's organization, who approve its upgrades",
         ));
     }
     Ok(crate::types::UpgradeScope {
-        app: app.app_id,
+        app: app.app_id.clone(),
         package,
         signer,
         proof_key: String::new(),
@@ -2225,7 +2245,7 @@ async fn follow_ups(
         }
         let app = node.app(&app_id).await?;
         let p = gate(node, headers, &app, &f.method, true).await?;
-        if read_only_in(node, &app, p.caller.account(), p.sys_index).await {
+        if read_only_in(node, &app, p.caller.account()) {
             return Err(ApiError::forbidden("read-only in this team"));
         }
         crate::types::require_app_component(&app)?;
@@ -2573,7 +2593,11 @@ async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyB
     // An upgrade key is made, and used, only by an owner or admin of the app's
     // organization, judged again where it applies.
     let upgrades = match &body.upgrades {
-        Some(u) => Some(upgrade_scope(&node, &account, u).await?),
+        Some(u) => {
+            // Before the app is looked at: behind, this node says so of any.
+            crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+            Some(upgrade_scope(&node, &account, u).await?)
+        }
         None => None,
     };
     let with_key = |key: &str| {
@@ -2751,11 +2775,20 @@ async fn alias_set(
     let p = signed_in(&node, &headers).await?;
     p.settings_write()?;
     let account = p.account()?;
+    // Before the app is looked at: behind, this node says so of any.
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app = node.canonical_app_id(&body.app);
     let rec = node.app(&app).await?;
     p.within(&node, &rec)?;
+    // An alias opens nothing, so this copy may allow it; it refuses only as of now, as the
+    // access may be a moment old.
     if !reaches(&node, &rec, Some(&account)) {
-        return Err(ApiError::not_found("no such app"));
+        let now = node.app_now(&app, &[&account]).await;
+        let (now, org) =
+            now.map_err(|e| super::apps::hidden_from(&node, &rec, Some(&account), e))?;
+        if !node.sys(|s| s.may_reach(&now, Some(&account), org.as_deref())) {
+            return Err(ApiError::not_found("no such app"));
+        }
     }
     let _ok = node
         .sys_write(&SystemCmd::SetAlias {

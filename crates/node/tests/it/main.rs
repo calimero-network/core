@@ -14,6 +14,9 @@
 //! a hook a test sets is keyed to its own nodes (a data directory or a public URL),
 //! never the process's.
 
+// openraft 0.10's futures nest deeper than the default limit lets rustc lay out the helpers that
+// await a node's own (`common::egress::activate`).
+#![recursion_limit = "256"]
 #![allow(
     clippy::unwrap_used,
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
@@ -69,9 +72,11 @@ mod leader_hints;
 mod lineage;
 mod move_app;
 mod org_app_teams;
+mod org_leases;
 mod org_member_security;
 mod org_recovery;
 mod org_rename;
+mod org_standing;
 mod origin_proof;
 mod package_origins;
 mod paging;

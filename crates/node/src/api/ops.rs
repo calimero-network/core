@@ -873,7 +873,7 @@ async fn move_replicas(
 ) -> ApiResult {
     // The replica set as of now, not as of before the guard.
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, None).await?;
     // Asked of the nodes where the log does not say yet: a move without steps could undo another.
     let steps = node
         .require_features(&[crate::system::cluster_version::Feature::ReplicaMoveSteps])
@@ -954,11 +954,11 @@ async fn move_replicas(
     all_follow(&node, &g, &addrs).await?;
     let (held, since, until) = hold_with_files_on(&node, &app, &g, &joining, &handed).await?;
     node.move_step("voting").await?;
-    let now = while_held(until, node.app_caught_up(&app_id)).await?;
+    let now = while_held(until, node.app_caught_up(&app_id, None)).await?;
     if steps && now.moving.as_deref() != began["move"].as_str() {
         return Err(crate::node::rejected(crate::system::MOVE_REPLACED));
     }
-    let change_by = until.min(tokio::time::Instant::now() + node.move_voters_wait());
+    let change_by = until.min(tokio::time::Instant::now() + node.request_wait());
     let held = (g.change_voters_held(held, target.clone(), change_by).await)
         .map_err(|e| membership_err(&e))?;
     // A leader that leaves hands leadership on before the last write below takes it off the app.
@@ -986,7 +986,7 @@ async fn move_replicas(
         let (ended, ()) = tokio::join!(node.sys_write(&end), let_go);
         if let Err(e) = ended {
             // Refused the second time where the first one's answer was lost: the record tells.
-            let done = node.app_caught_up(&app_id).await.is_ok_and(|a| {
+            let done = node.app_caught_up(&app_id, None).await.is_ok_and(|a| {
                 a.moving.is_none()
                     && a.group == app.group
                     && a.replicas

@@ -307,6 +307,64 @@ async fn a_member_demoted_to_guest_exports_nothing_before_roots_mirror_has_it() 
     assert!(cut, "the export under way was cut");
 }
 
+/// An admin of the organization an app left exports nothing more of it, before root's mirror has the
+/// move and on a node that holds no copy of the app's new organization: the export under way is
+/// cut, and the node says it is behind to everyone until it knows where the app is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_admin_of_the_organization_an_app_left_exports_nothing_more() {
+    let mut w = open(false).await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 1, "dave").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "admin", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let owner = w.c.client(1);
+    let _s = owner.sign_in(&mut w.alice_pk).await;
+    let _big = put(&w.alice, &w.app, BIG_LEN, 17).await;
+    let made = w.alice.orgs().create("Other", None, None).await;
+    let target = s(&made.map(wire).unwrap()["orgId"]);
+    let node = std::sync::Arc::clone(&w.c.nodes[1].as_ref().unwrap().node);
+    let path = format!("apps/{}/export", w.app);
+    let asked = async |by: &Client| {
+        let req = Request::new(Method::POST, path.clone()).json(json!({}));
+        by.transport().send(req).await.unwrap().status().as_u16()
+    };
+    assert_eq!([asked(&dave).await, asked(&owner).await], [412, 412]);
+    let resp = hold_whole(&dave, &mut dave_pk, &path).await;
+    let mut chunks = futures_util::StreamExt::boxed(resp.bytes_stream());
+    let _first = futures_util::StreamExt::next(&mut chunks).await.unwrap();
+
+    node.read_org_remotely(&target, true);
+    hold_mirrors(&w.c, true);
+    let apps = w.alice.apps();
+    let moved = apps.app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk));
+    let _moved = moved.await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let mut cut = false;
+    while let Some(chunk) = futures_util::StreamExt::next(&mut chunks).await {
+        if chunk.is_err() {
+            cut = true;
+            break;
+        }
+    }
+    // Asked once no export runs: a second one at a time is refused 503 too.
+    let answers = [asked(&dave).await, asked(&owner).await];
+    hold_mirrors(&w.c, false);
+    assert_eq!(answers, [503, 503]);
+    assert!(cut, "the export under way was cut");
+    let mut later = 503;
+    for _ in 0..100 {
+        later = asked(&owner).await;
+        if later != 503 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        later, 412,
+        "its new organization's owner is asked to approve"
+    );
+    assert_eq!(asked(&dave).await, 403);
+}
+
 /// A session on the app's own page takes no file out, whoever signed in and whatever the switch
 /// says, and the whole app neither: the release's code runs there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

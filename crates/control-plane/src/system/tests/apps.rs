@@ -181,6 +181,55 @@ fn an_upgrade_run_covers_what_its_consent_covers_and_moves_each_app_once() {
     );
 }
 
+/// From cluster version 1.0.8 a failure of a run noted for an app that run moved already changes
+/// neither the run nor the app's last upgrade; one of an app it did not move is noted.
+#[test]
+fn a_run_that_moved_an_app_notes_no_later_failure_of_it() {
+    for (version, keeps) in [("1.0.7", false), ("1.0.8", true)] {
+        let (mut m, _alice) = org_with_package_apps();
+        *m.state.cluster_version = Some(version.into());
+        let run: crate::types::UpgradeRun = serde_json::from_value(json!({
+            "runId": "r1", "package": "p", "version": "2.0.0", "by": "alice", "startedAt": 0,
+            "apps": ["p1", "p3"], "done": ["p1"], "failed": {}, "finished": false,
+        }))
+        .unwrap();
+        let org = m.state.orgs.records.get_mut("org").unwrap();
+        let _prev = org.upgrade_runs.insert("r1".into(), run);
+        let failed = |app: &str| SystemCmd::UpgradeFailed {
+            app_id: app.into(),
+            bundle: "b-2.0.0".into(),
+            by: "alice".into(),
+            at: 1,
+            error: json!("late"),
+            run: Some("r1".into()),
+            release: None,
+            from_release: None,
+        };
+        let noted = |app: &str| SystemCmd::NoteRunOutcome {
+            org: "org".into(),
+            run_id: "r1".into(),
+            app_id: app.into(),
+            error: Some(json!("late")),
+        };
+        let _ok = m.run_unproven(failed("p1")).unwrap();
+        let last = m.state.apps.records["p1"].last_upgrade.is_none();
+        assert_eq!(last, keeps, "{version}: the app's last upgrade");
+        let done = |m: &SystemMachine| m.state.orgs.records["org"].upgrade_runs["r1"].done.clone();
+        assert_eq!(done(&m).len(), usize::from(keeps), "{version}");
+        if keeps {
+            let _ok = m.run_unproven(noted("p1")).unwrap();
+            assert_eq!(done(&m), ["p1"]);
+        }
+        for cmd in [noted("p3"), failed("p3")] {
+            let _ok = m.run_unproven(cmd).unwrap();
+        }
+        assert!(m.state.orgs.records["org"].upgrade_runs["r1"]
+            .failed
+            .contains_key("p3"));
+        assert!(m.state.apps.records["p3"].last_upgrade.is_some());
+    }
+}
+
 /// An app's move in a run applies only to a release its owner may use, whoever started the
 /// run.
 #[test]

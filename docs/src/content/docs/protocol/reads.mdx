@@ -49,6 +49,7 @@ committed through any node before the view holds. A call is judged the same
 way and also costs one round: the app's leader reuses the entry node's index
 rather than asking again ([One round per
 request](/protocol/system-group/#one-round-per-request) gives the argument).
+The replica that runs it judges the caller on its organization no older than the entry node held it, and answers `503 NOT_CAUGHT_UP` when it cannot catch up within 2 seconds.
 
 The answer is `{ index, result, receipt }`: the applied index the view ran at,
 the result, and a [receipt](/protocol/tee-attestation/#receipts).
@@ -434,6 +435,9 @@ three per-group routes and `internal/read-index`), as `internal/app/index` does.
 together, and this node's own callers, take one confirmation.
 A node whose metrics say it does not lead answers from a round of its own before joining
 (`NotLeader` at once), so two nodes never wait on each other's rounds.
+A group a reached leader named no index for is asked outside the queue until it answers, one request
+at a time, so a group without a majority delays the groups sent with it once and not every round.
+A request that times out names no group, so none is set apart and the next one can wait as long.
 `Node::leader_index_counts` counts the requests, the groups they asked for, and the groups no index
 came back for.
 Regressions: `read_indexes::a_follower_asks_one_leader_about_several_groups_in_one_request`,
@@ -474,10 +478,14 @@ A leader that confirmed its leadership with a majority at time T serves strong r
 further round until T + lease: it reads at its own commit index (taken from its Raft core then, so
 every write committed before the read arrived is in it) once it applied that far.
 The lease is the shortest election timeout less a margin (a tenth of it, at least 50 ms), measured
-from before the round began on the leader's monotonic clock.
+from before the round began.
+On Linux it is timed on a clock that counts suspended time (`CLOCK_BOOTTIME`).
 It holds because openraft's followers refuse to vote while they heard from their leader within the
 longest election timeout (its leader lease), so no other leader can be elected before T + lease,
 and a leader cut off stops serving from its lease before a new one can commit anything.
+Voters asked to take a lead do not wait for that lease.
+So a leader ends its lease before it hands its lead on and takes none for the rest of that term
+(`LeaseSlot`), and only a leader that is still a voter takes one.
 It is dropped at once on a new term, on losing the lead or on a membership change.
 Two things it rests on, and how each is kept:
 
@@ -498,15 +506,28 @@ Two things it rests on, and how each is kept:
   each node's clock set by `testing::report_clock_source`). `calimero_read_lease_blocked` and a log
   line name the nodes that keep it off ([What to watch](/operate/observability/#what-to-watch)).
 
-`Node::app_read_lease_now` decides it, applied as each app group starts and on every reconcile.
-Only app groups use it: the system family keeps a round per read (the access check's own
-`--sys-read-lease-ms` is a separate, unbounded trade-off).
+`Node::app_read_lease_now` decides it, applied as each app group starts and by `Node::tend_read_leases`, a loop of its own.
+On `auto`, each group's own voters count too, those of a node already removed from the fleet included: the leader compares them with the nodes that report `tsc` each time it takes or uses a lease (`ReadLease::Among`), so a new voter whose clock is not known ends the lease at once.
+
+An organization's group and the session groups take the lease on `auto` alone (`Node::family_read_lease_now`): `on` accepts the clocks for app data, not for who has access.
+The clocks of a group's own voters decide for that group, whatever the rest of the fleet reports.
+A request is then judged on the leader's newest committed index without a round to the voters, so a removal committed before the request arrived counts as it does with a round.
+The system group keeps a round per read (the access check's own `--sys-read-lease-ms` is a separate, unbounded trade-off).
+
+A lease is taken and used only while every voter's recent report says `tsc`; without one, each read takes a round.
+A report names the node that gave it, and counts only for that node as it is registered and reached now.
+It counts for at most 90 s from when it was asked for, also when the node restarts on another clock source without being registered again.
+Leases need this to hold throughout: no voter's clock runs twice as fast as the leader's.
+
 A follower's strong view still asks the leader for a read index, which a leader with a lease
 answers at once.
 Regressions (`crates/log/tests/lease.rs`): `a_cut_off_leader_serves_strong_reads_only_while_its_lease_holds`
 (and refuses at once with leases off), `a_deposed_leader_never_answers_with_a_value_a_new_leader_overwrote`
 (red with a lease ten times the election timeout: the old leader answered the overwritten value),
-`a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`.
+`a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`,
+`a_leader_that_handed_its_lead_on_answers_no_strong_read`,
+`a_round_begun_before_a_hand_over_gives_no_lease`,
+`a_hand_over_that_fails_leaves_no_lease_and_a_group_that_elects`, `a_leader_voted_out_takes_no_lease`.
 
 ### Access is judged fresh
 
@@ -519,7 +540,7 @@ A node may run every newly-arrived request's own read-index round (requests wait
 moment share one, `ReadRounds`), so a removal, revocation or demotion is enforced the moment its
 write commits: `--sys-read-lease-ms 0`. By default `merod` gives it a **read-index lease** instead
 (`Config::sys_read_lease`, `--sys-read-lease-ms`, 50 ms, `node::DEFAULT_SYS_READ_LEASE`): within
-the lease a check serves access from the last confirmed index rather than running a round of its
+the lease, counted from the start of a round (on Linux, on a clock that counts suspended time), a check serves access from the last confirmed index rather than running a round of its
 own (`Node::sys_round`). The lease is the **maximum a revocation may lag on a replica that has not
 yet applied it** — a write committed during the lease is enforced once the lease lapses and a fresh
 round runs, or sooner once the write has replicated and applied to that node (a check reads the
@@ -531,11 +552,11 @@ The trade is one-sided. The lease is used only inside an access check (`Node::le
 credential (`api::credential`), the gate (`api::gate`), and the reach checks of
 `GET /apps/{app}` and the routes that admit as it does (`api::upgrades::readable_app`). A check
 that refuses, for any reason, is judged again from the start with every round its own before the
-refusal is answered, so nothing made through another node a moment ago (an API key, a session, a
+refusal is answered (all but `503`: this replica is behind already), so nothing made through another node a moment ago (an API key, a session, a
 passkey or origin, a grant or membership, a public link, a release approval) is refused for the
 lease, and an API key is remembered as unknown (`UnknownApiKeys`) only after a miss on a round of
 its own. Outside an access check every fresh read takes a round of its own (`node::access_lease`
-answers zero there), so code that looks again after a refresh (a passkey's origin, an
+answers zero there, and a credential judged on a leased round hands its index on to nothing), so code that looks again after a refresh (a passkey's origin, an
 organization made a moment ago, a session to revoke) never reads a leased state. Regressions:
 `under_a_lease_a_key_made_elsewhere_is_accepted_at_once`,
 `under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once`,
@@ -548,6 +569,10 @@ Regression: `an_access_check_lease_past_the_shortest_election_timeout_is_refused
 The owner, admin and read-only checks made after `gate` (`manages_app`, `may_handle_files`,
 `read_only_in`) read the app's record again from that state (`api::fresh_record`), never the one the
 handler read before the round, so a transfer or move committed elsewhere holds too.
+A session is judged at its session group's index too: a node that cannot catch up with that group answers `503`, never as a session that may have ended.
+It waits up to `read_wait` each for the group to open, for its index and to apply it, and the last round for the index may end later, within `FORWARD_TIMEOUT` (5 seconds); in an app's gate all of it ends within `Config::gate_wait`.
+The replica that runs a call, a view handed to it, an action or a timer reads the organization no older than the node the request entered, or than a round of its own where no request came in (`Node::caught_up_for`), and a change that carries a standing (`Node::standing`) never reads it from a copy that is behind: either answers `503` instead.
+Regressions: `org_standing::*`.
 
 ### An organization a node holds no copy of
 
@@ -562,10 +587,14 @@ round begun after the request arrived (`Node::tenant_read_index`), so the answer
 `org_fresh` is on a node with a copy. The asking node finds the leader without a round trip:
 root names the group and its voters (`group_voters`), and the node keeps the leader that last
 answered (`node/org_read.rs`); a voter that does not lead answers `421 NOT_LEADER` naming the
-leader it knows. While no node answers as the leader (the group is electing one, as a new
-organization's does at first), it keeps asking for 2 seconds (`Config::read_wait`), as a node
-with a copy waits. No answer by then judges as no organization, never from root's mirror. It
-costs the one round trip a follower's access check already pays
+leader it knows.
+While no node answers as the leader (the group is electing one, as a new organization's does at first), the asking node asks the nodes that may lead it one after another, at most five and at most `FORWARD_TIMEOUT` (5 seconds) each, then asks again until `read_wait` has passed since it began.
+So nodes that refuse at once cost up to `read_wait`, and each one that never answers up to 5 seconds.
+Then the request answers `503`; a route that hides what a stranger cannot see answers `404` to anyone this node does not know as a member.
+An upgrade run and the unbinding of a spent invite come back later instead.
+An organization's id is not a secret: an answer may tell that one exists, never who is in it.
+No answer judges as no organization, never from root's mirror. It costs the one
+round trip a follower's access check already pays
 ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
 Any other request naming such an organization (`{org}`) or one of its apps (`{app}`) is
 passed whole to a node that holds it (`api/relay.rs`): the organization's leader or voters, or
@@ -587,7 +616,7 @@ the organization, or once the node chose it (the account's only or personal orga
 new one), with the organization it chose (`x-calimero-relay-org`, taken only from an identified
 peer). A sign-up with an organization invite keeps its passkey ceremony where it began and asks
 the organization's leader for the invite (`internal/org-read` with `invite`), as does unbinding a
-spent invite (with `members`). Moving an app (`POST /apps/{app}/move`) is relayed on the app and
+spent invite (with `members`), and an upgrade run reading an app's record (with `app`). Moving an app (`POST /apps/{app}/move`) is relayed on the app and
 names its target in the body: a node without a copy of the target asks its leader for the
 mover's standing there. An API key made with follow-ups (`POST /auth/apikeys { then }`) is
 judged as its first follow-up's app is, so it goes to a replica of that app. Every route that
@@ -614,6 +643,7 @@ stopped replica),
 `an_app_moves_through_its_replica_to_an_organization_the_replica_holds_no_copy_of`,
 `a_key_with_follow_ups_through_a_node_without_a_copy_is_made_on_a_replica` and
 `an_organization_is_held_by_its_voters_and_its_apps_replicas_only`.
+On a node without a copy, an organization made a moment ago can answer `404` until root's record of it reaches that node.
 
 The listings across an account's organizations name none, so they are answered on the node that receives them (`GET /apps`, `GET /auth/apps`, `GET /auth/me`, the updates page and private releases in `GET /packages`).
 `GET /apps` and `GET /auth/apps` read an organization from its tenant group on a node that holds a copy, and from root's mirror of it on a node that holds none.

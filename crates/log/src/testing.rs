@@ -1,9 +1,25 @@
 //! Hooks for tests that need a crash, a slow apply or a held snapshot build at
 //! an exact moment (feature `testing`; never in a release build).
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::types::GroupId;
+use crate::LeaseTime;
+
+thread_local! {
+    static LEASE_CLOCK_AHEAD: Cell<Option<Duration>> = const { Cell::new(Some(Duration::ZERO)) };
+}
+
+/// Set [`crate::lease_clock`] `ahead` of its time on this thread; `None`: it cannot be read.
+pub fn move_lease_clock(ahead: Option<Duration>) {
+    LEASE_CLOCK_AHEAD.set(ahead);
+}
+
+pub(crate) fn moved_lease_clock(now: Option<LeaseTime>) -> Option<LeaseTime> {
+    Some(now? + LEASE_CLOCK_AHEAD.get()?)
+}
 
 /// Hold back every apply of `group` on the node whose data directory is `dir`
 /// (what it passed to [`crate::Engine::open`]), from its next start or now,

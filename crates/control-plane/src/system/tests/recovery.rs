@@ -858,6 +858,7 @@ fn set_backup_key(holder: BackupHolder, public_key: &str, actor: &str, proof: Va
         actor: actor.into(),
         at: 5,
         proof,
+        standing: None,
     }
 }
 

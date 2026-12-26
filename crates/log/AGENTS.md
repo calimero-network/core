@@ -29,7 +29,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   leads the same term with the same membership. It rests on openraft's followers refusing to vote
   within their leader lease, a restarted one too (openraft 0.10 reloads the stored vote with the
   time it loaded it): `a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`
-  guards that. Regressions: `tests/lease.rs`.
+  guards that. A leader ends its lease before it hands its lead on, takes none in that term again,
+  and takes none once voted out (`LeaseSlot`). Regressions: `tests/lease.rs`.
 - Every leadership confirmation (`confirm_leader`: `read_strong`, a `Reply`, a build's term)
   retries a round that missed a majority once per heartbeat, up to `election_max_ms`: one
   slow heartbeat round (each waits one `heartbeat_ms`) is not a lost leader. Regression:
