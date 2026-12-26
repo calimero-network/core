@@ -19,5 +19,6 @@ disallowed-methods = [
     { path = "openraft::raft::Raft::client_write", reason = "waits for commit with no bound: Group::write takes a deadline" },
     { path = "openraft::raft::Raft::add_learner", reason = "waits with no bound: Group::add_learner / add_learner_unwaited take a deadline" },
     { path = "openraft::raft::Raft::change_membership", reason = "waits for both steps with no bound: Group::change_voters / remove_learners take a deadline" },
+    { path = "openraft::raft::Raft::change_membership_if", reason = "waits for both steps with no bound: Group::change_voters / remove_learners take a deadline" },
     { path = "openraft::raft::Raft::ensure_linearizable", reason = "waits to apply the read index with no bound: Group::read_strong is bounded" },
 ]

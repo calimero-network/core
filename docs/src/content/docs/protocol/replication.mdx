@@ -419,14 +419,18 @@ before writing anything. The leader:
    ones in flight finish, a new one waits. It hands over what is left and changes
    the voter set to the new replicas (joint consensus). A leader that leaves
    steps down before the hold ends, so no file is committed through it that the
-   new voters lack. A hand-over that fails is tried again for 5 s, then ends the
+   new voters lack.
+   The move waits up to 1 s (`LEAD_ON_WITHIN`) for that.
+   Past it the move goes on to its last step with the hold kept until that leader steps down, within the 10 s below.
+   A hand-over that fails is tried again for 5 s, then ends the
    move `503` with the voters unchanged.
    Writes are held for at most 10 s at a time (`HOLD_WRITES_WITHIN`), from before
    the hold is taken until the old leader stepped down: a call made meanwhile waits and
    then commits, within the 20 s it waits for its own write.
    Past the 10 s before the voter change the writes go on, the voters are as they were and the
    move answers `503`: send it again.
-   Past them during the change it answers `503` too, and the change may still commit;
+   Past them during the change it answers `503` too, and the change may still commit: this
+   node's writes stay held until it ended or the node leads no more (`Group::change_voters_held`);
 6. records the new replica list (the replicas that stay first, in their
    order), after which reconcile stops the group on nodes that left.
 

@@ -61,6 +61,7 @@ use tracing::{info, warn};
 use zeroize::Zeroizing;
 
 use super::{MoveGuard, Node, SYSTEM_GROUP};
+use crate::api::ops::hold_with_files_on;
 use crate::app::AppMachine;
 use crate::backup::Found;
 use crate::component::ComponentCmd;
@@ -1012,7 +1013,7 @@ impl Node {
                 .filter_map(|id| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone())))
                 .collect()
         });
-        let _held = self
+        let handed = self
             .hand_over_bytes(
                 app,
                 g,
@@ -1021,9 +1022,9 @@ impl Node {
                 Duration::ZERO,
             )
             .await?;
-        for (id, addr) in others {
+        for (id, addr) in &others {
             match g
-                .add_learner(id, addr, tokio::time::Instant::now() + JOIN_WAIT)
+                .add_learner(*id, addr.clone(), tokio::time::Instant::now() + JOIN_WAIT)
                 .await
             {
                 Ok(()) => {}
@@ -1039,14 +1040,14 @@ impl Node {
                 }
             }
         }
+        // A timer may have written a file since the first hand-over.
+        let (held, _, until) = hold_with_files_on(self, app, g, &others, &handed).await?;
         // Bounded: a replica that died between its catch-up and this change left the joint
         // config unable to commit, and the try (and its `trying` mark) waited for good.
-        g.change_voters(
-            app.replicas.iter().copied().collect(),
-            tokio::time::Instant::now() + SEED_WAIT,
-        )
-        .await
-        .map_err(|e| ApiError::unavailable(&e.to_string()))
+        g.change_voters_held(held, app.replicas.iter().copied().collect(), until)
+            .await
+            .map(drop)
+            .map_err(|e| ApiError::unavailable(&e.to_string()))
     }
 }
 
