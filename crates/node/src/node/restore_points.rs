@@ -285,7 +285,7 @@ impl Node {
             .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
         let app_id = app_id.to_owned();
         self.spawn_until_stopped(async move {
-            // Another try may hold the app, or a move, which ends as this node drops the group it left.
+            // Another try may hold the app, or a move, which ends once this node dropped the group it left.
             let moving = loop {
                 let moving = me.begin_move(&app_id);
                 let under_way = me.sys(|s| {
@@ -300,6 +300,12 @@ impl Node {
                 }
                 tokio::time::sleep(HELD_PAUSE).await;
             };
+            // `Node::resume_restore` ends a try that filled the group, which may take writes by now.
+            if (me.hosted_even_empty(&app_id)).is_some_and(|g| {
+                g.id() == group && g.read_local(|m, _| m.state.bundle.is_some())
+            }) {
+                return;
+            }
             match me.seed_restore(&app_id, group, &found, &moving).await {
                 Ok(_) => info!(app = %app_id, group, "undid an upgrade from its restore point"),
                 Err(e) => {
