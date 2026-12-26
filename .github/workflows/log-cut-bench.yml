@@ -1,0 +1,44 @@
+# Measures new_file.py on GitHub runners at this commit. Never merged:
+# push it to test/bench-log-cut-2 to start it.
+name: Log cut bench
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/bench-log-cut-2"]
+
+jobs:
+  new-file:
+    name: ${{ matrix.log }} MiB of log, machine ${{ matrix.machine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+        log: [215, 410, 900]
+    env:
+      LOG_MIB: ${{ matrix.log }}
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+
+      - name: Measure
+        run: |
+          set -euo pipefail
+          git apply .github/inline-writes-bench/new_file.patch
+          cargo test --release -p calimero-log --all-features --test cluster --no-run --message-format json > build.json
+          bin=$(jq -rs 'map(select(.executable and .target.name == "cluster")) | last.executable' build.json)
+          python3 .github/inline-writes-bench/new_file.py "$bin" | tee -a "$GITHUB_STEP_SUMMARY"

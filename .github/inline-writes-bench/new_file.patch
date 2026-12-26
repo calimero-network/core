@@ -1,0 +1,167 @@
+diff --git a/crates/log/src/lib.rs b/crates/log/src/lib.rs
+index 9021bc9c5d..64e03095ce 100644
+--- a/crates/log/src/lib.rs
++++ b/crates/log/src/lib.rs
+@@ -702,7 +702,13 @@ impl<M: Machine> Group<M> {
+             bytes,
+         };
+         let sealed = fresh_from.last_sealed();
+-        fresh_from.set(cut::fresh_from(log, state_bytes, budget, sealed), within);
++        let old = std::env::var("SEND_OLD_FILE").is_ok();
++        let from = if old {
++            0
++        } else {
++            cut::fresh_from(log, state_bytes, budget, sealed)
++        };
++        fresh_from.set(from, within);
+         let answers = |id: NodeId| answers_heartbeats(&m, id, within);
+         let sent = self.reopen.batcher.indexes_sent(self.id, within, answers);
+         let sent = sent.into_iter().map(|after| cut::Hold {
+diff --git a/crates/log/tests/cluster.rs b/crates/log/tests/cluster.rs
+index 08dbad838f..d1de680f62 100644
+--- a/crates/log/tests/cluster.rs
++++ b/crates/log/tests/cluster.rs
+@@ -98,6 +98,34 @@ struct Net {
+ 
+ struct Wire(Arc<Net>, NodeId);
+ 
++/// Prints when the first and the last piece of a transfer went, and how long until it was answered
++/// or given up.
++struct Piece(&'static str, std::time::Instant);
++
++impl Piece {
++    fn begun(which: &'static str) -> Self {
++        eprintln!(
++            "PIECE {which} goes at {:.1} s",
++            std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .unwrap()
++                .as_secs_f64()
++                % 1000.0
++        );
++        Self(which, std::time::Instant::now())
++    }
++}
++
++impl Drop for Piece {
++    fn drop(&mut self) {
++        eprintln!(
++            "PIECE {} ended after {:.1} s",
++            self.0,
++            self.1.elapsed().as_secs_f64()
++        );
++    }
++}
++
+ impl Transport for Wire {
+     fn send(
+         &self,
+@@ -117,9 +145,15 @@ impl Transport for Wire {
+             RpcRequest::Snapshot(piece) => Some((piece.id.clone(), piece.offset)),
+             _ => None,
+         };
++        let edge = match &request {
++            RpcRequest::Snapshot(p) if p.offset == 0 => Some("first"),
++            RpcRequest::Snapshot(p) if p.done => Some("last"),
++            _ => None,
++        };
+         let append = matches!(&request, RpcRequest::Append(_));
+         let entries = matches!(&request, RpcRequest::Append(rpc) if !rpc.entries.is_empty());
+         Box::pin(async move {
++            let _timed = edge.map(Piece::begun);
+             if append && net.mute.lock().unwrap().contains(&target) {
+                 return Err("no answer to an append".into());
+             }
+@@ -3358,6 +3392,92 @@ mod snapshot_leases {
+             .store(0, std::sync::atomic::Ordering::Relaxed);
+         caught_up(adding).await;
+     }
++
++    /// Without what the page cache holds: a node seldom has a state of 1 GiB in it.
++    fn from_disk() {
++        let drop = "sync; echo 3 > /proc/sys/vm/drop_caches";
++        let done = std::process::Command::new("sudo")
++            .args(["-n", "sh", "-c", drop])
++            .status();
++        assert!(done.unwrap().success());
++    }
++
++    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++    async fn a_node_joins_an_app_of_1_gib() {
++        const KEYS: usize = 4096;
++        let log_mib: usize = std::env::var("LOG_MIB").unwrap().parse().unwrap();
++        let mut config = config();
++        config.log_budget = LogBudget::default();
++        config.snapshot_every = 10_000_000;
++        let mut c = DiskCluster::with(1, &[], config).await;
++        let leader = c.leader().await;
++        let mut x = 0x9e37_79b9_7f4a_7c15_u64;
++        let value: String = (0..256 * 1024)
++            .map(|_| {
++                x ^= x << 13;
++                x ^= x >> 7;
++                x ^= x << 17;
++                char::from(b'0' + (x >> 32) as u8 % 64)
++            })
++            .collect();
++        for i in 0..KEYS {
++            let _index = c.put(&format!("k{i}"), &value).await;
++        }
++        let covered = |c: &DiskCluster| {
++            c.engine(leader)
++                .snapshot_file(1)
++                .unwrap()
++                .map_or(0, |f| f.0)
++        };
++        let mut write_s = 0.0;
++        // openraft drops the request while it builds another one: the second is timed alone.
++        for timed in [false, true] {
++            let applied = c.put("k0", &value).await;
++            from_disk();
++            let from = std::time::Instant::now();
++            while covered(&c) < applied {
++                assert!(
++                    from.elapsed() < Duration::from_secs(120),
++                    "no file, timed: {timed}"
++                );
++                c.groups[&leader].snapshot_now().await.unwrap();
++                tokio::time::sleep(Duration::from_millis(20)).await;
++            }
++            write_s = from.elapsed().as_secs_f64();
++        }
++        let old = covered(&c);
++        for i in 0..log_mib * 4 {
++            let _index = c.put(&format!("k{}", i % KEYS), &value).await;
++        }
++        tokio::time::sleep(Duration::from_millis(2500)).await;
++        let last = c.groups[&leader].applied();
++        let log_bytes = c.engine(leader).log_bytes(1).unwrap().unwrap();
++        from_disk();
++        let _g = c.start_node(2, tempfile::tempdir().unwrap()).await;
++        let from = std::time::Instant::now();
++        let group = Arc::clone(&c.groups[&leader]);
++        let by = tokio::time::Instant::now() + Duration::from_secs(300);
++        let adding =
++            tokio::spawn(async move { group.add_learner(2, "node-2".to_owned(), by).await });
++        // 5 MiB a second go on meanwhile, and the longest log of each node is kept.
++        let mut tick = tokio::time::interval(Duration::from_millis(50));
++        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
++        let (mut longest, mut i) = ([0_u64; 2], 0);
++        while c.groups[&2].applied() < last {
++            assert!(from.elapsed() < Duration::from_secs(300));
++            let _at = tick.tick().await;
++            let _index = c.put(&format!("k{}", i % KEYS), &value).await;
++            i += 1;
++            for (node, most) in [leader, 2].into_iter().zip(&mut longest) {
++                *most = (*most).max(c.engine(node).log_bytes(1).unwrap().unwrap_or(0));
++            }
++        }
++        let joined_s = from.elapsed().as_secs_f64();
++        let _added = adding.await;
++        let sends = c.net.snapshots.lock().unwrap().len();
++        let new = covered(&c) > old;
++        println!("RUN {{\"write_s\": {write_s}, \"joined_s\": {joined_s}, \"log_mib\": {}, \"written\": {}, \"leader_log_mib\": {}, \"follower_log_mib\": {}, \"sends\": {sends}, \"new\": {new}}}", log_bytes >> 20, i / 4, longest[0] >> 20, longest[1] >> 20);
++    }
+ }
+ 
+ /// A follower whose install of a snapshot takes longer than its leader waits for one answer.
