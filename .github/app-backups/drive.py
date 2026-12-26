@@ -323,10 +323,20 @@ def main():
     def switch():
         """A cluster of the base that goes over to the change with its backups, and on either side a
         node away for three minutes. Told, not judged."""
+        out = {}
+
+        def told(name, what):
+            out[name] = what
+            print(f"== {name}: {json.dumps(what)}", flush=True)
+            (a.out / "switch.json").write_text(json.dumps(out, indent=1))
+
+        def ids_of(apps):
+            return dict.fromkeys(app["app"] for app in apps)
+
         c, apps = started("base")
-        ids = dict.fromkeys(app["app"] for app in apps)
-        out = {"base": settle(c, ids, False) | at_rest(c, ids)}
-        out["base, a node away for 3 minutes"] = absence(c, ids, False)
+        ids = ids_of(apps)
+        told("base", settle(c, ids, False) | at_rest(c, ids))
+        told("base, a node away for 3 minutes", absence(c, ids, False))
         c.stop()
         c, _ = started("base")
         settle(c, ids, False)
@@ -334,14 +344,15 @@ def main():
         c.stop()
         c.binaries = {i: str(a.bin / "merod-change") for i in c.ids}
         c.start(timeout=300)
-        out["switched"] = settle(c, ids, True) | at_rest(c, ids)
-        out["cluster version"] = [version, c.version()]
+        # The leader's backup of before counts until the app changes.
+        told("switched", settle(c, ids, None) | at_rest(c, ids))
+        told("cluster version", [version, c.version()])
         c.stop()
-        c, _ = started("change")
+        c, apps = started("change")
+        ids = ids_of(apps)
         settle(c, ids, True)
-        out["change, a node away for 3 minutes"] = absence(c, ids, True)
+        told("change, a node away for 3 minutes", absence(c, ids, True))
         c.stop()
-        return out
 
     def report_of(side, name):
         with open(a.out / f"{side}-{name}.vmstat", "w") as stat:
@@ -367,9 +378,7 @@ def main():
             if i:
                 (a.out / f"{side}-{i}.json").write_text(json.dumps(report, indent=1))
     if a.shape == "quiet":
-        told = json.dumps(switch(), indent=1)
-        print(told, flush=True)
-        (a.out / "switch.json").write_text(told)
+        switch()
     shutil.rmtree(root)
 
 
