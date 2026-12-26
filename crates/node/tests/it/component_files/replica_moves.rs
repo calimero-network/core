@@ -1434,10 +1434,19 @@ async fn a_node_added_again_while_others_are_dropped_keeps_its_copy() {
     let (back, others) = held_between_two_removals(&mut f).await;
     let (id, ..) = f.put(150_000, 65).await;
     let soon = tokio::time::Instant::now() + Duration::from_secs(10);
-    let g = f.node(f.leader()).hosted(&f.app).unwrap();
-    g.add_learner(back as u64 + 1, f.c.urls[back].clone(), soon)
-        .await
-        .unwrap();
+    // The copy it kept may be at a later term, which ends the leader's: the next one adds it again.
+    crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "the node joins the group again",
+        || async {
+            let leads = f.c.app_leader(&f.app).ok_or("no leader".to_owned())?;
+            let g = f.node(leads).hosted(&f.app).unwrap();
+            (g.add_learner(back as u64 + 1, f.c.urls[back].clone(), soon)
+                .await)
+                .map_err(|e| format!("node {leads}: {e:?}"))
+        },
+    )
+    .await;
     f.until("the node that joined again follows", || {
         f.mark(back, &id).is_some()
     })
