@@ -595,7 +595,7 @@ const COMMON_CODES: &[(u16, &str, &str)] = &[
     (
         413,
         "TOO_LARGE",
-        "the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+        "the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
     ),
     (
         415,

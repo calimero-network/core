@@ -1,5 +1,7 @@
 //! Limits: quotas the log enforces, and oversized entries and arguments.
 
+use calimero_client::transport::Body;
+
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -404,10 +406,101 @@ async fn a_large_json_body_is_refused_before_it_is_parsed() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("TOO_LARGE"), "{e}");
+    // The one cluster route a stranger may ask: a new node's, for the cluster key.
+    let (status, code) = post_raw(
+        &anon,
+        "internal/cluster-key",
+        "application/json",
+        json!(zeros).to_string(),
+    )
+    .await;
+    assert_eq!((status, code), (413, json!("TOO_LARGE")));
     // Within the cap, the same request reaches its handler.
     let e = anon
         .apps()
         .call("no-such-app", "m", Some(json!([0])), None, None, None)
+        .await
+        .unwrap_err();
+    assert_ne!(e.code(), Some("TOO_LARGE"), "{e}");
+}
+
+/// `body` posted to `path` by `client`, as `content_type`: the status and the error code.
+async fn post_raw(
+    client: &Client,
+    path: &str,
+    content_type: &'static str,
+    body: String,
+) -> (u16, Value) {
+    let mut req = Request::new(Method::POST, path);
+    req.body = Body::Bytes {
+        content_type: content_type.into(),
+        bytes: body.into(),
+    };
+    let resp = client.transport().send(req).await.unwrap();
+    let status = resp.status().as_u16();
+    let answer: Value = resp.json().await.unwrap_or_default();
+    (status, answer["error"].clone())
+}
+
+/// The cluster's own routes and the operator's, which take JSON bodies past
+/// `MAX_JSON_BODY_BYTES`, refuse a stranger before they read the body: one that is not JSON
+/// answers `403`, where a handler that parsed it first would answer `400`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stranger_is_refused_before_a_peers_or_the_operators_body_is_parsed() {
+    let c = Cluster::start(1).await;
+    let anon = c.client(0);
+    for path in [
+        "internal/usage",
+        "internal/usage/today",
+        "internal/storage",
+        "internal/blob/delete",
+        "internal/view",
+        "internal/raft",
+        "internal/system",
+        "internal/consent/result",
+        "internal/watches",
+        "ops/quotas",
+        "ops/recover",
+    ] {
+        let (status, code) = post_raw(&anon, path, "application/json", "{".into()).await;
+        assert_eq!((status, code), (403, json!("FORBIDDEN")), "{path}");
+    }
+}
+
+/// A client's JSON body of more than `MAX_JSON_VALUES` values is refused before it is parsed,
+/// also where the route reads JSON whatever the body's content type; a call's arguments, which
+/// stay unparsed until the caller is known, may hold more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_json_body_of_too_many_values_is_refused_before_it_is_parsed() {
+    let c = Cluster::start(1).await;
+    let anon = c.client(0);
+    let zeros = json!(vec![0_u8; calimero_node::api::MAX_JSON_VALUES + 1]);
+    let metadata = json!({ "metadata": zeros }).to_string();
+    for (path, content_type) in [
+        ("orgs/no-such-org/metadata", "application/json"),
+        ("apps", "application/json"),
+        ("apps", "text/plain"),
+    ] {
+        let (status, code) = post_raw(&anon, path, content_type, metadata.clone()).await;
+        assert_eq!(
+            (status, code),
+            (413, json!("TOO_LARGE")),
+            "{path} as {content_type}"
+        );
+    }
+    // Punctuation inside a string is no value.
+    let text = json!({ "metadata": "\\\",[{:".repeat(calimero_node::api::MAX_JSON_VALUES) });
+    let (status, _) = post_raw(
+        &anon,
+        "orgs/no-such-org/metadata",
+        "application/json",
+        text.to_string(),
+    )
+    .await;
+    assert_eq!(status, 401);
+    let e = anon
+        .apps()
+        .call("no-such-app", "m", Some(zeros), None, None, None)
         .await
         .unwrap_err();
     assert_ne!(e.code(), Some("TOO_LARGE"), "{e}");
