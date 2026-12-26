@@ -1352,7 +1352,8 @@ pub(crate) fn raft_from_held(public_url: &str, from: u64) -> bool {
 static HELD_SETTLING: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 
 /// Make the node at `public_url` refuse the second entry of each voter change of `group`, the one
-/// that leaves the old voters out, until `hold` is `false`; it takes the first, and heartbeats.
+/// that leaves the old voters out, until `hold` is `false`; it takes the first, heartbeats, and
+/// what it has already.
 pub fn hold_settling(public_url: &str, group: u64, hold: bool) {
     if let Ok(mut h) = HELD_SETTLING.lock() {
         h.retain(|(u, g)| !(u == public_url && *g == group));
@@ -1362,11 +1363,18 @@ pub fn hold_settling(public_url: &str, group: u64, hold: bool) {
     }
 }
 
-pub(crate) fn settling_held(public_url: &str, group: u64, rpc: &calimero_log::RpcRequest) -> bool {
-    rpc.settles_voters()
-        && HELD_SETTLING
-            .lock()
-            .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
+/// Whether [`hold_settling`] holds `rpc` on `node`.
+pub(crate) fn settling_held(
+    node: &crate::node::Node,
+    group: u64,
+    rpc: &calimero_log::RpcRequest,
+) -> bool {
+    let held = HELD_SETTLING.lock().is_ok_and(|h| {
+        h.iter()
+            .any(|(u, g)| *u == node.config.public_url && *g == group)
+    });
+    let copy = || node.system_family().into_iter().find(|g| g.id() == group);
+    held && rpc.settles_voters(copy().and_then(|g| g.status().last_log))
 }
 
 /// Nodes that refuse a group's batched heartbeats too, by public URL.

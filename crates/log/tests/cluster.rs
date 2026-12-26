@@ -3655,6 +3655,10 @@ mod snapshot_leases {
         let c = DiskCluster::new(3).await;
         c.put_small(5).await;
         let (leader, down) = c.follower().await;
+        // One leader sends it all: after an election the next one would send a file of its own.
+        for (_, g) in c.groups.iter().filter(|(id, _)| **id != leader) {
+            g.raft().runtime_config().elect(false);
+        }
         let _cut = c.net.down.lock().unwrap().insert(down);
         c.put_small(5).await;
         let _back = c.net.down.lock().unwrap().remove(&down);
