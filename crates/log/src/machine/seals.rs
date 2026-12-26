@@ -214,6 +214,27 @@ async fn followers_are_sent_one_new_file_in_place_of_an_old_one() {
     assert_eq!(files(dir.path()), 1);
 }
 
+/// A new file takes the disk space the log needs only where there is no old one to send.
+#[tokio::test]
+async fn an_old_file_is_sent_while_a_new_one_leaves_the_log_no_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let applied = Arc::new(watch::channel(0).0);
+    let mut sm = StateMachine::open(1, Arc::clone(&db), Nothing, applied).unwrap();
+    drop(sm.build().unwrap());
+    let state = db.state_bytes(1).unwrap().unwrap();
+    sm.state.flags.fresh_from.set(1, Duration::ZERO);
+    let sends_old = async |free| {
+        *db.free.lock().unwrap() = Some(free);
+        let sent = sm.clone().get_current_snapshot().await.unwrap().unwrap();
+        matches!(sent.snapshot, SnapshotData::File(_))
+    };
+    let enough = state + SEAL_RESERVE_BYTES;
+    assert!(sends_old(Ok(enough - 1)).await);
+    assert!(!sends_old(Ok(enough)).await);
+    assert!(!sends_old(Err(std::io::Error::other("unknown"))).await);
+}
+
 /// A seal of `sm`'s missing file that runs `build` for it.
 fn seal_with(
     sm: &StateMachine<Nothing>,

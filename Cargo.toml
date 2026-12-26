@@ -112,7 +112,7 @@ rand = "0.10"
 rand_chacha = "0.10.0"
 rcgen = "0.14.11"
 reqwest = { version = "0.12.2", default-features = false, features = ["rustls-tls"] }
-rustix = { version = "1.1.6", features = ["process"] }
+rustix = { version = "1.1.6", features = ["fs", "process"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 ring = "0.17.8"
 rocksdb = { version = "0.25.0", default-features = false, features = ["bindgen-runtime", "lz4", "zstd"] }

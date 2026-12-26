@@ -300,8 +300,9 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   longer (`Group::next_cut` lists them). The leader, whose snapshot writes a file, takes one for a
   cut only once the log since the last outgrew the state (`file_bytes`). A new reason is one more
   `Hold`. A follower is sent no file with more than a budget of log after it (`cut::fresh_from`):
-  the leader seals a new one first. `trigger().purge_log` goes no further than the snapshot
-  openraft knows. Regressions: `cut::tests`,
+  the leader seals a new one first, unless its disk is nearly full
+  (`an_old_file_is_sent_while_a_new_one_leaves_the_log_no_room`). `trigger().purge_log` goes no
+  further than the snapshot openraft knows. Regressions: `cut::tests`,
   `followers_are_sent_one_new_file_in_place_of_an_old_one`,
   `a_file_with_over_a_budget_of_log_after_it_is_sealed_anew`, and in
   `tests/cluster.rs` `every_replica_cuts_its_log_when_the_cadence_is_size_aware`,

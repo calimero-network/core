@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::digest::{DigestAt, StateDigest, DIGEST_EVERY, DIGEST_KEPT};
-use crate::leases::SnapshotLease;
+use crate::leases::{SnapshotLease, SEAL_RESERVE_BYTES};
 use crate::sizes::{
     row_bytes, settle_state, stage_state_bytes, StateBytesAt, Tally, STATE_BYTES_META,
 };
@@ -1008,6 +1008,16 @@ impl<M: Machine> StateMachine<M> {
         Ok(self.as_snapshot(record, file))
     }
 
+    /// Whether a file of the state leaves the log its room. A size that cannot be read is no reason
+    /// to seal none.
+    fn has_room_to_seal(&self) -> bool {
+        let (Ok(Some(state)), Ok(free)) = (self.db.state_bytes(self.group), self.db.free_bytes())
+        else {
+            return true;
+        };
+        free >= state.saturating_add(SEAL_RESERVE_BYTES)
+    }
+
     /// The snapshot `record` names, as openraft hands it around.
     fn as_snapshot(&self, record: SnapshotRecord, file: Option<SnapshotLease>) -> Snapshot {
         let snapshot = match file {
@@ -1443,9 +1453,11 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         let Some((record, file)) = served(&self.db, self.group).map_err(io)? else {
             return Ok(None);
         };
-        // An old file is better than none while no seal succeeds.
+        // An old file is better than none while no new one can be sealed.
         let flags = &self.state.flags;
-        let sendable = index_of(&record.meta) >= flags.fresh_from.get() || flags.seal_retry.waits();
+        let sendable = index_of(&record.meta) >= flags.fresh_from.get()
+            || flags.seal_retry.waits()
+            || !self.has_room_to_seal();
         let file = file.filter(|_| sendable);
         Ok(Some(self.as_snapshot(record, file)))
     }
