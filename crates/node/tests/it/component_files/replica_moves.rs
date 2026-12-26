@@ -1544,10 +1544,39 @@ async fn a_move_ends_though_the_step_down_outlasts_the_hold() {
     })
     .await;
     let leads = f.c.app_leader(&f.app).unwrap();
-    assert_eq!(placed(&f, leads), ids(&target));
+    f.until("its record names the new replicas", || {
+        placed(&f, leads) == ids(&target)
+    })
+    .await;
     assert!(f.mark(leads, &id).is_some(), "the write it answered");
     let on = target.iter().filter(|i| holds_all(&f, **i, &id)).count();
     assert!(on >= 2, "{on} of the new replicas hold it");
+    writes_and_reads_through_every_node(&f, leader).await;
+}
+
+/// A removed leader that leads on drops its copy once the group confirmed that the node is out,
+/// which ends its lead: a new replica leads, with every write the app answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_leader_that_leads_on_drops_its_copy_after_the_move() {
+    let f = start_with(Cluster::start_with(4, leads_on).await).await;
+    let (leader, target) = away(&f);
+    let (before, ..) = f.put(150_000, 65).await;
+    let _moved = moved(&f, leader, &target).await.unwrap();
+    let (after, ..) = f.put(150_000, 66).await;
+    f.until("the removed node drops its copy", || {
+        f.node(leader).hosted_even_empty(&f.app).is_none()
+    })
+    .await;
+    f.until("a new replica leads", || {
+        f.c.app_leader(&f.app).is_some_and(|l| target.contains(&l))
+    })
+    .await;
+    let leads = f.c.app_leader(&f.app).unwrap();
+    for id in [&before, &after] {
+        assert!(f.mark(leads, id).is_some(), "a write it answered");
+        let on = target.iter().filter(|i| holds_all(&f, **i, id)).count();
+        assert!(on >= 2, "{on} of the new replicas hold it");
+    }
     writes_and_reads_through_every_node(&f, leader).await;
 }
 
