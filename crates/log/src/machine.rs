@@ -1008,14 +1008,16 @@ impl<M: Machine> StateMachine<M> {
         Ok(self.as_snapshot(record, file))
     }
 
-    /// Whether a file of the state leaves the log its room. A size that cannot be read is no reason
-    /// to seal none.
-    fn has_room_to_seal(&self) -> bool {
+    /// Whether a file newer than `old` leaves the log its room. A size that cannot be read is no
+    /// reason to seal none.
+    fn has_room_to_seal(&self, old: &std::path::Path) -> bool {
         let (Ok(Some(state)), Ok(free)) = (self.db.state_bytes(self.group), self.db.free_bytes())
         else {
             return true;
         };
-        free >= state.saturating_add(SEAL_RESERVE_BYTES)
+        // A file takes more than the state's rows.
+        let file = std::fs::metadata(old).map_or(0, |m| m.len());
+        free >= state.max(file).saturating_add(SEAL_RESERVE_BYTES)
     }
 
     /// The snapshot `record` names, as openraft hands it around.
@@ -1455,10 +1457,8 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         };
         // An old file is better than none while no new one can be sealed.
         let flags = &self.state.flags;
-        let sendable = index_of(&record.meta) >= flags.fresh_from.get()
-            || flags.seal_retry.waits()
-            || !self.has_room_to_seal();
-        let file = file.filter(|_| sendable);
+        let sendable = index_of(&record.meta) >= flags.fresh_from.get() || flags.seal_retry.waits();
+        let file = file.filter(|old| sendable || !self.has_room_to_seal(old));
         Ok(Some(self.as_snapshot(record, file)))
     }
 }

@@ -744,16 +744,14 @@ impl<M: Machine> Group<M> {
         };
         fresh_from.set(cut::fresh_from(log, state_bytes, budget), within);
         let answers = |id: NodeId| answers_heartbeats(&m, id, within);
-        let sent = self.reopen.batcher.oldest_sent(self.id, within, answers);
-        let sent = sent.map(|after| cut::Hold {
+        let sent = self.reopen.batcher.indexes_sent(self.id, within, answers);
+        let sent = sent.into_iter().map(|after| cut::Hold {
             after,
             fixed: true,
             why: "it is being sent a snapshot",
         });
         // Every reason to keep the log longer is one more of these.
-        let holds = sent
-            .into_iter()
-            .chain(entries_needed(&m, self.node, within));
+        let holds = sent.chain(entries_needed(&m, self.node, within));
         let follows = self.state.flags.led_elsewhere.load(Ordering::Acquire);
         let file_bytes = if follows { 0 } else { state_bytes };
         let cut = cut::decide(log, state_bytes, file_bytes, covered, budget, holds)?;

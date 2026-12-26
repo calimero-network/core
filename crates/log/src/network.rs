@@ -359,13 +359,13 @@ struct Transfer {
 }
 
 /// One entry of [`Batcher::sending`], for as long as it lives.
-struct Sending<'a> {
+pub(crate) struct Sending<'a> {
     batcher: &'a Batcher,
     key: u64,
 }
 
 impl Sending<'_> {
-    fn heard(&self) {
+    pub(crate) fn heard(&self) {
         if let Some(transfer) = self.batcher.lock_sending().get_mut(&self.key) {
             transfer.heard = Some(Instant::now());
         }
@@ -438,7 +438,7 @@ impl Batcher {
         self.sending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn sending(&self, group: GroupId, target: NodeId, index: u64) -> Sending<'_> {
+    pub(crate) fn sending(&self, group: GroupId, target: NodeId, index: u64) -> Sending<'_> {
         let key = self.transfers.fetch_add(1, Ordering::Relaxed);
         let transfer = Transfer {
             group,
@@ -450,20 +450,20 @@ impl Batcher {
         Sending { batcher: self, key }
     }
 
-    /// The index of the oldest snapshot of `group` being sent to a node that `answers`, or
-    /// answered a piece `within` this time.
-    pub(crate) fn oldest_sent(
+    /// The index of each snapshot of `group` being sent to a node that `answers`, or answered a
+    /// piece `within` this time.
+    pub(crate) fn indexes_sent(
         &self,
         group: GroupId,
         within: Duration,
         answers: impl Fn(NodeId) -> bool,
-    ) -> Option<u64> {
+    ) -> Vec<u64> {
         let sending = self.lock_sending();
         let live = sending.values().filter(|t| {
             let heard = || t.heard.is_some_and(|at| at.elapsed() < within);
             t.group == group && (answers(t.target) || heard())
         });
-        live.map(|t| t.index).min()
+        live.map(|t| t.index).collect()
     }
 
     /// Send one group's empty append to `target` and wait for its answer: the tick's
@@ -1004,17 +1004,22 @@ mod tests {
     fn a_transfer_counts_while_its_target_answers_and_ends_alone() {
         let batcher = Batcher::new(Arc::new(Nowhere), Arc::default());
         let within = Duration::from_secs(60);
-        let oldest = |answers: bool| batcher.oldest_sent(1, within, |id| answers && id == 2);
+        let sent = |answers: bool| {
+            let mut sent = batcher.indexes_sent(1, within, |id| answers && id == 2);
+            sent.sort_unstable();
+            sent
+        };
         let late = batcher.sending(1, 2, 50);
         let _other = (batcher.sending(1, 3, 10), batcher.sending(9, 2, 10));
-        assert_eq!((oldest(true), oldest(false)), (Some(50), None));
+        assert_eq!((sent(true), sent(false)), (vec![50], vec![]));
         late.heard();
-        assert_eq!(oldest(false), Some(50), "it answers the pieces");
+        assert_eq!(sent(false), [50], "it answers the pieces");
         let next = batcher.sending(1, 2, 90);
+        assert_eq!(sent(true), [50, 90], "each counts");
         drop(late);
-        assert_eq!(oldest(true), Some(90), "the next one's stays");
+        assert_eq!(sent(true), [90], "the next one's stays");
         drop(next);
-        assert_eq!(oldest(true), None);
+        assert!(sent(true).is_empty());
     }
 
     #[test]
