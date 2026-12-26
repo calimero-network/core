@@ -1121,6 +1121,14 @@ async fn a_stopped_copy_stays_while_its_group_names_the_node() {
         placed(&f, stopped) == ids(&target)
     })
     .await;
+    // A leader takes a learner out that the app's record does not name.
+    let take_out = |on: bool| {
+        for i in target {
+            let step = (!on).then_some("taking out");
+            f.node(i).stop_move_at(step, false);
+        }
+    };
+    take_out(false);
     let id = stopped as u64 + 1;
     let soon = || tokio::time::Instant::now() + Duration::from_secs(10);
     let led = f.node(f.leader()).hosted(&f.app).unwrap();
@@ -1138,6 +1146,7 @@ async fn a_stopped_copy_stays_while_its_group_names_the_node() {
         f.node(stopped).hosted_even_empty(&f.app).is_none()
     })
     .await;
+    take_out(true);
     calimero_log::testing::heal_state_reads(&dir, g.id());
 }
 
