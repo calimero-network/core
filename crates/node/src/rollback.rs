@@ -144,6 +144,22 @@ pub fn judge(node: NodeId, grant: Option<Grant>, record: Option<Record>) -> Verd
     }
 }
 
+/// Whether node `node` may start on an empty store ([`judge`]), asked before it has one.
+pub fn check_empty(node: NodeId, grant: Option<Grant>, accept_rollback: bool) -> eyre::Result<()> {
+    match judge(node, grant, None) {
+        Verdict::RolledBack(why) if !accept_rollback => Err(rolled_back(&why)),
+        _ => Ok(()),
+    }
+}
+
+fn rolled_back(why: &str) -> eyre::Report {
+    eyre::eyre!(
+        "refusing to start: {why}. If the cluster's newest disks are lost, start every node \
+         with --accept-rollback (mero-kms then raises the cluster's epoch, which every node \
+         reports); if only this node is behind, wipe it and register it under a new node id"
+    )
+}
+
 /// What the node reports of its counter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -194,11 +210,7 @@ pub async fn start(
             return Ok(None);
         }
         Verdict::Refused(why) => eyre::bail!("refusing to start: {why}"),
-        Verdict::RolledBack(why) if !accept_rollback => eyre::bail!(
-            "refusing to start: {why}. If the cluster's newest disks are lost, start every node \
-             with --accept-rollback (mero-kms then raises the cluster's epoch, which every node \
-             reports); if only this node is behind, wipe it and register it under a new node id"
-        ),
+        Verdict::RolledBack(why) if !accept_rollback => return Err(rolled_back(&why)),
         Verdict::RolledBack(why) => {
             let mark = record.map_or(0, |r| r.entry.mark);
             let ack = counter.reset(mark).await?;

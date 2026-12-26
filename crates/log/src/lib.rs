@@ -3288,6 +3288,11 @@ impl Engine {
         self.db.get_meta(store::NODE_ROWS, name)
     }
 
+    /// Remove a row written with [`Engine::put_node_meta`], synced; nothing if there is none.
+    pub fn delete_node_meta(&self, name: &str) -> eyre::Result<()> {
+        self.db.delete_meta(store::NODE_ROWS, name)
+    }
+
     #[must_use]
     pub const fn node_id(&self) -> NodeId {
         self.node

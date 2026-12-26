@@ -9,12 +9,16 @@
 //! app's TEE and member keys (`backup::tee_key`, `backup::member_key`), the
 //! component cache's MAC and the peers' cluster secret.
 //!
-//! - The founding node (`--bootstrap`) takes its own K_r as K_c, and so does a
-//!   node whose store was written before K_c existed: its data is sealed under
-//!   K_r, which was then the cluster's one key, so nothing on disk changes. A
-//!   node founding a cluster again from its backups (`--restore-from`) takes
-//!   the cluster's own K_c from the copy kept there for its release
+//! - The founding node (`--bootstrap`) makes a new K_c. A
+//!   node founding a cluster again from its backups (`--restore-from`) takes the
+//!   cluster's own K_c from the copy kept there for its release
 //!   (`backup::cluster_key_from`).
+//! - A node founds a cluster only on an empty data directory, with the K_c it
+//!   takes there ([`ClusterKey::founds`]). With `--bootstrap` on any other one it
+//!   starts only if the system group in its store is formed, so a node that was
+//!   given K_c founds nothing. How it founds is a row in its store ([`Founding`]),
+//!   which says where its K_c came from, whatever options a later start has:
+//!   only a node that made K_c for a new cluster writes a genesis.
 //! - Every node keeps K_c wrapped under its own K_r ([`FILE`] in the data
 //!   directory) and unwraps it at each start; a K_r that does not open it (the
 //!   same disk booted on another release's KMS) stops the node.
@@ -29,9 +33,10 @@
 //!   attests under the peer policy. So the key reaches only a genuine TD at an
 //!   address the operator chose, which is the bar mero-kms's shared disk
 //!   identity sets for K_r, and only if the release it attests may hold every
-//!   app's data (`Node::may_give_cluster_key`), since K_c opens all of it. The delivery carries the request's random token,
-//!   which travelled only inside the sealed channel to an attested peer, so
-//!   the waiting node takes K_c from that peer alone.
+//!   app's data (`Node::may_give_cluster_key`), since K_c opens all of it;
+//!   before genesis, only if it is the peer's own release. The delivery carries
+//!   the request's random token, which travelled only inside the sealed channel
+//!   to an attested peer, so the waiting node takes K_c from that peer alone.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -149,7 +154,7 @@ pub fn write_secret(dir: &Path, file: &str, bytes: &[u8]) -> eyre::Result<()> {
     }
     std::fs::File::open(&tmp)?.sync_all()?;
     std::fs::rename(&tmp, &path)?;
-    // The rename is durable with the directory, not with the file.
+    // The rename is durable with its directory, not with the file.
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     Ok(())
@@ -189,40 +194,133 @@ fn save(dir: &Path, storage_key: &[u8; 32], cluster_key: &[u8; 32]) -> eyre::Res
     write_secret(dir, FILE, &wrap(storage_key, cluster_key)?)
 }
 
+/// Why a data directory with a store and no [`FILE`] is refused.
+pub(crate) fn missing(dir: &Path) -> eyre::Report {
+    eyre::eyre!(
+        "{0} holds a store and no cluster key to open it with: put {0}/{FILE} back from a copy of \
+         this directory. A node of a cluster with other nodes can be replaced by a new one \
+         instead; on a cluster's only node this store is the one copy of its data, so keep it",
+        dir.display()
+    )
+}
+
+/// The node row that holds [`Founding`].
+pub(crate) const FOUNDING_ROW: &str = "founding";
+
+/// How this node founds its cluster, written before it forms the system group. A node without
+/// the row founds none, whatever its flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Founding {
+    /// Under a key it made: it writes the genesis.
+    New,
+    /// Under the key kept with the backups it takes the state from. Nobody joins before that.
+    Restoring,
+    /// Under a key it made, for the state the operator recovers. Nobody joins before that.
+    Recovering,
+    /// The genesis or the restored state is in place.
+    Founded,
+}
+
+/// This node's K_c ([`resolve`]).
+#[derive(Clone, Copy)]
+pub struct ClusterKey {
+    pub key: [u8; 32],
+    /// How the start that took it, on an empty data directory, founds a cluster with it.
+    pub founds: Option<Founding>,
+}
+
+impl ClusterKey {
+    /// How a node with `--bootstrap` whose system group is not formed founds its cluster; an
+    /// error when it [founds](Self::founds) none.
+    pub(crate) fn how_it_founds(&self, dir: &Path) -> eyre::Result<Founding> {
+        self.founds.ok_or_else(|| {
+            eyre::eyre!(
+                "--bootstrap founds a cluster on an empty data directory only, and {} holds a \
+                 cluster key already, with no system group formed under it: start this node \
+                 without --bootstrap to join the cluster that gave it the key, or on an empty \
+                 data directory to found a new cluster. If mero-kms has seen this node id, found \
+                 it with --accept-rollback this once, or under a new node id",
+                dir.display()
+            )
+        })
+    }
+}
+
 /// This node's K_c and the listener it serves on: unwrapped from its data
-/// directory, minted (a founder, or a store from before K_c), or delivered by
-/// a peer (a new node, which serves `waiting_router` on `listener` meanwhile).
+/// directory, or on an empty one made (a founder), taken from the backups it founds
+/// a cluster again from, or delivered by a peer (a new node, which serves
+/// `waiting_router` on `listener` meanwhile).
 pub async fn resolve(
     config: &Config,
     listener: TcpListener,
-) -> eyre::Result<([u8; 32], TcpListener)> {
-    if let Some(k) = load(&config.data_dir, &config.storage_key)? {
-        return Ok((k, listener));
+) -> eyre::Result<(ClusterKey, TcpListener)> {
+    // A founder keeps --restore-from until every app is restored, so on a later start too.
+    if let (Some(from), Some(to)) = (&config.restore_from, &config.backup_dir) {
+        if same_dir(from, to) {
+            bail!(
+                "--backup-dir {} is the directory of --restore-from: back this cluster up into a \
+                 new directory",
+                to.display()
+            );
+        }
     }
-    let existing = calimero_log::store::store_path(&config.data_dir).exists();
-    // Founding again from a recovery disk: a new K_c (the founder's, as at any
-    // founding), as every mero-kms the old cluster used may be gone.
-    if config.recover_from.is_some() && !(config.bootstrap && !existing) {
-        bail!("--recover-from founds a cluster again: it needs --bootstrap and an empty data directory");
+    if let Some(key) = load(&config.data_dir, &config.storage_key)? {
+        return Ok((ClusterKey { key, founds: None }, listener));
     }
-    let (key, listener) = match &config.restore_from {
-        // Founding the cluster again: its own K_c, from a copy this node's K_r opens.
-        Some(dir) if config.bootstrap && !existing => (
-            crate::backup::cluster_key_from(dir, &config.storage_key)?,
-            listener,
-        ),
-        Some(_) if !config.bootstrap => {
+    if calimero_log::store::store_path(&config.data_dir).exists() {
+        return Err(missing(&config.data_dir));
+    }
+    // What refuses this start is asked before a key is taken: with one, a founder does not start again.
+    if let Some(counter) = &config.rollback {
+        crate::rollback::check_empty(config.node_id, counter.grant(), config.accept_rollback)?;
+    }
+    // Two layers of configuration may each name one.
+    if config.restore_from.is_some() && config.recover_from.is_some() {
+        bail!("--restore-from and --recover-from found a cluster again each from its own source: give one, not both");
+    }
+    if let Some(dir) = config.recovery_dir.as_ref().filter(|_| config.bootstrap) {
+        if crate::recovery_disk::in_use(dir)? {
+            bail!(
+                "--recovery-dir {} holds recovery files already: found a cluster with an empty \
+                 recovery directory of its own",
+                dir.display()
+            );
+        }
+    }
+    let (key, founds, listener) = match (&config.restore_from, &config.recover_from) {
+        (Some(_), _) if !config.bootstrap => {
             bail!("--restore-from founds a cluster again: it needs --bootstrap")
         }
-        Some(_) => bail!(
-            "--restore-from founds a cluster on an empty data directory; {} holds a store",
-            config.data_dir.display()
+        (_, Some(_)) if !config.bootstrap => bail!(
+            "--recover-from founds a cluster again: it needs --bootstrap and an empty data directory"
         ),
-        None if config.bootstrap || existing => (config.storage_key, listener),
-        None => receive(config, listener).await?,
+        // Founding the cluster again: its own K_c, from a copy this node's K_r opens.
+        (Some(dir), _) => {
+            let key = crate::backup::cluster_key_from(dir, &config.storage_key)?;
+            (key, Some(Founding::Restoring), listener)
+        }
+        // Founding again from a recovery disk: a new K_c (the founder's, as at any
+        // founding), as every mero-kms the old cluster used may be gone.
+        (None, Some(_)) => (
+            calimero_identity::random(),
+            Some(Founding::Recovering),
+            listener,
+        ),
+        (None, None) if config.bootstrap => {
+            (calimero_identity::random(), Some(Founding::New), listener)
+        }
+        (None, None) => {
+            let (key, listener) = receive(config, listener).await?;
+            (key, None, listener)
+        }
     };
     save(&config.data_dir, &config.storage_key, &key)?;
-    Ok((key, listener))
+    Ok((ClusterKey { key, founds }, listener))
+}
+
+/// Whether `a` and `b` are one directory, however each is written.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// `POST /internal/cluster-key`: node `node` of `cluster` asks for K_c. The
@@ -474,7 +572,8 @@ async fn ask(
     Ok(())
 }
 
-/// Whether the cluster is still being founded: no genesis and no account yet.
+/// Whether this node knows no genesis and no account: the cluster is being
+/// founded, or this node has not applied the system group yet.
 #[must_use]
 pub fn is_being_founded(state: &SystemState) -> bool {
     state.governance.is_none() && state.accounts.records.is_empty()

@@ -96,10 +96,23 @@ release upgrade starts nodes on the new image, moves every app onto them and
 retires the old ones ([Upgrade the cluster's release](/operate/runbooks/#upgrade-the-clusters-release)).
 So nothing the nodes share is keyed by K_r itself (`calimero_node::cluster_key`):
 
-- **Minted once.** The founding node (`--bootstrap`) takes its own K_r as
-  K_c. A node whose store was written before K_c existed does the same: its
-  data is sealed under K_r, which was then the cluster's only key, so nothing
-  on disk changes.
+- **Made once, by the founder.** The founding node (`--bootstrap`) makes a new K_c.
+- **Founded on an empty data directory only.** With `--bootstrap` a node starts on
+  an empty data directory, where it makes K_c and forms the system group, or on one
+  whose store, opened under K_c, holds a formed system group. On any other it
+  refuses, so a node that was given K_c never founds a cluster with it. A founder that
+  made its key and stops before its group is formed goes on when it starts again with
+  the options it had, and starts with no others: it gave its key to no node, as a node
+  gives K_c to none before its own system group is formed. It may also start over on an
+  empty data directory, as it holds no data yet. A founder that took its key from
+  backups starts over there, or without `--bootstrap` joins the cluster that runs on it.
+- **Genesis by the founder alone.** Before it forms the system group, the founder
+  records in its store how it founds, by where its key came from: a new cluster, or one
+  founded again from backups or from a recovery disk. Only a node with the first record
+  writes the genesis, through whichever node leads. With another, it takes the state from
+  that source alone, and no node joins until the state is in place and is all a joining
+  node can catch up from; a founder that stops on the way goes on from there. A node
+  without a record founds nothing, and no option of a later start changes one.
 - **Wrapped per release.** Every node keeps K_c in `<data-dir>/cluster-key`,
   AES-256-GCM under `HMAC-SHA256(K_r, "calimero.cluster-key.wrap.v1")`, and
   unwraps it at each start. A K_r that does not open it (the same disk booted
@@ -120,7 +133,15 @@ So nothing the nodes share is keyed by K_r itself (`calimero_node::cluster_key`)
   founded, and a removed node never,
   inside a sealed channel to the key the TD at that address attests, judged
   like any peer (`--peer-profiles`, `--peer-min-release`)
-  (`POST /internal/cluster-key/deliver { token, key }`). The waiting node takes
+  (`POST /internal/cluster-key/deliver { token, key }`). Once it attested that TD, the
+  peer catches up with the system group's leader and looks the address up again; a peer
+  that does not catch up answers `503`, and the waiting node asks again. Where no leader
+  answers for `KEY_ROUNDS_WAIT`, the peer goes by the address it last knew for that
+  node and gives K_c only to its own release, so a cluster without a majority still gives
+  it to the replacement that restores it. Shut a removed node's server down right after its
+  [removal](/operate/runbooks/#remove-a-node). A node that is being removed gives K_c to
+  nobody, so if the others are lost meanwhile, the cluster comes back from its
+  [recovery disk](#the-recovery-disk) or a backup. The waiting node takes
   it only with its own random token, which travelled only to an attested peer.
   So K_c reaches only a genuine TD at an address the operator chose, the same
   bar the shared disk identity sets for K_r (mdma stamps it only after
@@ -133,13 +154,19 @@ So nothing the nodes share is keyed by K_r itself (`calimero_node::cluster_key`)
   approver did. Otherwise it answers `403 RELEASE_NOT_APPROVED` and the node
   goes on asking, so an approval made meanwhile lets it in. A peer gives the key
   to its own release without asking again: that image holds it already, so a
-  lost node can be replaced after a withdrawal. A cluster being founded, or with
-  no app yet, has no approver to ask. At most `MAX_CONCURRENT_KEY_RELEASES` (4) requests
-  are handled at once.
+  lost node can be replaced after a withdrawal. A peer that knows no genesis (the
+  cluster is being founded, or the peer has not applied the system group yet)
+  gives the key to its own release alone, so a cluster is founded on one release.
+  A cluster with no app yet has no approver to ask. At most `MAX_CONCURRENT_KEY_RELEASES` (4) waiting
+  nodes are attested at once.
 
 - **Kept with backups, per release.** A node with `--backup-dir` writes K_c
   there wrapped under its own K_r (`cluster-key/{release}`, the same wrapping
-  as `<data-dir>/cluster-key`), once per release. A cluster founded again from
+  as `<data-dir>/cluster-key`), once per release, and backs up nothing into a
+  directory that holds another cluster's backups, or a newer backup of the system group
+  than this node has applied (`backup::check_none_newer`): a node that lags backs up once it
+  caught up, and a cluster founded again, whose groups' logs start again, backs up into
+  a new directory. A cluster founded again from
   its backups (`--restore-from`) takes K_c from the copy its founder's K_r
   opens, so it is the same cluster; no other key opens any copy, and a copy
   dies with its release's mero-kms
@@ -347,7 +374,10 @@ Code: `cluster_key.rs`.
 K_c seals the store, snapshots, backups and feeds the cluster secret, TEE, member and
 component-cache keys, so data outlives a release.
 Kept in `<data_dir>/cluster-key`, wrapped under K_r.
-The founder (`--bootstrap`) and a store from before K_c take K_c = K_r (nothing on disk changes).
+The founder (`--bootstrap`) makes a new K_c on an empty data directory (`cluster_key::resolve`); with
+`--bootstrap` on any other, the node starts only if its system group is formed (`ClusterKey::how_it_founds`).
+How it founds is the node row `cluster_key::Founding`, written before the group is formed and acted on in `Node::found`.
+A store without the file starts no node.
 A node on an empty data directory (`run`, before `Node::start`) serves only `/health` (`waiting`),
 `/attestation` and `/internal/cluster-key/deliver` while it asks its `--peers` (`POST
 /internal/cluster-key { cluster, node, token }`, no cluster secret); a peer never answers with K_c
@@ -355,5 +385,6 @@ but delivers it (`cluster_key::deliver`) to the address registered for that node
 group's membership's (`cluster_key::recipient_addr`; its own `--peers` only before genesis, while
 the founding nodes ask the founder; never a removed or job node), over a fresh sealed channel
 attested under the peer policy, with the token (`MAX_CONCURRENT_KEY_RELEASES`), and only if the
-attested release may hold every app (`Node::may_give_cluster_key`; else `403 RELEASE_NOT_APPROVED`).
+attested release may hold every app, or before genesis is the peer's own (`Node::may_give_cluster_key`;
+else `403 RELEASE_NOT_APPROVED`).
 A K_r that does not unwrap the file stops the node: no in-place move to a new release.

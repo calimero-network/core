@@ -21,6 +21,7 @@ use url::Url;
 use crate::app::{AppMachine, Applied, Status};
 use crate::attest::{HttpAttestor, Mode, Policy};
 use crate::backup::{reason, CheckedGroup, Covered, SegmentHash};
+use crate::cluster_key::{is_being_founded, ClusterKey, Founding, FOUNDING_ROW};
 use crate::error::ApiError;
 use crate::membership::{caught_up, grow_voters, SYSTEM_VOTERS};
 use crate::system::cluster_version::Feature;
@@ -346,7 +347,7 @@ pub struct Config {
     pub attestation_verifier_url: Option<String>,
     /// Who decides releases, app upgrades and outbound hosts
     /// (`--release-approvals`, `--app-upgrades`, `--outbound-approvals`).
-    /// Written to the system state at genesis by the first leader; after that
+    /// Written to the system state at genesis, as the founder has it; after that
     /// the state's value holds, whatever a restarted node is given.
     pub governance: crate::system::Governance,
     /// The operator's outbound HTTPS policy (`[outbound]` in `--settings`);
@@ -823,10 +824,11 @@ pub struct Node {
     /// (`FoundGroup`), so the groups it founds in one reconcile each count the ones before
     /// in their load rather than all picking the same voters.
     placing: tokio::sync::Mutex<()>,
-    /// On the founder of a cluster founded again from its backups: each
-    /// organization's pending invites and used proofs from its tenant group's
-    /// backup, written back (`RestoreTenant`) once its tenant group is seeded.
-    pub(crate) tenant_restores: Mutex<BTreeMap<crate::types::OrgId, TenantRestore>>,
+    /// Held while a restored state is put in place (`Node::restore_system`,
+    /// `Node::recover_system`): one at a time.
+    pub(crate) restoring_system: tokio::sync::Mutex<()>,
+    /// When [`Node::found`] warns that the cluster is not founded yet.
+    founding_warning: Mutex<Repeated>,
     /// Per organization, root's registries epoch (`SystemMachine::registries_epoch`)
     /// at which this node found its tenant's replica of root's registries
     /// matching root's (`Node::sync_tenant`): until an entry that may change a
@@ -922,8 +924,10 @@ pub struct Node {
     cluster_key: [u8; 32],
     /// The public half of the cluster's identity key, which K_c fixes ([`Self::cluster_identity`]).
     cluster_identity: [u8; 32],
-    /// Bounds the cluster-key releases this node answers at once.
+    /// Bounds the nodes this node attests at once before it gives them the cluster key.
     pub(crate) key_releases: tokio::sync::Semaphore,
+    /// Bounds the requests for the cluster key this node holds, those that wait for a leader too.
+    pub(crate) key_requests: tokio::sync::Semaphore,
     pub challenges: Mutex<crate::api::Ceremonies>,
     /// The runtime each peer named, by node, and when (`Self::runtime_of_node`).
     peer_runtimes: Mutex<HashMap<NodeId, (tokio::time::Instant, crate::runtime::NodeRuntime)>>,
@@ -1139,9 +1143,27 @@ async fn led_read_index(g: &Group<SystemMachine>, rounds: &ReadRounds) -> Result
     }
 }
 
-/// What a tenant group's backup holds that root's mirror does not: its pending
-/// invites (by key) and the proofs it used.
-pub(crate) type TenantRestore = (Vec<(String, crate::types::Invite)>, Vec<String>);
+/// When a warning every pass would repeat is due: after a wait, then at intervals that double
+/// from [`Repeated::FIRST`] to [`Repeated::MOST`].
+#[derive(Default)]
+struct Repeated {
+    next: Option<tokio::time::Instant>,
+    gap: Duration,
+}
+
+impl Repeated {
+    const FIRST: Duration = Duration::from_secs(30);
+    const MOST: Duration = Duration::from_secs(3600);
+
+    fn due(&mut self, now: tokio::time::Instant, wait: Duration) -> bool {
+        if now < *self.next.get_or_insert(now + wait) {
+            return false;
+        }
+        self.gap = (self.gap * 2).clamp(Self::FIRST, Self::MOST);
+        self.next = Some(now + self.gap);
+        true
+    }
+}
 
 /// Raft RPCs to peers, over their sealed channels.
 struct PeerTransport {
@@ -1353,6 +1375,10 @@ fn seal_wait(state_bytes: Option<u64>) -> Duration {
 /// before it drops its copy: long enough that a move of the group's voters, or of an app's
 /// replicas, settles in between, so a copy is not dropped and caught up again in a turn.
 pub const TENANT_DROP_GRACE: Duration = Duration::from_secs(10);
+
+/// How long a founding node leads with no founder before it warns: the founder's genesis takes a
+/// moment.
+const UNFOUNDED_WAIT: Duration = Duration::from_secs(30);
 
 /// How many app groups a node asks another one about at a time, how long it waits for the answer,
 /// and how long it keeps a copy before it asks again ([`Node::out_of`]).
@@ -1788,9 +1814,9 @@ impl Node {
     /// Open storage, start the system group and every app group this node hosts.
     ///
     /// Everything the cluster shares or keeps across releases is keyed by
-    /// `cluster_key` (K_c, `cluster_key::resolve`), not by this release's K_r.
-    pub async fn start(config: Config, cluster_key: [u8; 32]) -> eyre::Result<Arc<Self>> {
-        check_sys_read_lease(config.sys_read_lease, &config.raft)?;
+    /// `held` (K_c, `cluster_key::resolve`), not by this release's K_r.
+    pub async fn start(config: Config, held: ClusterKey) -> eyre::Result<Arc<Self>> {
+        let cluster_key = held.key;
         std::fs::create_dir_all(&config.data_dir)?;
         crate::api::clear_leftovers(&config.data_dir);
         remove_old_search_indexes(&config.data_dir);
@@ -1806,6 +1832,11 @@ impl Node {
             Arc::clone(&peer_transport) as Arc<dyn Transport>,
             config.raft.clone(),
         )?;
+        // Before anything that may refuse this start: with the key saved and no record, no later
+        // start would found the cluster.
+        if let Some(how) = held.founds {
+            disk::Disk::of(&engine).put_node_meta(FOUNDING_ROW, &how)?;
+        }
         // Before any group starts: a store older than mero-kms has seen
         // never serves (`rollback`).
         let checkpoints = match &config.rollback {
@@ -1879,12 +1910,14 @@ impl Node {
                 .to_bytes(),
             cluster_key,
             key_releases: tokio::sync::Semaphore::new(crate::api::MAX_CONCURRENT_KEY_RELEASES),
+            key_requests: tokio::sync::Semaphore::new(crate::api::MAX_HELD_KEY_REQUESTS),
             config,
             engine: Arc::clone(&engine),
             system,
             tenants: RwLock::new(HashMap::new()),
             sessions: RwLock::new(BTreeMap::new()),
-            tenant_restores: Mutex::new(BTreeMap::new()),
+            restoring_system: tokio::sync::Mutex::new(()),
+            founding_warning: Mutex::new(Repeated::default()),
             registries_checked: Mutex::new(HashMap::new()),
             accounts_checked: Mutex::new(HashMap::new()),
             session_reads: (0..crate::system::shard::SESSION_SHARDS)
@@ -2002,25 +2035,49 @@ impl Node {
             })
         });
 
-        if node.config.bootstrap {
-            // Founding the cluster again from its backups, the founder forms
-            // the system group alone and seeds it (`restore::refound`); the
-            // other nodes join as registered learners, as added nodes do.
-            let refounding =
-                node.config.restore_from.is_some() || node.config.recover_from.is_some();
-            let voters = match refounding {
-                true => node
-                    .config
-                    .peers
-                    .iter()
-                    .filter(|(id, _)| **id == node.config.node_id)
-                    .map(|(id, addr)| (*id, addr.clone()))
-                    .collect(),
-                false => node.config.peers.clone(),
-            };
+        let formed = node.system.raft().is_initialized().await?;
+        let founds = if formed { None } else { node.founds(&held)? };
+        if let Some(how) = founds {
+            // Founding the cluster again, the founder forms the system group
+            // alone and seeds it (`restore::refound`); the other nodes join as
+            // registered learners, as added nodes do.
+            let mut voters = node.config.peers.clone();
+            if how != Founding::New {
+                voters.retain(|id, _| *id == node.config.node_id);
+            }
+            #[cfg(feature = "testing")]
+            crate::testing::founding_reached(&node.config.data_dir, "noted").await?;
             node.system.initialize(voters).await?;
         }
         Ok(node)
+    }
+
+    /// How this start founds a cluster, on a node whose system group is not formed; `None`: it
+    /// joins one.
+    fn founds(&self, held: &ClusterKey) -> eyre::Result<Option<Founding>> {
+        let c = &self.config;
+        match self.founding() {
+            // It made its key and gave it to no node: there is no cluster on it to join.
+            Ok(Some(how @ (Founding::New | Founding::Recovering))) => {
+                let as_before = c.bootstrap
+                    && c.restore_from.is_none()
+                    && c.recover_from.is_some() == (how == Founding::Recovering);
+                eyre::ensure!(
+                    as_before,
+                    "{} is that of a founder whose system group is not formed yet: start this node \
+                     with --bootstrap again and the options it had, or on an empty data directory",
+                    c.data_dir.display()
+                );
+                Ok(Some(how))
+            }
+            _ if c.bootstrap => held.how_it_founds(&c.data_dir).map(Some),
+            // Its key is from backups, so its cluster may run already: this node founds none.
+            Ok(Some(_)) => {
+                self.founded()?;
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// K_c: the key the cluster's data, backups included, is sealed under.
@@ -4448,15 +4505,19 @@ impl Node {
     /// app's gate's). For what is judged with no request to answer, an event stream
     /// (`api::local_events`), which ends rather than judge on a state a removal may postdate.
     pub async fn sys_caught_up(&self) -> bool {
+        self.sys_caught_up_index(self.catch_up_wait()).await.1
+    }
+
+    /// [`Node::sys_caught_up`] whose last round begins within `wait`, answering also the index a
+    /// leader named (`None`: none answered).
+    pub(crate) async fn sys_caught_up_index(&self, wait: Duration) -> (Option<u64>, bool) {
         // One wait, however many rounds it takes.
-        let wait = CatchUp::on(None);
-        let deadline = tokio::time::Instant::now() + self.catch_up_wait();
+        let one = CatchUp::on(None);
+        let deadline = tokio::time::Instant::now() + wait;
         loop {
-            if let (Some(_), caught_up) = self.sys_round_applied(access_lease()).await {
-                return wait.ended(caught_up);
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
+            let (index, caught_up) = self.sys_round_applied(access_lease()).await;
+            if index.is_some() || tokio::time::Instant::now() >= deadline {
+                return (index, one.ended(caught_up));
             }
             tokio::time::sleep(SYS_FRESH_RETRY).await;
         }
@@ -4581,17 +4642,20 @@ impl Node {
 
     /// Whether a node attested on `release` may be given K_c. K_c opens every
     /// app's data at rest, so every app's approver must have approved it
-    /// ([`SystemState::release_may_hold_every_app`]), judged on fresh state.
-    /// Two exceptions give nothing away: this node's own release, an image that
-    /// holds K_c already (so a withdrawn release's lost node can be replaced),
-    /// and a cluster still being founded, which has no app.
+    /// ([`SystemState::release_may_hold_every_app`]), judged on fresh state
+    /// (`fresh`: this node's is, [`Node::sys_fresh`]). This node's own release
+    /// needs no approval: that image holds K_c already (so a withdrawn release's
+    /// lost node can be replaced). Before genesis, only this node's own release
+    /// gets it.
     ///
     /// Spec: [The cluster key](https://calimero-network.github.io/core/protocol/encryption/#the-cluster-key-k_c)
-    pub async fn may_give_cluster_key(&self, release: &str) -> bool {
-        if release == self.own_release() || self.sys(crate::cluster_key::is_being_founded) {
-            return true;
-        }
-        self.sys_fresh().await && self.sys(|s| s.release_may_hold_every_app(release))
+    pub fn may_give_cluster_key(&self, release: &str, fresh: bool) -> bool {
+        release == self.own_release()
+            || fresh
+                && self.sys(|s| {
+                    !crate::cluster_key::is_being_founded(s)
+                        && s.release_may_hold_every_app(release)
+                })
     }
 
     /// A session token for `claims`, signed with this node's receipt key
@@ -6074,6 +6138,119 @@ impl Node {
         }
     }
 
+    /// Do what is left of founding this node's cluster ([`Founding`]). Answers whether the pass
+    /// goes on: a node that knows no genesis writes nothing, and until a restored state is in
+    /// place nobody joins.
+    async fn found(&self) -> bool {
+        let status = self.system_status();
+        let empty = self.sys(is_being_founded);
+        let mut wait = Duration::ZERO;
+        let done = match self.founding() {
+            // Written through whichever founding node leads: the flags are the founder's.
+            Ok(Some(Founding::New)) if empty => match status.leader {
+                Some(_) => self.write_genesis().await,
+                None => Ok(()),
+            },
+            Ok(Some(Founding::New)) => self.genesis_applied().await,
+            Ok(Some(how @ (Founding::Restoring | Founding::Recovering))) => {
+                // Not beside a recovery the operator sent.
+                let Some(_one) = (status.is_leader)
+                    .then(|| self.restoring_system.try_lock().ok())
+                    .flatten()
+                else {
+                    return false;
+                };
+                self.restore_system(how).await
+            }
+            Ok(None | Some(Founding::Founded)) if empty && status.is_leader => {
+                wait = UNFOUNDED_WAIT;
+                #[cfg(feature = "testing")]
+                if let Some(shorter) = crate::testing::UNFOUNDED.get(&self.config.data_dir) {
+                    wait = shorter;
+                }
+                Err(eyre::eyre!(
+                    "this node leads the founding nodes and none of them founds the cluster: start \
+                     the founder again; only if its data directory is lost, start them all on \
+                     empty ones"
+                ))
+            }
+            Ok(None | Some(Founding::Founded)) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = &done {
+            let mut warning = self
+                .founding_warning
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if warning.due(tokio::time::Instant::now(), wait) {
+                let error = format!("{e:#}");
+                warn!(%error, "the cluster is not founded yet");
+                #[cfg(feature = "testing")]
+                crate::testing::FOUNDING_WARNING.set(&self.config.data_dir, error);
+            }
+        }
+        done.is_ok() && !self.sys(is_being_founded)
+    }
+
+    /// How this node founds its cluster; `None`: it does not.
+    pub fn founding(&self) -> eyre::Result<Option<Founding>> {
+        self.engine.get_node_meta(FOUNDING_ROW)
+    }
+
+    /// Whether this node makes a new cluster whose system group no leader wrote to yet, as far as this
+    /// node's log goes: it holds only the entry that formed the group. The peers need the cluster key
+    /// to elect the first leader.
+    #[must_use]
+    pub fn awaits_the_first_leader(&self) -> bool {
+        self.system.status().last_log == Some(0)
+            && matches!(self.founding(), Ok(Some(Founding::New)))
+    }
+
+    async fn genesis_applied(&self) -> eyre::Result<()> {
+        #[cfg(feature = "testing")]
+        crate::testing::founding_reached(&self.config.data_dir, "genesis applied").await?;
+        self.founded()
+    }
+
+    /// Note that this node's cluster is founded: from here on it founds none.
+    pub(crate) fn founded(&self) -> eyre::Result<()> {
+        self.disk().put_node_meta(FOUNDING_ROW, &Founding::Founded)
+    }
+
+    /// Fix the cluster's governance and register the configured peers. Every later node joins
+    /// only through the operator's signed `/ops/nodes` (`RegisterNode` carries the operator's
+    /// signature, checked where it applies).
+    async fn write_genesis(&self) -> eyre::Result<()> {
+        #[cfg(feature = "testing")]
+        crate::testing::founding_reached(&self.config.data_dir, "genesis").await?;
+        let nodes: Vec<NodeRecord> = self
+            .config
+            .peers
+            .iter()
+            .map(|(id, addr)| NodeRecord {
+                id: *id,
+                addr: addr.clone(),
+                zone: String::new(),
+                role: NodeRole::Replica,
+                pool: String::new(),
+                slots: 0,
+            })
+            .collect();
+        // Judged by what this node applied, not by the answer: the next pass sees it.
+        let written = self
+            .sys_write(&SystemCmd::Genesis {
+                governance: self.config.governance.clone(),
+                release: Some(self.own_release()),
+                operator_key: self.operator_key(),
+                nodes,
+            })
+            .await;
+        if let Err(e) = written {
+            debug!(code = %e.code, "genesis not written by this pass");
+        }
+        Ok(())
+    }
+
     /// Bring hosted groups in line with the system state.
     pub async fn reconcile(&self) {
         // Idle groups go quiet (calimero_log's `quiet` module).
@@ -6081,41 +6258,10 @@ impl Node {
         self.ask_whether_removed();
         // A leader voted out of a group hands it on.
         self.engine.set_transfer_leader(true);
-        // The cluster's first leader fixes its governance and registers the
-        // configured peers, with genesis. Every later node joins only through
-        // the operator's signed `/ops/nodes` (`RegisterNode` carries the
-        // operator's signature, checked where it applies).
+        if !self.found().await {
+            return;
+        }
         if self.system_status().is_leader {
-            let empty = self.holds_no_cluster();
-            if empty && self.config.restore_from.is_some() {
-                if let Err(e) = self.refound().await {
-                    warn!(error = %format!("{e:#}"), "the cluster was not founded again from its backups");
-                }
-            } else if empty && self.config.recover_from.is_some() {
-                // Waiting for the operator's `POST /ops/recover`.
-            } else if empty {
-                let nodes: Vec<NodeRecord> = self
-                    .config
-                    .peers
-                    .iter()
-                    .map(|(id, addr)| NodeRecord {
-                        id: *id,
-                        addr: addr.clone(),
-                        zone: String::new(),
-                        role: NodeRole::Replica,
-                        pool: String::new(),
-                        slots: 0,
-                    })
-                    .collect();
-                let _r = self
-                    .sys_write(&SystemCmd::Genesis {
-                        governance: self.config.governance.clone(),
-                        release: Some(self.own_release()),
-                        operator_key: self.operator_key(),
-                        nodes,
-                    })
-                    .await;
-            }
             self.raise_cluster_version();
             self.admit_registered_nodes();
             self.settle_sign_ups();
@@ -6297,6 +6443,10 @@ impl Node {
             return;
         }
         for org in gone(self) {
+            if let Err(e) = self.drop_tenant_restore(&org) {
+                let error_kind = crate::log_safe::kind(e.as_ref());
+                warn!(error_kind = %error_kind, "kept a deleted organization's restore");
+            }
             if let Some(group) = self.stop_hosting_tenant(&org).await {
                 info!(
                     group,
@@ -6316,11 +6466,6 @@ impl Node {
             .remove(org)?;
         let group = g.id();
         drop(g);
-        let _restore = self
-            .tenant_restores
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(org);
         let _gone = self
             .tenant_reads
             .lock()
@@ -6453,11 +6598,6 @@ impl Node {
         // from the root directory); apply is idempotent, so a re-seed on
         // a later reconcile or another node changes nothing.
         let seeded = g.read_local(|m, _| m.state.orgs.records.contains_key(&org));
-        // A cluster founded again from its backups puts back, once, what the
-        // tenant's own backup held and root's mirror does not.
-        if seeded {
-            self.restore_tenant(&org).await;
-        }
         // Bring the tenant to root's cluster-wide marks (cluster version,
         // rule marks), which its `apply` judges by: without them a
         // tenant applies under the earliest rules.
@@ -6465,14 +6605,25 @@ impl Node {
             self.lead_tenant(&g, &org).await;
         }
         if !seeded && !self.seeds_held() && g.status().is_leader && !write_in_flight(&g) {
-            if let Some((record, members)) = self.sys(|s| {
+            // First what only the tenant's own backup held: seeded, it takes changes. Each write
+            // has a bound of its own, all of them together none, so a large restore ends.
+            let restored = tokio::select! {
+                restored = self.restore_tenant(&g, &org) => restored,
+                () = self.org_deleted(&org) => return,
+            };
+            if let Err(e) = restored {
+                let error_kind = crate::log_safe::kind(e.as_ref());
+                warn!(org = %org, group, error_kind = %error_kind, "an organization is not restored yet");
+                return;
+            }
+            if let Some((record, members, app_groups_from)) = self.sys(|s| {
                 s.orgs.records.get(&org).map(|o| {
                     let members: Vec<crate::types::Account> = o
                         .members
                         .keys()
                         .filter_map(|a| s.accounts.records.get(a))
                         .collect();
-                    (o.clone(), members)
+                    (o.clone(), members, s.apps.highest_group_of(group))
                 })
             }) {
                 let apps: Vec<crate::types::AppRecord> = self.sys(|s| {
@@ -6486,7 +6637,7 @@ impl Node {
                 let cmd = SystemCmd::SeedTenant {
                     org: Box::new(record),
                     members,
-                    app_groups_from: crate::system::shard::tenant_app_groups(group),
+                    app_groups_from,
                     apps,
                 };
                 match crate::system::encode_cmd(&cmd) {
@@ -7323,38 +7474,6 @@ impl Node {
             {
                 debug!(error = %e, "session group learner not yet added");
             }
-        }
-    }
-
-    /// Write organization `org`'s restore (`RestoreTenant`) when this node, the
-    /// founder of a cluster founded again, holds one; kept for the next
-    /// reconcile when the write does not land.
-    async fn restore_tenant(&self, org: &str) {
-        let pending = self
-            .tenant_restores
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(org);
-        let Some((invites, used_proofs)) = pending else {
-            return;
-        };
-        let cmd = SystemCmd::RestoreTenant {
-            org: org.to_owned(),
-            invites: invites.clone(),
-            used_proofs: used_proofs.clone(),
-        };
-        // Cut only for a deleted org (its restore is dropped); the write itself has a deadline.
-        let written = tokio::select! {
-            w = Box::pin(self.sys_write(&cmd)) => w,
-            () = self.org_deleted(org) => return,
-        };
-        if let Err(e) = written {
-            debug!(org = %org, error = %e.message, "tenant restore not yet written");
-            let _prev = self
-                .tenant_restores
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(org.to_owned(), (invites, used_proofs));
         }
     }
 
@@ -9302,14 +9421,15 @@ impl Node {
         let Some(dir) = self.config.backup_dir.clone() else {
             return Ok((report, Vec::new()));
         };
-        // Its empty state, written last at a low index, would leave unclear which backup to found
-        // the cluster from, where it backs up into the directory it founds it from.
-        if self.awaits_founding() {
-            eyre::bail!("this node waits to found the cluster again: it holds nothing to back up");
+        // Its empty state, written last at a low index, would leave unclear which backup is the
+        // newest.
+        if self.sys(is_being_founded) {
+            eyre::bail!("this node holds no cluster yet: it has nothing to back up");
         }
         // One backup at a time on this node: two of one snapshot share its temporary file.
         let _one = self.backing_up.lock().await;
         let release = self.own_release();
+        self.check_backup_dir(&dir, &release).await?;
         let (kept, written_at) = off_workers(|| {
             let kept = crate::backup::keep_cluster_key(
                 &dir,
@@ -9539,6 +9659,27 @@ impl Node {
         Ok((report, failed))
     }
 
+    /// Refuses `dir` as it is while it holds another cluster's backups, or a newer system backup
+    /// than this node can write. A node that lags catches up first.
+    async fn check_backup_dir(&self, dir: &std::path::Path, release: &str) -> eyre::Result<()> {
+        use crate::backup::{check_none_newer, check_ours, SYSTEM};
+        let (storage_key, cluster_key) = (&self.config.storage_key, &self.cluster_key);
+        for subject in off_workers(|| check_ours(dir, release, storage_key, cluster_key))? {
+            warn!(
+                subject,
+                "no backup of a group in the backup directory opens with this cluster's key: \
+                 they are damaged, or another cluster's"
+            );
+        }
+        let none_newer = || {
+            off_workers(|| check_none_newer(dir, SYSTEM, self.system.id(), self.system.applied()))
+        };
+        if none_newer().is_err() {
+            let _caught_up = self.sys_fresh().await;
+        }
+        none_newer()
+    }
+
     /// Whether the Raft core of a group a backup listed is stopped here, so its snapshot stays
     /// where it stopped.
     fn is_stopped(&self, item: &Listed) -> bool {
@@ -9663,17 +9804,6 @@ impl Node {
             let ours = || self.backs_up(item) && !(self.tenant_leaders_back_up() && elected());
             served && !self.is_being_filled(item) && (everything || ours())
         }
-    }
-
-    /// Whether this node was started to found the cluster again and holds nothing yet.
-    fn awaits_founding(&self) -> bool {
-        (self.config.restore_from.is_some() || self.config.recover_from.is_some())
-            && self.holds_no_cluster()
-    }
-
-    /// Whether the system state is as empty as before a genesis or a founding.
-    pub(crate) fn holds_no_cluster(&self) -> bool {
-        self.sys(|s| s.governance.is_none() && s.accounts.records.is_empty())
     }
 
     /// Whether `g`, the group of `item`, has something of its app to back up, which a replica
@@ -10156,6 +10286,28 @@ mod cluster_secret_tests {
             cluster_secret(&[7; 32], "test"),
             "DMlHI6sAvDPbCJbzsN0QduVwNi6MriMe5KHoRHrNkB4"
         );
+    }
+}
+
+#[cfg(test)]
+mod repeated_tests {
+    use super::*;
+
+    /// Due once its wait has passed, then at intervals that double to an hour.
+    #[test]
+    fn a_repeated_warning_is_due_less_and_less_often() {
+        for wait in [Duration::ZERO, UNFOUNDED_WAIT] {
+            let started = tokio::time::Instant::now();
+            let (mut warning, mut at) = (Repeated::default(), Vec::new());
+            // Passes each 500 ms for four hours.
+            for pass in 0..4 * 7200 {
+                let now = started + Duration::from_millis(500) * pass;
+                if warning.due(now, wait) {
+                    at.push((now - started - wait).as_secs());
+                }
+            }
+            assert_eq!(at, [0, 30, 90, 210, 450, 930, 1890, 3810, 7410, 11010]);
+        }
     }
 }
 

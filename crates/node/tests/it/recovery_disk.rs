@@ -21,6 +21,8 @@ use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy, Request};
 use calimero_control_plane::system::shard::SYSTEM_GROUP;
 use calimero_log::testing::{build_waiting, hold_build, release_build, BuildPoint};
+use calimero_node::backup;
+use calimero_node::cluster_key::{self, Founding};
 use calimero_node::recovery_disk::{self as disk, Kind};
 use calimero_node::system::{Authority, BackupHolder, SystemState};
 use futures_util::StreamExt;
@@ -273,7 +275,7 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     }
     let op = ops(&peers[&1]).await;
     let e = founder.node.backup().await.unwrap_err();
-    assert!(e.to_string().contains("waits to found"), "{e:#}");
+    assert!(e.to_string().contains("holds no cluster yet"), "{e:#}");
 
     let system = newest(&disk_at, "system.");
     let code: Vec<Value> = disk::files_of(&disk_at, "code-")
@@ -378,6 +380,245 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     founder.stop().await;
     for r in others {
         r.stop().await;
+    }
+}
+
+/// What is left of a cluster whose apps the operator upgrades: its name, one node's recovery
+/// disk and the operator's backup key.
+struct Lost {
+    name: String,
+    disk: tempfile::TempDir,
+    secret: [u8; 32],
+}
+
+impl Lost {
+    /// A cluster of one node, where alice signed up and deployed an app.
+    async fn cluster() -> Self {
+        let mut old = Cluster::start_with(1, operator_upgrades).await;
+        let (alice, _pk) = signed_up(&old, 0, "alice").await;
+        let _kv = deploy(&alice).await;
+        let survivor = old.nodes[0].as_ref().unwrap().node.clone();
+        let (secret, public) = disk::new_keypair();
+        let _set = ops(&old.urls[0])
+            .await
+            .ops()
+            .set_backup_key(&hex::encode(public), Some(&operator_sign))
+            .await
+            .unwrap();
+        let mut written = 0;
+        for _ in 0..100 {
+            written += survivor.write_recovery().await.unwrap().written;
+            if written >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let recovery: PathBuf = survivor.config.recovery_dir.clone().unwrap();
+        drop(survivor);
+        let copy = tempfile::tempdir().unwrap();
+        copy_dir(&recovery, copy.path());
+        old.stop(0).await;
+        Self {
+            name: old.name.clone(),
+            disk: copy,
+            secret: *secret,
+        }
+    }
+
+    /// The configuration of a founder of it alone, on `dir`, with none of the options that say
+    /// what it is founded from.
+    fn founder(&self, dir: &Path) -> calimero_node::Config {
+        let url = format!("http://127.0.0.1:{}/", harness::free_port());
+        let mut config = harness::node_config(1, &[(1, url)].into(), dir);
+        config.cluster.clone_from(&self.name);
+        operator_upgrades(&mut config);
+        config
+    }
+
+    /// The operator's `POST /ops/recover` to the node at `url`, with the newest system file.
+    async fn recover(&self, url: &str) -> Result<Value, calimero_client::Error> {
+        let at = disk::holder_dir(self.disk.path(), &BackupHolder::Operator);
+        let system = opened(&at, &newest(&at, "system."), &self.secret);
+        ops(url)
+            .await
+            .ops()
+            .recover(typed(system), None)
+            .await
+            .map(wire)
+    }
+}
+
+/// A founder that waits for its state, once it leads the system group.
+async fn waiting_founder(config: &calimero_node::Config) -> calimero_node::Running {
+    let founder = calimero_node::run(config.clone()).await.unwrap();
+    harness::poll::until(Duration::from_secs(60), "the founder leads", || {
+        founder.node.system.status().is_leader
+    })
+    .await;
+    founder
+}
+
+/// A founder that took its key from backups takes no recovery file, whatever it is started again
+/// with: its key is that of the cluster backed up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_founder_with_a_key_from_backups_takes_no_recovery_file() {
+    let lost = Lost::cluster().await;
+    let (dir, backups) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut config = lost.founder(dir.path());
+    let kept = backup::keep_cluster_key(backups.path(), "test", &config.storage_key, &[9; 32]);
+    assert!(kept.unwrap());
+    config.restore_from = Some(backups.path().to_owned());
+    waiting_founder(&config).await.stop().await;
+
+    config.restore_from = None;
+    config.recover_from = Some(lost.disk.path().to_owned());
+    let founder = waiting_founder(&config).await;
+    assert_eq!(founder.node.cluster_key(), &[9; 32]);
+    let e = lost.recover(&config.public_url).await.unwrap_err();
+    assert_eq!(e.code(), Some("NOT_RECOVERING"), "{e}");
+    assert!(founder.node.sys(cluster_key::is_being_founded));
+}
+
+/// A founder that waits for a recovery file takes the state from nothing else, and still takes
+/// the file after a start with other options.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_founder_that_waits_for_a_recovery_file_takes_no_backups() {
+    let lost = Lost::cluster().await;
+    let (dir, backups) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut config = lost.founder(dir.path());
+    config.recover_from = Some(lost.disk.path().to_owned());
+    let founder = waiting_founder(&config).await;
+    let key = *founder.node.cluster_key();
+    assert_eq!(founder.node.founding().unwrap(), Some(Founding::Recovering));
+    founder.stop().await;
+
+    // Backups its own key opens, so nothing but its record keeps it from them.
+    let copy = tempfile::tempdir().unwrap();
+    copy_dir(dir.path(), copy.path());
+    let mut copied = config.clone();
+    copied.data_dir = copy.path().to_owned();
+    copied.backup_dir = Some(backups.path().to_owned());
+    let twin = waiting_founder(&copied).await;
+    let _done = lost.recover(&copied.public_url).await.unwrap();
+    let _n = twin.node.backup().await.unwrap();
+    twin.stop().await;
+    let read = backup::find_newest(backups.path(), &key, backup::SYSTEM, |_, _| true);
+    assert!(read.is_ok(), "{:?}", read.err());
+
+    config.recover_from = None;
+    config.restore_from = Some(backups.path().to_owned());
+    let founder = waiting_founder(&config).await;
+    // Several passes (one each 500 ms).
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(founder.node.sys(cluster_key::is_being_founded));
+    assert_eq!(founder.node.cluster_key(), &key);
+    let e = lost.recover(&config.public_url).await.unwrap_err();
+    assert_eq!(e.code(), Some("NOT_RECOVERING"), "{e}");
+    founder.stop().await;
+
+    config.restore_from = None;
+    config.recover_from = Some(lost.disk.path().to_owned());
+    let founder = waiting_founder(&config).await;
+    let done = lost.recover(&config.public_url).await.unwrap();
+    assert_eq!(done["accounts"], 1, "{done}");
+    assert_eq!(founder.node.founding().unwrap(), Some(Founding::Founded));
+}
+
+/// A record of a founding that this release does not know founds nothing and takes no recovery
+/// file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[allow(clippy::disallowed_methods)] // written on a thread of its own
+async fn an_unknown_founding_takes_no_recovery() {
+    let lost = Lost::cluster().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = lost.founder(dir.path());
+    config.recover_from = Some(lost.disk.path().to_owned());
+    let founder = waiting_founder(&config).await;
+    let engine = std::sync::Arc::clone(&founder.node.engine);
+    let written = std::thread::spawn(move || engine.put_node_meta("founding", &"Later"));
+    written.join().unwrap().unwrap();
+    let e = lost.recover(&config.public_url).await.unwrap_err();
+    assert_eq!(e.code(), Some("INTERNAL"), "{e}");
+    // Several passes (one each 500 ms).
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(founder.node.sys(cluster_key::is_being_founded));
+}
+
+/// Of two recoveries sent at once one founds the cluster, and the other changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn one_of_two_recoveries_at_once_founds_the_cluster() {
+    let lost = std::sync::Arc::new(Lost::cluster().await);
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = lost.founder(dir.path());
+    config.recover_from = Some(lost.disk.path().to_owned());
+    let founder = waiting_founder(&config).await;
+    // The first is held with its state switched in while the other is sent.
+    calimero_node::testing::cut_founding(dir.path(), Some(("switched in", false)));
+    let send = || {
+        let (sent, url) = (std::sync::Arc::clone(&lost), config.public_url.clone());
+        tokio::spawn(async move { sent.recover(&url).await })
+    };
+    let one = send();
+    harness::poll::until(Duration::from_secs(60), "the state is switched in", || {
+        founder.node.sys(|s| s.accounts.records.len() == 1)
+    })
+    .await;
+    let other = send();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!one.is_finished() && !other.is_finished());
+    calimero_node::testing::cut_founding(dir.path(), None);
+    let done = one.await.unwrap().unwrap();
+    let refused = other.await.unwrap().unwrap_err();
+    assert_eq!(done["accounts"], 1, "{done}");
+    assert_eq!(refused.code(), Some("NOT_RECOVERING"), "{refused}");
+    assert_eq!(founder.node.sys(|s| s.accounts.records.len()), 1);
+}
+
+/// Nodes that start while the operator's recovery is being put in place join once it is, and hold
+/// it too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_joins_a_recovered_cluster_with_its_state() {
+    let lost = std::sync::Arc::new(Lost::cluster().await);
+    let peers: BTreeMap<u64, String> = (1..=3)
+        .map(|id| (id, format!("http://127.0.0.1:{}/", harness::free_port())))
+        .collect();
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let config = |id: u64| {
+        let mut c = harness::node_config(id, &peers, dirs[id as usize - 1].path());
+        c.cluster.clone_from(&lost.name);
+        c.storage_key = [44; 32];
+        operator_upgrades(&mut c);
+        c.recover_from = (id == 1).then(|| lost.disk.path().to_owned());
+        c
+    };
+    calimero_node::testing::cut_founding(dirs[0].path(), Some(("switched in", false)));
+    let founder = calimero_node::run(config(1)).await.unwrap();
+    let url = peers[&1].clone();
+    let sent = std::sync::Arc::clone(&lost);
+    let recovering = tokio::spawn(async move { sent.recover(&url).await });
+    let accounts = |n: &calimero_node::Node| n.sys(|s| s.accounts.records.len());
+    crate::harness::poll::until(Duration::from_secs(60), "the state is switched in", || {
+        accounts(&founder.node) == 1
+    })
+    .await;
+    // Held after the switch while the others join.
+    let (second, third) =
+        tokio::join!(calimero_node::run(config(2)), calimero_node::run(config(3)));
+    let others = [second.unwrap(), third.unwrap()];
+    // Several passes (one each 500 ms), with both nodes there to be added.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let status = founder.node.system.status();
+    assert_eq!(status.voters, [1], "{status:?}");
+    assert!(status.learners.is_empty(), "{status:?}");
+    calimero_node::testing::cut_founding(dirs[0].path(), None);
+    let _recovered = recovering.await.unwrap().unwrap();
+    crate::harness::poll::until(Duration::from_secs(60), "every node has it", || {
+        others.iter().all(|r| accounts(&r.node) == 1)
+            && founder.node.system.status().voters.len() == 3
+    })
+    .await;
+    for n in others.into_iter().chain([founder]) {
+        n.stop().await;
     }
 }
 
@@ -488,10 +729,10 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     }
 
     // Another cluster, which never held the account; the disk is attached to
-    // its first node.
+    // a node that joins it.
     let copy = disk_copy.path().to_owned();
     let new = Cluster::start_with(3, move |c| {
-        if c.node_id == 1 {
+        if c.node_id == 2 {
             c.recovery_dir = Some(copy.clone());
         }
     })
@@ -509,16 +750,16 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
         "apps": [opened(&at, &newest(&at, &format!("app-{kv}.")), &secret)],
         "code": code,
     });
-    let device = new.client(0);
+    let device = new.client(1);
     // The cluster has not admitted it yet.
     let e = recover_holder(&device, &body, false).await.unwrap_err();
     assert_eq!(e.code(), Some("OPERATOR_SIGNATURE_REQUIRED"), "{e}");
     // An app another import holds is left to it, before anything is logged.
-    let first = &new.nodes[0].as_ref().unwrap().node;
-    let claimed = first.begin_move(&kv).unwrap();
+    let importer = &new.nodes[1].as_ref().unwrap().node;
+    let claimed = importer.begin_move(&kv).unwrap();
     let e = recover_holder(&device, &body, true).await.unwrap_err();
     assert!(e.is_unavailable(), "{e}");
-    assert!(first.sys(|s| !s.apps.records.contains_key(&kv)));
+    assert!(importer.sys(|s| !s.apps.records.contains_key(&kv)));
     drop(claimed);
     let out = recover_holder(&device, &body, true)
         .await
@@ -638,25 +879,25 @@ async fn an_import_goes_on_past_an_app_that_fails_and_a_caller_that_left() {
                     &c.data_dir,
                     Duration::from_secs(3600),
                 );
-                if c.node_id == 1 {
+                if c.node_id == 2 {
                     c.recovery_dir = Some(copy.clone());
                 }
             })
             .await;
-            for i in 1..3 {
+            for i in [0, 2] {
                 new.nodes[i].as_ref().unwrap().node.set_peer_blobs(peers);
             }
             new
         }
     };
     let ended = |c: &Cluster, app: &str| {
-        let node = &c.nodes[0].as_ref().unwrap().node;
+        let node = &c.nodes[1].as_ref().unwrap().node;
         node.sys(|s| (s.apps.records.get(app)).is_some_and(|a| a.restore.is_none()))
             && (node.hosted(app)).is_some_and(|g| g.status().voters.len() == 3)
     };
 
     let new = fresh(PeerBlobs::RefuseSegments).await;
-    let e = recover_holder(&new.client(0), &body, true)
+    let e = recover_holder(&new.client(1), &body, true)
         .await
         .unwrap_err();
     assert!(e.is_unavailable(), "{e}");
@@ -664,12 +905,12 @@ async fn an_import_goes_on_past_an_app_that_fails_and_a_caller_that_left() {
     assert!(!ended(&new, &filed));
     assert!(ended(&new, &plain));
     // The one that did not come back does from the file the import named, one that did does not.
-    for i in 1..3 {
+    for i in [0, 2] {
         let node = &new.nodes[i].as_ref().unwrap().node;
         node.set_peer_blobs(PeerBlobs::Accept);
     }
     let again = |id: String, recovery: Value| {
-        let url = new.urls[0].clone();
+        let url = new.urls[1].clone();
         async move {
             let restore = Request::new(Method::POST, format!("ops/apps/{id}/restore"));
             let restore = restore.json(json!({ "recovery": recovery }));
@@ -696,11 +937,11 @@ async fn an_import_goes_on_past_an_app_that_fails_and_a_caller_that_left() {
     drop(new);
 
     let new = fresh(PeerBlobs::Delay(1_000)).await;
-    let device = new.client(0);
+    let device = new.client(1);
     let import = tokio::spawn(async move { recover_holder(&device, &body, true).await });
-    let first = &new.nodes[0].as_ref().unwrap().node;
+    let importer = &new.nodes[1].as_ref().unwrap().node;
     until(EVENTUALLY, "the import is logged", || {
-        first.sys(|s| s.apps.records.contains_key(&filed))
+        importer.sys(|s| s.apps.records.contains_key(&filed))
     })
     .await;
     import.abort();

@@ -105,6 +105,10 @@ impl<'a> Disk<'a> {
     pub(crate) fn put_node_meta<T: Serialize>(self, name: &str, value: &T) -> eyre::Result<()> {
         off_workers(|| self.0.put_node_meta(name, value))
     }
+
+    pub(crate) fn delete_node_meta(self, name: &str) -> eyre::Result<()> {
+        off_workers(|| self.0.delete_node_meta(name))
+    }
 }
 
 impl Node {
