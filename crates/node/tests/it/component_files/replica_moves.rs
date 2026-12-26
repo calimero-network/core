@@ -811,6 +811,31 @@ async fn a_step_down_that_outlasts_the_hold_ends_the_move() {
     };
     let (moved, ()) = tokio::join!(moved(&f, leader, &target), late);
     assert_eq!(moved.unwrap_err().code(), Some("UNAVAILABLE"));
+    let leads = || f.c.app_leader(&f.app).filter(|i| target.contains(i));
+    f.until("a node it was moved onto leads", || leads().is_some())
+        .await;
+    // Also through the node that left, which the app's record still names.
+    for i in 0..4 {
+        let put = f.put_through(i, 1_000, 70 + i as u64);
+        let put = tokio::time::timeout(Duration::from_secs(5), put).await;
+        let (id, ..) = put.unwrap_or_else(|_| panic!("no write through node {i}; {leader} left"));
+        // An ordinary read there comes to see it too.
+        crate::harness::poll::eventually(
+            Duration::from_secs(5),
+            &format!("node {i} reads what was written; {leader} left"),
+            || async {
+                let views = f.clients[i].apps();
+                let args = Some(json!({ "id": id }));
+                let stale = Some(ViewsRequestConsistency::Stale);
+                let read = views.view(&f.app, "fileInfo", args, stale, None).await;
+                match read {
+                    Ok(info) if !info.result.is_null() => Ok(()),
+                    other => Err(format!("{other:?}")),
+                }
+            },
+        )
+        .await;
+    }
     let (id, ..) = f.put(150_000, 64).await;
     let _moved = moved_in_the_end(&f, &target).await;
     assert_eq!(placed(&f, target[0]), ids(&target));

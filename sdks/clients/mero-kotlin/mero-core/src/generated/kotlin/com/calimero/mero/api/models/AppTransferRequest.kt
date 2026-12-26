@@ -34,6 +34,7 @@ import kotlinx.serialization.Contextual
  *
  * @param to 
  * @param confirm 
+ * @param jointAccount 
  */
 @Serializable
 
@@ -43,7 +44,10 @@ data class AppTransferRequest (
     val to: kotlin.String,
 
     @SerialName(value = "confirm")
-    val confirm: Confirm? = null
+    val confirm: Confirm? = null,
+
+    @SerialName(value = "jointAccount")
+    val jointAccount: kotlin.String? = null
 
 ) {
 

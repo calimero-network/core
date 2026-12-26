@@ -12,7 +12,7 @@ wit_bindgen::generate!({
         package test:waits;
 
         world waits {
-            include calimero:app/app@1.1.0;
+            include calimero:app/app@1.1.1;
             import wasi:cli/stdin@0.2.12;
             import wasi:sockets/udp-create-socket@0.2.12;
         }
@@ -22,7 +22,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@1.1.0","methods":{"flush":{"kind":"call"},"skip":{"kind":"call"},"ready":{"kind":"call"},"block":{"kind":"call"},"poll":{"kind":"call"},"udp":{"kind":"call"},"drop":{"kind":"call"},"resume":{"kind":"call"},"typed":{"kind":"call"}}}"#;
+const ABI_JSON: &[u8] = br#"{"abiVersion":1,"world":"calimero:app@1.1.1","methods":{"flush":{"kind":"call"},"skip":{"kind":"call"},"ready":{"kind":"call"},"block":{"kind":"call"},"poll":{"kind":"call"},"udp":{"kind":"call"},"drop":{"kind":"call"},"resume":{"kind":"call"},"typed":{"kind":"call"}}}"#;
 
 #[link_section = "calimero:abi"]
 #[used]

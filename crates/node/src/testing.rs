@@ -302,6 +302,15 @@ pub fn view_stream_limits(data_dir: &std::path::Path, idle: Duration, deadline: 
     VIEW_STREAM_LIMITS.set(data_dir, (idle, deadline));
 }
 
+/// The connections of nodes that take fewer than their files allow.
+pub(crate) static CONNECTION_SHARES: PerNode<crate::connections::Shares> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` take as many connections as `shares` says.
+/// Set it in `Cluster::start_with`'s `configure`.
+pub fn connection_shares(data_dir: &std::path::Path, shares: crate::connections::Shares) {
+    CONNECTION_SHARES.set(data_dir, shares);
+}
+
 /// The MiB of excess segment loads an app's streams may cost per minute.
 pub(crate) static VIEW_STREAM_LOAD_BUDGET: PerNode<u64> = PerNode::new();
 
@@ -510,6 +519,19 @@ fn is_on(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path) -> b
     list.lock().is_ok_and(|l| l.iter().any(|d| d == data_dir))
 }
 
+/// Data directories whose node answers from an empty copy of an app as an earlier release does.
+static EARLIER_EMPTY_COPIES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` answer what a peer passes on to its empty
+/// copy of an app as an earlier release does: as an app of the removed engine.
+pub fn earlier_empty_copies(data_dir: &std::path::Path, on: bool) {
+    toggle(&EARLIER_EMPTY_COPIES, data_dir, on);
+}
+
+pub(crate) fn empty_copies_answer_as_earlier(data_dir: &std::path::Path) -> bool {
+    is_on(&EARLIER_EMPTY_COPIES, data_dir)
+}
+
 /// Data directories whose node keeps the app groups it is no longer meant to hold.
 static KEPT_APP_GROUPS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
@@ -647,6 +669,44 @@ pub(crate) async fn backup_listed(dir: &std::path::Path) {
     }
 }
 
+/// Nodes that hold the actions they start, by public URL, each with whether one waits there.
+static HELD_ACTIONS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+/// Make the actions the node at `url` starts wait before they read their app's secrets, until
+/// [`release_actions`]. [`action_held`] says whether one waits there.
+pub fn hold_actions(url: &str) {
+    if let Ok(mut h) = HELD_ACTIONS.lock() {
+        h.push((url.to_owned(), false));
+    }
+}
+
+/// Let the actions of the node at `url` go on, those held now included.
+pub fn release_actions(url: &str) {
+    if let Ok(mut h) = HELD_ACTIONS.lock() {
+        h.retain(|(u, _)| u != url);
+    }
+}
+
+/// Whether an action waits now where [`hold_actions`] holds it.
+#[must_use]
+pub fn action_held(url: &str) -> bool {
+    HELD_ACTIONS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|(u, waits)| u == url && *waits))
+}
+
+/// Where the node at `url` starts an action: waits while [`hold_actions`] holds it.
+pub(crate) async fn action_starts(url: &str) {
+    let held = || {
+        let mut h = HELD_ACTIONS.lock().ok()?;
+        h.iter_mut().find(|(u, _)| u == url)?.1 = true;
+        Some(())
+    };
+    while held().is_some() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// Whether every node in this process fails to take a restore point ([`fail_restore_points`]).
 static FAIL_RESTORE_POINTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -745,15 +805,16 @@ pub(crate) fn misled_read_round(public_url: &str) -> Option<(String, Duration)> 
         .map(|(_, l, d)| (l.clone(), *d))
 }
 
-/// How many more answers a node loses to appends that remove their sender, by public URL.
-static LOST_REMOVALS: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+/// How many more answers a node loses to appends by which a leader removes itself, by public URL and
+/// that leader's id.
+static LOST_REMOVALS: Mutex<Vec<(String, u64, u32)>> = Mutex::new(Vec::new());
 
-/// Lose the next `answers` of the node at `public_url` to a system leader's append that removes
-/// that leader: the entry is written, and the leader gets `503`, as when an answer is late.
-pub fn lose_removal_answers(public_url: &str, answers: u32) {
+/// Lose the next `answers` of the node at `public_url` to an append by which `leader` removes itself
+/// from the system group: the entry is written, and the leader gets `503`, as when an answer is late.
+pub fn lose_removal_answers(public_url: &str, leader: u64, answers: u32) {
     if let Ok(mut l) = LOST_REMOVALS.lock() {
-        l.retain(|(u, _)| u != public_url);
-        l.push((public_url.to_owned(), answers));
+        l.retain(|(u, ..)| u != public_url);
+        l.push((public_url.to_owned(), leader, answers));
     }
 }
 
@@ -765,8 +826,10 @@ pub(crate) fn removal_answer_lost(public_url: &str, rpc: &calimero_log::RpcReque
     let Ok(mut l) = LOST_REMOVALS.lock() else {
         return false;
     };
-    let left = l.iter_mut().find(|(u, n)| u == public_url && *n > 0);
-    left.map(|(_, n)| *n -= 1).is_some()
+    let left = l
+        .iter_mut()
+        .find(|(u, leader, n)| u == public_url && rpc.sender() == Some(*leader) && *n > 0);
+    left.map(|(.., n)| *n -= 1).is_some()
 }
 
 /// Where [`park_removal`] stops a removal's second step.
@@ -907,6 +970,26 @@ pub fn hold_placed_voters(cluster: &str, hold: bool) {
 
 pub(crate) fn placed_voters_held(cluster: &str) -> bool {
     HELD_PLACED_VOTERS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|c| c == cluster))
+}
+
+/// Clusters whose nodes record no tenant or session group as formed on root.
+static HELD_FORMED_MARKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Keep the nodes of `cluster` from recording a tenant or session group as formed on root, until
+/// `hold` is `false`.
+pub fn hold_formed_marks(cluster: &str, hold: bool) {
+    if let Ok(mut h) = HELD_FORMED_MARKS.lock() {
+        h.retain(|c| c != cluster);
+        if hold {
+            h.push(cluster.to_owned());
+        }
+    }
+}
+
+pub(crate) fn formed_marks_held(cluster: &str) -> bool {
+    HELD_FORMED_MARKS
         .lock()
         .is_ok_and(|h| h.iter().any(|c| c == cluster))
 }

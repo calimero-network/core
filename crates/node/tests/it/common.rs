@@ -359,6 +359,23 @@ impl Cluster {
         }
     }
 
+    /// Deletes `segments` on every node until none holds one: a node fetches a listed segment it
+    /// lacks from one that still has it.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a test drops the nodes' stored bytes directly, off any runtime path"
+    )]
+    pub fn forget_segments(&self, segments: &[String]) {
+        let nodes = || self.nodes.iter().flatten().map(|n| &n.node);
+        while nodes().any(|n| segments.iter().any(|h| n.engine.has_segment(h).unwrap())) {
+            for n in nodes() {
+                for h in segments {
+                    n.engine.delete_segment(h).unwrap();
+                }
+            }
+        }
+    }
+
     /// The applied index of `app` on node `i`.
     pub fn applied_on(&self, i: usize, app: &str) -> u64 {
         self.nodes[i]
@@ -624,6 +641,7 @@ fn mpk_build(
         services: None,
         files,
         bytes,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };

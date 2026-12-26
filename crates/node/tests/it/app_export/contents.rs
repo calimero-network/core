@@ -95,15 +95,7 @@ async fn a_missing_segment_is_fetched_and_an_unfetchable_file_is_listed_as_missi
     node.engine.delete_segment(&segment).unwrap();
     assert!(export_ref(&w.bob, &w.app, &big).await.unwrap() == stream(BIG_LEN, 7));
 
-    for i in 0..3 {
-        w.c.nodes[i]
-            .as_ref()
-            .unwrap()
-            .node
-            .engine
-            .delete_segment(&segment)
-            .unwrap();
-    }
+    w.c.forget_segments(&[segment]);
     let again = tempfile::tempdir().unwrap();
     let cut = export_whole(&w.alice, &w.app, again.path(), Some(&mut w.alice_pk))
         .await

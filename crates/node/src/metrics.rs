@@ -493,7 +493,7 @@ pub fn group(route: &str) -> &'static str {
         {
             "sign_in"
         }
-        _ if route.starts_with("/auth") => "account",
+        _ if route.starts_with("/auth") || route.starts_with("/joint-accounts") => "account",
         _ if in_app("/events") || in_app("/presence") => "streams",
         _ if route.starts_with("/apps") => "apps",
         _ if route.starts_with("/orgs") || route.starts_with("/invites") => "orgs",
@@ -734,6 +734,35 @@ pub fn render(out: &mut String) {
         "# HELP calimero_http_requests_shed_total Client requests answered 503 at once because the node already served as many as --max-inflight-requests allows; clients retry them. Steady growth means the node is past what it can serve.\n# TYPE calimero_http_requests_shed_total counter\ncalimero_http_requests_shed_total {}",
         r.requests_shed
     );
+    let (shares, refused) = crate::connections::counts();
+    let _w = writeln!(
+        out,
+        "# HELP calimero_connections_open Connections open to this node, by the share they are held in.\n# TYPE calimero_connections_open gauge"
+    );
+    for c in &shares {
+        let _w = writeln!(
+            out,
+            "calimero_connections_open{{share=\"{}\"}} {}",
+            c.share, c.open
+        );
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_connections_closed_total Connections this node closed on their caller: evicted for a newcomer in a full share, or timeout.\n# TYPE calimero_connections_closed_total counter"
+    );
+    for c in &shares {
+        for (reason, n) in [("evicted", c.evicted), ("timeout", c.timed_out)] {
+            let _w = writeln!(
+                out,
+                "calimero_connections_closed_total{{share=\"{}\",reason=\"{reason}\"}} {n}",
+                c.share
+            );
+        }
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_connections_refused_total Connections and requests refused at once because clients hold as many connections as this node takes. Steady growth means more clients than the node can hold, or callers that keep connections open.\n# TYPE calimero_connections_refused_total counter\ncalimero_connections_refused_total {refused}"
+    );
     let _w = writeln!(
         out,
         "# HELP calimero_relayed_requests_total Requests this node relayed whole to a node holding the organization they name, because it holds no copy, by route template. A client follows the holder it is named after the first, so each organization or app costs about one; steady growth on one route is a client that does not follow holders.\n# TYPE calimero_relayed_requests_total counter"
@@ -956,18 +985,19 @@ pub struct RaftSample {
     pub restarts: u64,
 }
 
-/// Read `g`'s Raft metrics.
+/// Read `g`'s Raft metrics; `status` says whether this node counts as its leader.
 pub fn raft_sample<M: calimero_log::Machine>(
     group: String,
     g: &calimero_log::Group<M>,
+    status: &calimero_log::Status,
 ) -> RaftSample {
-    let status = g.status();
     let m = g.metrics();
     let last = m.last_log_index.unwrap_or(0);
     let applied = m.last_applied.map_or(0, |l| l.index);
     let follower_lag = m
         .replication
         .iter()
+        .filter(|_| status.is_leader)
         .flatten()
         .filter(|(peer, _)| Some(**peer) != status.leader)
         .map(|(peer, matched)| (*peer, last.saturating_sub(matched.map_or(0, |l| l.index))))
@@ -1279,6 +1309,12 @@ pub fn render_process(out: &mut String) {
             .ok()
             .map(|d| (d.flatten().count() as u64).saturating_sub(1));
         gauge(out, "process_open_fds", "Open file descriptors.", fds);
+        gauge(
+            out,
+            "process_max_fds",
+            "File descriptors this process may open.",
+            Some(crate::connections::open_files()),
+        );
         if let Some(cpu) = std::fs::read_to_string("/proc/self/stat")
             .ok()
             .as_deref()

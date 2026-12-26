@@ -100,9 +100,9 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::api::{
-    consent, create_invite, create_org, owner_holds, person, redeem_invite, set_outbound_approval,
-    set_release_approval, signed_in, upgrade_app, ConfirmBody, InviteBody, OutboundApprovalBody,
-    Principal, ReleaseApprovalBody, UpgradeBody,
+    boxed, consent, create_invite, create_org, owner_holds, person, redeem_invite,
+    set_outbound_approval, set_release_approval, signed_in, upgrade_app, ConfirmBody, InviteBody,
+    OutboundApprovalBody, Principal, ReleaseApprovalBody, UpgradeBody,
 };
 use crate::error::ApiError;
 use crate::node::Node;
@@ -968,6 +968,16 @@ pub(crate) async fn declared_min_runtime(
         .clone())
 }
 
+/// What release `v` of `package` lets visitors use beyond its public methods (`visitors` in
+/// its verified manifest, cached with its other facts; absent is nothing).
+pub(crate) async fn declared_visitors(
+    node: &Node,
+    package: &str,
+    v: &PackageVersion,
+) -> Result<Option<calimero_bundle::BundleVisitors>, ApiError> {
+    Ok(release_facts(node, package, v).await?.manifest.visitors)
+}
+
 /// The instance mode release `v` of `package` declares in its verified manifest
 /// (`instanceOrg`; absent is `either`), for a release recorded before the node kept it.
 pub(crate) async fn declared_instance_org(
@@ -1140,16 +1150,23 @@ fn policy_json(r: &calimero_tee_release::NodeRelease) -> Value {
         .profiles
         .iter()
         .map(|(name, m)| {
-            (
-                name,
-                json!({
-                    "mrtd": m.allowed_mrtd,
-                    "rtmr0": m.allowed_rtmr0,
-                    "rtmr1": m.allowed_rtmr1,
-                    "rtmr2": m.allowed_rtmr2,
-                    "rtmr3": m.allowed_rtmr3,
-                }),
-            )
+            // Keys inserted in sorted order, with `firmware` (only when
+            // published, so a release without pairs keeps its digest) first.
+            let mut profile = serde_json::Map::new();
+            if !m.allowed_firmware.is_empty() {
+                let _prev = profile.insert("firmware".to_owned(), json!(m.allowed_firmware));
+            }
+            for (key, list) in [
+                ("mrtd", &m.allowed_mrtd),
+                ("rtmr0", &m.allowed_rtmr0),
+                ("rtmr1", &m.allowed_rtmr1),
+                ("rtmr2", &m.allowed_rtmr2),
+                ("rtmr3", &m.allowed_rtmr3),
+            ] {
+                let _prev = profile.insert(key.to_owned(), json!(list));
+            }
+            let profile = Value::Object(profile);
+            (name, profile)
         })
         .collect();
     // Keys in sorted order, so the bytes do not depend on whether
@@ -1392,11 +1409,15 @@ async fn create_here(
     if !body.about_one_app() && !node.sys(|s| p.origin_admits(s, None)) {
         return Err(instance_site_only());
     }
+    let allowed = |return_to: String| {
+        let (node, account, package) = (&node, &account, package.as_deref());
+        Box::pin(async move { allowed_return_to(node, account, package, &return_to).await })
+    };
     let body = match body.into_org_ask() {
         Ok((ask, return_to)) => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
-            let (action, model) = orgs::request(&node, &account, ask).await?;
-            return hold(&node, account, package, Action::Org(action), model, to).await;
+            let to = allowed(return_to).await?;
+            let (action, model) = boxed(|| orgs::request(&node, &account, ask)).await?;
+            return boxed(|| hold(&node, account, package, Action::Org(action), model, to)).await;
         }
         Err(body) => body,
     };
@@ -1406,24 +1427,26 @@ async fn create_here(
             subject,
             return_to,
         } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
-            let (action, model) = release_request(&node, &account, &scope, subject).await?;
+            let to = allowed(return_to).await?;
+            let (action, model) =
+                boxed(|| release_request(&node, &account, &scope, subject)).await?;
             (action, model, to)
         }
         CreateBody::Upgrade { subject, return_to } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let to = allowed(return_to).await?;
             let (action, model) =
-                upgrade_request(&node, &p, &account, subject, Part::Alone).await?;
+                boxed(|| upgrade_request(&node, &p, &account, subject, Part::Alone)).await?;
             (action, model, to)
         }
         CreateBody::UpgradeUnit { subject, return_to } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
-            let (action, model) = unit_upgrade_request(&node, &p, &account, subject).await?;
+            let to = allowed(return_to).await?;
+            let (action, model) =
+                boxed(|| unit_upgrade_request(&node, &p, &account, subject)).await?;
             (action, model, to)
         }
         CreateBody::Delegate { subject, return_to } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
-            let (action, model) = delegate_request(&node, &p, &account, subject).await?;
+            let to = allowed(return_to).await?;
+            let (action, model) = boxed(|| delegate_request(&node, &p, &account, subject)).await?;
             (action, model, to)
         }
         CreateBody::Outbound {
@@ -1431,56 +1454,59 @@ async fn create_here(
             subject,
             return_to,
         } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let to = allowed(return_to).await?;
             let (action, model) =
-                outbound_request(&node, &account, package.as_deref(), &scope, subject).await?;
+                boxed(|| outbound_request(&node, &account, package.as_deref(), &scope, subject))
+                    .await?;
             (action, model, to)
         }
         CreateBody::CreateOrg { subject, return_to } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let to = allowed(return_to).await?;
             let (action, model) =
-                create_org_request(&node, &account, subject, package.as_deref()).await?;
+                boxed(|| create_org_request(&node, &account, subject, package.as_deref())).await?;
             (action, model, to)
         }
         CreateBody::CreateInvite { subject, return_to } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
-            let (action, model) = create_invite_request(&node, &account, subject).await?;
+            let to = allowed(return_to).await?;
+            let (action, model) = boxed(|| create_invite_request(&node, &account, subject)).await?;
             (action, model, to)
         }
         CreateBody::AcceptInvite { subject, return_to } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let to = allowed(return_to).await?;
             let (action, model) = accept_invite_request(&node, &p, &account, subject)?;
             (action, model, to)
         }
         CreateBody::CreatePublicLink { subject, return_to } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let to = allowed(return_to).await?;
             let (action, model) =
-                public_links::create_request(&node, &p, &account, subject).await?;
+                boxed(|| public_links::create_request(&node, &p, &account, subject)).await?;
             (Action::PublicLink(action), model, to)
         }
         CreateBody::RevokePublicLink { subject, return_to } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let to = allowed(return_to).await?;
             let (action, model) =
-                public_links::revoke_request(&node, &p, &account, subject).await?;
+                boxed(|| public_links::revoke_request(&node, &p, &account, subject)).await?;
             (Action::PublicLink(action), model, to)
         }
         CreateBody::SetBytesEgress { subject, return_to } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
-            let (action, model) = bytes_egress::request(&node, &p, subject).await?;
+            let to = allowed(return_to).await?;
+            let (action, model) = boxed(|| bytes_egress::request(&node, &p, subject)).await?;
             (action, model, to)
         }
         CreateBody::Install { subject, return_to } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
-            let (action, model) = updates::install_request(&node, &p, &account, *subject).await?;
+            let to = allowed(return_to).await?;
+            let (action, model) =
+                boxed(|| updates::install_request(&node, &p, &account, *subject)).await?;
             (action, model, to)
         }
         CreateBody::UpdatePolicy { subject, return_to } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
-            let (action, model) = updates::policy_request(&node, &p, &account, subject).await?;
+            let to = allowed(return_to).await?;
+            let (action, model) =
+                boxed(|| updates::policy_request(&node, &p, &account, subject)).await?;
             (action, model, to)
         }
         CreateBody::Updates { subject, return_to } => {
-            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let to = allowed(return_to).await?;
             let (action, model) = updates::updates_request(&node, &account, subject)?;
             (action, model, to)
         }
@@ -1499,7 +1525,7 @@ async fn create_here(
             return Err(ApiError::internal("an organization request went astray"));
         }
     };
-    hold(&node, account, package, action, model, return_to).await
+    boxed(|| hold(&node, account, package, action, model, return_to)).await
 }
 
 fn instance_site_only() -> ApiError {
@@ -4035,6 +4061,7 @@ pub(crate) fn page_principal(node: &Node, account: &str, sys_index: Option<u64>)
         issuer_release: Some(node.own_release()),
         consent_page: true,
         sys_index,
+        joint_member: None,
     }
 }
 
@@ -4047,23 +4074,18 @@ async fn act(
     let p = page_principal(node, &req.account, sys_index);
     let account_subject = format!("account:{}", req.account);
     let Json(v) = match &req.action {
-        Action::Org(a) => return orgs::act(node, &p, a, confirm).await,
-        Action::PublicLink(a) => return public_links::act(node, &p, a, confirm).await,
+        Action::Org(a) => return boxed(|| orgs::act(node, &p, a, confirm)).await,
+        Action::PublicLink(a) => return boxed(|| public_links::act(node, &p, a, confirm)).await,
         Action::BytesEgress { app, on, .. } => {
-            return bytes_egress::act(node, &p, app, *on, confirm).await
+            return boxed(|| bytes_egress::act(node, &p, app, *on, confirm)).await
         }
         Action::Updates { org } => {
             // Nothing is logged: the passkey shows the list to the person on this page,
             // never to the app that holds its address.
-            let _consent = consent(
-                node,
-                &p,
-                &account_subject,
-                "__view_updates",
-                &json!({ "org": org }),
-                confirm,
-            )
-            .await?;
+            let args = json!({ "org": org });
+            let _consent =
+                boxed(|| consent(node, &p, &account_subject, "__view_updates", &args, confirm))
+                    .await?;
             return Ok(Acted::shown(json!({ "unlocked": true })));
         }
         Action::Install { install, .. } => {
@@ -4076,18 +4098,21 @@ async fn act(
                 "deployment": install.deployment,
                 "org": install.org,
             });
-            let _consent = consent(
-                node,
-                &p,
-                &account_subject,
-                "__create_instance",
-                &args,
-                confirm,
-            )
+            let _consent = boxed(|| {
+                consent(
+                    node,
+                    &p,
+                    &account_subject,
+                    "__create_instance",
+                    &args,
+                    confirm,
+                )
+            })
             .await?;
-            let v =
+            let v = boxed(|| {
                 crate::api::apps::create_installed(node, &p, req.account.clone(), install.clone())
-                    .await?;
+            })
+            .await?;
             let outcome = json!({ "appId": v["appId"], "links": v["links"] });
             return Ok(Acted {
                 shown: outcome.clone(),
@@ -4097,7 +4122,10 @@ async fn act(
         Action::UpdatePolicy {
             org, app, policy, ..
         } => {
-            crate::api::set_upgrade_policy(node, &p, org, app.as_deref(), *policy, confirm).await?
+            boxed(|| {
+                crate::api::set_upgrade_policy(node, &p, org, app.as_deref(), *policy, confirm)
+            })
+            .await?
         }
         Action::ApproveFirst {
             app,
@@ -4108,8 +4136,10 @@ async fn act(
         } => {
             let record = node.app(app).await?;
             let package = package.as_deref();
-            crate::api::approve_upgrade(node, &p, &record, (package, version), *unit, confirm)
-                .await?
+            boxed(|| {
+                crate::api::approve_upgrade(node, &p, &record, (package, version), *unit, confirm)
+            })
+            .await?
         }
         Action::CreateOrg {
             name,
@@ -4128,16 +4158,19 @@ async fn act(
                 args["capabilities"] = json!(bits);
             }
             let _consent =
-                consent(node, &p, &account_subject, "__create_org", &args, confirm).await?;
-            let Json(v) = create_org(
-                node,
-                None,
-                req.account.clone(),
-                name.clone(),
-                None,
-                app_team.clone(),
-                *capabilities,
-            )
+                boxed(|| consent(node, &p, &account_subject, "__create_org", &args, confirm))
+                    .await?;
+            let Json(v) = boxed(|| {
+                create_org(
+                    node,
+                    None,
+                    req.account.clone(),
+                    name.clone(),
+                    None,
+                    app_team.clone(),
+                    *capabilities,
+                )
+            })
             .await?;
             return Ok(Acted {
                 shown: v.clone(),
@@ -4145,20 +4178,22 @@ async fn act(
             });
         }
         Action::CreateInvite { terms } => {
-            let Json(v) = create_invite(
-                node,
-                &p,
-                terms.org.clone(),
-                InviteBody {
-                    role: terms.role,
-                    teams: terms.teams.clone(),
-                    ttl_secs: Some(terms.ttl_secs),
-                    uses: Some(terms.uses),
-                    all_apps: terms.all_apps,
-                    capabilities: terms.capabilities,
-                    confirm,
-                },
-            )
+            let Json(v) = boxed(|| {
+                create_invite(
+                    node,
+                    &p,
+                    terms.org.clone(),
+                    InviteBody {
+                        role: terms.role,
+                        teams: terms.teams.clone(),
+                        ttl_secs: Some(terms.ttl_secs),
+                        uses: Some(terms.uses),
+                        all_apps: terms.all_apps,
+                        capabilities: terms.capabilities,
+                        confirm,
+                    },
+                )
+            })
             .await?;
             // The token goes to the app that asked, over the sealed
             // `/result`, never in the page's answer, which travels in the
@@ -4170,16 +4205,19 @@ async fn act(
         }
         Action::AcceptInvite { token } => {
             // `POST /invites/{token}/redeem` takes no passkey; the page does.
-            let _consent = consent(
-                node,
-                &p,
-                &account_subject,
-                "__accept_invite",
-                &json!({ "inviteKey": crate::proof::invite_key(&token.0) }),
-                confirm,
-            )
+            let args = json!({ "inviteKey": crate::proof::invite_key(&token.0) });
+            let _consent = boxed(|| {
+                consent(
+                    node,
+                    &p,
+                    &account_subject,
+                    "__accept_invite",
+                    &args,
+                    confirm,
+                )
+            })
             .await?;
-            let Json(v) = redeem_invite(node, req.account.clone(), &token.0).await?;
+            let Json(v) = boxed(|| redeem_invite(node, req.account.clone(), &token.0)).await?;
             return Ok(Acted {
                 shown: v.clone(),
                 outcome: Some(v),
@@ -4194,17 +4232,19 @@ async fn act(
                 ReleaseChange::Approve { policy_digest } => (true, Some(policy_digest.as_str())),
                 ReleaseChange::Withdraw => (false, None),
             };
-            set_release_approval(
-                node,
-                &p,
-                scope.clone(),
-                ReleaseApprovalBody {
-                    version: version.clone(),
-                    approved,
-                    confirm,
-                },
-                shown,
-            )
+            boxed(|| {
+                set_release_approval(
+                    node,
+                    &p,
+                    scope.clone(),
+                    ReleaseApprovalBody {
+                        version: version.clone(),
+                        approved,
+                        confirm,
+                    },
+                    shown,
+                )
+            })
             .await?
         }
         Action::UpgradeUnit {
@@ -4216,14 +4256,14 @@ async fn act(
         } => {
             // What the page showed is what is approved: the same members to the same
             // releases, and the same apps created, judged again now.
-            let plan = crate::api::unit_plan(node, &req.account, app, version).await?;
+            let plan = boxed(|| crate::api::unit_plan(node, &req.account, app, version)).await?;
             if &plan.targets != targets {
                 return Err(stale("the releases the unit's apps would move to"));
             }
             if &plan.adds != adds {
                 return Err(stale("the apps the upgrade would create"));
             }
-            Box::pin(crate::api::upgrade_unit(node, &p, app, version, confirm)).await?
+            boxed(|| crate::api::upgrade_unit(node, &p, app, version, confirm)).await?
         }
         Action::Delegate {
             source,
@@ -4233,11 +4273,12 @@ async fn act(
         } => {
             // What the page listed is what is granted: the same methods, judged again now.
             let (_, _, now) =
-                crate::api::apps::delegation_plan(node, &req.account, source, target).await?;
+                boxed(|| crate::api::apps::delegation_plan(node, &req.account, source, target))
+                    .await?;
             if &now != methods {
                 return Err(stale("the methods the app's release lists"));
             }
-            crate::api::apps::delegate(node, &p, source, target, confirm).await?
+            boxed(|| crate::api::apps::delegate(node, &p, source, target, confirm)).await?
         }
         Action::Upgrade {
             app,
@@ -4256,24 +4297,25 @@ async fn act(
                 service: service.clone(),
                 compute: false,
             };
-            if &crate::api::adds_to(node, &record, Some(&to)).await? != adds {
+            if &boxed(|| crate::api::adds_to(node, &record, Some(&to))).await? != adds {
                 return Err(stale("the apps the upgrade would create"));
             }
-            // Boxed: an upgrade that creates apps nests their creates too deep for a worker's stack.
-            Box::pin(upgrade_app(
-                node,
-                &p,
-                app.clone(),
-                UpgradeBody {
-                    package: Some(package.clone()),
-                    version: Some(version.clone()),
-                    service: service.clone(),
-                    move_lineage: *move_lineage,
-                    confirm,
-                    ..UpgradeBody::default()
-                },
-                None,
-            ))
+            boxed(|| {
+                upgrade_app(
+                    node,
+                    &p,
+                    app.clone(),
+                    UpgradeBody {
+                        package: Some(package.clone()),
+                        version: Some(version.clone()),
+                        service: service.clone(),
+                        move_lineage: *move_lineage,
+                        confirm,
+                        ..UpgradeBody::default()
+                    },
+                    None,
+                )
+            })
             .await?
         }
         Action::Outbound {
@@ -4282,19 +4324,21 @@ async fn act(
             prefixes,
             ..
         } => {
-            set_outbound_approval(
-                node,
-                &p,
-                scope.clone(),
-                OutboundApprovalBody {
-                    package: package.clone(),
-                    prefixes: calimero_primitives::outbound::OutboundSelection::Prefixes(
-                        prefixes.clone(),
-                    ),
-                    replace: false,
-                    confirm,
-                },
-            )
+            boxed(|| {
+                set_outbound_approval(
+                    node,
+                    &p,
+                    scope.clone(),
+                    OutboundApprovalBody {
+                        package: package.clone(),
+                        prefixes: calimero_primitives::outbound::OutboundSelection::Prefixes(
+                            prefixes.clone(),
+                        ),
+                        replace: false,
+                        confirm,
+                    },
+                )
+            })
             .await?
         }
     };
@@ -4682,6 +4726,7 @@ mod tests {
             calimero_tee_release::ProfileMeasurements {
                 allowed_mrtd: vec!["aa".into()],
                 allowed_rtmr0: vec![],
+                allowed_firmware: vec![],
                 allowed_rtmr1: vec!["bb".into()],
                 allowed_rtmr2: vec!["cc".into()],
                 allowed_rtmr3: vec!["dd".into()],
@@ -4699,5 +4744,70 @@ mod tests {
             p.allowed_rtmr3 = vec!["ee".into()];
         }
         assert_ne!(a, policy_digest(&other));
+    }
+
+    /// A one-profile release with the given pairs.
+    fn pinned_release(pairs: Vec<(String, String)>) -> calimero_tee_release::NodeRelease {
+        let mut profiles = BTreeMap::new();
+        let _prev = profiles.insert(
+            "gcp-small".to_owned(),
+            calimero_tee_release::ProfileMeasurements {
+                allowed_mrtd: vec!["aa".into()],
+                allowed_rtmr0: vec!["a0".into()],
+                allowed_firmware: pairs,
+                allowed_rtmr1: vec!["bb".into()],
+                allowed_rtmr2: vec!["cc".into()],
+                allowed_rtmr3: vec!["dd".into()],
+                allowed_tcb_statuses: vec![],
+            },
+        );
+        calimero_tee_release::NodeRelease {
+            version: "1.2.3".into(),
+            profiles,
+        }
+    }
+
+    #[test]
+    fn a_release_without_pairs_keeps_its_pinned_digest() {
+        assert_eq!(
+            policy_digest(&pinned_release(vec![])),
+            "7b1631331bd9ea1eac32661aea094a6bab580090b692c767a7799cd96c95722c"
+        );
+    }
+
+    #[test]
+    fn a_release_with_pairs_has_a_pinned_digest() {
+        assert_eq!(
+            policy_digest(&pinned_release(vec![("aa".into(), "a0".into())])),
+            "f1f8ddf423e51fd0d6f0cb3c080933a45c6d3915599e04efaab2fafe81b724ce"
+        );
+    }
+
+    #[test]
+    fn a_policy_digest_covers_firmware_pairs_not_just_their_values() {
+        let release = |pairs: Vec<(String, String)>| {
+            let mut profiles = BTreeMap::new();
+            let _prev = profiles.insert(
+                "gcp-small".to_owned(),
+                calimero_tee_release::ProfileMeasurements {
+                    allowed_mrtd: vec!["m1".into(), "m2".into()],
+                    allowed_rtmr0: vec!["r1".into(), "r2".into()],
+                    allowed_firmware: pairs,
+                    allowed_rtmr1: vec!["bb".into()],
+                    allowed_rtmr2: vec!["cc".into()],
+                    allowed_rtmr3: vec!["dd".into()],
+                    allowed_tcb_statuses: vec![],
+                },
+            );
+            calimero_tee_release::NodeRelease {
+                version: "1.2.3".into(),
+                profiles,
+            }
+        };
+        let pair = |m: &str, r: &str| (m.to_owned(), r.to_owned());
+        let straight = release(vec![pair("m1", "r1"), pair("m2", "r2")]);
+        let crossed = release(vec![pair("m1", "r2"), pair("m2", "r1")]);
+        assert_ne!(policy_digest(&straight), policy_digest(&crossed));
+        assert_ne!(policy_digest(&straight), policy_digest(&release(vec![])));
     }
 }

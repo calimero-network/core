@@ -21,6 +21,7 @@ mod apps;
 mod attestation;
 mod calls;
 mod cluster_version;
+mod founding;
 mod frontends;
 mod governance;
 mod membership;
@@ -335,6 +336,7 @@ fn mpk_full(
         guests: None,
         files: None,
         bytes: None,
+        visitors: None,
         lineage: None,
         outbound: outbound.iter().map(|u| (*u).to_owned()).collect(),
         secrets: None,

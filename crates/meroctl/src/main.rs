@@ -33,6 +33,7 @@ mod endpoints;
 mod env;
 mod file;
 mod group;
+mod joint;
 mod local;
 mod make;
 mod namespace;
@@ -210,6 +211,10 @@ enum Cmd {
     /// This account: passkeys (devices), API keys, usage, approvals.
     #[command(subcommand)]
     Account(account::AccountCmd),
+    /// Joint accounts: accounts several accounts hold together, which act only when enough of
+    /// them approve, each with their own passkey.
+    #[command(subcommand)]
+    Joint(joint::JointCmd),
     /// A development cluster on this machine (`merod local` in the release's
     /// image, or from PATH with `--local`): up, down, status; and the loop
     /// around it: dev, test, compute run.
@@ -483,7 +488,10 @@ async fn main() -> eyre::Result<()> {
         return proxy::run(args, home, url, trust.policy(), cli.api_key.clone()).await;
     }
     let mut env = Env::connect(home, url, trust, cli.api_key.clone(), cli.ops_token.clone())?;
-    env.operator_key_file.clone_from(&cli.operator_key_file);
+    env.operator_key_file = cli
+        .operator_key_file
+        .clone()
+        .or_else(|| local::operator_key_file_for(&env.home, &env.url));
 
     if let Cmd::Ops(cmd) = cli.cmd {
         return print(&ops::run(cmd, &env).await?);
@@ -572,6 +580,7 @@ async fn main() -> eyre::Result<()> {
         Cmd::Namespace(cmd) => namespace::run(cmd, &env).await?,
         Cmd::Group(cmd) => group::run(cmd, &env).await?,
         Cmd::Account(cmd) => account::run(cmd, &env).await?,
+        Cmd::Joint(cmd) => joint::run(cmd, &env).await?,
         Cmd::Dev(cmd) => return dev::run(cmd, &env).await,
         Cmd::Network(NetworkCmd::Status) => to_json(&env.client.public().health().await?)?,
         Cmd::Raw {

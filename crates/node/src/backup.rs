@@ -97,7 +97,8 @@ pub struct BackupReport {
     /// yet, or left to their leader, which answered while this node's copy was behind.
     pub skipped: Vec<String>,
     /// The groups whose backup may be behind their leader: no leader confirmed what this node
-    /// had applied. A group whose snapshot does not come is an error.
+    /// had applied, or the node still gets its first copy of the app and backed up nothing. A
+    /// group whose snapshot does not come is an error.
     pub behind: Vec<BehindGroup>,
     /// The subjects in `backed_up` whose backup does not open: an operator's backup then fails.
     #[serde(skip)]
@@ -110,7 +111,7 @@ pub struct BackupReport {
 pub struct BehindGroup {
     /// Its subject, as [`BackupReport::backed_up`] names it.
     pub subject: String,
-    /// The index of the snapshot backed up; `null` only from an earlier release.
+    /// The index of the snapshot backed up; `null` while the node still gets its first copy.
     pub index: Option<u64>,
     /// What the node had applied of it: as `index`.
     pub applied: u64,

@@ -17,11 +17,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use calimero_log::{Comparison, Digests, GroupId, NodeId};
+use calimero_log::{Comparison, Digests, Group, GroupId, NodeId};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info};
 
 use super::Node;
+use crate::app::AppMachine;
 
 /// How often the leader of each app group compares its replicas' digests.
 pub const DIGEST_COMPARE_EVERY: Duration = Duration::from_secs(60);
@@ -57,21 +58,27 @@ pub struct Compared {
 /// A group's status and digests, whatever its machine.
 type GroupDigests = (calimero_log::Status, Option<Digests>);
 
+/// `g`'s digests, once it applied anything and while no install holds its state.
+fn app_digests(g: &Group<AppMachine>) -> Option<Digests> {
+    (g.applied() > 0 && !g.installing())
+        .then(|| g.digests())
+        .flatten()
+}
+
 impl Node {
     /// The status and digests of every group this node hosts: its app groups and its
     /// system groups.
     fn every_groups_digests(&self) -> Vec<(GroupId, calimero_log::Status, Option<Digests>)> {
-        let mut out: Vec<_> = self
+        let apps: Vec<_> = self
             .apps
             .read()
-            .map(|a| {
-                a.iter()
-                    .map(|(id, g)| (*id, g.status(), g.digests()))
-                    .collect()
-            })
+            .map(|a| a.values().cloned().collect())
             .unwrap_or_default();
+        let mut out: Vec<_> = (apps.iter())
+            .map(|g| (g.id(), g.status(), app_digests(g)))
+            .collect();
         for g in self.system_family() {
-            out.push((g.id(), g.status(), g.digests()));
+            out.push((g.id(), self.family_status(&g), g.digests()));
         }
         out
     }
@@ -79,7 +86,7 @@ impl Node {
     /// [`Self::every_groups_digests`] of one group.
     fn group_digests(&self, group: GroupId) -> Option<GroupDigests> {
         if let Some(g) = self.app_group(group) {
-            return Some((g.status(), g.digests()));
+            return Some((g.status(), app_digests(&g)));
         }
         self.system_family()
             .into_iter()

@@ -260,7 +260,7 @@ feature gate is new:
 | `setCapabilities` | `POST /orgs/{org}/capabilities` | with `team`: its managers or `MANAGE_MEMBERS` there; without: an admin (`403`); a team the asker sees, a member with a row there (`404`) |
 | `setAllApps` | `POST /orgs/{org}/all-apps` | an admin (`403`); a member (`404`), and a change (`409`) |
 | `setEgress` | `POST /orgs/{org}/egress`, or `POST /apps/{app}/egress` with `app` | an admin (`403`); a member (`404`), the app in the organization (`404`), and a change (`409`). Turning egress back on (`egress: true`) is made only here: the routes refuse it elsewhere `403 CONSENT_PAGE_REQUIRED` |
-| `createPublicLink` | `POST /apps/{app}/public-links` | whoever may change the instance's access (`403`); an instance of the session's own package (`404`, another package's instance of any kind answers nothing more), its organization allowing public links (`403`), the feature active (`409`), and terms the route takes (`400`: `label`, `expiresAt`, `ratePerMinute`), so terms the route would refuse never get a page |
+| `createPublicLink` | `POST /apps/{app}/public-links` | whoever may change the instance's access (`403`); an instance of the session's own package (`404`, another package's instance of any kind answers nothing more), its organization allowing public links (`403`), the feature active (`409`, and for `maxBodyBytes` above 0 the cluster version that brings `visitorBodies`), and terms the route takes (`400`: `label`, `expiresAt`, `ratePerMinute`, `maxBodyBytes` at most 16 MiB), so terms the route would refuse never get a page. A link that takes visitors' bodies says so on the sheet in plain words ("Visitors may send files up to 10 MiB through this link") |
 | `revokePublicLink` | `DELETE /apps/{app}/public-links/{link}` | the link's creator, or whoever may change the instance's access; else `404`, as for a link that does not exist. The page names the link by its label |
 | `setBytesEgress` | `POST /apps/{app}/egress/bytes` | the instance's owner or an admin of its organization (`403`; a member sees the app, so is told); an instance of the session's own package (`404`, another package's instance of any kind answers nothing more); turning it on needs a release that declares `bytes.egress` (`409 BYTES_EGRESS_NOT_DECLARED`). The page says what changes: on, the app's public views and file downloads answer people without access to the workspace (no membership and no access grant), without signing in, and the app's own code can read file contents; off, public views and downloads to people without access stop (a public link's visitors included), the app's code cannot read file contents, and the owner, members and callers an access grant admits keep streaming files |
 
@@ -506,6 +506,12 @@ that passkey is removed, the key opens nothing. With it, `POST
   and approved with one the account has;
 - `passkey/remove { credentialId }`: as `DELETE /auth/passkeys/{cred}`;
 - `recovery`: set or replace the recovery code, shown once;
+- `joint/accept { account }`: accept a
+  [joint account](/protocol/identities/#joint-accounts) the person is a member
+  of;
+- `joint/approve { account, action }`: approve an action that waits on one's
+  members, as `POST /joint-accounts/{account}/approve`. `model` lists the
+  accounts and what waits on them, with the app and receiver by name and id;
 - `export { app }`: the whole export `POST /apps/{app}/export` streams, for
   an instance the person owns or administers;
 - `signout`: the key is forgotten.
@@ -671,7 +677,7 @@ text only.
 | `createInvite` | `org:<org> / __create_invite / system::invite_args` (logged, as the route's) |
 | `acceptInvite` | `account:<a> / __accept_invite / { inviteKey }` (not logged; the log records `RedeemInvite`) |
 | `leaveOrg`, `removeMember` | `org:<org> / __remove_member / { account }` (oneself for `leaveOrg`) |
-| `setMemberRole` | `org:<org> / __set_org_role / { account, role }` |
+| `setMemberRole` | `org:<org> / __set_org_role / { account, role, joint? }` |
 | `setMemberTeams` | `org:<org> / __set_team_members / { account, teams }` |
 | `removeMemberTeams` | `org:<org> / __remove_team_members / { account, teams }` |
 | `revokeInvite` | `org:<org> / __revoke_invite / { inviteKey }` |
@@ -680,7 +686,7 @@ text only.
 | `setCapabilities` | a member's: `org:<org> / __set_capabilities / { team, account, capabilities }`; a default: `__set_default_capabilities / { capabilities }` or `{ team, capabilities }` |
 | `setAllApps` | `org:<org> / __set_all_apps / { account, allApps }` |
 | `setEgress` | `org:<org> / __set_egress / { app, egress }` (`app: null` for the organization) |
-| `createPublicLink` | `<app> / __create_public_link / { linkKey, label, expiresAt, ratePerMinute }` (logged, as the route's; one approval makes one link) |
+| `createPublicLink` | `<app> / __create_public_link / { linkKey, label, expiresAt, ratePerMinute }`, with `maxBodyBytes` when it is above 0 (logged, as the route's; one approval makes one link) |
 | `revokePublicLink` | `<app> / __revoke_public_link / { linkKey }` (logged, as the route's) |
 | `setBytesEgress` | `<app> / __bytes_egress / { on }` (logged, as the route's) |
 
@@ -853,8 +859,8 @@ the finish.
 
 The account screens are `account_page/manage.rs` (`ManageGrants`, `MANAGE_TTL`,
 `MAX_MANAGE_GRANTS`, `MAX_LISTED_APPS`), signing in through `auth::account_page_manage_begin` /
-`_finish` and acting as `consent_page::page_principal` through `api::remove_passkey` and
-`app_export::export_app_as`, and through the setup's own `account_page::change` for the recovery
+`_finish` and acting as `consent_page::page_principal` through `api::remove_passkey`,
+`joint::accept_joint_as`, `joint::approve_joint_as` and `app_export::export_app_as`, and through the setup's own `account_page::change` for the recovery
 code and the add-passkey pair. Their page shares the setup's script (`consent_page/common.js`:
 `stepUp`, `newPasskey`).
 

@@ -47,6 +47,8 @@ struct Declares<'a> {
     name: Option<&'a str>,
     /// `bytes.egress`.
     bytes_egress: bool,
+    /// `visitors.bodies`.
+    visitor_bodies: bool,
 }
 
 /// A signed single-service `.mpk` of `PACKAGE`, and its manifest's hash.
@@ -117,6 +119,11 @@ fn release_of(
         bytes: d
             .bytes_egress
             .then_some(calimero_bundle::BundleBytes { egress: true }),
+        visitors: d.visitor_bodies.then_some(calimero_bundle::BundleVisitors {
+            presence: false,
+            events: false,
+            bodies: true,
+        }),
         recipes: Vec::new(),
         signature: None,
     };

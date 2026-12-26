@@ -1196,6 +1196,8 @@ pub struct LinkView {
     pub expired: bool,
     #[serde(rename = "ratePerMinute")]
     pub rate_per_minute: u64,
+    #[serde(rename = "maxBodyBytes")]
+    pub max_body_bytes: u64,
     #[serde(rename = "createdBy")]
     pub created_by: String,
     #[serde(rename = "createdAt")]
@@ -1349,6 +1351,15 @@ pub struct OpsGroups {
     pub node: u64,
     pub items: Vec<OpsGroupsItemsItem>,
     pub next: Option<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/joint-accounts`: whether the operator turned joint accounts on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointSetting {
+    pub allowed: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2966,6 +2977,99 @@ pub struct AccountView {
     pub extra: Map<String, Value>,
 }
 
+/// `GET /joint-accounts`: the caller's joint accounts, each with its members and the actions waiting on them (`args` is the action's own, free-form; `expiresAt` in Unix seconds).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointAccounts {
+    pub items: Vec<JointAccount>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An account its members hold together: what it does needs `threshold` of them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointAccount {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    pub name: String,
+    pub threshold: u64,
+    pub members: Vec<JointMember>,
+    pub actions: Vec<JointAction>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A member of a joint account, and whether they accepted it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointMember {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    pub name: String,
+    pub accepted: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointActionRelease {
+    pub package: String,
+    pub version: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub service: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute: Option<bool>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve` and `/withdraw`; `release` is the one an upgrade moves the app to, `null` for any other action and a raw bundle.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointAction {
+    pub id: String,
+    pub subject: String,
+    pub method: String,
+    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+    pub args: Value,
+    pub release: Option<JointActionRelease>,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
+    #[serde(rename = "approvedBy")]
+    pub approved_by: Vec<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `POST /joint-accounts/{account}/approve`: who approved the action, how many more members must, and until when (Unix seconds).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointApprovals {
+    #[serde(rename = "approvedBy")]
+    pub approved_by: Vec<String>,
+    pub needed: u64,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `POST /joint-accounts`: the account made.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointAccountMade {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PendingChange {
@@ -4446,6 +4550,16 @@ pub struct InitFailed {
     pub error: Value,
 }
 
+/// `details` of a `409 JOINT_APPROVALS_NEEDED`: who approved the action, how many more members must, and until when (Unix seconds).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointApprovalsNeeded {
+    #[serde(rename = "approvedBy")]
+    pub approved_by: Vec<String>,
+    pub needed: u64,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
+}
+
 /// `details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryNotReady {
@@ -4908,7 +5022,7 @@ pub struct NodeRecord {
     pub extra: Map<String, Value>,
 }
 
-/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
+/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Quotas {
     #[serde(rename = "maxAppsPerAccount")]
@@ -4954,6 +5068,10 @@ pub struct Quotas {
     pub max_export_streams_per_node: u64,
     #[serde(rename = "maxRefExportStreamsPerNode")]
     pub max_ref_export_streams_per_node: u64,
+    #[serde(rename = "maxClientConnectionsPerNode")]
+    pub max_client_connections_per_node: u64,
+    #[serde(rename = "maxReservedConnectionsPerNode")]
+    pub max_reserved_connections_per_node: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5026,6 +5144,10 @@ pub struct QuotaSettings {
     pub max_export_streams_per_node: u64,
     #[serde(rename = "maxRefExportStreamsPerNode")]
     pub max_ref_export_streams_per_node: u64,
+    #[serde(rename = "maxClientConnectionsPerNode")]
+    pub max_client_connections_per_node: u64,
+    #[serde(rename = "maxReservedConnectionsPerNode")]
+    pub max_reserved_connections_per_node: u64,
     pub orgs: BTreeMap<String, OrgQuotas>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -7599,6 +7721,19 @@ pub struct OperatorSecretChange {
     pub operator_proof: Option<OperatorProof>,
 }
 
+/// What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount` and the member who receives it (`to`, the caller when left out).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppExport {
+    #[serde(rename = "jointAccount")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint_account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<Confirm>,
+}
+
 /// The body of a step-up that names nothing else: none (or `{}`) at first, the passkey assertion after the `412`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ConfirmOnly {
@@ -7606,7 +7741,7 @@ pub struct ConfirmOnly {
     pub confirm: Option<Confirm>,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuotaChanges {
@@ -7686,6 +7821,12 @@ pub struct QuotaChanges {
     #[serde(rename = "maxRefExportStreamsPerNode")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ref_export_streams_per_node: Option<u64>,
+    #[serde(rename = "maxClientConnectionsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_client_connections_per_node: Option<u64>,
+    #[serde(rename = "maxReservedConnectionsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_reserved_connections_per_node: Option<u64>,
     #[serde(rename = "maxConcurrentRuns")]
     #[serde(
         default,
@@ -7855,11 +7996,14 @@ pub struct AppUpgradeRequest {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    #[serde(rename = "jointAccount")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint_account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrate: Option<String>,
     #[serde(rename = "moveLineage")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_lineage: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub migrate: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -8438,6 +8582,9 @@ pub struct ConsentPageCreateRequestCreatePublicLinkSubject {
     #[serde(rename = "ratePerMinute")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_per_minute: Option<u64>,
+    #[serde(rename = "maxBodyBytes")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -8765,7 +8912,7 @@ pub struct OpsPricesSetRequestTable {
     pub egress_gib: u64,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpsQuotasSetRequest {
@@ -8849,6 +8996,12 @@ pub struct OpsQuotasSetRequest {
     #[serde(rename = "maxRefExportStreamsPerNode")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ref_export_streams_per_node: Option<u64>,
+    #[serde(rename = "maxClientConnectionsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_client_connections_per_node: Option<u64>,
+    #[serde(rename = "maxReservedConnectionsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_reserved_connections_per_node: Option<u64>,
     #[serde(rename = "maxConcurrentRuns")]
     #[serde(
         default,

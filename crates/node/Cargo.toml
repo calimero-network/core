@@ -19,8 +19,11 @@ futures-util.workspace = true
 hex.workspace = true
 hickory-resolver.workspace = true
 http-body.workspace = true
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 imbl.workspace = true
 reqwest = { workspace = true, features = ["json", "stream"] }
+rustix.workspace = true
 ring.workspace = true
 semver.workspace = true
 serde = { workspace = true, features = ["derive"] }

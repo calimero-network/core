@@ -242,6 +242,9 @@ struct SnapshotRecord {
 /// ([`DigestAt`]), committed with every batch that moves it.
 pub(crate) const DIGEST_META: &str = "digest";
 
+/// The `meta` row there from a replace until its state is handed on ([`crate::Group::hand_on_replaced`]).
+pub(crate) const REPLACED_META: &str = "replaced";
+
 /// Keep `at` among the recorded digests, at most [`DIGEST_KEPT`] of them.
 fn record(recorded: &mut VecDeque<DigestAt>, at: DigestAt) {
     recorded.push_back(at);
@@ -612,9 +615,11 @@ pub(crate) fn reload<M: Machine>(
     st: &mut Applied<M>,
     applied_tx: &watch::Sender<u64>,
 ) -> eyre::Result<()> {
+    state.begin_install();
     let generation = load_generation(db, state.group())?;
     state.generation.store(generation, Ordering::Release);
     load(db, state, st)?;
+    state.end_install();
     let _previous = applied_tx.send_replace(st.applied_index());
     Ok(())
 }
@@ -1096,6 +1101,65 @@ impl<M: Machine> StateMachine<M> {
         Ok((record, file))
     }
 
+    /// [`reload`] after a failure under the lock `st` is held with; another is logged.
+    fn read_back(&self, st: &mut Applied<M>) {
+        if let Err(e) = reload(&self.db, &self.state, st, &self.applied_tx) {
+            tracing::error!(group = self.group, error = %e,
+                "the group's state could not be read again from the disk");
+        }
+    }
+
+    /// Take the installed generation `next`, of `digest` and `bytes`, for the state.
+    fn switch_to(
+        &self,
+        st: &mut Applied<M>,
+        next: u32,
+        meta: &SnapshotMeta,
+        (digest, bytes): (StateDigest, u64),
+    ) -> eyre::Result<()> {
+        let (db, group) = (&self.db, self.group);
+        let mut switch = Transaction::default();
+        db.stage_meta(&mut switch, group, "generation", &next)?;
+        db.stage_meta(
+            &mut switch,
+            group,
+            "applied",
+            &AppliedMeta {
+                last_applied: meta.last_log_id,
+                membership: meta.last_membership.clone(),
+            },
+        )?;
+        let at = DigestAt {
+            index: meta.last_log_id.map_or(0, |l| l.index),
+            digest,
+        };
+        if !M::IN_MEMORY {
+            db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
+        }
+        let size = st.size.reset(bytes);
+        stage_state_bytes(db, &mut switch, group, at.index, size)?;
+        db.commit(&switch, true)?;
+        self.state.generation.store(next, Ordering::Release);
+        st.size = size;
+        // A state that came by snapshot, not by the entries recorded before.
+        st.recorded.clear();
+        if !M::IN_MEMORY {
+            st.digest = digest;
+            if at.index.is_multiple_of(DIGEST_EVERY) {
+                record(&mut st.recorded, at);
+            }
+        }
+        if M::IN_MEMORY {
+            let data = self.state.get(CHECKPOINT_KEY).unwrap_or_default();
+            st.machine.restore(&data)?;
+        } else {
+            st.machine.restore(&[])?;
+        }
+        st.last_applied = meta.last_log_id;
+        st.membership = meta.last_membership.clone();
+        Ok(())
+    }
+
     fn install(&mut self, meta: &SnapshotMeta, received: SnapshotFile) -> eyre::Result<()> {
         let SnapshotFile { id, path } = received;
         let old = self.state.generation.load(Ordering::Acquire);
@@ -1132,46 +1196,12 @@ impl<M: Machine> StateMachine<M> {
         // to record its file, and never records over the snapshot kept here.
         let _held = self.state.lock_snapshot_record();
         {
+            self.state.begin_install();
             let mut st = self.shared.write().map_err(|e| eyre::eyre!("{e}"))?;
-            let mut switch = Transaction::default();
-            db.stage_meta(&mut switch, group, "generation", &next)?;
-            db.stage_meta(
-                &mut switch,
-                group,
-                "applied",
-                &AppliedMeta {
-                    last_applied: meta.last_log_id,
-                    membership: meta.last_membership.clone(),
-                },
-            )?;
-            let at = DigestAt {
-                index: meta.last_log_id.map_or(0, |l| l.index),
-                digest,
-            };
-            if !M::IN_MEMORY {
-                db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
-            }
-            let size = st.size.reset(bytes);
-            stage_state_bytes(&db, &mut switch, group, at.index, size)?;
-            db.commit(&switch, true)?;
-            self.state.generation.store(next, Ordering::Release);
-            st.size = size;
-            // A state that came by snapshot, not by the entries recorded before.
-            st.recorded.clear();
-            if !M::IN_MEMORY {
-                st.digest = digest;
-                if at.index.is_multiple_of(DIGEST_EVERY) {
-                    record(&mut st.recorded, at);
-                }
-            }
-            if M::IN_MEMORY {
-                let data = self.state.get(CHECKPOINT_KEY).unwrap_or_default();
-                st.machine.restore(&data)?;
-            } else {
-                st.machine.restore(&[])?;
-            }
-            st.last_applied = meta.last_log_id;
-            st.membership = meta.last_membership.clone();
+            // A core started again since then has read the state already, and reads it no more.
+            self.switch_to(&mut st, next, meta, (digest, bytes))
+                .inspect_err(|_| self.read_back(&mut st))?;
+            self.state.end_install();
         }
         db.drop_generation(group, old)?;
         let record = SnapshotRecord {
@@ -1342,10 +1372,7 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
                 // it); until then nothing may read what never committed.
                 tracing::error!(group = sm.group, error = %e,
                     "a batch did not apply: this group's Raft core stops, and restarts from the disk");
-                if let Err(r) = reload(&sm.db, &sm.state, &mut st, &sm.applied_tx) {
-                    tracing::error!(group = sm.group, error = %r,
-                        "the group's state could not be read again from the disk");
-                }
+                sm.read_back(&mut st);
             })
         })
         .await?;
@@ -1487,6 +1514,7 @@ fn replace_state_with<M: Machine>(
         }
         Ok(())
     });
+    let read = read.and_then(|()| holds_rows(rows));
     if let Err(e) = read.and_then(|()| db.commit(&batch, false)) {
         let _ = db.drop_generation(group, next);
         return Err(e);
@@ -1494,10 +1522,14 @@ fn replace_state_with<M: Machine>(
     // A build that read the old generation sees the switch when it comes to
     // record its file, and never brings back the snapshot dropped here.
     let _held = state.lock_snapshot_record();
+    let served = db.get_meta::<SnapshotRecord>(group, "snapshot")?;
     {
         let mut st = shared.write().map_err(|e| eyre::eyre!("{e}"))?;
         let mut switch = Transaction::default();
         db.stage_meta(&mut switch, group, "generation", &next)?;
+        db.stage_meta(&mut switch, group, REPLACED_META, &true)?;
+        // So a snapshot served from here on holds the replaced state.
+        db.stage_drop_meta(&mut switch, group, "snapshot");
         let at = DigestAt {
             index: st.applied_index(),
             digest,
@@ -1514,26 +1546,16 @@ fn replace_state_with<M: Machine>(
         st.recorded.clear();
     }
     db.drop_generation(group, old)?;
-    if let Some(served) = db.get_meta::<SnapshotRecord>(group, "snapshot")? {
-        db.drop_meta(group, "snapshot")?;
+    if let Some(served) = served {
         db.leases.retire(&db.snapshot_dir.join(&served.file));
     }
     Ok(rows)
 }
 
-/// Replace an in-memory machine's whole state with `data` (what
-/// [`Machine::snapshot`] answers), keeping where the group stands in its log:
-/// the caller then builds a snapshot, which checkpoints it. Only the group's
-/// sole voter may do this (`calimero_log::Group::replace_machine_data`).
-pub(crate) fn replace_machine_data<M: Machine>(
-    shared: &Shared<M>,
-    data: &[u8],
-) -> eyre::Result<()> {
-    if !M::IN_MEMORY {
-        eyre::bail!("a disk machine's state is replaced from a snapshot file");
-    }
-    let mut st = shared.write().map_err(|e| eyre::eyre!("{e}"))?;
-    st.machine.restore(data)
+/// Refuses a backup of no rows: replacing a state with it would only empty the group.
+fn holds_rows(rows: u64) -> eyre::Result<()> {
+    eyre::ensure!(rows > 0, "the backup holds no state");
+    Ok(())
 }
 
 /// Where a row of group `from` lives in group `to`: a hidden key (its row is an
@@ -1831,7 +1853,9 @@ pub(crate) fn replace_state_rows<M: Machine>(
         }
         Ok(())
     };
-    let staged = rows(&mut stage).and_then(|()| db.commit(&batch, false));
+    let staged = rows(&mut stage)
+        .and_then(|()| holds_rows(count))
+        .and_then(|()| db.commit(&batch, false));
     if let Err(e) = staged {
         let _ = db.drop_generation(group, next);
         return Err(e);
@@ -1839,10 +1863,14 @@ pub(crate) fn replace_state_rows<M: Machine>(
     // A build that read the old generation sees the switch when it comes to
     // record its file, and never brings back the snapshot dropped here.
     let _held = state.lock_snapshot_record();
+    let served = db.get_meta::<SnapshotRecord>(group, "snapshot")?;
     {
         let mut st = shared.write().map_err(|e| eyre::eyre!("{e}"))?;
         let mut switch = Transaction::default();
         db.stage_meta(&mut switch, group, "generation", &next)?;
+        db.stage_meta(&mut switch, group, REPLACED_META, &true)?;
+        // So a snapshot served from here on holds the replaced state.
+        db.stage_drop_meta(&mut switch, group, "snapshot");
         let at = DigestAt {
             index: st.applied_index(),
             digest,
@@ -1859,8 +1887,7 @@ pub(crate) fn replace_state_rows<M: Machine>(
         st.recorded.clear();
     }
     db.drop_generation(group, old)?;
-    if let Some(served) = db.get_meta::<SnapshotRecord>(group, "snapshot")? {
-        db.drop_meta(group, "snapshot")?;
+    if let Some(served) = served {
         db.leases.retire(&db.snapshot_dir.join(&served.file));
     }
     Ok(count)
@@ -2074,6 +2101,93 @@ mod large_rows {
             .map_err(|e| eyre::eyre!("{e}"))?;
         let held = joining.shared.read().unwrap().machine.0.clone();
         Ok((format, held))
+    }
+
+    /// A machine that notes, each time it reads its state back, whether an install was said to
+    /// hold it, and fails to the next `broken` times.
+    #[derive(Default)]
+    struct Watching {
+        state: Option<GroupState>,
+        said: Arc<std::sync::Mutex<Vec<bool>>>,
+        broken: Arc<std::sync::atomic::AtomicU8>,
+    }
+
+    impl Machine for Watching {
+        fn attach(&mut self, state: GroupState) {
+            self.state = Some(state);
+        }
+
+        fn apply(&mut self, _index: u64, _command: &[u8], state: &mut StateTx<'_>) -> Vec<u8> {
+            state.put(b"k".to_vec(), b"v".to_vec());
+            Vec::new()
+        }
+
+        fn restore(&mut self, _data: &[u8]) -> eyre::Result<()> {
+            let installing = &self.state.as_ref().unwrap().flags.installing;
+            (self.said.lock().unwrap()).push(installing.load(Ordering::Acquire));
+            let left = self.broken.load(Ordering::Acquire);
+            self.broken.store(left.saturating_sub(1), Ordering::Release);
+            eyre::ensure!(left == 0, "no state");
+            Ok(())
+        }
+    }
+
+    /// An install says that it holds the state for as long as it does. One that fails half way
+    /// reads the state again, and says so until that was done.
+    #[tokio::test]
+    async fn an_install_says_so_until_it_ends() {
+        let open = |dir: &std::path::Path, machine| {
+            let db = Db::open(dir, &[5; 32]).unwrap();
+            StateMachine::open(1, db, machine, Arc::new(watch::channel(0).0)).unwrap()
+        };
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut leader = open(a.path(), Watching::default());
+        let log_id = LogId::new(
+            CommittedLeaderId {
+                term: 1,
+                node_id: 1,
+            },
+            1,
+        );
+        let payload = EntryPayload::Normal(Bytes(Vec::new()));
+        leader
+            .apply_entries(vec![Entry { log_id, payload }])
+            .await
+            .unwrap();
+        let built = leader.build().unwrap();
+        let sent = built.snapshot.file();
+        let machine = Watching::default();
+        let (said, broken) = (Arc::clone(&machine.said), Arc::clone(&machine.broken));
+        let mut behind = open(b.path(), machine);
+        for (failures, reads) in [(0, 1), (1, 2), (2, 2)] {
+            broken.store(failures, Ordering::Release);
+            said.lock().unwrap().clear();
+            let path = receiving_file(&behind.db, 1);
+            let _bytes = std::fs::copy(&sent.path, &path).unwrap();
+            let received = SnapshotData::File(SnapshotFile {
+                id: sent.id.clone(),
+                path,
+            });
+            let installed = behind.install_snapshot(&built.meta, received).await;
+            assert_eq!(installed.is_err(), failures > 0);
+            assert_eq!(*said.lock().unwrap(), vec![true; reads]);
+            let half_read = behind.state.flags.installing.load(Ordering::Acquire);
+            assert_eq!(half_read, failures == 2);
+        }
+        for fails in [true, false] {
+            broken.store(u8::from(fails), Ordering::Release);
+            said.lock().unwrap().clear();
+            behind
+                .state
+                .flags
+                .installing
+                .store(fails, Ordering::Release);
+            let mut st = behind.shared.write().unwrap();
+            let read = reload(&behind.db, &behind.state, &mut st, &behind.applied_tx);
+            assert_eq!(read.is_err(), fails);
+            assert_eq!(*said.lock().unwrap(), [true]);
+            assert_eq!(behind.state.flags.installing.load(Ordering::Acquire), fails);
+        }
     }
 
     /// An in-memory machine's state is one row, and its snapshot wrote

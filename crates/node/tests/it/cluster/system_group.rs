@@ -70,20 +70,29 @@ async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying
         .as_str()
         .unwrap()
         .to_owned();
-    // Every write so far has applied on node 1.
-    let leader_index = (0..3)
-        .filter_map(|i| c.nodes[i].as_ref())
-        .map(|r| r.node.system.status())
-        .find(|s| s.is_leader)
-        .and_then(|s| s.last_log)
-        .unwrap();
+    // Every write so far has applied on node 1, root and session groups alike: a restart
+    // re-applies a committed entry it had not, which the held applies below would stop.
     let node = &c.nodes[0].as_ref().unwrap().node;
-    for _ in 0..100 {
-        if node.system.applied() >= leader_index {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "node 1 applied each system group's last entry",
+        || {
+            let mine = node.root_and_session_statuses();
+            let leaders: Vec<_> = c
+                .nodes
+                .iter()
+                .flatten()
+                .flat_map(|r| r.node.root_and_session_statuses())
+                .filter(|s| s.is_leader)
+                .collect();
+            mine.len() == leaders.len()
+                && leaders.iter().all(|l| {
+                    mine.iter()
+                        .any(|m| m.group == l.group && Some(m.applied) >= l.last_log)
+                })
+        },
+    )
+    .await;
     type Seen = (bool, Vec<String>, usize, usize, usize);
     let seen = |states: &[(String, SystemState)]| -> Seen {
         let root = &states[0].1;
@@ -437,6 +446,59 @@ async fn a_node_whose_system_group_stopped_on_a_disk_error_rejoins_on_its_own() 
     assert!(status.restarts >= 1, "{status:?}");
 }
 
+/// Reads of the system group on one node take turns. One whose answer is lost holds the turn
+/// while the group's Raft core runs; once the core stopped on a disk error, on a node that runs
+/// on, it ends, and the next read runs against the restarted core and sees what the cluster
+/// wrote meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_system_read_gives_its_turn_back_when_the_core_restarts() {
+    let c = Cluster::start(3).await;
+    let (_alice, _pk) = signed_up(&c, 0, "alice").await;
+    let leader = system_leader(&c).await;
+    let follower = (leader + 1) % 3;
+    let node = std::sync::Arc::clone(&c.nodes[follower].as_ref().unwrap().node);
+    let before = node.sys(|s| s.accounts.records.len());
+    let (dir, group) = (c._dirs[follower].path(), calimero_node::node::SYSTEM_GROUP);
+    let fresh = || {
+        let node = std::sync::Arc::clone(&node);
+        tokio::spawn(async move { node.sys_fresh().await })
+    };
+    calimero_log::testing::lose_answers(dir, group, calimero_log::testing::Asked::Read);
+    let mut lost = fresh();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut lost)
+            .await
+            .is_err(),
+        "the read was answered"
+    );
+    calimero_log::testing::stop_losing_answers(dir, group);
+    let mut queued = fresh();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut queued)
+            .await
+            .is_err(),
+        "the second read did not wait for the turn"
+    );
+    calimero_log::testing::fail_applies(dir, group, 1);
+    let (_bob, _pk) = signed_up(&c, leader, "bob").await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        (lost.await.unwrap(), queued.await.unwrap())
+    });
+    let _answers = ended.await.expect("the reads outlive the core they asked");
+    let restarted = within(Duration::from_secs(10), || {
+        let status = node.system.status();
+        status.restarts > 0 && status.stopped.is_none()
+    });
+    assert!(restarted.await, "the group stays stopped");
+    let next = tokio::time::timeout(Duration::from_secs(5), async {
+        while !node.sys_fresh().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    next.await.expect("the restarted core serves no fresh read");
+    assert_eq!(node.sys(|s| s.accounts.records.len()), before + 1);
+}
+
 /// Whether `done` holds within `limit`, looking every 20 ms.
 async fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
     let deadline = tokio::time::Instant::now() + limit;
@@ -452,7 +514,7 @@ async fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
 /// One system voter down does not stop organizations from being made and used: the voter
 /// that would found a new organization's tenant group first (`group % voters`) is stopped,
 /// and another voter founds it, with the membership root recorded for it, once the founder
-/// has not within the grace period. Before, only that voter could, and the organization's
+/// has not within its head start. Before, only that voter could, and the organization's
 /// every write waited for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_new_organization_is_usable_while_the_voter_that_would_found_its_group_is_down() {
@@ -497,4 +559,126 @@ async fn a_new_organization_is_usable_while_the_voter_that_would_found_its_group
     let _ = renamed;
     let n = node(&c, other);
     assert_eq!(n.org_of(&org).map(|o| o.name), Some("Acme Two".to_owned()));
+}
+
+/// A cluster in which the voter that would found the next organization's group is behind on
+/// root, so it never sees the organization: the cluster, that voter and the group's id.
+async fn next_founder_behind(
+    configure: impl Fn(&mut calimero_node::Config),
+) -> (Cluster, Client, usize, u64) {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it picks the founder among three voters.
+    let c = Cluster::start_dense_with(3, configure).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    // Not node 0, which answers alice, nor root's leader, whose applies every write waits for.
+    let (founder, group) = loop {
+        let group = node(0).sys(|s| {
+            s.next_tenant_group
+                .max(calimero_node::system::shard::TENANT_GROUP_BASE)
+        });
+        let next = usize::try_from(group % 3).unwrap();
+        if next != 0 && !node(next).system.status().is_leader {
+            break (next, group);
+        }
+        let _other = alice.orgs().create("Other", None, None).await.unwrap();
+    };
+    let dir = &node(founder).config.data_dir;
+    calimero_log::testing::hold_apply(dir, calimero_node::node::SYSTEM_GROUP);
+    (c, alice, founder, group)
+}
+
+/// The voter picked to found a new organization's group is behind on root and has not seen the
+/// organization: another voter founds it, so the first request about the organization answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_organization_answers_at_once_while_its_founder_is_behind() {
+    // The request waits a few times `read_wait`, well under `Node::founding_grace` (8 s here).
+    let (c, alice, founder, _) = next_founder_behind(|cfg| {
+        cfg.read_wait = Duration::from_secs(1);
+        cfg.raft.election_max_ms = 2_000;
+    })
+    .await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let read = alice.orgs().get(&org, None, None).await;
+    let dir = &c.nodes[founder].as_ref().unwrap().node.config.data_dir;
+    calimero_log::testing::release_apply(dir, calimero_node::node::SYSTEM_GROUP);
+    read.unwrap_or_else(|e| panic!("another voter founds the group: {e}"));
+}
+
+/// The founder root recorded for a group never initializes it (it stopped in between, or is
+/// behind on root): another of the recorded voters does, once `Node::founding_grace` passed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_group_is_founded_by_another_voter_when_its_recorded_founder_does_not() {
+    let (c, alice, founder, group) = next_founder_behind(|_| {}).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let mut voters = vec![1, 2, 3];
+    voters.rotate_left(founder);
+    let _ok = node
+        .sys_write(&calimero_node::system::SystemCmd::FoundGroup { group, voters })
+        .await
+        .unwrap();
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    harness::poll::until(harness::poll::EVENTUALLY, "the group has a leader", || {
+        node.tenant_status(&org).is_some_and(|s| s.leader.is_some())
+    })
+    .await;
+    assert_eq!(
+        node.sys(|s| s.tenant_groups.get(&org).copied()),
+        Some(group)
+    );
+    let dir = &c.nodes[founder].as_ref().unwrap().node.config.data_dir;
+    calimero_log::testing::release_apply(dir, calimero_node::node::SYSTEM_GROUP);
+}
+
+/// At first boot the other founders may see root seconds later: the node that sees it first does
+/// not stand in for them, or it would found, and lead, every session group itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn session_groups_spread_their_leaders_when_the_other_founders_are_late() {
+    let c = Cluster::start_dense_with(3, |cfg| {
+        cfg.raft.election_max_ms = 4_000; // `Node::founding_grace` well past the hold below
+        if cfg.node_id != 1 {
+            let (dir, root) = (cfg.data_dir.clone(), calimero_node::node::SYSTEM_GROUP);
+            calimero_log::testing::hold_apply(&dir, root);
+            let _release = std::thread::spawn(move || {
+                // Counted from root's first entry, whenever its first election ends.
+                let deadline = std::time::Instant::now() + harness::poll::EVENTUALLY;
+                while !calimero_log::testing::apply_waiting(&dir, root)
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                std::thread::sleep(calimero_node::node::FOUNDER_HEAD_START * 6);
+                calimero_log::testing::release_apply(&dir, root);
+            });
+        }
+    })
+    .await;
+    let leading = || {
+        let led = |n: &calimero_node::Node| n.session_leads().iter().filter(|(_, l)| *l).count();
+        c.nodes
+            .iter()
+            .flatten()
+            .map(|r| led(&r.node))
+            .collect::<Vec<_>>()
+    };
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "every session group is led",
+        || leading().iter().sum::<usize>() == calimero_node::system::shard::SESSION_SHARDS as usize,
+    )
+    .await;
+    let leading = leading();
+    assert!(
+        leading.iter().filter(|led| **led > 0).count() > 1,
+        "{leading:?}"
+    );
 }

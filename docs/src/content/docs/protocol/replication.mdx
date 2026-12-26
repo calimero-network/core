@@ -382,9 +382,11 @@ rest, deleting their data from that node.
   `heartbeat_ms`; those to one peer
   within `HEARTBEAT_BATCH_WINDOW` (5 ms) go in one `internal/raft-batch`
   message of at most `MAX_HEARTBEATS_PER_BATCH` (1024), each item checked as a
-  message alone is. A batch the peer does not answer as a whole is sent again
-  item by item, so a peer on a release before it (no such route) still gets
-  every heartbeat. openraft's timer sent them every 300 ms (it checks
+  message alone is. A batch is sent again
+  item by item only to a peer that has no such route (a release before it) or
+  answers another number of items, so it still gets every heartbeat; one the
+  peer refuses, or that does not reach it, fails for each item, and the next
+  tick sends the next. openraft's timer sent them every 300 ms (it checks
   `heartbeat_ms` only on its tick, every 1.5 × `heartbeat_ms`); the ticker
   sends them every 200 ms, a sixth of `election_min_ms` (1200 ms), so a
   follower hears from its leader more often, never less.
@@ -405,7 +407,8 @@ before writing anything. The leader:
 3. hands each new node the app's bundle and every blob the app's state
    marks, its compute bundle too (bytes that live outside the log, and that a
    cluster grown from one node holds only on that node), so the new replica can
-   run and serve the app without the old ones;
+   run and serve the app without the old ones; a node that is busy or does not
+   answer is asked again for 10 s, then the move answers `503`;
 4. adds all new nodes as learners at once and waits until every node of the new
    set, one that already votes too, has caught up: a voter change onto a node
    that lags would stop the app's writes. The wait has no total limit; it ends
@@ -425,6 +428,11 @@ before writing anything. The leader:
    Past them during the change it answers `503` too, and the change may still commit;
 6. records the new replica list (the replicas that stay first, in their
    order), after which reconcile stops the group on nodes that left.
+
+From step 2 until it applies the change that makes it a voter, a new node is still
+getting its copy, as a learner that may hold none or part of it:
+it passes the app's calls and views on to a replica that has the app
+([Forwards are bounded](/protocol/write-path/#forwards-are-bounded)).
 
 A rebalancer may repeat or race a move. A move to the replica set the app
 already has (as a set, in any order) writes nothing and answers
@@ -560,7 +568,9 @@ Tenant and session groups are placed across the fleet once the cluster version b
 - **Founding.** A new group is founded on three voters `placement::family_voters` picks among the
   system group's members: registered replica nodes, not draining, zones first, then the fewest
   such groups voted in, the founder (its first leader) rotated by group id. Root logs them
-  (`FoundGroup`), so every node that founds it uses the same voters. A node places one group at a
+  (`FoundGroup`), so every node that founds it uses the same voters. When an organization's founder has not
+  logged them within 500 ms (`FOUNDER_HEAD_START`: it is down, or behind on root), another of the
+  voters logs them with itself as the founder; the first entry stands. A node places one group at a
   time, counting the voters root recorded for groups not yet formed.
 - **Keeping.** Its leader keeps its voters (`Node::tend_placed_voters`): one removed or draining is
   replaced (a learner first, then the voter change), a group with fewer than three is topped up as

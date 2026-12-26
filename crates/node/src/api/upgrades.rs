@@ -28,6 +28,9 @@ pub(crate) struct UpgradeBody {
     /// now to that package, and never moves back. The passkey statement names the target.
     #[serde(default)]
     pub(crate) move_lineage: bool,
+    /// Upgrade as this joint account, of which the caller is a member.
+    #[serde(default)]
+    pub(crate) joint_account: Option<String>,
 }
 
 /// The class of `app_id`'s move to `release` alone (its members staying where they are),
@@ -151,11 +154,14 @@ async fn app_upgrade(
         .await?
         .ok_or_else(|| ApiError::unauthenticated("sign in first"))?;
     if p.upgrade_key() {
+        // Refuses a `jointAccount` rather than ignoring it.
+        let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
         let key = bearer(&headers).unwrap_or_default();
-        return upgrade_app(&node, &p, app_id, body, Some(key)).await;
+        return boxed(|| upgrade_app(&node, &p, app_id, body, Some(key))).await;
     }
     let p = holder(&node, &headers).await?;
-    upgrade_app(&node, &p, app_id, body, None).await
+    let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
+    boxed(|| upgrade_app(&node, &p, app_id, body, None)).await
 }
 
 /// Upgrade `app_id` as `p`: the route's, and the consent page's for an
@@ -369,10 +375,19 @@ pub(crate) async fn upgrade_app(
             "an upgrade key does not create the apps a release uses: upgrade with a passkey",
         ));
     }
+    if p.joint_member.is_some() && !adds.is_empty() {
+        return Err(ApiError::forbidden(
+            "a joint account does not create the apps a release uses",
+        ));
+    }
     if let Some(to) = release.as_ref() {
         let _created = super::apps::judge_adds(node, &app, to, &adds).await?;
     }
     let mut args = json!({ "bundle": bundle, "migrate": body.migrate, "manifest": manifest });
+    if p.joint_member.is_some() {
+        args["release"] = json!(release);
+        args["compute"] = json!(compute_bundle);
+    }
     if !adds.is_empty() {
         args["adds"] = adds_json(&adds);
     }
@@ -409,30 +424,32 @@ pub(crate) async fn upgrade_app(
         let node = node
             .shared()
             .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
-        super::apps::add_unit_members(&node, p, &app, to, &adds).await?;
+        boxed(|| super::apps::add_unit_members(&node, p, &app, to, &adds)).await?;
     }
-    run_upgrade(
-        node,
-        app_id,
-        Target {
-            bundle,
-            compute_bundle,
-            release,
-            class: (!adds.is_empty()).then_some(class),
-        },
-        body.migrate,
-        Upgrader {
-            caller: Caller::Account {
-                account: account.clone(),
+    boxed(|| {
+        run_upgrade(
+            node,
+            app_id,
+            Target {
+                bundle,
+                compute_bundle,
+                release,
+                class: (!adds.is_empty()).then_some(class),
             },
-            actor: account,
-            by_operator: false,
-            consent,
-            run: None,
-            auto: false,
-            from_release: None,
-        },
-    )
+            body.migrate,
+            Upgrader {
+                caller: Caller::Account {
+                    account: account.clone(),
+                },
+                actor: account,
+                by_operator: false,
+                consent,
+                run: None,
+                auto: false,
+                from_release: None,
+            },
+        )
+    })
     .await
 }
 
@@ -741,6 +758,7 @@ pub(crate) async fn auto_upgrade(
             issuer_release: None,
             consent_page: false,
             sys_index: None,
+            joint_member: None,
         };
         super::apps::add_unit_members(&node, &system, app, to, &adds).await?;
     }
@@ -1971,12 +1989,9 @@ async fn refuse_off_unit_range(
         return Ok(());
     };
     let owner = node.sys(|s| {
-        s.apps.records.values().find_map(|root| {
-            root.links
-                .iter()
-                .find(|(_, m)| **m == app.app_id)
-                .map(|(name, _)| (root.clone(), name.clone()))
-        })
+        let root = s.apps.records.get(s.unit_parent(&app.app_id)?)?;
+        let (name, _) = root.links.iter().find(|(_, m)| **m == app.app_id)?;
+        Some((root.clone(), name.clone()))
     });
     let Some((root, name)) = owner else {
         return Ok(());

@@ -21,6 +21,7 @@ class LinkView:
         expires_at (Union[None, int]):
         expired (bool):
         rate_per_minute (int):
+        max_body_bytes (int):
         created_by (str):
         created_at (int):
     """
@@ -30,6 +31,7 @@ class LinkView:
     expires_at: Union[None, int]
     expired: bool
     rate_per_minute: int
+    max_body_bytes: int
     created_by: str
     created_at: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -47,6 +49,8 @@ class LinkView:
 
         rate_per_minute = self.rate_per_minute
 
+        max_body_bytes = self.max_body_bytes
+
         created_by = self.created_by
 
         created_at = self.created_at
@@ -60,6 +64,7 @@ class LinkView:
                 "expiresAt": expires_at,
                 "expired": expired,
                 "ratePerMinute": rate_per_minute,
+                "maxBodyBytes": max_body_bytes,
                 "createdBy": created_by,
                 "createdAt": created_at,
             }
@@ -90,6 +95,8 @@ class LinkView:
 
         rate_per_minute = d.pop("ratePerMinute")
 
+        max_body_bytes = d.pop("maxBodyBytes")
+
         created_by = d.pop("createdBy")
 
         created_at = d.pop("createdAt")
@@ -100,6 +107,7 @@ class LinkView:
             expires_at=expires_at,
             expired=expired,
             rate_per_minute=rate_per_minute,
+            max_body_bytes=max_body_bytes,
             created_by=created_by,
             created_at=created_at,
         )

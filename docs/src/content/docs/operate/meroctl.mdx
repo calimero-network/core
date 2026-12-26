@@ -33,6 +33,7 @@ API and the SDKs (v1's names, retired, are listed under
 | `org` | organizations (v1's namespaces) |
 | `team` | an organization's teams (v1's groups) |
 | `account` | the signed-in account; each passkey is one of its devices |
+| `joint` | accounts several accounts hold together, which act when enough members approve |
 | `local` | a development cluster on this machine, and the build loop around it |
 | `cloud` | Calimero Cloud (organizations, clusters), and a cluster's compute |
 | `deployment` | a developer's deployments: the releases offered to other organizations |
@@ -404,6 +405,29 @@ The signed-in account.
 | `account approve-release VERSION [--dev-passkey FILE]` | `POST /orgs/{org}/releases` | Approve a mero-tee release to hold the account's own instances (its only organization's). |
 | `account outbound --package P [--prefix URL]... [--replace] [--dev-passkey FILE]` | `POST /orgs/{org}/outbound` | Approve outbound prefixes for the account's own instances (its only organization's). |
 
+## joint
+
+An account that several accounts hold together and that acts only when enough of
+its members approve ([Joint accounts](/protocol/identities/#joint-accounts)).
+Every command takes the joint account's id (`joint list` shows yours).
+
+| Command | Route | Meaning |
+| --- | --- | --- |
+| `joint list` (`ls`) | `GET /joint-accounts` | Yours: members, who accepted, and the actions waiting on them, each with its `id`. |
+| `joint create NAME --member ACCOUNT... [--threshold N]` | `POST /joint-accounts` | Make one with other accounts; you are a member yourself. `--threshold` defaults to all. |
+| `joint accept ACCOUNT` | `POST /joint-accounts/{account}/accept` | Accept one you are a member of. |
+| `joint approve ACCOUNT ACTION` | `POST /joint-accounts/{account}/approve` | Approve a waiting action, by the `id` `joint list` shows beside what it does. |
+| `joint withdraw ACCOUNT ACTION` | `POST /joint-accounts/{account}/withdraw` | Take back your own approval of an action, by the same `id`. |
+| `joint upgrade ACCOUNT INSTANCE --version V` | `POST /apps/{app}/upgrade` | Upgrade an instance it owns. |
+| `joint transfer ACCOUNT INSTANCE --to TO` | `POST /apps/{app}/transfer` | Hand an instance it owns to another account. |
+| `joint export ACCOUNT INSTANCE [--to MEMBER] [--ref ID] --out PATH [--allow-incomplete]` | `POST /apps/{app}/export`, `/export/{ref}` | Export an instance, or one file of it, to one member (`--to`, you when left out). Only that member's run writes `PATH`, once. |
+
+`upgrade`, `transfer` and `export` record your approval and print `{ "done": false,
+approvedBy, needed, expiresAt }` until enough members ran the same command or
+approved it; the run after that does it. Each command but `list` takes
+`--dev-passkey FILE`, a passkey file, on a development cluster. With a real
+passkey, approve on the node's own page instead (`/account`).
+
 ## deployment
 
 A developer's [deployments](/cloud/offer-your-app/): the apps each offers to
@@ -462,7 +486,7 @@ cluster an older `meroctl` started in `./.merod-local`.
 
 | Command | Meaning |
 | --- | --- |
-| `local up [--nodes N] [--base-port P] [--dir DIR] [--fresh] [--local] [--image IMG] [--registry-url URL] [--origins URL,...] [--rp-id ID] [--apps-domain DOMAIN]` | Start the cluster (one node unless `--nodes`; node `i` on `127.0.0.1:P+i`, from `2501`) and wait until it serves, then save it as the node `local` (mock quotes trusted), the default when there is none. It runs in the release's image (`ghcr.io/calimero-network/merod:<release>`, `merod local --bind 0.0.0.0` with its ports published on `127.0.0.1` and its state in a Docker volume named after `DIR`; macOS and Linux), so Docker must be installed and running; `--local` (or `MEROD`) runs the `merod` on `PATH` (or in `MEROD`) instead. Its log is `DIR/merod.log`; it prints the URLs and the ops token. A cluster already running from `DIR` is answered as is. The cluster installs packages from `--registry-url` (`MEROD_REGISTRY_URL`; default the `--profile`'s registry, `https://apps.calimero.network` for production; empty for none), so `package install PACKAGE@VERSION` works on it. `--origins` names the origins allowed to call the cluster from a browser (CORS) and to run passkey ceremonies, replacing the defaults `http://localhost:3000,http://localhost:5173` (`local dev` serves its frontend on the second); `--rp-id` is the relying-party id passkeys are bound to and `--apps-domain` the domain frontends are served under (both `localhost` by default; every origin host and the apps domain must equal the rp id or be a subdomain of it, as [`merod local`](/operate/merod/#local) checks). Each is kept in `DIR`, so a later `up` without it starts the cluster with the same; `--fresh` forgets them, and a cluster already running with others is refused (`local down` first). |
+| `local up [--nodes N] [--base-port P] [--dir DIR] [--fresh] [--local] [--image IMG] [--registry-url URL] [--origins URL,...] [--rp-id ID] [--apps-domain DOMAIN] [--job-nodes N]` | Start the cluster (one node unless `--nodes`; node `i` on `127.0.0.1:P+i`, from `2501`) and wait until it serves, then save it as the node `local` (mock quotes trusted), the default when there is none. It runs in the release's image (`ghcr.io/calimero-network/merod:<release>`, `merod local --bind 0.0.0.0` with its ports published on `127.0.0.1` and its state in a Docker volume named after `DIR`; macOS and Linux), so Docker must be installed and running; `--local` (or `MEROD`) runs the `merod` on `PATH` (or in `MEROD`) instead. Its log is `DIR/merod.log`; it prints the URLs and the ops token. A cluster already running from `DIR` is answered as is. The cluster installs packages from `--registry-url` (`MEROD_REGISTRY_URL`; default the `--profile`'s registry, `https://apps.calimero.network` for production; empty for none), so `package install PACKAGE@VERSION` works on it. `--origins` names the origins allowed to call the cluster from a browser (CORS) and to run passkey ceremonies, replacing the defaults `http://localhost:3000,http://localhost:5173` (`local dev` serves its frontend on the second); `--rp-id` is the relying-party id passkeys are bound to and `--apps-domain` the domain frontends are served under (both `localhost` by default; every origin host and the apps domain must equal the rp id or be a subdomain of it, as [`merod local`](/operate/merod/#local) checks). Each is kept in `DIR`, so a later `up` without it starts the cluster with the same; `--fresh` forgets them, and a cluster already running with others is refused (`local down` first). `--job-nodes N` starts that many job nodes beside the nodes (`merod local --job-nodes`), so the cluster runs its apps' compute methods; it is kept in `DIR` too. Such a cluster has an operator key, which `up` prints as `operatorKeyFile` (copied out of the image's volume into `DIR`) and which `ops` commands against the cluster use when `--operator-key-file` is not given. |
 | `local down [--dir DIR]` | Stop it; its state stays for the next `up`. |
 | `local status [--dir DIR]` | Whether it runs, its URLs and ops token. |
 | `local dev [DIR] [--no-frontend] [cluster flags]` | Develop an app (`DIR` holds `logic/` and `app/`, as `app new` lays it out, or is the crate): start the cluster unless it runs, sign up a deployer, build the crate and upload it as a raw bundle, write `DIR/app/.env.development.local` (`VITE_CALIMERO_TARGET`, `VITE_CALIMERO_NODES`, `VITE_CALIMERO_BUNDLE`), run the frontend's dev server on `http://localhost:5173` (`pnpm dev`, the origin the cluster trusts), then rebuild and upload on every save. Ctrl-C stops the frontend, and the cluster when `dev` started it. |
@@ -513,6 +537,8 @@ node answers `403` for the others.
 | `ops set-pools JSON` | `POST /ops/pools` | Set the pools, `{ name: { runsPerNode, maxMemoryMib } }`; a job node joins one with `add-node --pool`. |
 | `ops prices` | `GET /ops/prices` | The price table, `{}` until one is set. |
 | `ops set-prices JSON` | `POST /ops/prices` | Set it, `{ version, fuelPerVcpuSecond, vcpuSecond, gibSecond, connectorGib, storageGibMonth, egressGib }` in micro-units; the version must be the current one plus one. |
+| `ops joint-accounts` | `GET /ops/joint-accounts` | Whether accounts may make joint accounts. |
+| `ops set-joint-accounts on\|off` | `POST /ops/joint-accounts` | Turn making them on or off (off until turned on); those already made are unaffected. |
 | `ops release VERSION [--withdraw]` | `POST /ops/releases` | Approve (or withdraw) a mero-tee release for every app, where the operator holds release approvals. |
 | `ops outbound --package P [--prefix URL]... [--replace]` | `POST /ops/outbound` | Approve outbound prefixes cluster-wide, where the operator holds outbound approvals. |
 | `ops packages` | `GET /ops/packages` | The packages the operator installed (not the accounts'). |

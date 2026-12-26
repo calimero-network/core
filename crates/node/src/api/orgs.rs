@@ -627,10 +627,11 @@ pub(crate) async fn set_member_role(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    let args = json!({ "account": account, "role": role });
-    let consent = org_consent(node, p, &org, "__set_org_role", &args, confirm).await?;
     // The member's account, from the root directory, for the tenant to register.
     let member = node.sys(|s| s.accounts.records.get(&account).map(Box::new));
+    let joint = member.as_ref().is_some_and(|m| m.joint.is_some());
+    let args = crate::system::joint::role_args(&account, role, joint);
+    let consent = org_consent(node, p, &org, "__set_org_role", &args, confirm).await?;
     let _ok = node
         .sys_write(&SystemCmd::SetOrgRole {
             org,

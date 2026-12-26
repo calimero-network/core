@@ -459,6 +459,45 @@ async fn replica_moves_are_idempotent_and_one_at_a_time() {
     );
 }
 
+/// A move to a node that does not answer changes no voters, and is done once it answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replica_move_waits_for_a_node_that_does_not_answer() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it moves replicas between nodes it names by
+    // index.
+    let c = Cluster::start_dense_with(4, |cfg| cfg.replicas = 3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let leader = c.app_leader(&app).unwrap();
+    let group = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
+    let before = group.status().voters;
+    let new = (1..=4).find(|id| !before.contains(id)).unwrap();
+    let me = leader as u64 + 1;
+    let stays = *before.iter().find(|id| **id != me).unwrap();
+    let to = vec![me, stays, new];
+    let url = &c.urls[new as usize - 1];
+    calimero_node::testing::silence_raft(url, group.status().group, true);
+    let ops = ops_at(&c, leader).await;
+    let ops = ops.ops();
+    let moving = ops.set_replicas(&app, to, Some(&harness::operator_sign));
+    let watched = async {
+        harness::poll::until(harness::poll::EVENTUALLY, "it is a member", || {
+            group.member_addr(new).is_some()
+        })
+        .await;
+        let held = std::time::Instant::now();
+        while held.elapsed() < Duration::from_secs(3) {
+            assert_eq!(group.voter_sets().len(), 1, "a voter change is under way");
+            assert_eq!(group.status().voters, before);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        calimero_node::testing::silence_raft(url, group.status().group, false);
+    };
+    let (moved, ()) = tokio::join!(moving, watched);
+    let moved = moved.map(wire).unwrap();
+    let voters = moved["status"]["voters"].as_array().unwrap();
+    assert!(voters.contains(&json!(new)), "{moved}");
+}
+
 /// A move must not let a node that has not joined the app's group form one of
 /// its own. Growing an app on node 3 to nodes 1, 2 and 3 first records the
 /// union of the replica sets, and every node of it starts the group; the
@@ -515,23 +554,28 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
     let one = c.nodes[0].as_ref().unwrap().node.clone();
     let two = c.nodes[1].as_ref().unwrap().node.clone();
     for _ in 0..500 {
-        if one.hosted(&app).is_some() && two.hosted(&app).is_some() {
+        if one.hosted_even_empty(&app).is_some() && two.hosted_even_empty(&app).is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(one.hosted(&app).is_some(), "node 1 never started the group");
+    assert!(
+        one.hosted_even_empty(&app).is_some(),
+        "node 1 never started the group"
+    );
     // Its groups stop at once, as in a crash (a graceful stop would let the
     // move finish first).
     c.nodes[2].as_ref().unwrap().node.engine.shutdown().await;
     c.stop(2).await;
-    let _ = moving.await;
+    let _moved = tokio::time::timeout(Duration::from_secs(10), moving)
+        .await
+        .expect("the stopped node must end the move it was asked for");
     // An empty group of nodes 1 and 2 would elect within a few election
     // timeouts; nodes that only joined node 3's group as learners never do.
     tokio::time::sleep(Duration::from_secs(3)).await;
     let formed: Vec<(u64, u64, Option<u64>)> = [(1, &one), (2, &two)]
         .iter()
-        .filter_map(|(id, n)| n.hosted(&app).map(|g| (*id, g.status())))
+        .filter_map(|(id, n)| n.hosted_even_empty(&app).map(|g| (*id, g.status())))
         .map(|(id, st)| (id, st.term, st.leader))
         .collect();
     assert!(
@@ -612,6 +656,59 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
         json!([3, 1, 2]),
         "node 3, which formed the group, stays first"
     );
+}
+
+/// A joining node keeps its address from its first bind on: nothing else takes it between the
+/// cluster key's arrival and the node's own start, though a request to it is still open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_joining_node_keeps_its_address_until_it_serves() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let peers: std::collections::BTreeMap<u64, String> = (1..=2)
+        .map(|id| (id, format!("http://127.0.0.1:{}/", harness::free_port())))
+        .collect();
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let config = |id: u64| harness::node_config(id, &peers, dirs[id as usize - 1].path());
+    let at = config(2).listen;
+    let probe = reqwest::Client::builder()
+        .timeout(Duration::from_secs(1))
+        .build()
+        .unwrap();
+    let waits = || async {
+        let health = probe.get(format!("{}health", peers[&2])).send().await?;
+        Ok::<_, reqwest::Error>(health.json::<Value>().await?["waiting"].is_string())
+    };
+
+    let joining = tokio::spawn(calimero_node::run(config(2)));
+    harness::poll::eventually(harness::poll::EVENTUALLY, "it waits for its key", waits).await;
+    // The node asks for the body, which does not come: this request stays open.
+    let mut open = tokio::net::TcpStream::connect(at).await.unwrap();
+    let head = "POST /sealed/handshake HTTP/1.1\r\nhost: node\r\ncontent-length: 64\r\n\
+                expect: 100-continue\r\n\r\n";
+    open.write_all(head.as_bytes()).await.unwrap();
+    let mut asked = [0; 12];
+    let _n = open.read_exact(&mut asked).await.unwrap();
+    assert_eq!(&asked, b"HTTP/1.1 100");
+
+    let founder = calimero_node::run(config(1)).await.unwrap();
+    let has_key = || async {
+        match waits().await {
+            Ok(_) => Err("it still answers"),
+            Err(_) => Ok(()),
+        }
+    };
+    harness::poll::eventually(harness::poll::EVENTUALLY, "it has its key", has_key).await;
+    let taken = std::net::TcpListener::bind(at).map(drop);
+    assert_eq!(
+        taken.unwrap_err().kind(),
+        std::io::ErrorKind::AddrInUse,
+        "the address is the node's"
+    );
+
+    drop(open);
+    let node = joining.await.unwrap().unwrap();
+    assert!(!waits().await.unwrap(), "it serves as a node");
+    node.stop().await;
+    founder.stop().await;
 }
 
 /// `internal/cluster-key` is reached without the cluster secret (a node of the

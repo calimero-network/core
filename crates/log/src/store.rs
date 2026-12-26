@@ -7,7 +7,7 @@
 //! | Column | Key | Holds |
 //! | --- | --- | --- |
 //! | `log` | `group ‖ index` | Raft entries |
-//! | `meta` | `group ‖ name` | vote, committed, purged, applied, generation, snapshot, sizes |
+//! | `meta` | `group ‖ name` | vote, committed, purged, applied, generation, snapshot, sizes, replaced |
 //! | `state` | `group ‖ generation ‖ machine key` | the state machines |
 //! | `blobs` | `name` | content kept outside every log |
 //!
@@ -473,6 +473,12 @@ pub(crate) static FAILING_REPLACES: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
 pub(crate) static FAILING_READS: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Requests a group's Raft core never answers, by the directory their node opened
+/// (feature `testing`; see [`crate::testing::lose_answers`]).
+#[cfg(feature = "testing")]
+pub(crate) static LOSING: std::sync::Mutex<Vec<(PathBuf, GroupId, crate::testing::Asked)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Groups whose messages a node refuses, by the directory it opened
 /// (feature `testing`; see [`crate::testing::cut_off`]).
 #[cfg(feature = "testing")]
@@ -642,6 +648,19 @@ impl Db {
             let _done = f.remove(i);
         }
         true
+    }
+
+    /// Never returns if the answer to `asked` of `group`'s Raft core on this node is to be
+    /// lost (feature `testing`).
+    #[cfg(feature = "testing")]
+    pub(crate) async fn lose(&self, group: GroupId, asked: crate::testing::Asked) {
+        let lost = LOSING.lock().is_ok_and(|l| {
+            l.iter()
+                .any(|(d, g, a)| *g == group && *a == asked && *d == self.dir)
+        });
+        if lost {
+            std::future::pending::<()>().await;
+        }
     }
 
     /// Whether a replace of `group`'s state fails now ([`crate::testing::fail_replace`]).
@@ -1527,6 +1546,8 @@ pub(crate) struct GroupFlags {
     pub(crate) removed: AtomicBool,
     /// Asks the group's supervisor to count a size that is not known ([`crate::sizes`]).
     pub(crate) recount: tokio::sync::Notify,
+    /// Set while memory does not hold the disk's state: [`GroupState::begin_install`].
+    pub(crate) installing: AtomicBool,
 }
 
 /// Rows written ahead of the log, by key: `None` deletes. A persistent map, so a copy that
@@ -1545,6 +1566,16 @@ impl GroupState {
             flags: Arc::default(),
             overlay: None,
         }
+    }
+
+    /// Says that the applied state is being read from the disk ([`crate::Group::installing`]),
+    /// until [`Self::end_install`]: never called after a read that failed half way.
+    pub(crate) fn begin_install(&self) {
+        self.flags.installing.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn end_install(&self) {
+        self.flags.installing.store(false, Ordering::Release);
     }
 
     /// This state with `overlay`'s rows over it: what a speculative copy of the machine reads.

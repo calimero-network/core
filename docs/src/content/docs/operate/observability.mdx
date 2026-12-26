@@ -91,7 +91,10 @@ A few series keep conventional names (`http_requests_total`,
 | `calimero_db_memtable_bytes`, `calimero_db_table_readers_bytes` | | The node database's memtables, every group's together (flushed past `--write-buffer-mib`), and its table readers' memory outside the block cache. With the block cache, most of what the store adds to `process_resident_memory_bytes`. |
 | `process_start_time_seconds` | | When this node's process started, in Unix seconds (from `/proc` on Linux; elsewhere when it started serving). |
 | `process_resident_memory_bytes`, `process_virtual_memory_bytes` | | Memory, from `/proc/self/status` (Linux). |
-| `process_threads`, `process_open_fds` | | Threads and open file descriptors (Linux). |
+| `process_threads`, `process_open_fds`, `process_max_fds` | | Threads, open file descriptors, and how many the process may open (Linux). |
+| `calimero_connections_open` | `share` | Connections open to this node now, by the share that holds them: `clients` (any caller) or `reserve` (peers and the operator, once the first is full). Both shares' sizes: [Node limits](/protocol/limits/#node-limits). |
+| `calimero_connections_closed_total` | `share`, `reason` | Counter: connections this node closed on their caller: `evicted` (a newcomer took the place in a full share), `timeout` (no first request, no proof on the reserve, or an answer nobody reads). |
+| `calimero_connections_refused_total` | | Counter: connections and requests refused because the clients' share, or both, are full. Steady growth means more clients than the node can hold, or callers that keep connections open. |
 | `process_cpu_seconds_total` | | Counter: user and system CPU seconds (Linux). |
 | `http_requests_total` | `method`, `path`, `status`, `group` | Counter: requests answered, by method, route template (`path`) and status class (`2xx`, `4xx`, ...; `cancelled` when the caller went away before the answer), including peers' (`internal`, `raft`). |
 | `calimero_http_errors_total` | `group`, `code` | Counter: error answers by the node's error code (`NOT_FOUND`, `QUOTA_EXCEEDED`, `TOO_LARGE`, ...; anything else, and a refusal without a code such as a malformed body's, is `OTHER`). |

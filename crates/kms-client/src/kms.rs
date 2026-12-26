@@ -813,6 +813,7 @@ fn enforce_attestation_policy(
     if !allow_missing_tcb_status {
         enforce_tcb_list_shape(&policy.allowed_tcb_statuses)?;
     }
+    let paired = !policy.allowed_firmware.is_empty();
     for (field_name, values) in [
         ("policy.allowed_mrtd", &policy.allowed_mrtd),
         ("policy.allowed_rtmr0", &policy.allowed_rtmr0),
@@ -820,6 +821,9 @@ fn enforce_attestation_policy(
         ("policy.allowed_rtmr2", &policy.allowed_rtmr2),
         ("policy.allowed_rtmr3", &policy.allowed_rtmr3),
     ] {
+        if paired && matches!(field_name, "policy.allowed_mrtd" | "policy.allowed_rtmr0") {
+            continue;
+        }
         enforce_required_measurement_allowlist_non_empty(field_name, values)?;
     }
 
@@ -857,12 +861,29 @@ fn enforce_attestation_policy(
     }
 
     let body = &verification_result.quote.body;
-    enforce_measurement_allowlist("MRTD", &body.mrtd, &policy.allowed_mrtd)?;
-    enforce_measurement_allowlist("RTMR0", &body.rtmr0, &policy.allowed_rtmr0)?;
+    if paired {
+        enforce_firmware_pair(&body.mrtd, &body.rtmr0, &policy.allowed_firmware)?;
+    } else {
+        enforce_measurement_allowlist("MRTD", &body.mrtd, &policy.allowed_mrtd)?;
+        enforce_measurement_allowlist("RTMR0", &body.rtmr0, &policy.allowed_rtmr0)?;
+    }
     enforce_measurement_allowlist("RTMR1", &body.rtmr1, &policy.allowed_rtmr1)?;
     enforce_measurement_allowlist("RTMR2", &body.rtmr2, &policy.allowed_rtmr2)?;
     enforce_measurement_allowlist("RTMR3", &body.rtmr3, &policy.allowed_rtmr3)?;
     Ok(())
+}
+
+/// The quote's MRTD and RTMR0 must be one listed pair, never one of each.
+fn enforce_firmware_pair(mrtd: &str, rtmr0: &str, pairs: &[(String, String)]) -> Result<()> {
+    let mrtd = normalize_attestation_measurement(mrtd);
+    let rtmr0 = normalize_attestation_measurement(rtmr0);
+    if pairs.iter().any(|(m, r)| *m == mrtd && *r == rtmr0) {
+        return Ok(());
+    }
+    bail!(
+        "KMS firmware (MRTD '{mrtd}', RTMR0 '{rtmr0}') is not one of the {} allowed pairs",
+        pairs.len()
+    )
 }
 
 fn enforce_tcb_list_shape(statuses: &[String]) -> Result<()> {
@@ -2293,6 +2314,7 @@ mod tests {
             allowed_tcb_statuses,
             allowed_mrtd,
             allowed_rtmr0: vec![normalize_attestation_measurement(&body.rtmr0)],
+            allowed_firmware: Vec::new(),
             allowed_rtmr1: vec![normalize_attestation_measurement(&body.rtmr1)],
             allowed_rtmr2: vec![normalize_attestation_measurement(&body.rtmr2)],
             allowed_rtmr3: vec![normalize_attestation_measurement(&body.rtmr3)],
@@ -2593,6 +2615,36 @@ mod tests {
         assert!(err.contains("policy.allowed_rtmr0"));
     }
 
+    #[test]
+    #[cfg(feature = "mock-attestation")]
+    fn test_enforce_attestation_policy_matches_firmware_as_a_pair() {
+        let verification_result = make_mock_verification_result();
+        let body = &verification_result.quote.body;
+        let mrtd = normalize_attestation_measurement(&body.mrtd);
+        let rtmr0 = normalize_attestation_measurement(&body.rtmr0);
+        let other = "ab".repeat(48);
+        let check = |pairs: Vec<(String, String)>| {
+            let mut policy = mock_release_policy();
+            policy.allowed_mrtd = vec![other.clone()];
+            policy.allowed_rtmr0 = vec![other.clone()];
+            policy.allowed_firmware = pairs;
+            enforce_release_policy(&policy, &verification_result, true)
+        };
+
+        check(vec![
+            (other.clone(), other.clone()),
+            (mrtd.clone(), rtmr0.clone()),
+        ])
+        .expect("either listed pair admits");
+        let err = check(vec![
+            (mrtd.clone(), other.clone()),
+            (other.clone(), rtmr0.clone()),
+        ])
+        .expect_err("a mrtd and rtmr0 from different pairs must fail")
+        .to_string();
+        assert!(err.contains("allowed pairs"), "{err}");
+    }
+
     /// A listener standing in for the KMS that counts the POSTs it receives; a stray
     /// connection or probe of the port is not a contact.
     async fn silent_kms() -> (Url, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
@@ -2637,6 +2689,7 @@ mod tests {
             allowed_tcb_statuses: vec!["uptodate".to_owned()],
             allowed_mrtd: vec!["aa".repeat(48)],
             allowed_rtmr0: vec!["bb".repeat(48)],
+            allowed_firmware: Vec::new(),
             allowed_rtmr1: vec!["cc".repeat(48)],
             allowed_rtmr2: vec!["dd".repeat(48)],
             allowed_rtmr3: vec!["ee".repeat(48)],

@@ -191,6 +191,28 @@ pub const SPARSE_ENV: &str = "CALIMERO_TEST_SPARSE";
 /// three nodes hold every organization and app.
 pub const SPARSE_HOLDERS: usize = 3;
 
+/// Waits until every session group has a leader on one of `nodes`: a sign-in or refresh
+/// routed to a group still electing would wait out its election.
+pub async fn session_groups_led(nodes: &[&Running]) {
+    poll::eventually(poll::EVENTUALLY, "every session group has a leader", || {
+        let led: Vec<u64> = nodes
+            .iter()
+            .flat_map(|r| r.node.session_leads())
+            .filter_map(|(g, leads)| leads.then_some(g))
+            .collect();
+        let missing: Vec<u64> = calimero_node::node::Node::session_group_ids()
+            .into_iter()
+            .filter(|g| !led.contains(g))
+            .collect();
+        std::future::ready(if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(missing)
+        })
+    })
+    .await;
+}
+
 /// Whether this process starts its clusters sparse ([`SPARSE_ENV`]).
 pub fn sparse() -> bool {
     std::env::var(SPARSE_ENV).is_ok_and(|v| !v.is_empty() && v != "0")
@@ -269,7 +291,18 @@ impl Cluster {
     /// for a test about which nodes hold what (placement, replica moves, a group's quorum),
     /// which names the nodes it stops or asks by index. Say why at the call.
     pub async fn start_dense_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
+        Self::start_unled_with(n, configure).await.led().await
+    }
+
+    /// [`Self::start_dense_with`] without the wait for its session groups' leaders: for a test
+    /// that keeps those groups from having one.
+    pub async fn start_unled_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
         Self::start_on(n, None, configure).await
+    }
+
+    async fn led(self) -> Self {
+        session_groups_led(&self.nodes.iter().flatten().collect::<Vec<_>>()).await;
+        self
     }
 
     /// [`Self::start_dense_with`] with no change to the nodes' configuration.
@@ -280,7 +313,8 @@ impl Cluster {
     /// `n` nodes that hold no copy of any organization and [`SPARSE_HOLDERS`] that hold them
     /// all (see [`Cluster`]).
     pub async fn start_sparse_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
-        Self::start_on(n + SPARSE_HOLDERS as u64, Some(n as usize), configure).await
+        let started = Self::start_on(n + SPARSE_HOLDERS as u64, Some(n as usize), configure);
+        started.await.led().await
     }
 
     async fn start_on(n: u64, sparse: Option<usize>, configure: impl Fn(&mut Config)) -> Self {

@@ -62,6 +62,16 @@ def _parse_response(
 
         return response_401
 
+    if response.status_code == 403:
+        response_403 = Error.from_dict(response.json())
+
+        return response_403
+
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -117,7 +127,10 @@ def sync_detailed(
     refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`)
     resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a
     stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches
-    must be added again.
+    must be added again. A public link's visitor opens it where the instance's release declares
+    `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own
+    calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes
+    one token of the link's rate.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -174,7 +187,10 @@ def sync(
     refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`)
     resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a
     stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches
-    must be added again.
+    must be added again. A public link's visitor opens it where the instance's release declares
+    `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own
+    calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes
+    one token of the link's rate.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -226,7 +242,10 @@ async def asyncio_detailed(
     refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`)
     resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a
     stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches
-    must be added again.
+    must be added again. A public link's visitor opens it where the instance's release declares
+    `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own
+    calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes
+    one token of the link's rate.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -281,7 +300,10 @@ async def asyncio(
     refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`)
     resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a
     stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches
-    must be added again.
+    must be added again. A public link's visitor opens it where the instance's release declares
+    `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own
+    calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes
+    one token of the link's rate.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

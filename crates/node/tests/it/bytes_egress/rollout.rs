@@ -57,6 +57,17 @@ async fn a_non_members_call_that_opens_a_file_waits_for_the_cluster_version() {
         assert_eq!(code(&e), (409, "FEATURE_NOT_ACTIVE".to_owned()), "{n}: {e}");
     }
     assert!(log(&w).await.is_empty(), "no row, so no file left unlogged");
+    for path in ["export".to_owned(), format!("export/{}", "a".repeat(64))] {
+        let req = Request::new(Method::POST, format!("apps/{}/{path}", w.app))
+            .json(json!({ "jointAccount": "any" }));
+        let sent = w.bob.transport().json(req).await;
+        let e = sent.expect_err("a joint export, before a passkey is asked for");
+        assert_eq!(
+            code(&e),
+            (409, "FEATURE_NOT_ACTIVE".to_owned()),
+            "{path}: {e}"
+        );
+    }
     assert_eq!(read_call(&w, &w.bob).await.unwrap(), read_ok(), "a member");
     assert!(log(&w).await.is_empty(), "a member's call is not logged");
     activate(&w.c).await;

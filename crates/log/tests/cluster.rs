@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use calimero_log::store::Db;
+use calimero_log::testing::Asked;
 use calimero_log::types::LogId;
 use calimero_log::{
     BoxFuture, Comparison, Config, Digests, Engine, Group, GroupId, GroupState, Machine, NodeId,
@@ -982,6 +983,17 @@ impl DiskCluster {
         group
     }
 
+    /// Group 2 started on node `id`.
+    async fn join_group_2(&self, id: NodeId) -> Arc<Group<DiskKv>> {
+        let engine = Arc::clone(&self.net.engines.read().unwrap()[&id]);
+        let machine = DiskKv {
+            state: None,
+            applies: Arc::default(),
+            skew: false,
+        };
+        engine.start_group(2, machine).await.unwrap()
+    }
+
     async fn new(n: u64) -> Self {
         Self::skewed(n, &[]).await
     }
@@ -1445,6 +1457,95 @@ async fn portable_rows_seed_a_group_under_another_clusters_key() {
     );
 }
 
+/// Node 1 leads group 2 alone with its state replaced by `a=1`; `before` runs on its data
+/// directory ahead of the group's start.
+async fn replaced_alone(c: &DiskCluster, before: fn(&std::path::Path)) -> Arc<Group<DiskKv>> {
+    before(c.dirs[&1].path());
+    let seed = c.join_group_2(1).await;
+    seed.initialize([(1, "node-1".to_owned())].into_iter().collect())
+        .await
+        .unwrap();
+    wait_for("the seed to lead", || seed.status().is_leader).await;
+    let row = PortableRow::Hidden {
+        tag: b'k',
+        key: b"a".to_vec(),
+        value: b"1".to_vec(),
+    };
+    let _rows = seed.replace_state_rows(|stage| stage(row)).unwrap();
+    seed
+}
+
+/// A node that joins after a replace gets the replaced state by snapshot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_joins_after_a_replace_holds_the_replaced_state() {
+    use calimero_log::testing::{hold_apply, release_apply, soon};
+    let c = DiskCluster::new(2).await;
+    let seed = replaced_alone(&c, |dir| hold_apply(dir, 2)).await;
+    let joined = c.join_group_2(2).await;
+    let applies = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        release_apply(c.dirs[&1].path(), 2);
+    };
+    let (added, ()) = tokio::join!(seed.add_learner(2, "node-2".to_owned(), soon()), applies);
+    added.unwrap();
+    wait_for("the replaced state on the node that joined", || {
+        joined.read_local(|m, _| m.get("a")).as_deref() == Some("1")
+    })
+    .await;
+}
+
+/// Handing a replaced state on ends by one deadline, whichever steps take the time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn handing_a_replaced_state_on_ends_by_its_deadline() {
+    use calimero_log::testing::{hold_apply, hold_build, release_apply, release_build, BuildPoint};
+    let c = DiskCluster::new(1).await;
+    let seed = replaced_alone(&c, |dir| {
+        hold_apply(dir, 2);
+        hold_build(dir, 2, BuildPoint::Read);
+    })
+    .await;
+    let dir = c.dirs[&1].path();
+    let began = tokio::time::Instant::now();
+    let applies = async {
+        tokio::time::sleep(Duration::from_millis(1800)).await;
+        release_apply(dir, 2);
+    };
+    let handing_on = seed.hand_on_replaced(began + Duration::from_secs(2));
+    let (done, ()) = tokio::join!(handing_on, applies);
+    let took = began.elapsed();
+    release_build(dir, 2);
+    assert!(done.is_err());
+    assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+/// A node that joins a while after a replace starts from the snapshot the group serves by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_joins_after_a_replace_and_writes_takes_the_served_snapshot() {
+    use calimero_log::testing::soon;
+    let c = DiskCluster::new(2).await;
+    let seed = replaced_alone(&c, |_| ()).await;
+    assert!(seed.wait_applied(1, Duration::from_secs(5)).await);
+    seed.snapshot_through(1, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let served = || {
+        let engine = Arc::clone(&c.net.engines.read().unwrap()[&1]);
+        engine.snapshot_file(2).unwrap().map(|(at, id, _)| (at, id))
+    };
+    let before = served();
+    let write = |_: &DiskKv, _| Proposal::Append(b"b=2".to_vec());
+    let _written = seed.propose(write, soon()).await.unwrap();
+    let joined = c.join_group_2(2).await;
+    seed.add_learner(2, "node-2".to_owned(), soon())
+        .await
+        .unwrap();
+    wait_for("both states on the node that joined", || {
+        joined.read_local(|m, _| (m.get("a"), m.get("b"))) == (Some("1".into()), Some("2".into()))
+    })
+    .await;
+    assert_eq!(served(), before);
+}
+
 /// A restore's seed replaces a new group's state with a backup and snapshots through it; the other
 /// replicas must join from that snapshot and hold the backup's keys.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1482,6 +1583,9 @@ async fn a_backup_seeds_another_group_that_replicas_then_join() {
         .await
         .unwrap();
     wait_for("the seed to lead", || seed.status().is_leader).await;
+    // A backup of no rows would only empty the group.
+    let none = seed.replace_state_rows(|_stage| Ok(())).unwrap_err();
+    assert_eq!(none.to_string(), "the backup holds no state");
     let whole = |_key: &[u8], value| Ok(Some(value));
     let rows = (seed.replace_state(1, &snapshot_id, &backup, whole)).unwrap();
     assert!(rows >= 30, "{rows} rows");
@@ -1723,6 +1827,119 @@ async fn core_stops<M: Machine>(g: &Group<M>, timeout: Duration) -> bool {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     false
+}
+
+/// Whether a stopped core of `g` was started again and took its place, within `timeout`. The new
+/// core applies entries before it does, so the applied index does not tell.
+async fn core_restarts<M: Machine>(g: &Group<M>, timeout: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        if g.status().restarts > 0 && g.stopped().is_none() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// A strong read whose answer is lost waits for as long as the group's Raft core runs (three
+/// election timeouts here, so no guessed limit ends it), and ends once the core does: on a
+/// node that stops (`stop`), or on one that runs on and starts the core again after a disk
+/// error, which then serves the next read.
+async fn a_lost_read_ends_with_the_core(stop: bool) {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lead = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lead]);
+    let dir = c.dirs[usize::try_from(lead - 1).unwrap()].path();
+    calimero_log::testing::lose_answers(dir, 1, Asked::Read);
+    let mut read = tokio::spawn({
+        let g = Arc::clone(&g);
+        async move { g.read_strong(|_, applied| applied).await }
+    });
+    let living = Duration::from_millis(3 * g.raft().config().election_timeout_max);
+    assert!(
+        tokio::time::timeout(living, &mut read).await.is_err(),
+        "a read was given up while the core ran"
+    );
+    calimero_log::testing::stop_losing_answers(dir, 1);
+    if stop {
+        let engine = Arc::clone(&c.net.engines.read().unwrap()[&lead]);
+        engine.shutdown().await;
+    } else {
+        calimero_log::testing::fail_applies(dir, 1, 1);
+        // Its outcome is not the point: the entry's batch stops the leader's core.
+        let _b = tokio::time::timeout(Duration::from_secs(2), put(&c, "b", "2")).await;
+    }
+    let ended = tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .expect("the read outlives the core it asked")
+        .unwrap();
+    assert!(
+        matches!(ended, Err(WriteError::Unavailable(_))),
+        "{ended:?}"
+    );
+    if !stop {
+        assert!(core_restarts(&g, Duration::from_secs(10)).await);
+        let next = tokio::time::timeout(Duration::from_secs(5), g.read_strong(|_, _| ()))
+            .await
+            .expect("the restarted core answers no read");
+        assert!(
+            matches!(next, Ok(()) | Err(WriteError::NotLeader { .. })),
+            "{next:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_read_ends_when_the_node_stops() {
+    a_lost_read_ends_with_the_core(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_read_ends_when_the_core_restarts_on_a_running_node() {
+    a_lost_read_ends_with_the_core(false).await;
+}
+
+/// A peer's vote request whose answer is lost gets an error once the group's Raft core ends, so
+/// the batch it came in is answered; the core started again answers the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_peer_request_is_answered_when_the_core_restarts() {
+    let c = cluster(3).await;
+    let first = put(&c, "a", "1").await;
+    let lead = leader(&c).await;
+    let id = *c.groups.keys().find(|k| **k != lead).unwrap();
+    let g = &c.groups[&id];
+    assert!(g.wait_applied(first, Duration::from_secs(5)).await);
+    let dir = c.dirs[usize::try_from(id - 1).unwrap()].path();
+    let engine = Arc::clone(&c.net.engines.read().unwrap()[&id]);
+    // Of a term long past, so it changes nothing.
+    let ask = || {
+        let engine = Arc::clone(&engine);
+        let old = openraft::raft::VoteRequest::new(openraft::Vote::new(0, lead), None);
+        tokio::spawn(async move {
+            let batch = vec![(1, RpcRequest::Vote(old))];
+            engine.handle_rpc_batch(batch).await.remove(0)
+        })
+    };
+    calimero_log::testing::lose_answers(dir, 1, Asked::Vote);
+    let mut lost = ask();
+    let living = Duration::from_millis(3 * g.raft().config().election_timeout_max);
+    assert!(
+        tokio::time::timeout(living, &mut lost).await.is_err(),
+        "the request was given up while the core ran"
+    );
+    calimero_log::testing::stop_losing_answers(dir, 1);
+    calimero_log::testing::fail_applies(dir, 1, 1);
+    let _second = put(&c, "b", "2").await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), lost)
+        .await
+        .expect("the request outlives the core it asked")
+        .unwrap();
+    assert!(matches!(ended, RpcResponse::Error(_)), "{ended:?}");
+    assert!(core_restarts(g, Duration::from_secs(10)).await);
+    let next = ask().await.unwrap();
+    assert!(matches!(next, RpcResponse::Vote(_)), "{next:?}");
 }
 
 /// A follower whose node failed to write an applied batch (`fail`), or whose
@@ -2490,6 +2707,52 @@ async fn adding_a_learner_that_is_down_ends_at_its_deadline() {
     c.dirs.push(dir);
 }
 
+/// A learner is caught up only once it has answered the leader that asks: not before its first
+/// answer, however short the log, nor by its answers to an earlier leader.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_learner_is_caught_up_once_it_answered_this_leader() {
+    let mut c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let within = |secs| tokio::time::Instant::now() + Duration::from_secs(secs);
+    let _down = c.net.down.lock().unwrap().insert(4);
+    let old = leader(&c).await;
+    let lead = &c.groups[&old];
+    let _index = lead
+        .add_learner_unwaited(4, "node-4".into(), within(10))
+        .await
+        .unwrap();
+    let waited = lead.wait_caught_up(4, None, within(1)).await;
+    assert!(
+        matches!(waited, Err(WriteError::TimedOut { .. })),
+        "{waited:?}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (_e, g4) = start_node(&c.net, 4, &dir).await;
+    let _up = c.net.down.lock().unwrap().remove(&4);
+    lead.wait_caught_up(4, None, within(10)).await.unwrap();
+
+    // It holds the whole log, and the next leader has not heard from it.
+    c.net.down.lock().unwrap().extend([old, 4]);
+    let leads = |g: &&Arc<Group<Kv>>| g.status().is_leader && g.status().voters.contains(&old);
+    let next = || {
+        c.groups
+            .iter()
+            .filter(|(id, _)| **id != old)
+            .map(|(_, g)| g)
+    };
+    wait_for("another voter leads", || next().any(|g| leads(&g))).await;
+    let lead = next().find(leads).unwrap();
+    let waited = lead.wait_caught_up(4, None, within(1)).await;
+    assert!(
+        matches!(waited, Err(WriteError::TimedOut { .. })),
+        "{waited:?}"
+    );
+    let _up = c.net.down.lock().unwrap().remove(&4);
+    lead.wait_caught_up(4, None, within(10)).await.unwrap();
+    let _ = c.groups.insert(4, g4);
+    c.dirs.push(dir);
+}
+
 /// A voter change that cannot commit (the new voter is down, and with it the new majority)
 /// answers by its deadline; the change goes on in its own task and a retry meanwhile answers by
 /// its own.
@@ -3012,6 +3275,20 @@ mod snapshot_leases {
             })
             .await;
         }
+    }
+
+    /// An install replaces the state before `applied` follows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sealed_snapshot_is_of_the_state_though_applied_lags() {
+        let c = DiskCluster::new(3).await;
+        let first = c.put("k", "old").await;
+        let g = &c.groups[&c.leader().await];
+        let old = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+        assert_eq!(old.0, first);
+        let last = c.put("k", "new").await;
+        g.lag_applied(first);
+        let sealed = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+        assert_eq!(sealed.0, last);
     }
 
     /// openraft cannot be told of the file: it is handed out all the same.
