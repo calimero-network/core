@@ -69,9 +69,10 @@ impl Pending {
     /// Seal the file, or wait for the one being sealed; the group then serves it. Given up on
     /// while it waits its turn, it seals nothing; once begun, a seal runs to its end.
     pub(crate) async fn seal(self) -> eyre::Result<()> {
-        let flags = Arc::clone(&self.state.flags);
+        let state = self.state.clone();
         self.seal_or_wait().await?;
-        flags.fresh_from.sealed();
+        let index = served(&state.db, state.group)?.map_or(0, |(r, _)| index_of(&r.meta));
+        state.flags.fresh_from.sealed(index);
         Ok(())
     }
 
@@ -1636,6 +1637,7 @@ pub(crate) fn follow_leader(state: &GroupState, elsewhere: bool) -> eyre::Result
         {
             state.db.leases.retire(&state.db.snapshot_dir.join(r.file));
         }
+        state.flags.fresh_from.forget();
     }
     // Only once done: the supervisor tries again until the flag says so.
     state

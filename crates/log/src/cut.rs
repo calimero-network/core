@@ -143,9 +143,19 @@ pub(crate) fn decide(
 }
 
 /// What a file has to cover to be sent to a follower: with no more than a budget of log after it,
-/// the transfer has another budget before its hold breaks.
-pub(crate) fn fresh_from(log: Extent, state_bytes: u64, budget: LogBudget) -> u64 {
-    log.leaving(budget.of(state_bytes))
+/// the transfer has another budget before its hold breaks. After one `sealed` for a follower any
+/// file does until the log outgrew the state: transfers that keep failing cost no more than that.
+pub(crate) fn fresh_from(
+    log: Extent,
+    state_bytes: u64,
+    budget: LogBudget,
+    sealed: Option<u64>,
+) -> u64 {
+    let budget = budget.of(state_bytes);
+    if sealed.is_some_and(|at| log.applied_after(at) <= budget.max(state_bytes)) {
+        return 0;
+    }
+    log.leaving(budget)
 }
 
 /// [`decide`] while a size is not known.
@@ -289,13 +299,26 @@ mod tests {
 
     #[test]
     fn a_file_is_fresh_with_at_most_a_budget_of_log_after_it() {
-        let from = |mib, state| fresh_from(log(0, 1000, mib), state * MIB, LogBudget::default());
+        let from =
+            |mib, state| fresh_from(log(0, 1000, mib), state * MIB, LogBudget::default(), None);
         assert_eq!([from(3, 0), from(8, 0)], [0, 500], "4 MiB at the least");
         assert_eq!(
             [from(16, 100), from(40, 100)],
             [0, 500],
             "a fifth of the state"
         );
+    }
+
+    #[test]
+    fn after_a_file_sealed_for_a_follower_the_next_waits_until_the_log_outgrew_the_state() {
+        // 1 MiB an entry: a budget of 20 MiB for a state of 100.
+        let from = |state, sealed| {
+            let log = log(0, 1000, 1000);
+            fresh_from(log, state * MIB, LogBudget::default(), Some(sealed))
+        };
+        assert_eq!([from(100, 979), from(100, 900)], [0, 0]);
+        assert_eq!(from(100, 899), 980);
+        assert_eq!([from(0, 996), from(0, 995)], [0, 996], "a budget at least");
     }
 
     #[test]

@@ -942,6 +942,65 @@ async fn a_file_with_over_a_budget_of_log_after_it_is_sealed_anew() {
     engine.shutdown().await;
 }
 
+/// A follower whose transfers all fail asks again and again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_sealed_for_a_follower_is_sent_until_the_log_outgrew_the_state_or_it_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let log_budget = LogBudget {
+        min: 4096,
+        max: 1 << 20,
+    };
+    let config = Config {
+        heartbeat_ms: 20,
+        election_min_ms: 50,
+        election_max_ms: 100,
+        log_budget,
+        ..Config::default()
+    };
+    let (engine, group) = engine_with(dir.path(), config).await;
+    // A budget of 12 KiB.
+    propose(&group, &format!("a={}", "v".repeat(60 * 1024))).await;
+    group.snapshot_now().await.unwrap();
+    until("the log is cut up to the file", || {
+        engine.log_bytes(GROUP).unwrap().is_some_and(|b| b < 1024)
+    })
+    .await;
+    let asked = StateMachine::reopened(
+        GROUP,
+        Arc::clone(&engine.db),
+        group.state.clone(),
+        Arc::clone(&group.shared),
+        Arc::new(watch::channel(0).0),
+    );
+    let after_20_kib = async || {
+        for _ in 0..20 {
+            propose(&group, &format!("b={}", "v".repeat(1024))).await;
+        }
+        crate::RpcTarget::cut_log(&*group, log_budget).await;
+        let current = asked.clone().get_current_snapshot().await;
+        current.unwrap().unwrap().snapshot
+    };
+    let SnapshotData::Pending(first) = after_20_kib().await else {
+        panic!("the first is sealed after a budget of log");
+    };
+    first.seal().await.unwrap();
+    tokio::time::sleep(crate::cut::reachable_within(&group.reopen.config)).await;
+    let SnapshotData::File(file) = after_20_kib().await else {
+        panic!("another is sealed before the log outgrew the state");
+    };
+
+    let path = file.path.to_path_buf();
+    std::fs::remove_file(&path).unwrap();
+    let gone = asked.clone().get_current_snapshot().await.unwrap().unwrap();
+    let SnapshotData::Pending(new) = gone.snapshot else {
+        panic!("a file that is gone is sent");
+    };
+    new.seal().await.unwrap();
+    let new = asked.clone().get_current_snapshot().await.unwrap().unwrap();
+    assert!(matches!(new.snapshot, SnapshotData::File(f) if f.path.exists()));
+    engine.shutdown().await;
+}
+
 /// One whose entries are cut, or are cut next, hides no newer one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_snapshot_being_sent_holds_the_log() {
