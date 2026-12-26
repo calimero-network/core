@@ -40,6 +40,7 @@ import kotlinx.serialization.Contextual
  * @param migrate 
  * @param confirm 
  * @param operatorProof 
+ * @param withoutRestorePoint 
  */
 @Serializable
 
@@ -64,7 +65,10 @@ data class OrgUpgradeBody (
     val confirm: Confirm? = null,
 
     @SerialName(value = "operatorProof")
-    val operatorProof: OperatorProof? = null
+    val operatorProof: OperatorProof? = null,
+
+    @SerialName(value = "withoutRestorePoint")
+    val withoutRestorePoint: kotlin.Boolean? = null
 
 ) {
 

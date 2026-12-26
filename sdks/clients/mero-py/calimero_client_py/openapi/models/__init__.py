@@ -741,7 +741,10 @@ from .trap import Trap
 from .trap_kind import TrapKind
 from .undo_done import UndoDone
 from .undo_done_groups import UndoDoneGroups
+from .undo_done_kept_item import UndoDoneKeptItem
 from .undo_part import UndoPart
+from .undo_part_files import UndoPartFiles
+from .undo_part_files_state import UndoPartFilesState
 from .undo_part_lost_writes_type_0 import UndoPartLostWritesType0
 from .undo_part_restore_point_type_0 import UndoPartRestorePointType0
 from .undo_part_unavailable_type_0 import UndoPartUnavailableType0
@@ -784,6 +787,7 @@ from .update_view_policy_auto_apply import UpdateViewPolicyAutoApply
 from .update_view_policy_source import UpdateViewPolicySource
 from .update_view_running_type_0 import UpdateViewRunningType0
 from .upgrade import Upgrade
+from .upgrade_after_undo import UpgradeAfterUndo
 from .upgrade_applied import UpgradeApplied
 from .upgrade_applied_status import UpgradeAppliedStatus
 from .upgrade_class import UpgradeClass
@@ -1514,7 +1518,10 @@ __all__ = (
     "TrapKind",
     "UndoDone",
     "UndoDoneGroups",
+    "UndoDoneKeptItem",
     "UndoPart",
+    "UndoPartFiles",
+    "UndoPartFilesState",
     "UndoPartLostWritesType0",
     "UndoPartRestorePointType0",
     "UndoPartUnavailableType0",
@@ -1555,6 +1562,7 @@ __all__ = (
     "UpdateViewPolicySource",
     "UpdateViewRunningType0",
     "Upgrade",
+    "UpgradeAfterUndo",
     "UpgradeApplied",
     "UpgradeAppliedStatus",
     "UpgradeClass",

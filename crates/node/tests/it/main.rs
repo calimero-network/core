@@ -106,6 +106,7 @@ mod strong_reads;
 mod system_placement;
 mod tenant_governance;
 mod tenant_shards;
+mod undo;
 mod upgrade_keys;
 mod upgrade_replay;
 mod watches;

@@ -25,6 +25,7 @@ class OpsUpgradeBody:
         version (Union[Unset, str]):
         service (Union[Unset, str]):
         migrate (Union[Unset, str]):
+        without_restore_point (Union[Unset, bool]):
         operator_proof (Union[Unset, OperatorProof]): The operator key's Ed25519 signature (hex) over the statement a
             `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
     """
@@ -34,6 +35,7 @@ class OpsUpgradeBody:
     version: Union[Unset, str] = UNSET
     service: Union[Unset, str] = UNSET
     migrate: Union[Unset, str] = UNSET
+    without_restore_point: Union[Unset, bool] = UNSET
     operator_proof: Union[Unset, "OperatorProof"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -49,6 +51,8 @@ class OpsUpgradeBody:
         service = self.service
 
         migrate = self.migrate
+
+        without_restore_point = self.without_restore_point
 
         operator_proof: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.operator_proof, Unset):
@@ -67,6 +71,8 @@ class OpsUpgradeBody:
             field_dict["service"] = service
         if migrate is not UNSET:
             field_dict["migrate"] = migrate
+        if without_restore_point is not UNSET:
+            field_dict["withoutRestorePoint"] = without_restore_point
         if operator_proof is not UNSET:
             field_dict["operatorProof"] = operator_proof
 
@@ -87,6 +93,8 @@ class OpsUpgradeBody:
 
         migrate = d.pop("migrate", UNSET)
 
+        without_restore_point = d.pop("withoutRestorePoint", UNSET)
+
         _operator_proof = d.pop("operatorProof", UNSET)
         operator_proof: Union[Unset, OperatorProof]
         if isinstance(_operator_proof, Unset):
@@ -100,6 +108,7 @@ class OpsUpgradeBody:
             version=version,
             service=service,
             migrate=migrate,
+            without_restore_point=without_restore_point,
             operator_proof=operator_proof,
         )
 

@@ -622,9 +622,10 @@ class OrgsFacade internal constructor(
         team: kotlin.String? = null,
         cascade: kotlin.Boolean? = null,
         migrate: kotlin.String? = null,
+        withoutRestorePoint: kotlin.Boolean? = null,
         passkey: PasskeyProvider? = null,
     ): UpgradeRunPage =
-        api(passkey, null, emptySet()).organizations.orgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate))
+        api(passkey, null, emptySet()).organizations.orgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate, withoutRestorePoint = withoutRestorePoint))
 
     /**
      * Retry an upgrade run's failed apps
@@ -702,9 +703,10 @@ class OrgsFacade internal constructor(
         `package`: kotlin.String,
         version: kotlin.String,
         migrate: kotlin.String? = null,
+        withoutRestorePoint: kotlin.Boolean? = null,
         passkey: PasskeyProvider? = null,
     ): UpgradeRunPage =
-        api(passkey, null, emptySet()).organizations.publisherUpgrade(org = org, `package` = `package`, publisherUpgradeBody = PublisherUpgradeBody(version = version, migrate = migrate))
+        api(passkey, null, emptySet()).organizations.publisherUpgrade(org = org, `package` = `package`, publisherUpgradeBody = PublisherUpgradeBody(version = version, migrate = migrate, withoutRestorePoint = withoutRestorePoint))
 
     /**
      * Cancel an organization recovery

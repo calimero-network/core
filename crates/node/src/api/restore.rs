@@ -579,7 +579,13 @@ pub(super) async fn ops_restore(
     }
     let app = node.app(&app_id).await?;
     let mut dirs = node.backup_dirs(&app);
-    if dirs.is_empty() {
+    let kept = (b.backup.as_deref()).and_then(|name| node.kept_state(&app_id, name));
+    let filling = app.restore.as_ref().filter(|r| !r.awaits_backup());
+    // Not named, it is the one the restore under way logged, whatever was backed up since; else of
+    // the app's present group, while the app is in one that no restore fills.
+    let logged = (filling.and_then(|r| r.source.as_ref()))
+        .filter(|s| !s.name.ends_with(crate::recovery_disk::SUFFIX));
+    if dirs.is_empty() && kept.is_none() && logged.is_none() {
         return Err(ApiError::new(
             409,
             "NO_BACKUP_DIR",
@@ -594,11 +600,6 @@ pub(super) async fn ops_restore(
         ));
     }
     let key = *node.cluster_key();
-    let filling = app.restore.as_ref().filter(|r| !r.awaits_backup());
-    // Not named, it is the one the restore under way logged, whatever was backed up since; else of
-    // the app's present group, while the app is in one that no restore fills.
-    let logged = (filling.and_then(|r| r.source.as_ref()))
-        .filter(|s| !s.name.ends_with(crate::recovery_disk::SUFFIX));
     // The group a restore is filling is no source; what it is filled from may carry the same
     // group's number, given out again after a founding.
     let usable = |group: u64, name: &str| {
@@ -610,15 +611,16 @@ pub(super) async fn ops_restore(
         dirs.retain(|dir| node.config.restore_from.as_ref() != Some(dir));
     }
     let counts = |group: u64, name: &str| usable(group, name) && (!present || group == app.group);
-    let found = match (&b.backup, logged) {
-        (None, Some(source)) => node.logged_backup(&app, source).ok_or_else(|| {
+    let found = match (kept, &b.backup, logged) {
+        (Some(kept), ..) => kept,
+        (None, None, Some(source)) => node.logged_backup(&app, source).ok_or_else(|| {
             ApiError::conflict(&format!(
                 "this node does not hold {}, the backup the app is being restored from: send the \
                  restore to a node that does, or name a backup",
                 source.name
             ))
         })?,
-        (wanted, _) => off_workers(|| {
+        (None, wanted, _) => off_workers(|| {
             crate::backup::find_in(&dirs, |dir| match wanted {
                 Some(name) => crate::backup::find(dir, &key, &app_id, name),
                 None => crate::backup::find_newest(dir, &key, &app_id, counts),

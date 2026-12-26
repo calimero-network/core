@@ -736,7 +736,8 @@ impl Db {
                         .is_some()
                 })
                 .unwrap_or(false);
-            if !held {
+            // With the node's directory gone its test has ended, whose runtime waits for this thread.
+            if !held || !self.dir.exists() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));

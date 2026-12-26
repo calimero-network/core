@@ -898,7 +898,7 @@ async fn an_undo_that_waited_leaves_the_writes_since_another_try_ended() {
     let on = shared_node(&c, seed);
     let old = on.hosted(&app).unwrap().id();
     let held = on.begin_move(&app).unwrap();
-    let undo = async { clients[0].apps().undo(&app, Some(&mut pk)).await };
+    let undo = async { clients[0].apps().undo(&app, None, Some(&mut pk)).await };
     let meanwhile = async {
         poll::until(EVENTUALLY, "the undo's group is formed", || {
             (on.hosted_even_empty(&app)).is_some_and(|g| g.id() != old && g.status().is_leader)
@@ -953,7 +953,7 @@ async fn an_undo_on_another_node_than_a_moves_is_not_changed_by_it() {
             moves.move_held_at() == Some("voting")
         })
         .await;
-        let undone = clients[0].apps().undo(&app, Some(&mut pk)).await;
+        let undone = clients[0].apps().undo(&app, None, Some(&mut pk)).await;
         assert_eq!(wire(undone.unwrap())["restored"], true);
         assert_eq!(moves.move_held_at(), Some("voting"));
         let placed = node(&c, 0).sys(|s| s.apps.records[&app].clone());
@@ -1009,7 +1009,7 @@ async fn an_upgrade_through_an_empty_replica_is_undone_to_the_apps_state() {
     m.still_empty();
     set(&m.clients[0], &m.app, "after").await.unwrap();
 
-    let undone = m.clients[0].apps().undo(&m.app, Some(&mut pk)).await;
+    let undone = m.clients[0].apps().undo(&m.app, None, Some(&mut pk)).await;
     assert_eq!(wire(undone.unwrap())["restored"], true);
     let read = get(&m.clients[0], &m.app, ViewsRequestConsistency::Strong, None).await;
     assert_eq!(read.unwrap(), json!("before"));
@@ -1242,11 +1242,12 @@ async fn recovers(node: &Node, app: &str) -> bool {
     !files.is_empty()
 }
 
-/// The leader of an app whose `init` never applied writes no recovery file of it: one without an
-/// app's state does not open.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_app_that_never_started_gets_no_recovery_file() {
-    let c = Cluster::start_with(3, operator_upgrades).await;
+/// A cluster of `nodes` with one app on three of them, whose `init` never applied.
+async fn never_started(
+    nodes: u64,
+    configure: impl Fn(&mut calimero_node::Config),
+) -> (Cluster, String) {
+    let c = Cluster::start_with(nodes, configure).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
     for (i, url) in c.urls.iter().enumerate() {
@@ -1256,7 +1257,14 @@ async fn an_app_that_never_started_gets_no_recovery_file() {
     let body = json!({ "name": "kv", "bundle": bundle });
     let _not_started = alice.apps().create(typed(body)).await;
     let app = node(&c, 0).sys(|s| s.apps.records.keys().next().cloned());
-    let app = app.unwrap();
+    (c, app.unwrap())
+}
+
+/// The leader of an app whose `init` never applied writes no recovery file of it: one without an
+/// app's state does not open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_never_started_gets_no_recovery_file() {
+    let (c, app) = never_started(3, operator_upgrades).await;
     set_recovery_key(&c).await;
     let leader = poll::found(EVENTUALLY, "the app's leader", || c.app_leader(&app)).await;
     let g = node(&c, leader).hosted(&app).unwrap();
@@ -1314,6 +1322,50 @@ async fn a_restore_point_of_an_empty_copy_is_refused() {
     let refused = (409, "RESTORE_POINT_UNAVAILABLE");
     assert_eq!((e.status, e.code.as_str()), refused);
     assert!(e.message.ends_with("holds no app state"), "{}", e.message);
+}
+
+/// An app's replica that has no copy of it yet takes no restore point and does not say that the app
+/// never started; the leader of one whose `init` never applied says so while a majority confirms it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_a_leader_says_that_an_app_never_started() {
+    let ask = async |c: &Cluster, from: usize, at: usize, app: &str| {
+        let body = json!({ "app": app, "op": "take", "atLeast": 0 });
+        let from = node(c, from);
+        (from.peer_forward(&c.urls[at], "internal/restore-point", &body)).await
+    };
+    let m = Moving::start(4, one_exchanged).await;
+    let full = m.node(0).sys(|s| s.apps.records[&m.app].replicas[0]) as usize - 1;
+    let e = ask(&m.c, full, m.new[0], &m.app).await.unwrap_err();
+    assert!(e.to_string().contains("not hosted here"), "{e:#}");
+    m.still_empty();
+
+    let (mut c, app) = never_started(5, |_| {}).await;
+    let leader = poll::found(EVENTUALLY, "the app's leader", || c.app_leader(&app)).await;
+    let replicas = node(&c, 0).sys(|s| s.apps.records[&app].replicas.clone());
+    let (hosts, spare): (Vec<_>, Vec<_>) =
+        (0..5).partition(|i| replicas.contains(&(*i as u64 + 1)));
+    let others = hosts
+        .into_iter()
+        .filter(|i| *i != leader)
+        .collect::<Vec<_>>();
+    let other = others[0];
+    let taken = ask(&c, other, leader, &app).await.unwrap();
+    assert_eq!(taken["neverStarted"], true, "{taken}");
+    assert_eq!(taken["source"]["index"], 0, "{taken}");
+    let e = ask(&c, leader, other, &app).await.unwrap_err();
+    assert!(e.to_string().contains("not hosted here"), "{e:#}");
+
+    // Alone, it cannot tell whether the group went on without it.
+    for i in others {
+        c.stop(i).await;
+    }
+    poll::eventually(EVENTUALLY, "the leader alone does not say so", || async {
+        match ask(&c, spare[0], leader, &app).await {
+            Err(e) if e.to_string().contains("has no snapshot yet") => Ok(()),
+            other => Err(format!("{other:?}")),
+        }
+    })
+    .await;
 }
 
 /// How far an app got is said only by a majority of its replicas that have their copy: with two of

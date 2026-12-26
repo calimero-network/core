@@ -218,7 +218,7 @@ async fn page_names_the_apps_its_upgrade_creates(unit: bool) {
     let e = if unit {
         alice
             .apps()
-            .upgrade_unit(&notes, "2.0.0", Some(&mut alice_route))
+            .upgrade_unit(&notes, "2.0.0", None, Some(&mut alice_route))
             .await
             .map(drop)
     } else {
@@ -751,7 +751,7 @@ async fn a_unit_moves_whole_under_its_instances_policy() {
     // With its unit, it moves under the instance's policy: the whole unit or nothing.
     let _run = alice
         .apps()
-        .upgrade_unit(&notes, "2.0.0", Some(&mut alice_pk))
+        .upgrade_unit(&notes, "2.0.0", None, Some(&mut alice_pk))
         .await
         .unwrap();
     let member = get_until(&alice, &format!("apps/{store}"), |a| {

@@ -2359,7 +2359,7 @@ async fn a_unit_from_a_deployment_moves_only_to_its_offer() {
     // asked for, and nothing moves, its member included.
     let e = carol
         .apps()
-        .upgrade_unit(&notes, "1.1.0", None)
+        .upgrade_unit(&notes, "1.1.0", None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("OUTSIDE_DEPLOYMENT"), "{e}");
@@ -2381,7 +2381,7 @@ async fn a_unit_from_a_deployment_moves_only_to_its_offer() {
     .unwrap();
     let run = carol
         .apps()
-        .upgrade_unit(&notes, "1.1.0", Some(&mut carol_pk))
+        .upgrade_unit(&notes, "1.1.0", None, Some(&mut carol_pk))
         .await
         .map(wire)
         .unwrap();

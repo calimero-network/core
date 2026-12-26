@@ -94,7 +94,7 @@ await client.orgs.policySet({ org, policy: { secondApprover: true, autoApply: 'n
   { confirm: passkeyConfirm(passkey) });          // or apps.policySet({ app, policy }) for one app
 await client.apps.approveUpgrade({ app, version: '1.1.0' }, { confirm: passkeyConfirm(passkey) }); // the first of two
 await client.apps.upgrade({ app, version: '1.1.0' }, { confirm: passkeyConfirm(otherPasskey) });  // another owner or admin
-await client.apps.undoView({ app });              // what an undo would lose (lostWrites)
+await client.apps.undoView({ app });              // what an undo may lose (lostWrites)
 await client.apps.undo({ app }, { confirm: passkeyConfirm(passkey) });
 await client.orgs.updates({ org });               // every app with an update or an approval waiting
 ```

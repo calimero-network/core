@@ -10,6 +10,10 @@
 //! `UpgradeApp { auto }`, which apply judges again). The pass's time is the one the
 //! upgrade logs (`api::command_time`); nothing judges a node's clock.
 //!
+//! Each update runs in a task of its own, for which the pass waits [`AUTO_UPDATE_TURN`]: a large
+//! app's, whose restore point takes minutes, goes on beside the passes, which skip the app until
+//! it ends.
+//!
 //! What the leader keeps between passes is in memory only ([`AutoUpdateMemory`]): when to
 //! try again a move that failed before it ran (a replica down, no snapshot yet), with a
 //! backoff, and which moves it found not green, for a while. Neither is replicated or
@@ -23,20 +27,26 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use tracing::{info, warn};
 
 use super::Node;
+use crate::api::upgrades::auto_upgrade;
+use crate::error::ApiError;
 use crate::system::PackageRef;
+use crate::types::AppRecord;
 
 /// How often the system leader looks for updates to apply on their own.
 pub const AUTO_UPDATE_EVERY: Duration = Duration::from_secs(5);
 
 /// The most apps one pass upgrades (tries to: an app it skips, red or waiting out its
-/// backoff, does not count); the rest wait for the next.
+/// backoff, does not count), with those that go on from earlier passes; the rest wait.
 pub const MAX_AUTO_UPDATES_PER_PASS: usize = 16;
+
+/// How long a pass waits for an update before it goes on to the next app beside it.
+const AUTO_UPDATE_TURN: Duration = Duration::from_secs(5);
 
 /// The most moves one pass classifies, so a pass stays bounded however many releases the
 /// candidates list; a move found not green is remembered ([`NOT_GREEN_KEPT_SECS`]), so the
@@ -69,6 +79,8 @@ pub struct AutoUpdateMemory {
     retry: HashMap<Move, (u32, u64)>,
     /// Moves found not green, from the bundle the app ran then, until when that stands.
     not_green: HashMap<Move, (String, u64)>,
+    /// The updates that run, by app: each holds the other end until it is done.
+    running: HashMap<String, Weak<()>>,
 }
 
 impl AutoUpdateMemory {
@@ -208,7 +220,7 @@ impl Node {
         // called while another runs waits for it, then judges the state it left.
         let _turn = self.auto_updates.turn().await;
         #[cfg(feature = "testing")]
-        let _counted = crate::testing::AutoUpdatePass::start();
+        let _counted = crate::testing::AutoUpdatePass::start(&self.config.data_dir);
         // Only the system leader's pass moves anything: a node that lost the leadership
         // (a failover while its pass waited or ran) would race the new leader's pass.
         if !self.leads_system() {
@@ -223,10 +235,17 @@ impl Node {
                 .collect();
             m.keep_only(&moves, now);
         });
-        let (mut tried, mut classified, mut applied) = (0, 0, 0);
+        let running = self.auto_updates_running();
+        let most = MAX_AUTO_UPDATES_PER_PASS;
+        #[cfg(feature = "testing")]
+        let most = (crate::testing::MOST_AUTO_UPDATES.get(&self.config.data_dir)).unwrap_or(most);
+        let (mut tried, mut classified, mut applied) = (running.len(), 0, 0);
         'apps: for (app, releases) in candidates {
-            if tried >= MAX_AUTO_UPDATES_PER_PASS {
+            if tried >= most {
                 break;
+            }
+            if running.contains(&app.app_id) {
+                continue;
             }
             // Newest first: the first green one is the app's move this pass; one the
             // leader finds red falls through to the next, down to the release it runs.
@@ -269,23 +288,64 @@ impl Node {
                     break 'apps;
                 }
                 tried += 1;
-                match crate::api::upgrades::auto_upgrade(self, &app, &to).await {
-                    Ok(_) => {
-                        applied += 1;
-                        let _r = self.auto_updates.with_memory(|mem| mem.applied(&m));
-                        info!(app = %app.app_id, version = %to.version, "an update applied on its own");
-                    }
-                    Err(e) => {
-                        // A failure of the release itself is noted on the app, which
-                        // leaves the candidates; any other is tried again after a backoff.
-                        let _r = self.auto_updates.with_memory(|mem| mem.failed(m, now));
-                        warn!(app = %app.app_id, version = %to.version, status = e.status, code = %e.code, "an update did not apply on its own");
-                    }
-                }
+                applied += usize::from(self.update_beside(m, app, to).await);
                 continue 'apps;
             }
         }
         applied
+    }
+
+    /// Runs the move `m` of `app` to `to` in a task of its own: whether it applied within
+    /// [`AUTO_UPDATE_TURN`].
+    async fn update_beside(&self, m: Move, app: AppRecord, to: PackageRef) -> bool {
+        let Some(me) = self.shared() else {
+            return false;
+        };
+        let runs = Arc::new(());
+        let _r = self
+            .auto_updates
+            .with_memory(|mem| (mem.running).insert(app.app_id.clone(), Arc::downgrade(&runs)));
+        let (done, ended) = tokio::sync::oneshot::channel();
+        self.spawn_until_stopped(async move {
+            let moved = auto_upgrade(&me, &app, &to).await;
+            let applied = me.moved(m, moved.map(drop));
+            drop(runs);
+            let _gone = done.send(applied);
+        });
+        let turn = AUTO_UPDATE_TURN;
+        #[cfg(feature = "testing")]
+        let turn = (crate::testing::AUTO_UPDATE_TURN.get(&self.config.data_dir)).unwrap_or(turn);
+        matches!(tokio::time::timeout(turn, ended).await, Ok(Ok(true)))
+    }
+
+    /// The apps whose update runs now.
+    pub fn auto_updates_running(&self) -> Vec<String> {
+        let running = self.auto_updates.with_memory(|m| {
+            m.running.retain(|_, runs| runs.strong_count() > 0);
+            m.running.keys().cloned().collect()
+        });
+        running.unwrap_or_default()
+    }
+
+    /// Remembers how the move `m` ended: whether it applied.
+    fn moved(&self, m: Move, done: Result<(), ApiError>) -> bool {
+        let (app, version) = (m.0.clone(), m.1.clone());
+        match done {
+            Ok(()) => {
+                let _r = self.auto_updates.with_memory(|mem| mem.applied(&m));
+                info!(%app, %version, "an update applied on its own");
+                true
+            }
+            Err(e) => {
+                // A failure of the release itself is noted on the app, which leaves the
+                // candidates; any other is tried again after a backoff. From now, not the
+                // pass's start: the apps before it take their time.
+                let now = crate::api::command_time(self);
+                let _r = self.auto_updates.with_memory(|mem| mem.failed(m, now));
+                warn!(%app, %version, status = e.status, code = %e.code, "an update did not apply on its own");
+                false
+            }
+        }
     }
 
     /// Whether this node leads the system group now.

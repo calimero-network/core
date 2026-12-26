@@ -286,6 +286,7 @@ async fn the_leader_checks_upgrade_authority_again() {
                     class: None,
                     auto: false,
                     restore_point: None,
+                    group: None,
                 })
                 .await
                 .unwrap_err();
@@ -546,4 +547,139 @@ async fn a_retry_replays_even_after_an_upgrade_removed_its_method() {
             .unwrap_or_else(|e| panic!("node {i}: {e}"));
         assert_eq!(again.index, first.index, "node {i}");
     }
+}
+
+/// Where the second one, through another node, is when the first one is recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Second {
+    NotJudged,
+    TakesItsRestorePoint,
+}
+
+/// A red update with its first approval, applied through two nodes: the first one spends the
+/// approval, and the second one finds the app where it was to go and notes no failure.
+async fn a_red_update_applied_twice(second: Second) {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[89; 32]);
+    let c = Cluster::start(3).await;
+    let (alice, mut a) = signed_up(&c, 0, "alice").await;
+    let (bob, mut b) = signed_up(&c, 1, "bob").await;
+    let (carol, mut cpk) = signed_up(&c, 2, "carol").await;
+    let org = new_org(&alice, "Acme").await;
+    for admin in [&bob, &carol] {
+        join_org(&alice, &mut a, admin, &org, "admin").await;
+    }
+    let notes = "com.acme.twicenotes";
+    let partner: &[&str] = &["https://partner.example/"];
+    for (version, sends) in [("0.1.0", &[][..]), ("0.2.0", partner)] {
+        let wasm = variant(&kv_wasm(), version);
+        let mpk = mpk_using(notes, version, &wasm, &key, sends, Value::Null);
+        let _ = alice.packages().upload(mpk, Some(&org)).await.unwrap();
+    }
+    let made = json!({ "name": "n", "package": notes, "version": "0.1.0", "org": org });
+    let made = alice.apps().create(typed(made)).await.unwrap();
+    let app = made.app_id;
+    let entry = json!({ "key": "k", "value": "before" });
+    let set = (alice.apps()).call(&app, "set", Some(entry), None, None, None);
+    let _set = set.await.unwrap();
+    let policy = json!({ "autoApply": "never", "holdHours": 24, "secondApprover": true });
+    let _ = alice
+        .apps()
+        .policy_set(&app, Some(Some(typed(policy))), Some(&mut a))
+        .await
+        .unwrap();
+    let _first = alice
+        .apps()
+        .approve_upgrade(&app, "0.2.0", None, None, Some(&mut a))
+        .await
+        .unwrap();
+    all_applied(&c).await;
+
+    let at = Arc::clone(&c.nodes[2].as_ref().unwrap().node);
+    let (data, group) = (&at.config.data_dir, at.app(&app).await.unwrap().group);
+    if second == Second::NotJudged {
+        calimero_node::testing::hold_upgrades(data, true);
+    } else {
+        let read = calimero_log::testing::BuildPoint::Read;
+        calimero_log::testing::hold_build(data, group, read);
+    }
+    let waits = || match second {
+        Second::NotJudged => calimero_node::testing::upgrade_waits(data),
+        Second::TakesItsRestorePoint => calimero_log::testing::build_waiting(data, group),
+    };
+    let to = || typed(json!({ "version": "0.2.0" }));
+    let carols = carol.apps();
+    let late = carols.upgrade(&app, to(), Some(&mut cpk));
+    let first = async {
+        crate::harness::poll::until(Duration::from_secs(30), "the second one waits", waits).await;
+        let up = bob.apps().upgrade(&app, to(), Some(&mut b)).await;
+        let moved =
+            || at.sys(|s| s.apps.records[&app].release.as_ref().unwrap().version == "0.2.0");
+        crate::harness::poll::until(Duration::from_secs(30), "the record is here", moved).await;
+        calimero_node::testing::hold_upgrades(data, false);
+        calimero_log::testing::release_build(data, group);
+        up
+    };
+    let (late, first) = tokio::join!(late, first);
+    let _up = first.unwrap();
+    let late = late.map(wire).unwrap();
+    assert_eq!(late["status"], "ok", "{second:?}: {late}");
+    let record = alice.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(record["lastUpgrade"]["ok"], true, "{second:?}: {record}");
+    let undo = alice.apps().undo_view(&app).await.map(wire).unwrap();
+    assert_eq!(undo["available"], true, "{second:?}: {undo}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_judged_after_the_same_one_was_recorded_notes_no_failure() {
+    a_red_update_applied_twice(Second::NotJudged).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_judged_before_and_after_the_same_ones_record_notes_no_failure() {
+    a_red_update_applied_twice(Second::TakesItsRestorePoint).await;
+}
+
+/// Asked to go from a code to the same one, a group whose `init` has not applied, so that runs no
+/// code yet, says that it does not run it and takes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_group_without_its_init_is_not_taken_for_one_on_the_target() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let mut codes = Vec::new();
+    for tag in ["first", "target"] {
+        let put = alice.packages().bundle_put(variant(&kv_wasm(), tag)).await;
+        codes.push(put.unwrap().hash);
+    }
+    let slow = |delay| {
+        for url in &c.urls {
+            calimero_node::testing::slow_prepares(url, delay);
+        }
+    };
+    // Its `init` waits for its component, on whichever node leads it.
+    slow(Duration::from_secs(60));
+    let made = typed(json!({ "name": "kv", "bundle": codes[0] }));
+    let making = tokio::spawn(async move { alice.apps().create(made).await.is_ok() });
+    let node = Arc::clone(&c.nodes[0].as_ref().unwrap().node);
+    let app = crate::harness::poll::found(Duration::from_secs(20), "the app is led", || {
+        let app = node.sys(|s| s.apps.records.keys().next().map(|id| id.to_owned()))?;
+        c.app_leader(&app).map(|_| app)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    slow(Duration::ZERO);
+
+    let target = json!({ "bundle": codes[1], "computeBundle": null });
+    let mut args = target.clone();
+    args["from"] = target;
+    let caller = calimero_node::types::Caller::System;
+    let ask = calimero_node::node::CallRequest::host(app.clone(), "__upgrade", args, caller);
+    let ran = node.call(&ask).await.unwrap();
+    let runs = || {
+        node.hosted(&app)
+            .unwrap()
+            .read_local(|m, _| m.state.bundle.clone())
+    };
+    assert_eq!(runs(), None, "{:?}", ran.error);
+    assert_eq!(ran.error["code"], "BundleMoved", "{:?}", ran.error);
+    making.abort();
 }

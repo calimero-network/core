@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from ..models.update_reason_type_0 import UpdateReasonType0
     from ..models.update_reason_type_5 import UpdateReasonType5
     from ..models.update_reason_type_2 import UpdateReasonType2
+    from ..models.upgrade_after_undo import UpgradeAfterUndo
     from ..models.update_reason_type_9 import UpdateReasonType9
 
 
@@ -36,7 +37,8 @@ class Upgrade:
     `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a
     failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied
     on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it
-    (`fromRelease` the release undone).
+    (`fromRelease` the release undone). `afterUndo`: on an upgrade that failed after an undo, when that was and the
+    release undone.
 
         Attributes:
             from_ (str):
@@ -59,6 +61,7 @@ class Upgrade:
             approved_by (Union[Unset, str]):
             auto (Union[Unset, bool]):
             undo (Union[Unset, bool]):
+            after_undo (Union[Unset, UpgradeAfterUndo]):
     """
 
     from_: str
@@ -93,6 +96,7 @@ class Upgrade:
     approved_by: Union[Unset, str] = UNSET
     auto: Union[Unset, bool] = UNSET
     undo: Union[Unset, bool] = UNSET
+    after_undo: Union[Unset, "UpgradeAfterUndo"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -107,6 +111,7 @@ class Upgrade:
         from ..models.update_reason_type_0 import UpdateReasonType0
         from ..models.update_reason_type_5 import UpdateReasonType5
         from ..models.update_reason_type_2 import UpdateReasonType2
+        from ..models.upgrade_after_undo import UpgradeAfterUndo
         from ..models.update_reason_type_9 import UpdateReasonType9
 
         from_ = self.from_
@@ -173,6 +178,10 @@ class Upgrade:
 
         undo = self.undo
 
+        after_undo: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.after_undo, Unset):
+            after_undo = self.after_undo.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -204,6 +213,8 @@ class Upgrade:
             field_dict["auto"] = auto
         if undo is not UNSET:
             field_dict["undo"] = undo
+        if after_undo is not UNSET:
+            field_dict["afterUndo"] = after_undo
 
         return field_dict
 
@@ -220,6 +231,7 @@ class Upgrade:
         from ..models.update_reason_type_0 import UpdateReasonType0
         from ..models.update_reason_type_5 import UpdateReasonType5
         from ..models.update_reason_type_2 import UpdateReasonType2
+        from ..models.upgrade_after_undo import UpgradeAfterUndo
         from ..models.update_reason_type_9 import UpdateReasonType9
 
         d = dict(src_dict)
@@ -397,6 +409,13 @@ class Upgrade:
 
         undo = d.pop("undo", UNSET)
 
+        _after_undo = d.pop("afterUndo", UNSET)
+        after_undo: Union[Unset, UpgradeAfterUndo]
+        if isinstance(_after_undo, Unset):
+            after_undo = UNSET
+        else:
+            after_undo = UpgradeAfterUndo.from_dict(_after_undo)
+
         upgrade = cls(
             from_=from_,
             to=to,
@@ -413,6 +432,7 @@ class Upgrade:
             approved_by=approved_by,
             auto=auto,
             undo=undo,
+            after_undo=after_undo,
         )
 
         upgrade.additional_properties = d

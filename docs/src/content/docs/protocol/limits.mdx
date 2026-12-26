@@ -170,6 +170,7 @@ the same way. Compute runs on job nodes have their own caps
 | Recovery disk | written every 5 min; the newest 3 files per subject and the newest of an app's present group; unlisted segments kept 7 days | `RECOVERY_EVERY`, `KEEP`, `SEGMENT_KEEP` |
 | File bytes held for a backup | 7 days after the first backup that lists them, and only while 15 % of the data disk is free | `BACKUP_HOLD_SECS`, `LOW_DISK_PERCENT` |
 | File bytes copied beside the backups | 20 s per backup pass, three quarters of it rest between segments, and only while 15 % of the backup directory's disk is free | `SEGMENT_COPY_PER_PASS`, `COPY_REST`, `LOW_DISK_PERCENT` |
+| Restore points and states kept before an undo | an app's newest 3 of each per node; a restore point 8 days at most, a kept state 7; the bytes of files they list are held as long, unless less than 15 % of the disk is free | `MAX_RESTORE_POINTS_PER_APP`, `UNDO_WINDOW_SECS`, `KEPT_STATE_FOR`, `LOW_DISK_PERCENT` |
 | Rollback checkpoint | every 1 s | `CHECKPOINT_EVERY` |
 | Compute runs, files and job nodes | See [Compute actions](/protocol/compute-actions/#limits) | `MAX_COMPUTE_WALL_SECS`, `MAX_COMPUTE_MEMORY_MIB`, `MAX_COMPUTE_FUEL` |
 | Replicas per app | `--replicas`, 3 by default; moves keep at least 3 | |

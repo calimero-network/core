@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use calimero_client::types::{OrgRole, ViewsRequestConsistency};
 use calimero_client::Request;
+use calimero_log::testing::BuildPoint;
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -33,6 +34,8 @@ use harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster};
 
 const PACKAGE: &str = "com.test.auto";
 const DAY: u64 = 24 * 3600;
+/// How long the nodes of a test about large apps wait for a restore point somebody waits for.
+const SHORT_WAIT: Duration = Duration::from_secs(1);
 /// How far each cluster's app clocks run ahead, by cluster name.
 static SHIFTS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
@@ -668,53 +671,379 @@ async fn a_passing_failure_before_an_automatic_update_is_retried_not_held_agains
     assert_eq!(moved["lastUpgrade"]["ok"], true, "{moved}");
 }
 
+/// An app of alice's whose `init` never applied, on a cluster of `n` nodes that all hold its
+/// organization, with a release 1.1.0 whose `init` does not end either.
+struct NeverStarted {
+    c: Cluster,
+    alice: calimero_client::Client,
+    alice_pk: calimero_identity::testing::SoftAuthenticator,
+    app: String,
+}
+
+impl NeverStarted {
+    async fn on(n: u64) -> Self {
+        calimero_node::testing::fail_restore_points(false);
+        // Unlimited fuel: the spinning init ends at its wall clock, which is not logged as a failure.
+        let c = Cluster::start_dense_with(n, |cfg| {
+            cfg.budget = Some(calimero_app_host::Budget {
+                fuel: u64::MAX,
+                ..calimero_app_host::Budget::call()
+            });
+        })
+        .await;
+        for r in c.nodes.iter().flatten() {
+            r.node.set_app_start_wait(Duration::from_millis(500));
+        }
+        let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+        let publisher = ed25519_dalek::SigningKey::from_bytes(&[53; 32]);
+        let spin = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../app-engine-wasmtime/tests/guests/spin");
+        let spin = calimero_app_build::build_in_repo_cache(&spin).unwrap();
+        let spin = spin.app.component;
+        let org = home_org(&alice).await;
+        let first = release("1.0.0", &spin, &publisher);
+        let _ = (alice.packages().upload(first, Some(&org)).await).unwrap();
+        let body = json!({ "name": "stuck", "package": PACKAGE, "version": "1.0.0", "org": org });
+        let _not_started = alice.apps().create(typed(body)).await;
+        let node = &c.nodes[0].as_ref().unwrap().node;
+        let app = node.sys(|s| s.apps.records.keys().next().cloned()).unwrap();
+        let policy = json!({ "policy": { "autoApply": "noDestinations", "holdHours": 24 } });
+        let route = format!("orgs/{org}/upgrade-policy");
+        let policy = Request::new(Method::POST, route.as_str()).json(policy);
+        let _set = (alice.transport().confirmed(policy, &mut alice_pk).await).unwrap();
+        let next = release("1.1.0", &variant(&spin, "v11"), &publisher);
+        let _ = alice.packages().upload(next, None).await.unwrap();
+        Self {
+            c,
+            alice,
+            alice_pk,
+            app,
+        }
+    }
+
+    /// It had no state to go back to, so its restore point offers no undo.
+    async fn has_no_undo(&self) {
+        let route = format!("apps/{}/undo", self.app);
+        let undo = get(&self.alice, &route).await.unwrap();
+        assert_eq!(undo["available"], false, "{undo}");
+        let why = &undo["reason"];
+        assert_eq!(why["code"], "RESTORE_POINT_UNAVAILABLE", "{undo}");
+        let message = why["message"].as_str().unwrap();
+        assert!(message.contains("holds no app state"), "{undo}");
+    }
+}
+
 /// An app whose `init` never applied, on each release it is given, is updated on its own as any
-/// other. It had no state to go back to, so its restore point offers no undo.
+/// other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_that_never_started_is_updated_on_its_own() {
-    calimero_node::testing::fail_restore_points(false);
-    // Unlimited fuel: the spinning init ends at its wall clock, which is not logged as a failure.
-    let c = Cluster::start_with(3, |cfg| {
-        cfg.budget = Some(calimero_app_host::Budget {
-            fuel: u64::MAX,
-            ..calimero_app_host::Budget::call()
-        });
-    })
-    .await;
-    for r in c.nodes.iter().flatten() {
-        r.node.set_app_start_wait(Duration::from_millis(500));
-    }
-    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
-    let publisher = ed25519_dalek::SigningKey::from_bytes(&[53; 32]);
-    let spin = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../app-engine-wasmtime/tests/guests/spin");
-    let spin = calimero_app_build::build_in_repo_cache(&spin).unwrap();
-    let spin = spin.app.component;
-    let org = home_org(&alice).await;
-    let first = release("1.0.0", &spin, &publisher);
-    let _ = (alice.packages().upload(first, Some(&org)).await).unwrap();
-    let body = json!({ "name": "stuck", "package": PACKAGE, "version": "1.0.0", "org": org });
-    let _not_started = alice.apps().create(typed(body)).await;
-    let node = &c.nodes[0].as_ref().unwrap().node;
-    let app = node.sys(|s| s.apps.records.keys().next().cloned()).unwrap();
-    let policy = json!({ "policy": { "autoApply": "noDestinations", "holdHours": 24 } });
-    let route = format!("orgs/{org}/upgrade-policy");
-    let policy = Request::new(Method::POST, route.as_str()).json(policy);
-    let _set = (alice.transport().confirmed(policy, &mut alice_pk).await).unwrap();
-    let next = release("1.1.0", &variant(&spin, "v11"), &publisher);
-    let _ = alice.packages().upload(next, None).await.unwrap();
-
-    shift_clock(&c, DAY + 600);
+    let w = NeverStarted::on(3).await;
+    shift_clock(&w.c, DAY + 600);
     passes_until(
-        &c,
-        || async { running(&alice, &app).await == "1.1.0" },
+        &w.c,
+        || async { running(&w.alice, &w.app).await == "1.1.0" },
         "the app that never started was not updated",
     )
     .await;
-    let undo = get(&alice, &format!("apps/{app}/undo")).await.unwrap();
-    assert_eq!(undo["available"], false, "{undo}");
-    let why = &undo["reason"]["code"];
-    assert_eq!(why, "RESTORE_POINT_UNAVAILABLE", "{undo}");
+    w.has_no_undo().await;
+}
+
+/// ... and a person upgrades it through a replica that does not lead, which asks the leader: that
+/// one says that it never started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_never_started_is_upgraded_through_a_replica_that_does_not_lead() {
+    let mut w = NeverStarted::on(3).await;
+    let mut nodes = w.c.nodes.iter().flatten();
+    let follower = nodes
+        .position(|r| (r.node.hosted_even_empty(&w.app)).is_some_and(|g| !g.status().is_leader));
+    let on = w.c.client(follower.expect("a replica that does not lead"));
+    on.use_session(w.alice.session().await.unwrap()).await;
+    let to = typed(json!({ "version": "1.1.0" }));
+    let up = on.apps().upgrade(&w.app, to, Some(&mut w.alice_pk)).await;
+    let _up = up.unwrap();
+    assert_eq!(running(&w.alice, &w.app).await, "1.1.0");
+    w.has_no_undo().await;
+}
+
+/// Uploads 1.1.0 of the package and waits until it is a green update of `app`.
+async fn green_update(
+    alice: &calimero_client::Client,
+    publisher: &ed25519_dalek::SigningKey,
+    app: &str,
+) {
+    let next = release("1.1.0", &variant(&kv_wasm(), "v11"), publisher);
+    let _ok = alice.packages().upload(next, None).await.unwrap();
+    let _green = get_until(alice, &format!("apps/{app}/update"), 15, |u| {
+        u["available"]["class"] == "green"
+    })
+    .await;
+}
+
+fn group_of(c: &Cluster, app: &str) -> u64 {
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    node.sys(|s| s.apps.records[app].group)
+}
+
+/// Holds every snapshot of `group` once it is built, before it counts, or lets them go on.
+fn hold_builds(c: &Cluster, group: u64, hold: bool) {
+    for r in c.nodes.iter().flatten() {
+        let dir = &r.node.config.data_dir;
+        if hold {
+            calimero_log::testing::hold_build(dir, group, BuildPoint::Record);
+        } else {
+            calimero_log::testing::release_build(dir, group);
+        }
+    }
+}
+
+fn short_waits(c: &Cluster) {
+    for r in c.nodes.iter().flatten() {
+        calimero_node::testing::short_restore_point_wait(&r.node.config.data_dir, SHORT_WAIT);
+    }
+}
+
+async fn builds_wait(c: &Cluster, group: u64) {
+    for _ in 0..1200 {
+        let mut nodes = c.nodes.iter().flatten();
+        if nodes.any(|r| calimero_log::testing::build_waiting(&r.node.config.data_dir, group)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("no snapshot build waits");
+}
+
+/// Two apps that update on their own, the first a pass comes to first.
+async fn two_auto_apps(
+    alice: &calimero_client::Client,
+    alice_pk: &mut calimero_identity::testing::SoftAuthenticator,
+    publisher: &ed25519_dalek::SigningKey,
+) -> (String, String) {
+    let one = auto_app(alice, alice_pk, publisher).await;
+    let org = home_org(alice).await;
+    let two = json!({ "name": "notes 2", "package": PACKAGE, "version": "1.0.0", "org": org });
+    let two = alice.apps().create(typed(two)).await.map(wire).unwrap();
+    let two = two["appId"].as_str().unwrap().to_owned();
+    if one < two {
+        (one, two)
+    } else {
+        (two, one)
+    }
+}
+
+fn updated(app: &Value) -> bool {
+    app["release"]["version"] == "1.1.0"
+}
+
+/// The updates that outlive their pass count toward the most that run at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn updates_that_go_on_beside_the_passes_stay_within_the_most_at_once() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[64; 32]);
+    let (first, second) = two_auto_apps(&alice, &mut alice_pk, &publisher).await;
+    green_update(&alice, &publisher, &first).await;
+    for r in c.nodes.iter().flatten() {
+        calimero_node::testing::most_auto_updates(&r.node.config.data_dir, 1);
+    }
+    let group = group_of(&c, &first);
+    hold_builds(&c, group, true);
+    shift_clock(&c, DAY + 600);
+    // The pass that begins it, and one after that.
+    assert_eq!(pass(&c).await, 0);
+    builds_wait(&c, group).await;
+    assert_eq!(pass(&c).await, 0);
+    assert_eq!(running(&alice, &second).await, "1.0.0");
+    hold_builds(&c, group, false);
+    let _first = get_until(&alice, &format!("apps/{first}"), 60, updated).await;
+    let _applied = pass(&c).await;
+    let _second = get_until(&alice, &format!("apps/{second}"), 60, updated).await;
+}
+
+/// An update that still runs on a node that leads the system no more, and the new leader's own of
+/// the same app, end in one upgrade that can be undone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_the_new_leader_begins_again_applies_once() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[65; 32]);
+    let app = auto_app(&alice, &mut alice_pk, &publisher).await;
+    green_update(&alice, &publisher, &app).await;
+    let group = group_of(&c, &app);
+    hold_builds(&c, group, true);
+    shift_clock(&c, DAY + 600);
+    builds_wait(&c, group).await;
+    let nodes: Vec<_> = c.nodes.iter().flatten().map(|r| &r.node).collect();
+    let busy = |n: &calimero_node::Node| !n.auto_updates_running().is_empty();
+    let old = nodes.iter().find(|n| busy(n)).expect("the leader's update");
+    let new = nodes.iter().find(|n| !busy(n)).unwrap();
+    for _ in 0..1200 {
+        if new.system.status().is_leader && busy(new) {
+            break;
+        }
+        if !new.system.status().is_leader {
+            // Refused while the old leader's lease lasts.
+            let _r = new.system.raft().trigger().elect(false).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(busy(old) && busy(new), "both at it");
+    hold_builds(&c, group, false);
+    let _moved = get_until(&alice, &format!("apps/{app}"), 60, updated).await;
+    for _ in 0..1200 {
+        if !busy(old) && !busy(new) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let app = get(&alice, &format!("apps/{app}")).await.unwrap();
+    assert_eq!(app["lastUpgrade"]["ok"], true, "{app}");
+    assert_eq!(
+        app["lastUpgrade"]["fromRelease"]["version"], "1.0.0",
+        "{app}"
+    );
+    assert!(app["restorePoint"]["file"].is_object(), "{app}");
+}
+
+/// The snapshot of a large app takes longer than a person's upgrade waits: the update applies
+/// with its restore point all the same, and the other apps do not wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_large_app_updates_on_its_own_without_holding_the_others_up() {
+    let c = Cluster::start(3).await;
+    short_waits(&c);
+    for r in c.nodes.iter().flatten() {
+        calimero_node::testing::auto_update_turn(&r.node.config.data_dir, SHORT_WAIT);
+    }
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[61; 32]);
+    let (large, small) = two_auto_apps(&alice, &mut alice_pk, &publisher).await;
+    let org = home_org(&alice).await;
+    green_update(&alice, &publisher, &large).await;
+    let group = group_of(&c, &large);
+    hold_builds(&c, group, true);
+    shift_clock(&c, DAY + 600);
+    let began = tokio::time::Instant::now();
+    let _applied = pass(&c).await;
+    let _small = get_until(&alice, &format!("apps/{small}"), 60, updated).await;
+    assert_eq!(running(&alice, &large).await, "1.0.0");
+    // A later pass finds the large one still at it, and goes past it.
+    let later = json!({ "name": "notes 3", "package": PACKAGE, "version": "1.0.0", "org": org });
+    let later = alice.apps().create(typed(later)).await.map(wire).unwrap();
+    let later = later["appId"].as_str().unwrap().to_owned();
+    let _applied = pass(&c).await;
+    let _later = get_until(&alice, &format!("apps/{later}"), 30, updated).await;
+    let mut nodes = c.nodes.iter().flatten();
+    let counted = nodes.any(|r| r.node.auto_updates_running().contains(&large));
+    assert!(counted, "the large one still counts as running");
+    // Past what a person's would wait, on the app's node and then on the others.
+    tokio::time::sleep_until(began + SHORT_WAIT * 3).await;
+    assert_eq!(running(&alice, &large).await, "1.0.0");
+    hold_builds(&c, group, false);
+    let moved = get_until(&alice, &format!("apps/{large}"), 20, updated).await;
+    assert_eq!(moved["lastUpgrade"]["auto"], true, "{moved}");
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let point = node.sys(|s| s.apps.records[&large].restore_point.clone());
+    assert!(point.is_some_and(|p| p.file.is_some()), "{moved}");
+}
+
+/// The same where the system leader hosts none of the app's replicas and the app is written to
+/// all the time: no snapshot ever holds all of it, only all it had when the update began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_large_busy_app_the_leader_does_not_host_updates_on_its_own() {
+    let c = Cluster::start(4).await;
+    short_waits(&c);
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[63; 32]);
+    let leader = c.nodes.iter().flatten();
+    let leader = leader
+        .map(|r| &r.node)
+        .find(|n| n.system.status().is_leader);
+    let leader = leader.expect("a system leader");
+    // An organization's apps are on its own voters, chosen by load: one of a few is elsewhere.
+    let mut found = None;
+    for n in 0..8 {
+        let (alice, mut pk) = signed_up(&c, 0, &format!("alice{n}")).await;
+        let app = auto_app(&alice, &mut pk, &publisher).await;
+        let id = leader.config.node_id;
+        if leader.sys(|s| !s.apps.records[&app].replicas.contains(&id)) {
+            found = Some((alice, app));
+            break;
+        }
+    }
+    let (alice, app) = found.expect("an app that is not on the leader");
+    green_update(&alice, &publisher, &app).await;
+    let group = group_of(&c, &app);
+    // Each snapshot takes longer than a replica waits for it.
+    let slow = SHORT_WAIT + Duration::from_secs(1);
+    let mut busy = tokio::task::JoinSet::new();
+    for r in c.nodes.iter().flatten() {
+        let (node, dir) = (r.node.clone(), r.node.config.data_dir.clone());
+        calimero_log::testing::hold_build(&dir, group, BuildPoint::Record);
+        let _slow = busy.spawn(async move {
+            let index = || node.engine.snapshot_file(group).ok().flatten().map(|s| s.0);
+            loop {
+                while !calimero_log::testing::build_waiting(&dir, group) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                tokio::time::sleep(slow).await;
+                let before = index();
+                calimero_log::testing::release_build(&dir, group);
+                while index() == before {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                calimero_log::testing::hold_build(&dir, group, BuildPoint::Record);
+            }
+        });
+    }
+    let (writer, to) = (c.client(0), app.clone());
+    writer.use_session(alice.session().await.unwrap()).await;
+    let _writes = busy.spawn(async move {
+        for n in 0..2000 {
+            let args = json!({ "key": "k", "value": n.to_string() });
+            let _any = (writer.apps())
+                .call(&to, "set", Some(args), None, None, None)
+                .await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    shift_clock(&c, DAY + 600);
+    let _applied = pass(&c).await;
+    let moved = get_until(&alice, &format!("apps/{app}"), 90, |a| {
+        a["release"]["version"] == "1.1.0"
+    })
+    .await;
+    busy.shutdown().await;
+    hold_builds(&c, group, false);
+    assert_eq!(moved["lastUpgrade"]["auto"], true, "{moved}");
+    assert!(moved["restorePoint"]["file"].is_object(), "{moved}");
+}
+
+/// The time an update took to fail does not count toward the wait before it is tried again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_waits_from_when_it_failed_before_it_is_tried_again() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[62; 32]);
+    let app = auto_app(&alice, &mut alice_pk, &publisher).await;
+    green_update(&alice, &publisher, &app).await;
+    for r in c.nodes.iter().flatten() {
+        let dir = &r.node.config.data_dir;
+        calimero_node::testing::restore_point_wait(dir, Duration::from_secs(3));
+    }
+    let group = group_of(&c, &app);
+    hold_builds(&c, group, true);
+    shift_clock(&c, DAY + 600);
+    builds_wait(&c, group).await;
+    shift_clock(&c, DAY + 690); // past the first backoff, counted from the pass's start
+    for _ in 0..1200 {
+        let mut nodes = c.nodes.iter().flatten();
+        if nodes.all(|r| r.node.auto_updates_running().is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    hold_builds(&c, group, false);
+    assert_eq!(pass(&c).await, 0, "tried again at once");
+    assert_eq!(running(&alice, &app).await, "1.0.0");
 }
 
 /// The newest release may be red for its code alone (its state version changed) while
@@ -889,11 +1218,10 @@ async fn passes_take_turns_and_move_an_app_once() {
     assert_eq!(last["ok"], true, "{moved}");
     assert_eq!(last["auto"], true, "{moved}");
     assert_eq!(last["toRelease"]["version"], "1.1.0", "{moved}");
-    assert_eq!(
-        calimero_node::testing::most_auto_update_passes_at_once(),
-        1,
-        "two passes ran at once"
-    );
+    let nodes = c.nodes.iter().flatten();
+    let most = nodes
+        .map(|r| calimero_node::testing::most_auto_update_passes_at_once(&r.node.config.data_dir));
+    assert_eq!(most.max(), Some(1), "two passes ran at once");
 }
 
 /// Only the system leader's pass moves anything: a pass on a node that does not lead the

@@ -81,6 +81,9 @@ pub enum ContextCmd {
         /// Move a pinned instance to a release of another package (`--package`).
         #[arg(long, requires = "package")]
         move_lineage: bool,
+        /// Go on where no restore point can be taken: the upgrade cannot be undone then.
+        #[arg(long)]
+        without_restore_point: bool,
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
     },
@@ -115,6 +118,9 @@ pub enum ContextCmd {
         /// Undo it; without it, only show the plan.
         #[arg(long)]
         yes: bool,
+        /// Go on where the newest state cannot be kept first: it is lost for good then.
+        #[arg(long, requires = "yes")]
+        without_kept_state: bool,
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
     },
@@ -439,6 +445,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             bundle,
             migrate,
             move_lineage,
+            without_restore_point,
             dev_passkey,
         } => {
             let app = env.app(&context).await?;
@@ -450,6 +457,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
                 migrate,
                 move_lineage: move_lineage.then_some(true),
                 joint_account: None,
+                without_restore_point: without_restore_point.then_some(true),
             };
             let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
             let out = apps.upgrade(&app, body, pk.get()).await;
@@ -486,12 +494,15 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
         ContextCmd::Undo {
             context,
             yes,
+            without_kept_state,
             dev_passkey,
         } => {
             let app = env.app(&context).await?;
             if yes {
                 let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
-                let out = apps.undo(&app, pk.get()).await;
+                let out = apps
+                    .undo(&app, without_kept_state.then_some(true), pk.get())
+                    .await;
                 pk.save()?;
                 to_json(&out?)?
             } else {

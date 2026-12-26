@@ -15,9 +15,9 @@ use calimero_node::types::now_secs;
 use serde_json::{json, Value};
 
 use crate::common::egress::{
-    applied_everywhere, file_bytes, open, open_with, s, stream, World, PACKAGE,
+    applied_everywhere, file_bytes, open, open_in, open_with, s, stream, World, PACKAGE,
 };
-use crate::common::{ops_signed, sha256_hex, typed, wire};
+use crate::common::{ops_signed, sha256_hex, typed, wire, Cluster};
 use crate::harness::poll::{found, until, EVENTUALLY};
 
 type Pass = tokio::task::JoinHandle<eyre::Result<()>>;
@@ -1195,4 +1195,99 @@ async fn a_backup_stays_while_its_app_is_being_restored() {
     };
     let (restored, ()) = tokio::join!(restore(&w, at, &old), ends);
     let _restored = restored.unwrap();
+}
+
+/// Takes the bytes of the app's file from every node; `node` still lists them.
+fn lose_bytes(w: &World, node: &Arc<Node>) {
+    let hash = sha256_hex(&file_bytes());
+    for r in w.c.nodes.iter().flatten() {
+        if Arc::ptr_eq(&r.node, node) {
+            r.node.engine.delete_blob(&format!("seg.{hash}")).unwrap();
+        } else {
+            r.node.engine.delete_segment(&hash).unwrap();
+        }
+    }
+    assert!(node.engine.has_segment(&hash).unwrap() && !holds(node));
+}
+
+fn restoring(w: &World, node: &Node) -> bool {
+    node.sys(|s| s.apps.records[&w.app].restore.is_some())
+}
+
+/// Bytes this node lists and cannot read are taken from beside the backup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_takes_bytes_that_do_not_read_here_from_beside_the_backup() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1);
+    let name = backups(&w, at).pop().unwrap();
+    lose_bytes(&w, &node);
+    let _restored = restore(&w, at, &name).await.unwrap();
+    assert!(!restoring(&w, &node) && holds(&node));
+}
+
+/// An app on one node alone, with no other to hand the bytes to, is not restored without them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_on_one_node_is_refused_while_the_bytes_do_not_read() {
+    let w = open_in(Cluster::start(1).await, false).await;
+    let (at, node) = leader(&w).await;
+    node.limit_segment_copy(Duration::ZERO);
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 0);
+    let name = backups(&w, at).pop().unwrap();
+    let group = node.hosted(&w.app).unwrap().id();
+    lose_bytes(&w, &node);
+    let e = restore(&w, at, &name).await.unwrap_err();
+    assert_eq!(e.code(), Some("RECOVERY_SEGMENTS_MISSING"), "{e}");
+    assert!(!restoring(&w, &node));
+    assert_eq!(node.hosted(&w.app).unwrap().id(), group, "nothing changed");
+}
+
+/// Nodes that take six seconds for a segment, as on a slow link, still give it to a restore.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_waits_for_bytes_from_nodes_on_a_slow_link() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    node.limit_segment_copy(Duration::ZERO);
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 0);
+    let name = backups(&w, at).pop().unwrap();
+    slow_others(&w, &node, Duration::from_secs(6));
+    let hash = sha256_hex(&file_bytes());
+    node.engine.delete_segment(&hash).unwrap();
+    let _restored = restore(&w, at, &name).await.unwrap();
+    assert!(holds(&node));
+}
+
+fn slow_others(w: &World, node: &Node, delay: Duration) {
+    let others = (w.c.configs.iter()).filter(|c| c.node_id != node.config.node_id);
+    others.for_each(|c| testing::slow_segment_reads(&c.public_url, delay));
+}
+
+/// Where a node gives no usable answer, a restore says so and names no
+/// other backup; sent again once it answers, it goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_names_no_other_backup_while_a_node_does_not_answer() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1, "a complete backup");
+    tokio::time::sleep(Duration::from_millis(1100)).await; // backups differ by the second
+    let new = new_segment(&w, &node, "98").await;
+    node.limit_segment_copy(Duration::ZERO);
+    let _report = node.backup_everything().await.unwrap();
+    let name = backups(&w, at).pop().unwrap();
+    assert_eq!((backups(&w, at).len(), copied(&w, at)), (2, 1));
+
+    slow_others(&w, &node, Duration::from_secs(5));
+    testing::segment_wait(&node.config.data_dir, Duration::from_secs(1));
+    node.engine.delete_segment(&new).unwrap();
+    let e = restore(&w, at, &name).await.unwrap_err();
+    assert_eq!(e.code(), Some("RECOVERY_SEGMENTS_MISSING"), "{e}");
+    assert!(e.to_string().contains("gave no usable answer"), "{e}");
+    assert!(e.details().is_none_or(Value::is_null), "{e}");
+    assert!(!restoring(&w, &node));
+    slow_others(&w, &node, Duration::ZERO);
+    let _restored = restore(&w, at, &name).await.unwrap();
 }

@@ -404,9 +404,10 @@ fn undo_one(
     let group = state.apps.next_group.max(1) + 1;
     let counts = state.cluster_brings(super::cluster_version::Feature::ReplicaMoveSteps);
     let app = state.apps.records.get_mut(app_id).ok_or(NO_SUCH_APP)?;
-    let Some(mut point) = app.restore_point.take() else {
+    let (Some(mut point), unit) = (app.restore_point.clone(), app.moved_with.clone()) else {
         return Err(NO_RESTORE_POINT);
     };
+    app.set_restore_point(None, None);
     app.last_upgrade = Some(crate::types::UpgradeRecord {
         from: app.bundle.clone(),
         to: point.from_bundle.clone(),
@@ -423,6 +424,7 @@ fn undo_one(
         approved_by: None,
         auto: false,
         undo: true,
+        after_undo: None,
     });
     app.bundle = point.from_bundle.clone();
     app.compute_bundle = point.from_compute.clone();
@@ -440,7 +442,7 @@ fn undo_one(
         source: Some(file.source.clone()),
     });
     point.undone_at = Some(point.undone_at.unwrap_or(at));
-    app.restore_point = Some(point);
+    app.set_restore_point(Some(point), unit);
     *state.apps.next_group = group;
     Ok(Some(group))
 }
@@ -458,31 +460,39 @@ fn says_at_least(claimed: &Reason, derived: &Reason) -> bool {
 
 impl SystemState {
     /// The apps an undo of `app_id` reverts: the app, and each direct member whose
-    /// restore point is of the same unit's run as the app's.
+    /// restore point is of the same unit's run as the app's, or was moved for the release the
+    /// app's upgrade went to by a later run of the unit (one that moved a member the first left
+    /// behind). From `Feature::WholeUndos` only members in the app's organization.
     ///
     /// # Errors
     /// [`NO_RESTORE_POINT`] when the app has none.
     pub fn undo_set(&self, app_id: &str) -> Result<BTreeSet<AppId>, Rejection> {
         let a = self.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
         let p = a.restore_point.as_ref().ok_or(NO_RESTORE_POINT)?;
+        let any_org = !self.cluster_brings(super::cluster_version::Feature::WholeUndos);
         // A member its unit's run moved goes back with its instance, never alone.
-        if p.run.is_some() && self.unit_parent(app_id).is_some() {
+        let instance = (self.unit_parent(app_id)).and_then(|i| self.apps.records.get(i));
+        if p.run.is_some() && instance.is_some_and(|i| any_org || i.org == a.org) {
             return Err(UNDO_NOT_AS_NAMED);
         }
-        let mut out: BTreeSet<AppId> = std::iter::once(a.app_id.clone()).collect();
-        if let Some(run) = &p.run {
-            for m in a.links.values() {
-                let same = self
-                    .apps
-                    .records
-                    .get(m)
-                    .and_then(|m| m.restore_point.as_ref());
-                if same.is_some_and(|q| q.run.as_ref() == Some(run)) {
-                    let _new = out.insert(m.clone());
-                }
-            }
-        }
-        Ok(out)
+        let moved_along = |m: &AppRecord| {
+            let Some(q) = &m.restore_point else {
+                return false;
+            };
+            let unit = m.moved_with.as_ref().filter(|_| !any_org);
+            let later = unit.zip(p.to_release.as_ref());
+            p.run.is_some() && q.run == p.run
+                || later.is_some_and(|(unit, to)| {
+                    unit.instance == a.app_id
+                        && (&unit.package, &unit.version) == (&to.package, &to.version)
+                        && q.at >= p.at
+                })
+        };
+        let members = a.links.values().filter(|m| {
+            let m = self.apps.records.get(*m);
+            m.is_some_and(|m| (any_org || m.org == a.org) && moved_along(m))
+        });
+        Ok(std::iter::once(&a.app_id).chain(members).cloned().collect())
     }
 
     /// What an owner or admin consents to when undoing (`<app> / __undo_upgrade`): each
@@ -558,14 +568,15 @@ impl SystemState {
         }
     }
 
-    /// What lets an update of `app` to `to` (its `bundle`), carrying `class`, apply on
+    /// What lets an update of `app` to `to` (its `bundle` and `compute`), carrying `class`, apply on
     /// its own at `at` with restore point `taken` (`UpgradeApp::auto`): the app's policy
     /// says `noDestinations`; the class is green; it moves the app along its package to
     /// a newer release, outside a deployment one its owner may use; the app is no unit's member (a member moves with its unit); its
     /// unit, as the log holds it, has no destination before or after; its hold has
     /// passed since the release was logged (its deployment's offer of exactly it for an
     /// instance of a deployment, else its install); and a restore point was taken where
-    /// the upgrade runs on the app's group.
+    /// the upgrade runs on the app's group (one of the compute component alone counts from
+    /// `Feature::WholeUndos`).
     ///
     /// # Errors
     /// [`AUTO_UPDATE_REFUSED`], [`HOLD_NOT_OVER`], [`RESTORE_POINT_REQUIRED`], or the
@@ -578,13 +589,15 @@ impl SystemState {
         &self,
         app: &AppRecord,
         to: Option<&PackageRef>,
-        bundle: &str,
+        (bundle, compute): (&str, Option<&str>),
         class: Option<&UpgradeClass>,
         at: u64,
         taken: Option<&crate::types::TakenRestorePoint>,
     ) -> Result<(), Rejection> {
         self.auto_update_allows(app, to, class, at)?;
-        let runs_on_group = app.components.is_app() && bundle != app.bundle;
+        let compute_moves = compute != app.compute_bundle.as_deref()
+            && self.cluster_brings(super::cluster_version::Feature::WholeUndos);
+        let runs_on_group = app.components.is_app() && (bundle != app.bundle || compute_moves);
         match taken {
             Some(t) if t.file.is_some() || !runs_on_group => Ok(()),
             _ => Err(RESTORE_POINT_REQUIRED),
@@ -597,8 +610,9 @@ impl SystemState {
     /// the package they run, each where [`Self::auto_update_allows`] lets it through as
     /// green (the class itself is the leader's to classify, so a release the log shows as
     /// green may still be red for its code: the leader then tries the next one down).
-    /// Never the release an update to failed or an undo left: an owner or admin decides
-    /// on that one. An app with no such release is left out.
+    /// Never the release an update to failed, nor one at or below the release an undo left (the
+    /// record names only the last undo): an owner or admin decides on those. An app with no such
+    /// release is left out.
     #[must_use]
     pub fn auto_update_candidates(&self, at: u64) -> Vec<(AppRecord, Vec<PackageRef>)> {
         let green = UpgradeClass {
@@ -644,8 +658,12 @@ impl SystemState {
                     })
                     .filter(|to| {
                         let refused = a.last_upgrade.as_ref().is_some_and(|u| {
+                            let undone = u.last_undo().and_then(|undo| undo.release);
                             (!u.ok && u.to_release.as_ref() == Some(to))
-                                || (u.undo && u.from_release.as_ref() == Some(to))
+                                || undone.is_some_and(|r| {
+                                    r.package == to.package
+                                        && compare_versions(&to.version, &r.version).is_le()
+                                })
                         });
                         !refused
                             && self
@@ -1135,6 +1153,17 @@ impl SystemState {
             .values()
             .find_map(|o| o.upgrade_runs.get(id))
             .filter(|r| !r.targets.is_empty())
+    }
+
+    /// The unit run `run` moves `app` for, where it is one of its members.
+    #[must_use]
+    pub fn unit_of_member(&self, run: Option<&str>, app: &str) -> Option<crate::types::UnitMove> {
+        let r = (self.unit_run(run)).filter(|r| r.targets.contains_key(app))?;
+        Some(crate::types::UnitMove {
+            instance: r.apps.first()?.clone(),
+            package: r.package.clone(),
+            version: r.version.clone(),
+        })
     }
 
     /// Whether `app` is the instance a unit's run `run` moves with its members: the app

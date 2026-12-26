@@ -547,7 +547,16 @@ fn an_import_judges_a_release_less_record_by_its_bundles_attribution() {
         assert!(e.message().contains("ship"), "{why}: {e}");
         assert!(!m.state.apps.records.contains_key("plain"), "{why}");
     };
-    let _ok = fresh().run_unproven(import(&slice)).unwrap();
+    // The unit a run moved it for is the old cluster's: its run does not come along.
+    let mut in_unit = slice.clone();
+    in_unit.apps.get_mut("plain").unwrap().moved_with = Some(crate::types::UnitMove {
+        instance: "i".into(),
+        package: "q".into(),
+        version: "1.0.0".into(),
+    });
+    let mut m = fresh();
+    let _ok = m.run_unproven(import(&in_unit)).unwrap();
+    assert_eq!(m.state.apps.records["plain"].moved_with, None);
 
     // Here the bundle is recorded from another release than the slice says.
     let mut m = fresh();

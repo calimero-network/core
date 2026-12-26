@@ -203,6 +203,9 @@ pub enum OpsCmd {
         bundle: Option<String>,
         #[arg(long)]
         migrate: Option<String>,
+        /// Go on where no restore point can be taken: the upgrade cannot be undone then.
+        #[arg(long)]
+        without_restore_point: bool,
     },
     /// Update an organization's instances (or one team's) to a release, where
     /// the operator holds app upgrades. Follow it with `meroctl team upgrade status`.
@@ -220,6 +223,9 @@ pub enum OpsCmd {
         cascade: bool,
         #[arg(long)]
         migrate: Option<String>,
+        /// Go on where no restore point can be taken: the upgrade cannot be undone then.
+        #[arg(long)]
+        without_restore_point: bool,
     },
 }
 
@@ -424,6 +430,7 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             service,
             bundle,
             migrate,
+            without_restore_point,
         } => {
             let body = OpsUpgradeRequest {
                 bundle,
@@ -431,6 +438,7 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
                 version,
                 service,
                 migrate,
+                without_restore_point: without_restore_point.then_some(true),
             };
             decided(ops.upgrade(&context, body, operator).await)?
         }
@@ -441,6 +449,7 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             group,
             cascade,
             migrate,
+            without_restore_point,
         } => {
             let body = OpsOrgUpgradeRequest {
                 package,
@@ -448,6 +457,7 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
                 team: group,
                 cascade: Some(cascade),
                 migrate,
+                without_restore_point: without_restore_point.then_some(true),
                 confirm: None,
             };
             let mut run = signed(ops.org_upgrade(&namespace, body, operator).await)?;

@@ -83,6 +83,11 @@ def _parse_response(
 
         return response_428
 
+    if response.status_code == 503:
+        response_503 = Error.from_dict(response.json())
+
+        return response_503
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -111,7 +116,9 @@ def sync_detailed(
      To a release the operator installed, where the operator holds app upgrades. A pinned instance (its
     record's `lineage`) is held to its package, publisher and forward order as for anyone (`409
     OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it
-    ran), free-form: the app's own.
+    ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST
+    /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless
+    `withoutRestorePoint` says to go on without one.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -152,7 +159,9 @@ def sync(
      To a release the operator installed, where the operator holds app upgrades. A pinned instance (its
     record's `lineage`) is held to its package, publisher and forward order as for anyone (`409
     OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it
-    ran), free-form: the app's own.
+    ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST
+    /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless
+    `withoutRestorePoint` says to go on without one.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -188,7 +197,9 @@ async def asyncio_detailed(
      To a release the operator installed, where the operator holds app upgrades. A pinned instance (its
     record's `lineage`) is held to its package, publisher and forward order as for anyone (`409
     OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it
-    ran), free-form: the app's own.
+    ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST
+    /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless
+    `withoutRestorePoint` says to go on without one.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -227,7 +238,9 @@ async def asyncio(
      To a release the operator installed, where the operator holds app upgrades. A pinned instance (its
     record's `lineage`) is held to its package, publisher and forward order as for anyone (`409
     OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it
-    ran), free-form: the app's own.
+    ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST
+    /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless
+    `withoutRestorePoint` says to go on without one.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its

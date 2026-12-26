@@ -1778,6 +1778,25 @@ pub fn find(
     app_id: &str,
     name: &str,
 ) -> Result<Found, BackupError> {
+    let mut found = find_unread(dir, cluster_key, app_id, name)?;
+    let file = format!("{app_id}/{name}");
+    found.sha256 = file_sha256(&found.path).map_err(|e| bad(&file, e))?;
+    if (found.manifest.as_ref()).is_some_and(|m| m.sha256 != found.sha256) {
+        return Err(not_the_one(&file));
+    }
+    Ok(found)
+}
+
+/// [`find`] without reading the file: `sha256` is what its manifest says, empty without one.
+///
+/// # Errors
+/// As [`find`], but for a file that is not the one its manifest names.
+pub fn find_unread(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    name: &str,
+) -> Result<Found, BackupError> {
     let app_dir = dir.join(app_id);
     let file = format!("{app_id}/{name}");
     let (index, group, snapshot_id) = parse_name(name)
@@ -1793,10 +1812,7 @@ pub fn find(
             "it has no manifest, and its name gives another index than its snapshot's",
         ));
     }
-    let sha256 = file_sha256(&path).map_err(|e| bad(&file, e))?;
-    if manifest.as_ref().is_some_and(|m| m.sha256 != sha256) {
-        return Err(not_the_one(&file));
-    }
+    let sha256 = (manifest.as_ref()).map_or_else(String::new, |m| m.sha256.clone());
     Ok(Found {
         path,
         subject: app_id.to_owned(),
