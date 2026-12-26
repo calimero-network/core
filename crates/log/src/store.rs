@@ -405,6 +405,9 @@ pub struct Db {
     pub(crate) leases: crate::leases::Leases,
     /// A place for each snapshot file being sealed for a follower ([`crate::leases::MAX_SEALS`]).
     pub(crate) seals: Arc<tokio::sync::Semaphore>,
+    /// What a test says [`Db::free_bytes`] reads.
+    #[cfg(test)]
+    pub(crate) free: std::sync::Mutex<Option<std::io::Result<u64>>>,
     /// The appends that wait for a sync ([`crate::flush`]).
     flushes: Arc<crate::flush::Flushes>,
     /// Groups whose unsynced writes (the commit index, applied batches) are
@@ -582,6 +585,8 @@ impl Db {
             snapshot_dir,
             leases: crate::leases::Leases::default(),
             seals: Arc::new(tokio::sync::Semaphore::new(crate::leases::MAX_SEALS)),
+            #[cfg(test)]
+            free: std::sync::Mutex::default(),
             flushes: Arc::default(),
             #[cfg(feature = "testing")]
             losing: std::sync::RwLock::default(),
@@ -651,6 +656,16 @@ impl Db {
             let i = f.iter().position(|(d, g)| *g == group && *d == self.dir);
             i.map(|i| f.remove(i)).is_some()
         })
+    }
+
+    /// The free space of the disk that holds the snapshot files.
+    pub(crate) fn free_bytes(&self) -> std::io::Result<u64> {
+        #[cfg(test)]
+        if let Some(said) = self.free.lock().unwrap().take() {
+            return said;
+        }
+        let disk = rustix::fs::statvfs(&self.snapshot_dir)?;
+        Ok(disk.f_bavail.saturating_mul(disk.f_frsize))
     }
 
     /// Wait here while a build of `group` is held at `at` on this node

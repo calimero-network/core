@@ -14,6 +14,8 @@ use tokio::time::Instant;
 
 /// How many snapshot files a node seals at once for followers that wait for one.
 pub(crate) const MAX_SEALS: usize = 2;
+/// What stays free for the log when a file is sealed beside a usable old one.
+pub(crate) const SEAL_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
 /// How long a group waits after a seal failed, doubled with each further failure.
 const SEAL_RETRY_FIRST: Duration = Duration::from_secs(1);
 const SEAL_RETRY_MAX: Duration = Duration::from_secs(60);

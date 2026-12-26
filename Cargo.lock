@@ -950,6 +950,7 @@ dependencies = [
  "openraft",
  "ring",
  "rocksdb",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

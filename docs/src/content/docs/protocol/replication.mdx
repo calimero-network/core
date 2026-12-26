@@ -335,6 +335,7 @@ A file sealed for one of them also serves as the group's next snapshot: openraft
 Whoever reads the file (a transfer to a follower, a backup, an export, a restore point, the recovery disk) holds a **lease** on it: a newer snapshot replaces it in the group's record at once, and the file is deleted when its last reader is done.
 If the leader has no file when a follower needs one, or its file is older than one budget of log (below), it asks the follower whether it answers, seals a new file and sends that one.
 A file just sealed for a follower is sent whatever was written meanwhile, and while no seal succeeds, the old file is.
+The old file is also sent while the data disk has less free space than the state and 256 MiB for the log (`leases::SEAL_RESERVE_BYTES`).
 Each new file writes the whole state once: a follower that answers, but whose transfers keep failing, costs the leader one for each budget of log written meanwhile.
 Followers that wait together share one seal, a node seals at most two files at once for followers, and the group goes on taking writes meanwhile.
 A seal that fails (a full disk) is tried again after a second, then ever less often, up to once a minute.
