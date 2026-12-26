@@ -129,6 +129,7 @@ subtle = "2.6.1"
 syn = { version = "3.0", features = ["full"] }
 tar = "0.4"
 tempfile = "3.10"
+tikv-jemallocator = "0.6"
 windows-sys = "0.101"
 time = { version = "0.3.47", features = ["formatting", "parsing", "macros"] }
 thiserror = "2.0.20"
