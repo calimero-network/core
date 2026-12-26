@@ -831,9 +831,11 @@ async fn ops_set_replicas(
 /// is down does not take; without it that node looks caught up on an idle app.
 async fn all_follow(
     node: &Node,
+    app: &str,
     g: &calimero_log::Group<crate::app::AppMachine>,
     nodes: &[(u64, String)],
 ) -> Result<(), ApiError> {
+    (node.ask_to_await_leader(app, g, nodes).await).map_err(|e| membership_err(&e))?;
     let mut added = Vec::new();
     for (id, addr) in nodes.iter().filter(|(id, _)| *id != node.config.node_id) {
         let index = g
@@ -1072,7 +1074,7 @@ async fn move_replicas(
         .hand_over_bytes(&app, &g, &joining, &std::collections::HashSet::new())
         .await?;
     node.move_step("joining").await?;
-    all_follow(&node, &g, &addrs).await?;
+    all_follow(&node, &app_id, &g, &addrs).await?;
     // From here to the voter change this leader commits nothing: each node handed files holds every
     // file there is, and each file is on a majority of the nodes that vote after the change.
     let held = crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {

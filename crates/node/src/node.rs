@@ -1228,6 +1228,9 @@ pub(crate) const MEMBERS_PER_ASK: usize = 256;
 const MEMBERS_WAIT: Duration = Duration::from_secs(1);
 const ASK_AGAIN: Duration = Duration::from_secs(5);
 
+/// How long a node a move brings back waits for the group's leader before it may stand again.
+const LEADER_HEARD_WITHIN: Duration = Duration::from_secs(10);
+
 /// How often a node says that it leads an app's group whose record names other nodes.
 const WARN_UNNAMED_EVERY: Duration = Duration::from_secs(60);
 
@@ -4536,6 +4539,58 @@ impl Node {
             };
             tokio::time::sleep(pause).await;
         }
+    }
+
+    /// Ask each of `joining`, which a move of `app` adds to `g`, to wait for the group's leader
+    /// ([`Self::await_app_leader`]). Only a leader its majority confirms asks, and only nodes that
+    /// are no members; one that does not take it (an earlier release) joins as it is.
+    pub(crate) async fn ask_to_await_leader(
+        &self,
+        app: &str,
+        g: &Group<AppMachine>,
+        joining: &[(NodeId, String)],
+    ) -> Result<(), calimero_log::WriteError> {
+        let members = g.confirmed_members().await?;
+        let body = json!({ "app": app, "group": g.id() });
+        let asks = (joining.iter().filter(|(id, _)| !members.contains_key(id))).map(|(id, addr)| {
+            let asked = self.peer_post(addr, "internal/await-leader", &body);
+            async move {
+                match tokio::time::timeout(MEMBERS_WAIT, asked).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => debug!(app, node = id, error = %e, "a joining node does not wait for the leader"),
+                    Err(_) => debug!(app, node = id, "a joining node did not answer in time"),
+                }
+            }
+        });
+        let _asked = futures_util::future::join_all(asks).await;
+        Ok(())
+    }
+
+    /// Wait for the leader `from` of `group`, which a move of app `app_id` under way brings to
+    /// this node: a copy left here stands for no election meanwhile, so the leader keeps its lead.
+    pub(crate) async fn await_app_leader(
+        &self,
+        app_id: &str,
+        group: GroupId,
+        from: NodeId,
+    ) -> Result<bool, ApiError> {
+        // A node a move brings the app to may hold no copy of its organization, and reads root's mirror.
+        self.require_fresh(None).await?;
+        let org = self.app(app_id).await?.org;
+        require_caught_up(!self.meant_to_hold(&org) || self.org_fresh(&org).await)?;
+        let app = self.app(app_id).await?;
+        let named = [self.config.node_id, from]
+            .iter()
+            .all(|id| app.replicas.contains(id));
+        if app.group != group || app.moving.is_none() || !named {
+            return Err(ApiError::conflict(
+                "no move under way brings the app to this node",
+            ));
+        }
+        let g = (self.ensure_app_group(&app).await)
+            .map_err(|e| ApiError::unavailable(&format!("the app's group did not start: {e}")))?;
+        (g.wait_for_leader(LEADER_HEARD_WITHIN).await)
+            .map_err(|e| ApiError::unavailable(&format!("the app's group did not answer: {e}")))
     }
 
     /// The members of each of `groups` that this node leads, confirmed by a majority of it

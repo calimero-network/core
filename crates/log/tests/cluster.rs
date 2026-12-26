@@ -780,6 +780,65 @@ async fn a_voter_change_under_way_names_the_old_and_the_new_voters() {
     assert_eq!(c.groups[&lid].voter_sets(), [old, new]);
 }
 
+/// A copy asked to wait for a leader stands for no election until the newest wait is over, or it
+/// heard one; then it stands as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_that_waits_for_a_leader_stands_again_once_it_heard_one_or_the_time_is_over() {
+    let c = cluster(3).await;
+    let _index = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let id = (1..=3).find(|id| *id != lid).unwrap();
+    let g = Arc::clone(&c.groups[&id]);
+    let cut = |on: bool| {
+        let mut down = c.net.down.lock().unwrap();
+        let _changed = if on {
+            down.insert(id)
+        } else {
+            down.remove(&id)
+        };
+    };
+    let stands = async || {
+        let term = g.status().term;
+        wait_for("it stands for election", || g.status().term > term).await;
+    };
+    cut(true);
+    stands().await;
+    assert!(g.wait_for_leader(Duration::from_millis(300)).await.unwrap());
+    assert!(g.wait_for_leader(Duration::from_secs(4)).await.unwrap());
+    let asked = tokio::time::Instant::now();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let term = g.status().term;
+    while asked.elapsed() < Duration::from_millis(config().election_max_ms * 3) {
+        let now = g.status().term;
+        assert!(now == term || asked.elapsed() > Duration::from_secs(4));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    stands().await;
+
+    assert!(g.wait_for_leader(Duration::from_secs(60)).await.unwrap());
+    cut(false);
+    wait_for("it hears the leader", || g.status().leader.is_some()).await;
+    cut(true);
+    stands().await;
+}
+
+/// A group's one voter never waits for a leader: it holds the only copy, also before it leads
+/// again after a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_one_voter_of_a_group_waits_for_no_leader() {
+    let mut c = cluster(1).await;
+    let _index = put(&c, "a", "1").await;
+    let g = c.groups.remove(&1).unwrap();
+    assert!(!g.wait_for_leader(Duration::from_secs(60)).await.unwrap());
+    drop(g);
+    let engine = c.net.engines.write().unwrap().remove(&1).unwrap();
+    engine.shutdown().await;
+    drop(engine);
+    let (_e, g) = start_node(&c.net, 1, &c.dirs[0]).await;
+    assert!(!g.wait_for_leader(Duration::from_secs(60)).await.unwrap());
+    wait_for("it leads again", || g.status().is_leader).await;
+}
+
 /// A learner removed from a group is sent no more entries, and a voter cannot be removed as one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_learner_gets_no_more_entries() {

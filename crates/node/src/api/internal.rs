@@ -1269,6 +1269,26 @@ struct AppMembersBody {
     groups: std::collections::BTreeSet<u64>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AwaitLeaderBody {
+    app: String,
+    group: u64,
+}
+
+/// The leader of an app's group is about to add this node, which a move under way names
+/// (`Node::await_app_leader`). `waits` is `false` where this node's own copy may be the only one.
+async fn internal_await_leader(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(b): Json<AwaitLeaderBody>,
+) -> ApiResult {
+    let caller = peer(&node, &headers, key).await?;
+    let waits = node.await_app_leader(&b.app, b.group, caller.node).await?;
+    Ok(Json(json!({ "waits": waits })))
+}
+
 /// This node's state digests of the app groups a peer leads
 /// (`Node::compare_digests`): only of a group the caller is a member of, at most
 /// [`crate::node::digests::DIGEST_GROUPS_PER_ASK`] groups an ask.
@@ -1425,6 +1445,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/app/index", post(internal_app_index))
         .route("/internal/clock", post(internal_clock))
         .route("/internal/app-members", post(internal_app_members))
+        .route("/internal/await-leader", post(internal_await_leader))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
         .route("/internal/call", post(internal_call))

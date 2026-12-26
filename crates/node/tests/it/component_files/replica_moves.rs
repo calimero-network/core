@@ -191,17 +191,40 @@ async fn a_file_committed_while_the_app_moves_reaches_the_node_that_joins() {
 /// short, as an operator would.
 async fn moved_in_the_end(f: &Fixture, target: &[usize]) -> Value {
     crate::harness::poll::eventually(
-        Duration::from_secs(20),
+        crate::harness::poll::EVENTUALLY,
         "the move sent again ends",
         || async {
             let on = f.c.app_leader(&f.app).ok_or("no leader")?;
             (moved(f, on, target).await).map_err(|e| {
                 assert_ne!(e.code(), Some("REJECTED"), "{e}");
-                "refused"
+                e.to_string()
             })
         },
     )
     .await
+}
+
+/// What `work` answers, how often the app's group lost its leader meanwhile, and the longest it
+/// had none.
+async fn watching_the_lead<T>(f: &Fixture, work: impl Future<Output = T>) -> (T, u32, Duration) {
+    let (mut lost, mut longest) = (0, Duration::ZERO);
+    let mut without: Option<std::time::Instant> = None;
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            done = &mut work => return (done, lost, longest),
+            () = tokio::time::sleep(Duration::from_millis(5)) => {}
+        }
+        if f.c.app_leader(&f.app).is_some() {
+            without = None;
+            continue;
+        }
+        if without.is_none() {
+            lost += 1;
+        }
+        let since = *without.get_or_insert_with(std::time::Instant::now);
+        longest = longest.max(since.elapsed());
+    }
 }
 
 /// Whether `GET /ops/placement` says a move of the app is under way.
@@ -580,7 +603,13 @@ async fn a_copy_that_knows_no_member_left_goes_after_a_move_there_and_back() {
         assert_eq!(listed(&f, *i).await, Some((group, ids(&off))), "node {i}");
     }
     let (later, ..) = f.put(150_000, 58).await;
-    let _there = moved_in_the_end(&f, &[cut, off[0], off[1]]).await;
+    let there = [cut, off[0], off[1]];
+    let (_there, lost, longest) = watching_the_lead(&f, moved_in_the_end(&f, &there)).await;
+    assert!(lost <= 1, "the group lost its leader {lost} times");
+    assert!(
+        longest < Duration::from_secs(3),
+        "no leader for {longest:?}"
+    );
     f.until("the copy follows the group", || {
         f.mark(cut, &later).is_some()
     })
@@ -593,6 +622,38 @@ async fn a_copy_that_knows_no_member_left_goes_after_a_move_there_and_back() {
     for file in [&id, &later] {
         assert!(off.iter().all(|i| holds_all(&f, *i, file)));
     }
+}
+
+/// A node waits for an app's leader only while a move under way names it: the record alone, or
+/// a node the app is not on, is no reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_waits_for_a_leader_only_while_a_move_brings_the_app_there() {
+    let f = start_with(Cluster::start_with(5, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let group = f.node(on[0]).hosted(&f.app).unwrap().id();
+    let ask = async |from: usize, to: usize| {
+        let body = json!({ "app": f.app, "group": group }).to_string().into();
+        as_node(&f, from, to, Method::POST, "internal/await-leader", body).await
+    };
+    assert_eq!(ask(on[0], on[1]).await, 409, "no move is under way");
+    assert_eq!(ask(on[0], off[0]).await, 409, "the app is not there");
+    f.node(on[0]).stop_move_at(Some("joining"), true);
+    let target = [&on[..], &off[..1]].concat();
+    let e = moved(&f, on[0], &target).await.unwrap_err();
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    assert_eq!(ask(on[0], off[0]).await, 200);
+    assert_eq!(ask(on[0], off[1]).await, 409, "the move names another node");
+    assert_eq!(
+        ask(off[1], off[0]).await,
+        409,
+        "the move names not the caller"
+    );
+    assert_eq!(
+        ask(on[1], on[0]).await,
+        200,
+        "a leader answers that it does not wait"
+    );
+    assert!(f.node(on[0]).hosted(&f.app).unwrap().status().is_leader);
 }
 
 /// A copy stays where its own group has no leader and only a group it never knew answers.
