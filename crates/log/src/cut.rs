@@ -9,6 +9,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::types::Metrics;
+
 /// A log's budget is the state's size over this, within [`LogBudget`]'s bounds.
 const STATE_PER_LOG: u64 = 5;
 const LOG_BUDGET_MIN: u64 = 4 * 1024 * 1024;
@@ -61,6 +63,15 @@ pub(crate) struct Extent {
 }
 
 impl Extent {
+    pub(crate) fn of(m: &Metrics, applied: u64, bytes: u64) -> Self {
+        Self {
+            purged: m.purged.map_or(0, |l| l.index),
+            applied,
+            last: m.last_log_index.unwrap_or(0).max(applied),
+            bytes,
+        }
+    }
+
     /// Where a cut leaves about `keep` bytes, by the average entry: no log is read for it, and
     /// the next checks put a wrong guess right.
     /// An entry not applied yet stays.
@@ -156,6 +167,12 @@ pub(crate) fn fresh_from(
         return 0;
     }
     log.leaving(budget)
+}
+
+/// Whether the log after the last snapshot, at `index`, is long enough for the leader's next
+/// regular one: each writes the whole state, and small entries alone make one due often.
+pub(crate) fn is_long_after(log: Extent, state_bytes: u64, index: u64, budget: LogBudget) -> bool {
+    log.applied_after(index) > budget.of(state_bytes).saturating_mul(HELD_BUDGETS)
 }
 
 /// [`decide`] while a size is not known.
@@ -254,6 +271,13 @@ mod tests {
         };
         assert_eq!([asked(30), asked(100), asked(101)], [false, false, true]);
         assert!(cut(log(0, 1000, 30), 100, 0, &[]).unwrap().snapshot);
+    }
+
+    #[test]
+    fn a_regular_snapshot_waits_for_two_budgets_of_log() {
+        let long = |mib| is_long_after(log(0, 1000, mib), 100 * MIB, 500, LogBudget::default());
+        // Half of the log is after the snapshot, and a budget is 20 MiB.
+        assert_eq!([long(80), long(81)], [false, true]);
     }
 
     /// They are in the log's bytes, but neither a cut nor a snapshot rids the log of them.

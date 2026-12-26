@@ -2155,14 +2155,15 @@ async fn a_fault_that_outlasts_a_restart_backs_off_and_shows_in_the_status() {
 
 /// With a size-aware cadence (`Config::snapshot_scale_bytes`), openraft's own
 /// snapshot policy is `Never`: a snapshot can appear only because the engine's
-/// supervisor drove it. Past the base cadence a single-node group's snapshot
-/// lands, proving the engine-driven path works end to end.
+/// supervisor drove it. Past the base cadence a single-node group's next snapshot
+/// lands, though its log is far shorter than its state, so that no cut asks for one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
     let net = Arc::new(Net::default());
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config {
-        snapshot_scale_bytes: Some(4096),
+        snapshot_scale_bytes: Some(1 << 20),
+        log_budget: LogBudget { min: 256, max: 256 },
         ..config()
     };
     let engine = Engine::open(
@@ -2195,30 +2196,28 @@ async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
     }
     assert!(group.status().is_leader, "the sole voter leads");
 
-    // The base cadence is snapshot_every = 20; with no snapshot yet the state
-    // counts as small, so the first build is due once 20 entries have applied.
-    for i in 0..30u64 {
-        group
-            .propose(
-                move |_, _| Proposal::Append(format!("k{i}=v{i}").into_bytes()),
-                calimero_log::testing::soon(),
-            )
-            .await
-            .unwrap();
+    let put = async |key: String, value: &str| {
+        let row = format!("{key}={value}").into_bytes();
+        let write = group.propose(
+            |_, _| Proposal::Append(row.clone()),
+            calimero_log::testing::soon(),
+        );
+        let _written = write.await.unwrap();
+    };
+    let value = "v".repeat(1024);
+    for i in 0..30 {
+        put(format!("k{i}"), &value).await;
     }
-
-    // The supervisor checks about once a second; wait a few ticks for the
-    // snapshot it drives to land (a `Never` policy would never produce one).
-    let mut snapped = None;
-    for _ in 0..80 {
-        if let Some((at, _, _)) = engine.snapshot_file(1).unwrap() {
-            snapped = Some(at);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    let first = group.sealed_snapshot(Duration::from_secs(10));
+    let (first, ..) = first.await.unwrap();
+    for i in 0..30 {
+        put("n".to_owned(), &i.to_string()).await;
     }
-    let at = snapped.expect("the engine drove a snapshot under the Never policy");
-    assert!(at >= 20, "the snapshot covers the applied entries: {at}");
+    // The state counts as small, so the next is due 20 entries (`snapshot_every`) after the first.
+    let at = || engine.snapshot_file(1).unwrap().map_or(0, |(at, ..)| at);
+    wait_for("the snapshot the engine drives", || at() > first).await;
+    let at = at();
+    assert!(at >= first + 20, "one at {at} after the one at {first}");
 
     engine.shutdown().await;
 }

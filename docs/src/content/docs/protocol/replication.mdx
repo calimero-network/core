@@ -251,7 +251,7 @@ alike: their state is rows too ([The system group's tables](/protocol/storage/#t
 | --- | --- |
 | Heartbeat | 200 ms |
 | Election timeout | 1.2–2.4 s |
-| Snapshot after | 1000 applied entries, more for a state over 16 MiB (on the leader) |
+| Regular snapshot | on the leader, after 1000 applied entries, more for a state over 16 MiB, and once the log since the last takes over twice its budget (`cut::is_long_after`) |
 | Log kept (its budget) | a fifth of the state, from 4 to 256 MiB (`cut::STATE_PER_LOG`, `LOG_BUDGET_MIN`, `LOG_BUDGET_MAX`); on the leader up to the state's size while no newer snapshot is due |
 | Log kept for a follower that needs it | at most twice the budget, so 8 to 512 MiB (`cut::HELD_BUDGETS`) |
 | Snapshot chunk on the wire | 1 MiB (`SNAPSHOT_CHUNK_BYTES`) |
