@@ -809,7 +809,10 @@ async fn a_copy_that_knows_no_member_left_goes_after_a_move_there_and_back() {
         assert_eq!(listed(&f, *i).await, Some((group, ids(&off))), "node {i}");
     }
     let (later, ..) = f.put(150_000, 58).await;
-    let there = [cut, off[0], off[1]];
+    // The leader stays: taking it off costs a hand-over of its own.
+    let leads = f.c.app_leader(&f.app).unwrap();
+    let other = *off.iter().find(|i| **i != leads).unwrap();
+    let there = [cut, leads, other];
     let (_there, lost, longest) = watching_the_lead(&f, moved_in_the_end(&f, &there)).await;
     assert!(lost <= 1, "the group lost its leader {lost} times");
     assert!(
