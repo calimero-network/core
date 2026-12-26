@@ -5,13 +5,15 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::approval_bypasses::{as_node, asks_again, passed_on, served};
 use crate::backup_dropped_groups::{nodes, tenant_leaders_back_up};
 use calimero_control_plane::system::cluster_version::Feature;
 use calimero_control_plane::system::SystemCmd;
 use calimero_node::error::ApiError;
-use calimero_node::node::{Node, SYSTEM_GROUP};
+use calimero_node::node::{Node, ViewRequest, SYSTEM_GROUP};
 use calimero_node::system::SystemMachine;
 use calimero_node::testing::{self, RemovalStep};
+use calimero_node::types::Caller;
 use reqwest::StatusCode;
 use serde_json::to_value;
 
@@ -64,13 +66,14 @@ async fn three_voters_and_a_learner_with(
     let _ = leads_with(&c, 3, 0).await;
     let _learner = c.join_with(configure).await;
     let leader = leads_with(&c, 3, 1).await;
-    settled(&c).await;
+    settled(&c, 1).await;
     (c, leader)
 }
 
 /// Wait until every node has the log of the system group and of each session group, and those groups
-/// have their members, so what a test holds back later is only what it looks at.
-async fn settled(c: &Cluster) {
+/// have their members, three voters and `learners`, so what a test holds back later is only what it
+/// looks at.
+async fn settled(c: &Cluster, learners: usize) {
     let nodes = others(c, 0);
     let states = || -> Vec<_> {
         let system = nodes.iter().map(|n| n.system.status());
@@ -87,8 +90,8 @@ async fn settled(c: &Cluster) {
                 let mut copies = states.iter().filter(|s| s.group == lead.group);
                 let through = lead.last_log.unwrap_or(0);
                 lead.voters.len() == 3
-                    && lead.learners.len() == 1
-                    && copies.clone().count() == 4
+                    && lead.learners.len() == learners
+                    && copies.clone().count() == 3 + learners
                     && copies.all(|s| s.applied >= through)
             });
         std::future::ready(if done { Ok(()) } else { Err(states) })
@@ -621,6 +624,94 @@ async fn a_struck_node_serves_its_peers_until_it_has_left() {
     let _begun = lead.peer_post(url, begin, &json!({})).await.unwrap();
     testing::hold_placed_voters(&c.name, false);
     goes_on_without(&c, gone).await;
+}
+
+/// A struck node asks for what a peer passed on again while it cannot catch up with root, which
+/// registered that peer, and while it cannot attest the peer. A client is sent to another node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_struck_node_asks_again_until_it_knows_who_passed_a_request_on() {
+    let mut c = Cluster::start_dense(3).await;
+    let leader = leads_with(&c, 3, 0).await;
+    settled(&c, 0).await;
+    let gone = if leader == 2 { 3 } else { 2 };
+    let there = gone as usize - 1;
+    let (struck, url) = (at(&c, gone), c.urls[there].clone());
+    testing::hold_placed_voters(&c.name, true);
+    let _signed = strike(&c, leader, gone).await;
+    harness::poll::until(harness::poll::EVENTUALLY, "it knows", || {
+        struck.sys(|s| s.fleet.removed_nodes.contains(&gone))
+    })
+    .await;
+
+    testing::hold_raft(&url, SYSTEM_GROUP, true);
+    let new = c.join().await;
+    let id = new as u64 + 1;
+    let channel = as_node(&c, new, there);
+    let begin = || {
+        let begin = reqwest::Client::new().post(format!("{url}auth/passkey/login/begin"));
+        begin.json(&json!({}))
+    };
+    let pass_on = || passed_on(&c, &channel, begin(), id);
+    let behind = pass_on().await;
+    assert!(!struck.is_peer(id), "still behind");
+    assert!(asks_again(&behind), "{behind:?}");
+    assert_eq!(code(behind).await, "UNAVAILABLE");
+    let clients = channel.execute(begin().build().unwrap()).await.unwrap();
+    assert_eq!(code(clients).await, "NODE_REMOVED");
+
+    testing::busy_attestation(&c.urls[new], true);
+    testing::hold_raft(&url, SYSTEM_GROUP, false);
+    harness::poll::until(harness::poll::EVENTUALLY, "it has caught up", || {
+        struck.is_peer(id)
+    })
+    .await;
+    let unattested = pass_on().await;
+    assert!(asks_again(&unattested), "{unattested:?}");
+    assert_eq!(code(unattested).await, "UNAVAILABLE");
+
+    testing::busy_attestation(&c.urls[new], false);
+    let _begun = served(pass_on).await;
+    testing::hold_placed_voters(&c.name, false);
+}
+
+/// A node of the cluster is served an app's data, and refused it once it was removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_node_is_refused_an_apps_data() {
+    let mut c = Cluster::start_dense(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let account = wire(alice.auth().me().await.unwrap())["accountId"].clone();
+    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let there = c.join().await;
+    let (leader, gone) = (leads_with(&c, 3, 1).await, there as u64 + 1);
+    let caller = Caller::Account {
+        account: account.as_str().unwrap().to_owned(),
+    };
+    let view = ViewRequest {
+        strong: false,
+        ..ViewRequest::new(app, "get".into(), json!({ "key": "k" }), caller)
+    };
+    let channels = [0, 1, 2].map(|to| as_node(&c, there, to));
+    let ask = |to: usize| {
+        let url = format!("{}internal/view", c.urls[to]);
+        let request = reqwest::Client::new().post(url).json(&view);
+        passed_on(&c, &channels[to], request, gone)
+    };
+    for to in 0..3 {
+        let _read = served(|| ask(to)).await;
+    }
+    remove(&c, leader, gone).await.unwrap();
+    goes_on_without(&c, gone).await;
+    for to in 0..3 {
+        let refused = ask(to).await;
+        assert_eq!(refused.status(), 403);
+        assert_eq!(code(refused).await, "CALLER_REMOVED");
+    }
+}
+
+/// The code of the refusal `answer`.
+async fn code(answer: reqwest::Response) -> String {
+    let v: Value = answer.json().await.unwrap();
+    v["error"].as_str().unwrap_or_default().to_owned()
 }
 
 /// A node believes a peer that it was removed only when the peer is further in the system log, and

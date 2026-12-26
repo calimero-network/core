@@ -1,6 +1,11 @@
 //! Calls and views of a component: intents, views, confirm methods, read indexes,
 //! timeouts, and runs that overlap or wait in a host call.
 
+use calimero_node::app::Status;
+use calimero_node::error::ApiError;
+use calimero_node::node::{CallRequest, ViewRequest};
+
+use super::joining::{account, create, node, shared_node, signed_in};
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1172,4 +1177,46 @@ async fn a_view_does_not_derive_the_cluster_identity_again() {
             .verifying_key()
             .to_bytes()
     );
+}
+
+/// What a node without the app passes on is answered once the replicas can attest that node, which
+/// started again and has no room for their quotes yet: until then they ask it to try again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn what_a_node_not_attested_yet_passes_on_is_answered_once_it_is() {
+    let (mut c, clients, _pk) = signed_in(4).await;
+    let app = create(&clients[0], json!({})).await;
+    let caller = account(&clients[0]).await;
+    let replicas = node(&c, 0).sys(|s| s.apps.records[&app].replicas.clone());
+    let outside = (0..4)
+        .find(|i| !replicas.contains(&(*i as u64 + 1)))
+        .unwrap();
+    let args = json!({ "key": "k", "value": "v" });
+    let call = CallRequest::new(app.clone(), "set".into(), args, caller.clone());
+    let view = ViewRequest::new(app, "get".into(), json!({ "key": "k" }), caller);
+    // It has the app's component from here on.
+    let _read = node(&c, outside).view(&view).await.unwrap();
+
+    let url = c.urls[outside].clone();
+    calimero_node::testing::busy_attestation(&url, true);
+    c.restart(outside, |_| {}).await;
+    let asked = shared_node(&c, outside);
+    let body = serde_json::to_value(&view).unwrap();
+    let n = Arc::clone(&asked);
+    let answered = tokio::spawn(async move {
+        let ran = n.call_component(&call).await?;
+        Ok::<_, ApiError>((ran, n.view(&view).await?))
+    });
+    for id in replicas {
+        let to = &c.urls[id as usize - 1];
+        let refused = asked.peer_forward(to, "internal/view", &body).await;
+        let e = refused.unwrap_err().downcast::<ApiError>().unwrap();
+        let why = (e.status, e.code.as_str());
+        assert_eq!(why, (503, "UNAVAILABLE"), "{}", e.message);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!answered.is_finished(), "{:?}", answered.await);
+    calimero_node::testing::busy_attestation(&url, false);
+    let (ran, read) = answered.await.unwrap().unwrap();
+    assert_eq!(ran.status, Status::Ok, "{:?}", ran.error);
+    assert_eq!(read.result, json!("v"));
 }

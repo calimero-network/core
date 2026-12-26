@@ -33,7 +33,7 @@ use calimero_identity::{b64url, from_b64url, random};
 use tokio::sync::{broadcast, mpsc};
 
 use super::calls::not_reserved;
-use super::internal::{caller_may_hold_app, peer};
+use super::internal::{caller_may_hold_app, request_peer};
 use crate::app::Changed;
 use crate::system::effects::SysEffect;
 use crate::watch::{
@@ -800,7 +800,7 @@ pub(super) async fn internal_watch_add(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(add): Json<AddWatch>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &add.app).await?;
     Ok(Json(add_local(&node, add).await?))
 }
@@ -812,7 +812,7 @@ pub(super) async fn internal_watch_remove(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(remove): Json<RemoveWatch>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &remove.app).await?;
     Ok(Json(remove_local(&node, &remove)?))
 }

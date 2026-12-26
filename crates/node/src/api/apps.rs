@@ -440,7 +440,10 @@ async fn app_create(
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     use axum::response::IntoResponse as _;
-    let chosen = super::relay::chosen_org(&node, &headers, key).await;
+    let chosen = match super::relay::chosen_org(&node, &headers, key).await {
+        Ok(chosen) => chosen,
+        Err(e) => return e.into_response(),
+    };
     let named = serde_json::from_slice::<Value>(&body)
         .ok()
         .and_then(|v| v["org"].as_str().map(str::to_owned));

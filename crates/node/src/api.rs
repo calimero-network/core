@@ -146,7 +146,7 @@ pub(crate) use approvals::{
 use approvals::app_set_egress;
 pub(crate) use apps::judge_adds;
 pub(crate) use exports::ExportLimits;
-pub(crate) use internal::peer;
+pub(crate) use internal::request_peer;
 pub(crate) use limits::ApiLimits;
 pub(crate) use orgs::{
     create_invite, create_org, delete_org, redeem_invite, remove_member, remove_member_teams,
@@ -1831,6 +1831,10 @@ async fn attestation(
     };
     if q.purpose.as_deref() == Some("jobs") {
         return Err(ApiError::not_found("this node is not a job node"));
+    }
+    #[cfg(feature = "testing")]
+    if crate::testing::attestation_busy(&node.config.public_url) {
+        return Err(crate::attest::QuoteError::Busy.into());
     }
     #[cfg(feature = "testing")]
     if let Some(delay) = crate::testing::attestation_delay(&node.config.public_url) {

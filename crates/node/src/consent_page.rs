@@ -3495,7 +3495,7 @@ fn local_result(node: &Node, ask: &Value) -> Result<Value, ApiError> {
 }
 
 /// A peer asks for a request this node holds, on behalf of `account`.
-/// The caller is an identified peer (`api::peer`), as on every other internal route: the
+/// The caller is an identified peer (`api::request_peer`), as on every other internal route: the
 /// cluster secret alone, which an operator who ever held it keeps, reads no person's request.
 pub async fn internal_result(
     State(node): State<Arc<Node>>,
@@ -3503,7 +3503,7 @@ pub async fn internal_result(
     key: Option<axum::Extension<calimero_sealed::PeerKey>>,
     Json(ask): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let _peer = crate::api::peer(&node, &headers, key).await?;
+    let _peer = crate::api::request_peer(&node, &headers, key).await?;
     Ok(Json(local_result(&node, &ask)?))
 }
 
