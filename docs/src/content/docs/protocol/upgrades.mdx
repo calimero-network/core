@@ -892,6 +892,7 @@ the cluster's system log; the other nodes go on.
 | `repeatedRemovals` | a `RemoveNode` for a node the fleet already removed succeeds and changes nothing; any other carries the fleet version its checks were made on, and is refused once the fleet changed, or while a group that starts with the node's vote is not formed; a `FoundGroup` that names a removed node is ignored (apply rules; below it a repeated removal is refused, and the leader does not log it) | 1.0.5 |
 | `tenantLeaderBackups` | an organization's group is backed up by the node that leads it; below it the system group's leader backs up every one it holds, as earlier releases do (no command; nothing refused) | 1.0.6 |
 | `replicaMoveSteps` | the two steps of a [replica move](/protocol/replication/#replica-moves) (`step` in `SetReplicas`, whose beginning names the organization and the `replicasEpoch` it read), and in the app's record the move's id (`moving`) and `replicasEpoch`, which each step, restore, undo and move to another organization raises; below it a move runs without steps and the count stays 0 (nothing refused) | 1.0.9 |
+| `followerBackups` | an app is backed up by a [follower that is up to date](/protocol/operator/#who-backs-an-app-up), and by its leader while that one writes no backup; below it by its leader (no command; nothing refused) | 1.0.10 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
 non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged

@@ -20,11 +20,12 @@ T = TypeVar("T", bound="BackupWritten")
 class BackupWritten:
     """What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a
     session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because
-    the node stopped holding or leading them while the backup ran, holds nothing of them yet, or left them to their
-    leader, which answered while this node's copy was behind (`skipped`), and the groups backed up from a snapshot
-    behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out
-    when empty, as a node before 1.0.0-rc.43 leaves all three. `filesWaiting`: how many pieces of files the backups on
-    this node still wait for, which its next passes copy; left out while that is not known.
+    the node stopped holding them or backing them up while the backup ran, holds nothing of them yet, left them to their
+    leader, which answered while this node's copy was behind, or follows an app's leader and is behind it (`skipped`),
+    and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as
+    current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. `filesWaiting`:
+    how many pieces of files the backups on this node still wait for, which its next passes copy; left out while that is
+    not known.
 
         Attributes:
             written (int):

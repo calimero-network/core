@@ -634,14 +634,20 @@ async fn a_node_keeps_the_group_it_leads_whatever_the_record_says() {
     }
 }
 
-/// The app's group and its voters as `GET /ops/status` lists them on node `on`, `None` without a
-/// copy there: what the runbook tells a copy left behind from the app's data by.
-async fn listed(f: &Fixture, on: usize) -> Option<(u64, BTreeSet<u64>)> {
+/// The app's item in the status of node `on`.
+async fn status_item(f: &Fixture, on: usize) -> Option<Value> {
     let ops = f.c.client(on);
     ops.use_api_key("ops-secret").await;
     let status = ops.ops().status(None, None).await.map(wire).unwrap();
     let items = status["items"].as_array().unwrap();
-    let status = &items.iter().find(|i| i["app"] == json!(f.app))?["status"];
+    items.iter().find(|i| i["app"] == json!(f.app)).cloned()
+}
+
+/// The app's group and its voters as `GET /ops/status` lists them on node `on`, `None` without a
+/// copy there: what the runbook tells a copy left behind from the app's data by.
+async fn listed(f: &Fixture, on: usize) -> Option<(u64, BTreeSet<u64>)> {
+    let item = status_item(f, on).await?;
+    let status = &item["status"];
     let voters = status["voters"].as_array().unwrap();
     Some((
         status["group"].as_u64().unwrap(),
@@ -1021,13 +1027,16 @@ async fn a_node_drops_an_app_only_once_its_record_is_read_fresh() {
 }
 
 /// A voter the app's record does not name keeps its copy, also over a restart, and the group goes
-/// on with its vote.
+/// on with its vote. Its own old backup is not named as the app's newest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_voter_the_record_does_not_name_keeps_its_copy() {
     let mut f = start_with(Cluster::start_with(4, more_fuel).await).await;
     let (on, off) = nodes_of(&f);
     let (cut, voter) = (on[1], on[2]);
     let target = [on[0], cut, off[0]];
+    let _report = f.node(voter).backup_everything().await.unwrap();
+    let item = status_item(&f, voter).await.unwrap();
+    assert_eq!(item["newestBackup"]["node"], voter as u64 + 1, "{item}");
     let proof = move_proof(&f, &target);
     write_step(&f, on[0], &[0, 1, 2, 3], begins(&f, on[0]), &proof).await;
     write_step(&f, on[0], &target, MoveStep::Finish, &proof).await;
@@ -1035,6 +1044,9 @@ async fn a_voter_the_record_does_not_name_keeps_its_copy() {
         placed(&f, voter) == ids(&target)
     })
     .await;
+    let item = status_item(&f, voter).await.unwrap();
+    assert_eq!(item.get("newestBackup"), None, "{item}");
+    assert_eq!(item.get("backedUpBy"), None, "{item}");
     for _ in 0..30 {
         assert!(f.node(voter).hosted(&f.app).is_some(), "a voter's copy");
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1906,7 +1918,7 @@ async fn written_while_a_restore_adds_the_replicas(taken: bool) {
     let leader = f.leader();
     let others = [(leader + 1) % 3, (leader + 2) % 3];
     let peers = |blobs: PeerBlobs| others.map(|i| f.node(i).set_peer_blobs(blobs));
-    let _backup = f.node(leader).backup().await.unwrap();
+    let _backup = f.node(leader).backup_everything().await.unwrap();
     let ops = f.c.client(leader);
     ops.use_api_key("ops-secret").await;
     f.node(leader).stop_move_at(Some("handing over"), false);

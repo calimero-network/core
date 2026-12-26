@@ -29,7 +29,10 @@ class OpsStatus:
     (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter
     (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app
     declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left
-    out without one), and an item's `backup` the app's newest backup there, while this node backs the app up.
+    out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. On every
+    node that holds the app, `backedUpBy` is the node that backs it up now, and `newestBackup` its newest good backup in
+    any node's directory (`node`), at log index `index`, written at `writtenAt` (Unix seconds); a node learns of both
+    from the app's leader within two minutes, and leaves out what it does not know.
 
         Attributes:
             node (int):
@@ -48,7 +51,7 @@ class OpsStatus:
             backups (Union[Unset, BackupsStatus]): A node's `--backup-dir` as its last backup pass, which ended at
                 `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many
                 groups the pass covered and how many of those have a good newest backup. 0 groups: nothing was checked (the node
-                leads no group). `null` and 0 before the first pass.
+                backs no group up). `null` and 0 before the first pass.
     """
 
     node: int

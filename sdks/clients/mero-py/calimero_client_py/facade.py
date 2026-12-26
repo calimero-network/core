@@ -4068,9 +4068,9 @@ class Ops(Group):
         return self._run(_OPS_APPS, (), {"cursor": cursor, "limit": limit}, None)
 
     def backup(self, *, all_=UNSET):
-        """Snapshot the apps this node leads (`POST /ops/backup`, `ops_backup`).
+        """Snapshot the groups this node backs up (`POST /ops/backup`, `ops_backup`).
 
-        Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or leading while it ran, holds nothing of yet, or left to their leader, which answered while this node's copy was behind (skipped, not an error), and the ones backed up from a snapshot behind what the node applied. It answers once the states are written: `filesWaiting` counts the pieces of files the node's next passes have yet to copy. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.
+        Into `--backup-dir`. A follower that is up to date backs an app up (`backedUpBy` in `GET /ops/status` names it), so its leader does not. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or backing up while it ran, holds nothing of yet, left to their leader, which answered while this node's copy was behind, or follows and is behind the leader of (skipped, not an error), and the ones backed up from a snapshot behind what the node applied. It answers once the states are written: `filesWaiting` counts the pieces of files the node's next passes have yet to copy. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.
 
         **Who:** the ops token.
 

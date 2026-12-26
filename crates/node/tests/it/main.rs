@@ -42,6 +42,7 @@ mod app_origins;
 mod approval_bypasses;
 mod backup_dropped_groups;
 mod backup_files;
+mod backup_followers;
 mod backup_status;
 mod backup_together;
 mod bench;

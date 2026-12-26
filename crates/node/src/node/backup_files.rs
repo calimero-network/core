@@ -392,6 +392,24 @@ impl Node {
         failed
     }
 
+    /// Has the leader hear of a new backup of `app` before the pass that `checked` it ends,
+    /// if it is good and `dir` has the bytes of its files.
+    pub(super) fn tell_backup(&self, dir: &Path, app: &str, checked: &Checked) {
+        let changed = checked.groups.get(app).filter(|g| g.relisted);
+        let Some((segments, _)) = changed.and_then(CheckedGroup::segments) else {
+            return;
+        };
+        let key = backup::file_key(&self.cluster_key, app);
+        let named = |hash: &SegmentHash| backup::segment_name(&key, &hash.to_string());
+        let whole = segments.is_empty()
+            || backup::kept_segments(dir, app)
+                .is_ok_and(|kept| segments.iter().all(|hash| kept.contains(&named(hash))));
+        if !whole || self.backup_files.unread().contains(app) {
+            return;
+        }
+        self.keep_own_backup(app, checked);
+    }
+
     fn note_listed(&self, dir: &Path, checked: &mut Checked) -> Vec<(String, eyre::Report)> {
         if let Err(e) = self.know_waiting() {
             (checked.groups.values_mut()).for_each(CheckedGroup::read_again);

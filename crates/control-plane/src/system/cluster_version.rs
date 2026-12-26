@@ -133,6 +133,9 @@ pub enum Feature {
     /// commands that add and remove an origin, and every node applies them by it.
     /// With it, a failure noted for an app its run moved already changes nothing.
     CarriedStandings,
+    /// A follower backs an app up, not its leader; nothing is refused for it
+    /// ([Who backs an app up](https://calimero-network.github.io/core/protocol/operator/#who-backs-an-app-up)).
+    FollowerBackups,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -167,6 +170,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::ReplicaMoveSteps,
     Feature::TenantLeaderBackups,
     Feature::CarriedStandings,
+    Feature::FollowerBackups,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -207,6 +211,7 @@ impl Feature {
             Self::ReplicaMoveSteps => "replicaMoveSteps",
             Self::TenantLeaderBackups => "tenantLeaderBackups",
             Self::CarriedStandings => "carriedStandings",
+            Self::FollowerBackups => "followerBackups",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -250,6 +255,8 @@ impl Feature {
             Self::CarriedStandings => "1.0.8",
             // Above 1.0.8, which builds whose first step names no record advertise.
             Self::ReplicaMoveSteps => "1.0.9",
+            // Above 1.0.9, which builds without `FollowerBackups` advertise.
+            Self::FollowerBackups => "1.0.10",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

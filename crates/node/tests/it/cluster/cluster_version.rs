@@ -121,7 +121,7 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
     at("alice signed up, the app is deployed and written");
     let old_leader = c.app_leader(&kv).unwrap();
     let old = &c.nodes[old_leader].as_ref().unwrap().node;
-    assert!(old.backup().await.unwrap().written >= 1);
+    assert!(old.backup_everything().await.unwrap().written >= 1);
     let backups = old.config.backup_dir.clone().unwrap();
     at("a backup is taken before the upgrade");
 

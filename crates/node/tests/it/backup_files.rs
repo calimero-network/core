@@ -24,7 +24,7 @@ type Pass = tokio::task::JoinHandle<eyre::Result<()>>;
 
 const PAST_IDLE_MS: i64 = 3_700_000; // past the idle time of an unreferenced file
 
-/// The app's leader, which backs it up.
+/// The app's leader, for backups of every group it holds.
 async fn leader(w: &World) -> (usize, Arc<Node>) {
     let at = found(EVENTUALLY, "the app has a leader", || {
         w.c.app_leader(&w.app)
@@ -252,7 +252,7 @@ async fn a_restarted_node_still_copies_what_an_older_backup_waits_for() {
 async fn asked(w: &World, at: usize) -> Value {
     let ops = w.c.client(at);
     ops.use_api_key("ops-secret").await;
-    wire(ops.ops().backup(None).await.unwrap())["filesWaiting"].clone()
+    wire(ops.ops().backup(Some(true)).await.unwrap())["filesWaiting"].clone()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -264,7 +264,7 @@ async fn an_asked_backup_says_how_many_segments_the_next_pass_copies() {
     let backup = status(&w, at).await;
     assert_eq!(backup["reason"], "files", "{backup}");
 
-    let _report = node.backup().await.unwrap();
+    let _report = node.backup_everything().await.unwrap();
     assert_eq!(copied(&w, at), 1);
     let backup = status(&w, at).await;
     assert_eq!(backup["good"], true, "{backup}");
@@ -301,7 +301,7 @@ async fn a_state_is_backed_up_while_a_pass_waits_for_a_replicas_bytes() {
     pass.await.unwrap().unwrap();
     assert_eq!(metric(&w, at, waiting).await, 2);
     slow(0);
-    let _report = node.backup().await.unwrap();
+    let _report = node.backup_everything().await.unwrap();
     assert_eq!(copied(&w, at), 3);
 }
 

@@ -322,8 +322,9 @@ async fn a_backup_of_a_damaged_snapshot_is_written_once() {
     assert_eq!(now, stored, "written again");
 }
 
-/// `plant`s files beside the system group's own newest backup: passes say `unreadable`, and store
-/// nothing more. Tried again when the group moved meanwhile, which is then stored.
+/// `plant`s files beside the system group's own newest backup: passes say `unreadable`, store
+/// nothing more, and do not count this node's own backup as one that does not open. Tried again
+/// when the group moved meanwhile, which is then stored.
 async fn is_not_written_again_for(
     node: &calimero_node::Node,
     ops: &Client,
@@ -336,10 +337,11 @@ async fn is_not_written_again_for(
         let own = newest_file(&system);
         let planted = plant(&own);
         let before = files();
-        let mut told = Vec::new();
+        let (mut told, mut unreadable) = (Vec::new(), Vec::new());
         for _ in 0..3 {
-            let _report = node.backup_everything().await.unwrap();
+            let report = node.backup_everything().await.unwrap();
             told.push(system_backup(ops).await["reason"].clone());
+            unreadable.extend(report.unreadable);
         }
         let after = files();
         for file in planted {
@@ -350,6 +352,7 @@ async fn is_not_written_again_for(
             .unwrap();
         if node.system.applied() == index {
             assert_eq!(told, ["unreadable"; 3]);
+            assert_eq!(unreadable, [""; 0]);
             assert_eq!(after, before);
             return;
         }
@@ -358,7 +361,7 @@ async fn is_not_written_again_for(
 
 /// A follower seals a new file for each backup, so an idle group is not stored once more for a
 /// file this node did not write: neither one at a higher index without a manifest, nor a damaged
-/// one whose manifest says it was written last.
+/// one whose manifest says it was written last, nor such a manifest whose file is still to come.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_idle_group_is_not_written_again_for_another_s_file() {
     let c = Cluster::start_dense(3).await;
@@ -371,7 +374,7 @@ async fn an_idle_group_is_not_written_again_for_another_s_file() {
     ops.use_api_key("ops-secret").await;
 
     is_not_written_again_for(node, &ops, |own| vec![without_manifest_above(own)]).await;
-    is_not_written_again_for(node, &ops, |own| {
+    let written_last = |own: &Path| {
         let own_name = own.file_name().unwrap().to_str().unwrap();
         let written = backup::find(&dir, node.cluster_key(), "system", own_name).unwrap();
         let mut manifest = written.manifest.unwrap();
@@ -381,11 +384,16 @@ async fn an_idle_group_is_not_written_again_for_another_s_file() {
         let sealed = backup::seal_manifest(node.cluster_key(), &name, &manifest).unwrap();
         let later = own.with_file_name(name);
         let of_later = later.with_extension("snap.manifest");
-        std::fs::write(&later, b"damaged").unwrap();
         std::fs::write(&of_later, sealed).unwrap();
+        (later, of_later)
+    };
+    is_not_written_again_for(node, &ops, |own| {
+        let (later, of_later) = written_last(own);
+        std::fs::write(&later, b"damaged").unwrap();
         vec![later, of_later]
     })
     .await;
+    is_not_written_again_for(node, &ops, |own| vec![written_last(own).1]).await;
 }
 
 /// A group whose backup fails is not reported good on the strength of an earlier one.

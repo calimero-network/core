@@ -79,8 +79,8 @@ pub enum OpsCmd {
         #[arg(long, value_delimiter = ',')]
         replicas: Vec<u64>,
     },
-    /// Write encrypted snapshots of the instances this node leads, and of the
-    /// system group when it leads it.
+    /// Write encrypted snapshots of the instances this node backs up (`backedUpBy`
+    /// in `ops status`), and of the system group when it leads it.
     Backup {
         /// Every Raft group this node holds, leader or not: what a node of a
         /// cluster that lost its majority still has (disaster recovery).

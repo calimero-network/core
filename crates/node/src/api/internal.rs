@@ -1307,7 +1307,7 @@ async fn internal_await_leader(
     Ok(Json(json!({ "waits": waits })))
 }
 
-/// This node's state digests of the app groups a peer leads
+/// This node's state digests and newest backups of the app groups a peer leads
 /// (`Node::compare_digests`): only of a group the caller is a member of, at most
 /// [`crate::node::digests::DIGEST_GROUPS_PER_ASK`] groups an ask.
 async fn internal_digests(
@@ -1323,6 +1323,7 @@ async fn internal_digests(
             "too many groups in one ask",
         ));
     }
+    node.note_backups(caller.node, &ask);
     Ok(Json(json!(node.digests_for(caller.node, &ask.groups))))
 }
 
