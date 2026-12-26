@@ -100,10 +100,13 @@ pub struct BackupReport {
     /// The subjects of the groups the node stopped holding while the backup ran, holds nothing of
     /// yet, or left to their leader, which answered while this node's copy was behind.
     pub skipped: Vec<String>,
-    /// The groups whose backup is behind: the fresh snapshot asked for did not come in time, so
-    /// the one before it was taken (or none was there), no leader confirmed what was applied, or
-    /// the node still gets its first copy of the app.
+    /// The groups whose backup may be behind their leader: no leader confirmed what this node
+    /// had applied, or the node still gets its first copy of the app and backed up nothing. A
+    /// group whose snapshot does not come is an error.
     pub behind: Vec<BehindGroup>,
+    /// The subjects in `backed_up` whose backup does not open: an operator's backup then fails.
+    #[serde(skip)]
+    pub unreadable: Vec<String>,
 }
 
 /// A group [`BackupReport::behind`] names.
@@ -112,9 +115,9 @@ pub struct BackupReport {
 pub struct BehindGroup {
     /// Its subject, as [`BackupReport::backed_up`] names it.
     pub subject: String,
-    /// The index of the snapshot backed up; `None`: the group had no snapshot to back up.
+    /// The index of the snapshot backed up; `null` while the node still gets its first copy.
     pub index: Option<u64>,
-    /// What the node had applied when the backup asked for a fresh snapshot.
+    /// What the node had applied of it: as `index`.
     pub applied: u64,
 }
 
@@ -147,7 +150,7 @@ pub struct GroupBackup {
 pub(crate) mod reason {
     pub(crate) const FAILED: &str = "failed"; // the pass could not back the group up
     pub(crate) const STOPPED: &str = "stopped"; // the group's Raft core is stopped on this node
-    pub(crate) const BEHIND: &str = "behind"; // backed up behind what the node had applied
+    pub(crate) const BEHIND: &str = "behind"; // backed up, though no leader confirmed it as current
     pub(crate) const UNREADABLE: &str = "unreadable"; // it, its manifest or the note beside it does not read
     pub(crate) const FILES: &str = "files"; // some of its files' bytes are not in the directory
     pub(crate) const UNCLEAR: &str = "unclear"; // log indexes and times name different files
@@ -169,9 +172,11 @@ pub struct Checked {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CheckedGroup {
     group: u64,
-    found: GroupBackup,
+    pub(crate) found: GroupBackup,
     /// The newest backup as it last opened: while its files are unchanged they are not read again.
     opened: Option<Opened>,
+    /// The newest backup's file, when it does not open.
+    pub(crate) damaged: Option<String>,
     /// Its directory when it was last listed, and when that was.
     listed: Option<(Directory, Instant)>,
     seen: Seen,
@@ -196,11 +201,6 @@ impl CheckedGroup {
     pub(crate) fn segments(&self) -> Option<(&Arc<[SegmentHash]>, u64)> {
         let opened = self.opened.as_ref()?;
         Some((&opened.segments, self.found.written_at?))
-    }
-
-    /// Whether the newest backup opened and is of `group` as it was at `index`.
-    pub(crate) fn is_of(&self, group: u64, index: u64) -> bool {
-        self.group == group && self.found.index == Some(index) && self.segments().is_some()
     }
 
     /// When the oldest backup of the subject was written, if every one says.
@@ -276,6 +276,11 @@ impl CheckedGroup {
 }
 
 impl CheckedGroup {
+    /// Whether the directory names a newest backup and it opened, whatever else the pass met.
+    pub(crate) const fn newest_opens(&self) -> bool {
+        self.opened.is_some()
+    }
+
     fn judge(mut self, wrong: Option<&str>) -> Self {
         self.found.good = wrong.is_none();
         self.found.reason = wrong.map(str::to_owned);
@@ -313,7 +318,7 @@ pub(crate) struct Covered {
 }
 
 /// A file as its directory lists it: path, size and modification time.
-type FileStamp = (PathBuf, u64, std::time::SystemTime);
+pub(crate) type FileStamp = (PathBuf, u64, std::time::SystemTime);
 
 /// When each manifest that opened before says its backup was written, by a hash of the manifest's
 /// [`FileStamp`]: a directory keeps one per backup.
@@ -1433,7 +1438,7 @@ pub(crate) fn check_newest(
         |g, _| g == group,
         last.map_or(&none, |l| &l.seen),
     );
-    let mut opened = None;
+    let (mut opened, mut damaged) = (None, None);
     let (found, wrong) = match newest {
         Err(e) => {
             let unclear = matches!(e, BackupError::Unclear { .. });
@@ -1455,6 +1460,7 @@ pub(crate) fn check_newest(
             };
             let opens = segments.is_some();
             opened = segments.map(|segments| Opened { files, segments });
+            damaged = (!opens).then(|| c.name.clone());
             let wrong = if !opens {
                 Some(reason::UNREADABLE)
             } else if covered.index.is_some_and(|i| i != c.index) {
@@ -1474,12 +1480,16 @@ pub(crate) fn check_newest(
         group,
         found,
         opened,
+        damaged,
         listed,
         seen,
         written,
         relisted: true,
     };
-    checked.judge(covered.fault.or(wrong))
+    // A file that does not open says more than that this pass could not replace it.
+    let unreadable = checked.damaged.is_some() && covered.fault == Some(reason::FAILED);
+    let fault = covered.fault.filter(|_| !unreadable);
+    checked.judge(fault.or(wrong))
 }
 
 /// A directory as it last changed: a file that comes, goes or is renamed changes its `ctime`,
@@ -1506,8 +1516,8 @@ impl Directory {
 }
 
 /// The segments backup `name` in `app_dir` lists, if it is the file its manifest names and every
-/// frame of it opens.
-fn opens_whole(
+/// frame of it opens, read once from the disk.
+pub(crate) fn opens_whole(
     app_dir: &Path,
     cluster_key: &[u8; 32],
     app_id: &str,
@@ -1564,7 +1574,7 @@ impl Read for Hashed {
     }
 }
 
-fn stamp(path: PathBuf) -> Option<FileStamp> {
+pub(crate) fn stamp(path: PathBuf) -> Option<FileStamp> {
     let m = std::fs::metadata(&path).ok()?;
     Some((path, m.len(), m.modified().ok()?))
 }
@@ -1725,7 +1735,8 @@ pub fn unproven_id(app: &str, id: &str) -> String {
 
 /// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup, with its manifest
 /// beside it.
-/// Answers whether it wrote one (`false`: that backup is there already).
+/// Answers whether it wrote one (`false`: that backup is there already, and good). One that does
+/// not open is replaced only from a `snapshot` that opens; else that is an error.
 pub fn write(
     dir: &Path,
     cluster_key: &[u8; 32],
@@ -1752,7 +1763,22 @@ fn write_as(
     let name = file_name(manifest.index, manifest.group, &manifest.snapshot_id);
     let out = path.join(&name);
     if out.exists() {
-        return Ok(false);
+        let good = match opens_whole(&path, cluster_key, &manifest.app, &name, false) {
+            Ok(there) => there.is_some(),
+            // Not damaged: a later release reads it.
+            Err(e) => matches!(e.downcast_ref(), Some(BackupError::UnknownFormat { .. })),
+        };
+        if good {
+            return Ok(false);
+        }
+        // Another copy of a snapshot that does not open is no better.
+        calimero_log::read_snapshot_file(
+            cluster_key,
+            manifest.group,
+            &live_id,
+            snapshot,
+            |_, _| Ok(()),
+        )?;
     }
     // The manifest first, the file it names last: a backup is listed only
     // once both are there.
@@ -1885,6 +1911,37 @@ pub(crate) mod tests {
         assert!(write(dir.path(), key, &snap, &m).unwrap());
         assert!(!write(dir.path(), key, &snap, &m).unwrap());
         dir
+    }
+
+    #[test]
+    fn only_a_damaged_backup_is_written_again_and_from_a_snapshot_that_opens() {
+        let key = [7; 32];
+        let name = file_name(9, 3, "9-9-9");
+        let dir = backed_up(&key, SYSTEM, &name);
+        let (snap, m) = (dir.path().join("source.snap"), manifest(SYSTEM, &name));
+        let copy = dir.path().join(SYSTEM).join(&name);
+        let good = std::fs::read(&snap).unwrap();
+        let mut damaged = good.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+
+        std::fs::write(&copy, &damaged).unwrap();
+        std::fs::write(&snap, &damaged).unwrap();
+        assert!(write(dir.path(), &key, &snap, &m).is_err());
+        assert_eq!(std::fs::read(&copy).unwrap(), damaged);
+        std::fs::write(&snap, &good).unwrap();
+        assert!(write(dir.path(), &key, &snap, &m).unwrap());
+        assert_eq!(std::fs::read(&copy).unwrap(), good);
+
+        // One of a later format is not damaged, though this release does not open it.
+        let mut later = m.clone();
+        later.format = FORMAT + 1;
+        let sealed = seal_manifest(&key, &name, &later).unwrap();
+        let beside = manifest_path(&dir.path().join(SYSTEM), &name);
+        std::fs::write(&beside, &sealed).unwrap();
+        std::fs::write(&copy, "of a later release").unwrap();
+        assert!(!write(dir.path(), &key, &snap, &m).unwrap());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"of a later release");
+        assert_eq!(std::fs::read(&beside).unwrap(), sealed);
     }
 
     fn backed_up(key: &[u8; 32], app: &str, name: &str) -> tempfile::TempDir {
@@ -2310,24 +2367,6 @@ pub(crate) mod tests {
         assert!(next.relisted, "the clean-up is tried again");
         let read = |c: &CheckedGroup| Arc::clone(c.segments().unwrap().0);
         assert!(Arc::ptr_eq(&read(&first), &read(&next)));
-    }
-
-    #[test]
-    fn a_state_is_backed_up_only_by_one_that_opened_of_its_group_and_index() {
-        let dir = tempfile::tempdir().unwrap();
-        let _name = add_backup(dir.path(), "app", 5, 3, 450);
-        let covered = Covered {
-            app: true,
-            subject: "app".to_owned(),
-            group: 3,
-            index: Some(5),
-            fault: None,
-        };
-        let mut checked = check_newest(dir.path(), &[7; 32], &covered, None);
-        let of = |c: &CheckedGroup| [c.is_of(3, 5), c.is_of(3, 6), c.is_of(4, 5)];
-        assert_eq!(of(&checked), [true, false, false]);
-        checked.read_again();
-        assert_eq!(of(&checked), [false; 3]);
     }
 
     #[test]

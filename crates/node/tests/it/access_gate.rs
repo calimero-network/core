@@ -25,7 +25,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::node::{CallRequest, NOT_REACHED};
 use calimero_node::system::shard::{refresh_shard, session_group};
 use calimero_node::types::Caller;
-use calimero_node::{run, Running};
+use calimero_node::Running;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -37,7 +37,6 @@ use harness::{cluster_name, free_port, kv_wasm, node_config, typed, wire, ORIGIN
 
 const ELECTION_MIN_MS: u64 = 5_000; // long enough that a held follower never starts an election
 const ELECTION_MAX_MS: u64 = 6_000;
-const FORM_TIMEOUT: Duration = Duration::from_millis(10 * ELECTION_MAX_MS); // a split vote costs a round
 
 /// Forward `listen` to `upstream`; while `held` is true, bytes towards
 /// `upstream` wait. Answers flow back freely.
@@ -92,6 +91,7 @@ impl ProxiedCluster {
     }
 
     async fn start_with(configure: impl Fn(&mut calimero_node::Config)) -> Self {
+        let deadline = tokio::time::Instant::now() + harness::FORMS_WITHIN;
         // `free_port` hands the port back before the node binds it, so another
         // test can take it meanwhile: a start that loses that race tries again
         // on other ports, as `Cluster::start_with` does.
@@ -119,7 +119,7 @@ impl ProxiedCluster {
             // Its own name, so its own peer secret: a node of another test that
             // a reused port leads to refuses this cluster's Raft messages.
             let name = cluster_name();
-            let mut nodes = Vec::new();
+            let mut nodes: Vec<Running> = Vec::new();
             let mut dirs = Vec::new();
             let mut failed = None;
             for id in 1..=3_u64 {
@@ -134,7 +134,7 @@ impl ProxiedCluster {
                 config.raft.election_min_ms = ELECTION_MIN_MS;
                 config.raft.election_max_ms = ELECTION_MAX_MS;
                 configure(&mut config);
-                match run(config).await {
+                match harness::start_by(deadline, config, nodes.iter()).await {
                     Ok(r) => nodes.push(r),
                     Err(e) => {
                         failed = Some(e);
@@ -163,27 +163,9 @@ impl ProxiedCluster {
             hold,
             _dirs: dirs,
         };
-        let deadline = tokio::time::Instant::now() + FORM_TIMEOUT;
-        while tokio::time::Instant::now() < deadline {
-            if c.nodes
-                .iter()
-                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == 3))
-            {
-                harness::session_groups_led(&c.nodes.iter().collect::<Vec<_>>()).await;
-                return c;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let seen: Vec<String> = c
-            .nodes
-            .iter()
-            .map(|r| {
-                let st = r.node.system.status();
-                let nodes = r.node.sys(|s| s.fleet.nodes.len());
-                format!("nodes {nodes}, term {}, leader {:?}", st.term, st.leader)
-            })
-            .collect();
-        panic!("cluster did not form: {seen:?}");
+        harness::formed(deadline, c.nodes.iter(), 3).await;
+        harness::session_groups_led(&c.nodes.iter().collect::<Vec<_>>()).await;
+        c
     }
 
     fn client(&self, i: usize) -> Client {

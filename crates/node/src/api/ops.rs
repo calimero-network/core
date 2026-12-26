@@ -1358,7 +1358,11 @@ async fn ops_backup(
                 "a backup asked of this node still runs; ask again once it ends",
             ));
         };
-        let done = node.backup_states(q.all).await;
+        let opens = |r: crate::backup::BackupReport| match r.unreadable.join(", ") {
+            s if s.is_empty() => Ok(r),
+            s => Err(eyre::eyre!("the backup of {s} does not open")),
+        };
+        let done = node.backup_states(q.all).await.and_then(opens);
         let done = done.map(|report| (report, node.backup_files.counts().0));
         done.map_err(|e| {
             tracing::warn!(error = %e, "a backup the operator asked for failed");
@@ -2001,7 +2005,7 @@ pub(super) struct OpsPools {
 /// What `POST /ops/backup` answers: how many backups were written, and which groups it
 /// backed up, skipped (the node stopped holding them meanwhile, holds nothing of them yet, or
 /// left them to their leader, which answered while this node's copy was behind) and backed up
-/// behind what the node applied ([`crate::backup::BackupReport`]).
+/// though no leader confirmed them as current ([`crate::backup::BackupReport`]).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BackupWritten {

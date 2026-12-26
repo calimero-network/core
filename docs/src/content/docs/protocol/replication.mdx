@@ -172,7 +172,8 @@ A proposal that answers without appending (`Proposal::Reply`: an idempotent
 replay, an xcall already delivered, a read-only member's refused write) is a read,
 so it is confirmed: the leader runs a read-index round (openraft's
 `ensure_linearizable`) before answering, and builds again on the confirmed
-state if entries committed in between. Only a machine that checks the base
+state if entries committed in between. A reply may leave entries of its own
+(`Proposal::ReplyAfter`: what a call that timed out used), appended before the next proposal builds. Only a machine that checks the base
 it was built on may use `propose`; the system group's commands are built on no
 state (`Group::write`) and `apply` judges them.
 
@@ -323,9 +324,16 @@ generation is still the one it read: a build that an install or a backup
 restore overtook is made again, and never replaces the newer snapshot or
 deletes its file (`machine::build_races` in `crates/log`).
 
-A node keeps the last snapshot of each group it holds.
+Only a group's leader keeps the file at rest.
+On every other replica a snapshot is a **point**: the index, the membership and the size of the state in the group's record, and no file, which is all openraft needs to cut the log.
+A replica that learns another node leads drops the file it kept, an earlier release's too; while no leader is known the file stays.
+A new leader writes a file at its next regular snapshot, or earlier when a follower, a backup or the recovery disk needs one.
+The leader's file stays until a newer one replaces it or another node leads; no timer deletes it.
+A backup, an export, a restore point or the recovery disk gets a file of everything the node has applied, on any replica: the one there is, or one sealed for it, never an older one.
+On a replica that does not lead, that file goes with its last reader.
+A file sealed for one of them also serves as the group's next snapshot: openraft takes it without a second file being written, and may cut the log up to it.
 Whoever reads the file (a transfer to a follower, a backup, an export, a restore point, the recovery disk) holds a **lease** on it: a newer snapshot replaces it in the group's record at once, and the file is deleted when its last reader is done.
-If the recorded file is missing when a follower needs it, the leader asks the follower whether it answers, seals a new file and sends that one.
+If the leader has no file when a follower needs one, it asks the follower whether it answers, seals a new file and sends that one.
 Followers that wait together share one seal, a node seals at most two files at once for followers, and the group goes on taking writes meanwhile.
 A seal that fails (a full disk) is tried again after a second, then ever less often, up to once a minute.
 A file no group's record names, left by a crash during a seal, a transfer or a receive, is deleted when the node opens its store.

@@ -38,7 +38,8 @@ fn app_dir(w: &World, at: usize) -> PathBuf {
     backup_dir(w, at).join(&w.app)
 }
 
-/// The app's backups in node `at`'s directory, oldest first.
+/// The app's backups in node `at`'s directory, oldest first. A pass may add one with nothing
+/// written since: an election adds an entry too.
 fn backups(w: &World, at: usize) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(app_dir(w, at))
         .unwrap()
@@ -240,7 +241,8 @@ async fn a_restarted_node_still_copies_what_an_older_backup_waits_for() {
     let hosted = || node.hosted(&w.app).is_some();
     until(EVENTUALLY, "the app is back", hosted).await;
     let _report = node.backup_everything().await.unwrap();
-    assert_eq!((backups(&w, at).len(), copied(&w, at)), (2, 2));
+    assert!(backups(&w, at).len() >= 2);
+    assert_eq!(copied(&w, at), 2);
 }
 
 /// What `POST /ops/backup` answers of the files that still wait.
@@ -389,7 +391,8 @@ async fn nothing_is_deleted_while_what_waits_for_a_backup_does_not_read() {
     std::fs::remove_dir(&note).unwrap();
     std::fs::write(&note, noted).unwrap();
     let _report = node.backup_everything().await.unwrap();
-    assert_eq!((backups(&w, at).len(), copied(&w, at)), (2, 2));
+    assert!(backups(&w, at).len() >= 2);
+    assert_eq!(copied(&w, at), 2);
     let backup = status(&w, at).await;
     assert_eq!(backup["good"], true, "{backup}");
     assert_eq!(metric_if_there(&w, at, waiting).await, Some(0));
@@ -411,7 +414,8 @@ async fn a_note_that_does_not_read_is_not_replaced() {
         mode(0o600);
     }
     let _report = node.backup_everything().await.unwrap();
-    assert_eq!((backups(&w, at).len(), copied(&w, at)), (2, 2));
+    assert!(backups(&w, at).len() >= 2);
+    assert_eq!(copied(&w, at), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -518,7 +522,10 @@ async fn held_at_the_copy(w: &World, at: usize, node: &Arc<Node>, late: bool) ->
     // Backups are told apart by the second they were written in.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let mut new = None;
-    if !late {
+    if late {
+        // Without an entry since the first backup there is nothing to back up.
+        write(w, "forgetFile", json!({ "id": "none" })).await;
+    } else {
         new = Some(new_segment(w, node, "96").await);
     }
     testing::hold_backups(&app_dir(w, at));

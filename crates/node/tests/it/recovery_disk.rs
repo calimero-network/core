@@ -156,7 +156,9 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     }
 
     // Without a key nothing is written.
-    let survivor = old.nodes[1].as_ref().unwrap().node.clone();
+    // A replica that does not lead the app: it keeps no snapshot file.
+    let survivor = (old.app_leader(&kv).unwrap() + 1) % 3;
+    let survivor = old.nodes[survivor].as_ref().unwrap().node.clone();
     let pass = survivor.write_recovery().await.unwrap();
     assert_eq!(pass.written, 0);
     assert!(pass.without_key >= 1, "{pass:?}");
@@ -187,6 +189,36 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         (whole && wrote == 0).then_some(()).ok_or((whole, wrote))
     })
     .await;
+    // A second pass, or backup, with nothing new writes nothing, and seals no file to find that
+    // out: not even when the state came by an install that `applied` does not show yet.
+    let g = survivor.hosted(&kv).unwrap();
+    let (group, applied) = (g.id(), g.applied());
+    let (data, backups) = (
+        &survivor.config.data_dir,
+        survivor.config.backup_dir.as_ref(),
+    );
+    let _full = survivor.backup_everything().await.unwrap();
+    let kept = || {
+        let files = std::fs::read_dir(backups.unwrap().join(&kv)).unwrap();
+        let mut names: Vec<_> = files.flatten().map(|f| f.file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = kept();
+    assert!(!before.is_empty());
+    hold_build(data, group, BuildPoint::Read);
+    g.lag_applied(applied - 1);
+    let both = async {
+        let pass = survivor.write_recovery().await;
+        (pass, survivor.backup_everything().await)
+    };
+    let both = tokio::time::timeout(Duration::from_secs(20), both).await;
+    g.lag_applied(applied);
+    release_build(data, group);
+    let (pass, full) = both.expect("no file is sealed");
+    assert_eq!(pass.unwrap().written, 0);
+    assert!(full.unwrap().backed_up.contains(&kv));
+    assert_eq!(kept(), before);
     // Only the holder's key opens a file.
     let app_file = newest(&at, &app);
     let header = disk::read(&at.join(&app_file)).unwrap().header;
@@ -261,6 +293,15 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     let (out, ()) = tokio::join!(recovering, building);
     let out = out.map(wire).unwrap();
     assert_eq!(out["apps"], 1, "{out}");
+    let full = founder.node.backup_everything().await.unwrap();
+    assert!(full.written > 0, "{full:?}");
+    let founded = calimero_node::backup::find_newest(
+        backups.path(),
+        founder.node.cluster_key(),
+        "system",
+        |_, _| true,
+    );
+    assert!(founded.unwrap().manifest.is_some());
     // Once is all: the state is no longer empty.
     let e = op
         .ops()
@@ -507,6 +548,144 @@ async fn an_import_waits_until_every_node_runs_this_release() {
         .unwrap_err();
     assert_eq!(e.code(), Some("UPGRADE_PENDING"), "{e}");
     assert_eq!(e.details().unwrap()["nodes"][0]["release"], "0.9.0", "{e}");
+}
+
+/// A restored app is in a new group, whose log starts again: it is written to the recovery disk
+/// at once, and stays there beside the files of before at higher indexes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restored_app_is_written_to_the_recovery_disk_beside_its_older_files() {
+    let c = Cluster::start_with(3, operator_upgrades).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let kv = deploy(&alice).await;
+    let (_secret, public) = disk::new_keypair();
+    let _set = ops(&c.urls[0])
+        .await
+        .ops()
+        .set_backup_key(&hex::encode(public), Some(&operator_sign))
+        .await
+        .unwrap();
+    let leader = c.app_leader(&kv).unwrap();
+    let node = c.nodes[leader].as_ref().unwrap().node.clone();
+    let at = disk::holder_dir(
+        &node.config.recovery_dir.clone().unwrap(),
+        &BackupHolder::Operator,
+    );
+    let prefix = format!("app-{kv}.");
+    let groups = || {
+        let files = disk::files_of(&at, &prefix).unwrap();
+        let group = |p: &PathBuf| disk::read(p).unwrap().header.group;
+        files.iter().map(group).collect::<Vec<_>>()
+    };
+    for n in 0..20 {
+        put(&alice, &kv, "n", &n.to_string()).await;
+        let _pass = node.write_recovery().await.unwrap();
+        if groups().len() == 3 && n >= 10 {
+            break;
+        }
+    }
+    let old = node.hosted(&kv).unwrap().id();
+    assert_eq!(groups(), [old; 3]);
+    // Files are kept by the second they were written in.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    let _written = node.backup().await.unwrap();
+    let _out = crate::restore::restore(&c, leader, &kv, json!({}))
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        let _pass = node.write_recovery().await.unwrap();
+        if groups().iter().any(|g| *g != old) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let new = node.hosted(&kv).unwrap().id();
+    assert!(new != old && groups().contains(&new), "{:?}", groups());
+}
+
+/// A recovery file at the app's index stands for it only when this node wrote it, for this
+/// cluster, to the holder's present key: an old cluster's disk may be attached here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_this_nodes_own_recovery_file_stands_for_an_app() {
+    let c = Cluster::start_with(3, operator_upgrades).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let kv = deploy(&alice).await;
+    put(&alice, &kv, "a", "1").await;
+    let keys = [disk::new_keypair().1, disk::new_keypair().1];
+    let set_key = async |public: &[u8; 32]| {
+        let _set = ops(&c.urls[0])
+            .await
+            .ops()
+            .set_backup_key(&hex::encode(public), Some(&operator_sign))
+            .await
+            .unwrap();
+    };
+
+    let node = c.nodes[c.app_leader(&kv).unwrap()].as_ref().unwrap();
+    let node = node.node.clone();
+    let config = &node.config;
+    let at = disk::holder_dir(
+        &config.recovery_dir.clone().unwrap(),
+        &BackupHolder::Operator,
+    );
+    let g = node.hosted(&kv).unwrap();
+    let signer = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+    let signer = disk::NodeSigner {
+        key: &signer,
+        attestation: &Value::Null,
+    };
+    let foreign = |cluster: &str, id: u64, written_at: u64| {
+        let subject = disk::Subject {
+            kind: Kind::App,
+            holder: BackupHolder::Operator,
+            cluster: cluster.to_owned(),
+            app: Some(kv.clone()),
+            org: None,
+            hash: None,
+            group: g.id(),
+            index: g.applied(),
+            written_at,
+            merod: "1.0.0".to_owned(),
+            release: "1.0.0".to_owned(),
+            node: id,
+        };
+        let path = disk::write(&at, subject, &keys[0], &signer, |out| out(b"rows"));
+        path.unwrap().unwrap()
+    };
+    let own = |public: &[u8; 32]| {
+        let files = disk::files_of(&at, &format!("app-{kv}.")).unwrap();
+        files.iter().any(|p| {
+            let h = disk::read(p).unwrap().header;
+            let ours = h.cluster == config.cluster && h.node == config.node_id;
+            ours && h.recipient == hex::encode(public)
+        })
+    };
+    let written = async |public: &[u8; 32]| {
+        for _ in 0..50 {
+            let _pass = node.write_recovery().await.unwrap();
+            if own(public) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    };
+
+    let _another_cluster = foreign("another", config.node_id, 1);
+    set_key(&keys[0]).await;
+    assert!(written(&keys[0]).await, "beside another cluster's file");
+
+    // The same app, still idle, for the holder's new key.
+    set_key(&keys[1]).await;
+    assert!(written(&keys[1]).await, "for the new key");
+
+    put(&alice, &kv, "a", "2").await;
+    for old in disk::files_of(&at, &format!("app-{kv}.")).unwrap() {
+        std::fs::remove_file(old).unwrap();
+    }
+    set_key(&keys[0]).await;
+    let _another_node = foreign(&config.cluster, config.node_id + 10, 2);
+    assert!(written(&keys[0]).await, "beside another node's file");
 }
 
 /// Writes the recovery disk of `node` until a pass finds nothing more to write.

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::api::{AppOrigin, PageBinding, Principal};
+use crate::api::{boxed, AppOrigin, PageBinding, Principal};
 use crate::consent_page::{
     self, answered, inline_page, is_request_id, new_request_id, page_post, page_script, serve_page,
     MAX_INVITE_TOKEN_BYTES,
@@ -749,7 +749,7 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
         let step = tail.to_owned();
         return match page_post(&node, req, MAX_ACCOUNT_BODY_BYTES).await {
             Err(e) => answered(Err(e)),
-            Ok(body) => manage::post(&node, &step, &body).await,
+            Ok(body) => boxed(|| manage::post(&node, &step, &body)).await,
         };
     }
     let route = match tail {
@@ -777,9 +777,9 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
             match page_post(&node, req, MAX_ACCOUNT_BODY_BYTES).await {
                 Err(e) => Err(e),
                 Ok(body) => match route {
-                    PageRoute::Begin => begin(&node, &id, &body).await,
-                    PageRoute::Finish => finish(&node, &id, &body).await,
-                    PageRoute::Setup(step) => setup(&node, &id, step, &body).await,
+                    PageRoute::Begin => boxed(|| begin(&node, &id, &body)).await,
+                    PageRoute::Finish => boxed(|| finish(&node, &id, &body)).await,
+                    PageRoute::Setup(step) => boxed(|| setup(&node, &id, step, &body)).await,
                     _ => cancel(&node, &id),
                 },
             }

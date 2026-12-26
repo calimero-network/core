@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt as _};
 use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::impls::leader_id_adv::LeaderId;
 use openraft::raft::WriteOption;
@@ -329,6 +329,12 @@ pub enum Proposal {
     Append(Vec<u8>),
     /// Answer without appending (for example, an idempotent replay).
     Reply(Vec<u8>),
+    /// Answer `output` once `entries` are appended, before the next proposal builds. The
+    /// answer is confirmed as a reply is, and stands whether or not the entries commit.
+    ReplyAfter {
+        output: Vec<u8>,
+        entries: Vec<Vec<u8>>,
+    },
 }
 
 /// One step of a staged build ([`Group::propose_led_staged`]).
@@ -489,6 +495,8 @@ pub struct Proposed {
     pub output: Vec<u8>,
     /// Whether an entry was appended.
     pub appended: bool,
+    /// For each entry of a [`Proposal::ReplyAfter`], whether it was appended.
+    pub left: Vec<bool>,
 }
 
 /// A snapshot of a group's Raft status.
@@ -581,6 +589,9 @@ trait RpcTarget: Send + Sync {
     /// leader or follower, so each purges its own log. A stopped core or a
     /// group without the entries does nothing.
     fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()>;
+    /// Keep the snapshot file at rest only where the group is led ([`snapshot_supervisor`]).
+    /// While no leader is known, whatever was kept stays.
+    fn follow_leader(&self) -> BoxFuture<()>;
     /// What quieting reads of the group on a tick ([`quiet::View`]); its members and their
     /// matched indexes only when `full` (a group about to be quieted), so the per-tick check
     /// of every group copies no membership.
@@ -1093,6 +1104,7 @@ impl<M: Machine> Group<M> {
             index,
             output,
             appended: true,
+            left: Vec::new(),
         })
     }
 
@@ -1260,7 +1272,7 @@ impl<M: Machine> Group<M> {
                 )
             })?,
         };
-        if spec.is_some() && matches!(proposal, Proposal::Reply(_)) {
+        if spec.is_some() && !matches!(proposal, Proposal::Append(_)) {
             // A reply may rest on entries in flight: once they commit, build again on the
             // applied state.
             spec = None;
@@ -1279,15 +1291,13 @@ impl<M: Machine> Group<M> {
         }
         let cmd = match proposal {
             Proposal::Append(cmd) => cmd,
-            Proposal::Reply(output) => {
+            reply => {
                 // A read: confirmed as `propose_held` confirms one.
                 let read = by(deadline, LEAD, self.confirm_leader()).await??;
                 if built_at >= read {
-                    return Ok(Proposed {
-                        index: built_at,
-                        output,
-                        appended: false,
-                    });
+                    return self
+                        .settle(reply, built_at, Some(leadership), deadline)
+                        .await;
                 }
                 match self.build_with_digest(&mut |stage, digest| {
                     build(
@@ -1300,12 +1310,10 @@ impl<M: Machine> Group<M> {
                     )
                 })? {
                     (Proposal::Append(cmd), _) => cmd,
-                    (Proposal::Reply(output), applied) => {
-                        return Ok(Proposed {
-                            index: applied,
-                            output,
-                            appended: false,
-                        })
+                    (reply, applied) => {
+                        return self
+                            .settle(reply, applied, Some(leadership), deadline)
+                            .await
                     }
                 }
             }
@@ -1408,6 +1416,7 @@ impl<M: Machine> Group<M> {
                 index: r.log_id.index,
                 output: r.data.0,
                 appended: true,
+                left: Vec::new(),
             }),
             Ok(Ok(Err(ClientWriteError::ForwardToLeader(f)))) => {
                 forward(f.leader_id, f.leader_node)
@@ -1475,29 +1484,47 @@ impl<M: Machine> Group<M> {
         F: FnMut(Stage<'_, M, P>) -> Staged<P>,
     {
         let (proposal, built_at) = self.build(&mut build)?;
-        let output = match proposal {
-            Proposal::Append(cmd) => return self.append(cmd, built_in, deadline).await,
-            Proposal::Reply(output) => output,
-        };
+        if matches!(proposal, Proposal::Append(_)) {
+            return self.settle(proposal, built_at, built_in, deadline).await;
+        }
         let read = by(deadline, LEAD, self.confirm_leader()).await??;
         if built_at >= read {
-            return Ok(Proposed {
-                index: built_at,
-                output,
-                appended: false,
-            });
+            return self.settle(proposal, built_at, built_in, deadline).await;
         }
         // Entries committed before the confirmation were not applied when the
         // reply was built: build again on the state the confirmation waited for.
         let (proposal, applied) = self.build(&mut build)?;
-        match proposal {
-            Proposal::Append(cmd) => self.append(cmd, built_in, deadline).await,
-            Proposal::Reply(output) => Ok(Proposed {
-                index: applied,
-                output,
-                appended: false,
-            }),
+        self.settle(proposal, applied, built_in, deadline).await
+    }
+
+    /// What a proposal built at `built_at` comes to, with the proposal lock held: its entry
+    /// appended, or its reply, confirmed already.
+    async fn settle(
+        &self,
+        proposal: Proposal,
+        built_at: u64,
+        built_in: Option<Leadership>,
+        deadline: Deadline,
+    ) -> Result<Proposed, WriteError> {
+        let (output, entries) = match proposal {
+            Proposal::Append(cmd) => return self.append(cmd, built_in, deadline).await,
+            Proposal::Reply(output) => (output, Vec::new()),
+            Proposal::ReplyAfter { output, entries } => (output, entries),
+        };
+        let mut left = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let appended = self.append(entry, built_in, deadline).await;
+            if let Err(e) = &appended {
+                tracing::debug!(error = %e, "an entry a reply leaves was not appended");
+            }
+            left.push(appended.is_ok());
         }
+        Ok(Proposed {
+            index: built_at,
+            output,
+            appended: false,
+            left,
+        })
     }
 
     /// Append a command without reading state first, waiting for its commit until `deadline`
@@ -1626,6 +1653,13 @@ impl<M: Machine> Group<M> {
         }
         self.state.begin_install();
         Held(&self.state, self.hold_apply())
+    }
+
+    /// Has [`Self::applied`] answer `index`, as it answers less than the state holds until an
+    /// install's file is kept.
+    #[cfg(feature = "testing")]
+    pub fn lag_applied(&self, index: u64) {
+        let _before = self.reopen.applied_tx.send_replace(index);
     }
 
     /// Holds up an install whose rows are written, before it takes the state's place, until dropped.
@@ -2046,7 +2080,39 @@ impl<M: Machine> Group<M> {
         ))
     }
 
-    /// Force a snapshot now.
+    /// A sealed file of the state this node has applied, of another reader's seal when that
+    /// covers it: its index, id and the lease that keeps it. An error when it is not there within
+    /// `timeout`; the seal goes on.
+    pub async fn sealed_snapshot(
+        &self,
+        timeout: Duration,
+    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+        let sm = machine::StateMachine::reopened(
+            self.id,
+            Arc::clone(&self.reopen.db),
+            self.state.clone(),
+            Arc::clone(&self.shared),
+            Arc::clone(&self.reopen.applied_tx),
+        );
+        // The state itself: [`Self::applied`] follows an install only once its file is kept.
+        let through = self.read_local(|_, applied| applied);
+        let sealed = tokio::time::timeout(timeout, sm.file_through(through))
+            .await
+            .map_err(|_| {
+                eyre::eyre!(
+                    "group {}: its snapshot was not sealed within {timeout:?}",
+                    self.id
+                )
+            })??;
+        // openraft takes this file as its snapshot, writing none, and may cut the log up to it.
+        if self.state.flags.reported.load(Ordering::Acquire) < sealed.0 {
+            // Its core may have stopped: the file is as good.
+            let _told = self.snapshot_now().await;
+        }
+        Ok(sealed)
+    }
+
+    /// Force a snapshot now: a file on the leader, on another replica only its point.
     pub async fn snapshot_now(&self) -> eyre::Result<()> {
         self.raft()
             .trigger()
@@ -2325,6 +2391,26 @@ impl<M: Machine> RpcTarget for Group<M> {
         })
     }
 
+    fn follow_leader(&self) -> BoxFuture<()> {
+        let elsewhere = match self.raft().metrics().borrow_watched().current_leader {
+            Some(leader) => leader != self.node,
+            None => return Box::pin(std::future::ready(())),
+        };
+        let state = self.state.clone();
+        Box::pin(async move {
+            if state.flags.led_elsewhere.load(Ordering::Acquire) == elsewhere {
+                return;
+            }
+            let group = state.group;
+            let done = store::off_workers(move || {
+                machine::follow_leader(&state, elsewhere).map_err(store::io)
+            });
+            if let Err(e) = done.await {
+                tracing::warn!(group, error = %e, "the snapshot file was not let go; tried again");
+            }
+        })
+    }
+
     fn drop_data(&self) -> eyre::Result<()> {
         // openraft does not wait for a snapshot build when its core shuts
         // down. Under both locks no build is between its check and its write
@@ -2379,8 +2465,12 @@ async fn receive_snapshot<M: Machine>(
     // A write to the disk: on the blocking pool.
     let (path, first, data) = (r.path.clone(), chunk.offset == 0, chunk.data.0);
     let len = data.len() as u64;
+    #[cfg(feature = "testing")]
+    let db = Arc::clone(db);
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
         use std::io::Write;
+        #[cfg(feature = "testing")]
+        db.pause_build(group, testing::BuildPoint::Receive);
         let mut file = std::fs::OpenOptions::new()
             .create(first)
             .truncate(first)
@@ -2548,8 +2638,7 @@ pub struct Engine {
     groups: Arc<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
     /// Whether the heartbeat ticker ([`heartbeat_ticker`]) runs.
     ticking: AtomicBool,
-    /// Whether the size-aware snapshot supervisor ([`snapshot_supervisor`])
-    /// runs; spawned only when [`Config::snapshot_scale_bytes`] is set.
+    /// Whether the snapshot supervisor ([`snapshot_supervisor`]) runs.
     snapshotting: AtomicBool,
     factory: RwLock<Option<GroupFactory>>,
     removals: Removals,
@@ -2854,14 +2943,12 @@ impl Engine {
                 Duration::from_millis(self.config.election_max_ms),
             )));
         }
-        if let Some(scale) = self.config.snapshot_scale_bytes {
-            if !self.snapshotting.swap(true, Ordering::AcqRel) {
-                drop(tokio::spawn(snapshot_supervisor(
-                    Arc::downgrade(&self.groups),
-                    self.config.snapshot_every,
-                    scale,
-                )));
-            }
+        if !self.snapshotting.swap(true, Ordering::AcqRel) {
+            drop(tokio::spawn(snapshot_supervisor(
+                Arc::downgrade(&self.groups),
+                self.config.snapshot_every,
+                self.config.snapshot_scale_bytes,
+            )));
         }
         let group = Arc::new(Group {
             id,
@@ -3118,6 +3205,13 @@ impl Engine {
             .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Wait at most `limit` for the answer to a piece of a snapshot this node sends.
+    #[cfg(feature = "testing")]
+    pub fn limit_snapshot_answers(&self, limit: Duration) {
+        *(self.batcher.answer_limit.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(limit);
+    }
+
     /// The groups quiet here: as their leader, and as a follower.
     #[must_use]
     pub fn quiet_counts(&self) -> (usize, usize) {
@@ -3211,17 +3305,17 @@ fn snapshot_due(applied: u64, snapshot_at: u64, bytes: u64, every: u64, scale: u
 /// is a coarse event (the base cadence is [`Config::snapshot_every`] applied
 /// entries), so a check a second is plenty and stays off the write path.
 const SNAPSHOT_CHECK_EVERY: Duration = Duration::from_secs(1);
+const CHECKS_AT_ONCE: usize = 8; // groups
 
-/// Drive size-aware snapshots from the engine ([`Config::snapshot_scale_bytes`]):
-/// every [`SNAPSHOT_CHECK_EVERY`], ask each group to build a snapshot if it
-/// has applied enough entries here past its last one for the state's size
-/// ([`RpcTarget::snapshot_if_due`]). Spawned once, only when the cadence is
-/// size-aware (openraft's own policy is then `Never`); ends when the engine
-/// drops. A group short of the threshold is a no-op.
+/// Every [`SNAPSHOT_CHECK_EVERY`], have each group keep its snapshot file only where it is led
+/// ([`RpcTarget::follow_leader`]) and, under a size-aware cadence
+/// ([`Config::snapshot_scale_bytes`]; openraft's own policy is then `Never`), build a snapshot if
+/// it has applied enough entries here past its last one for the state's size
+/// ([`RpcTarget::snapshot_if_due`]). Spawned once; ends when the engine drops.
 async fn snapshot_supervisor(
     groups: Weak<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
     every: u64,
-    scale: u64,
+    scale: Option<u64>,
 ) {
     let mut tick = tokio::time::interval(SNAPSHOT_CHECK_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -3237,9 +3331,16 @@ async fn snapshot_supervisor(
             .cloned()
             .collect();
         drop(groups);
-        for t in targets {
-            t.snapshot_if_due(every, scale).await;
-        }
+        // A few at once: a group whose file is slow to go holds up few others, and a change of
+        // many leaders leaves the blocking pool to applies.
+        let checks = futures_util::stream::iter(targets);
+        let check = |t: Arc<dyn RpcTarget>| async move {
+            t.follow_leader().await;
+            if let Some(scale) = scale {
+                t.snapshot_if_due(every, scale).await;
+            }
+        };
+        checks.for_each_concurrent(CHECKS_AT_ONCE, check).await;
     }
 }
 
@@ -3281,6 +3382,9 @@ mod heartbeat_ticks {
             unreachable!()
         }
         fn snapshot_if_due(&self, _: u64, _: u64) -> BoxFuture<()> {
+            unreachable!()
+        }
+        fn follow_leader(&self) -> BoxFuture<()> {
             unreachable!()
         }
         fn quiet_view(&self, _: bool) -> quiet::View {

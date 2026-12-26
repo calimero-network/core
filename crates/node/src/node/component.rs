@@ -1184,6 +1184,25 @@ impl Node {
         self.probes.logged_runs.load(Ordering::Relaxed)
     }
 
+    /// The wall time of each call run this node finished, in order. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn call_runs(&self) -> Vec<Duration> {
+        self.probes
+            .call_runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Makes the entries that log what the next timed-out call used too large to append. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn oversize_next_usage(&self) {
+        self.probes
+            .oversize_next_usage
+            .store(true, Ordering::Relaxed);
+    }
+
     /// Makes the next call or run final this node logs conflict with the state it was built on. Tests only.
     #[cfg(feature = "testing")]
     pub fn conflict_next_call(&self) {
@@ -2672,6 +2691,9 @@ impl Node {
         // index) runs the call again and burns fuel again, and does not give back what the run
         // before it burned, so every run is kept.
         let mut timed_out = Vec::new();
+        // Whether the last build's reply logs them: in its own turn, so its answer does not wait
+        // for the runs queued behind it.
+        let mut usage_logged = false;
         let egress_fenced = self.egress_fenced(&req.app_id, &bundle).await;
         let gates = self.call_entry_gates(req);
         let mut build = |stage: Stage<'_, AppMachine, LoggedRun>, basis: Basis| {
@@ -2882,13 +2904,17 @@ impl Node {
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
                     if outcome.is_retryable() {
-                        if outcome.timed_out() {
-                            timed_out.push(outcome.usage);
+                        if outcome.timed_out() && outcome.usage != RunUsage::default() {
+                            let mut usage = outcome.usage;
+                            self.price(&mut usage);
+                            timed_out.push(usage);
                         }
+                        usage_logged = true;
                         let a = Applied::unlogged(applied, outcome);
-                        return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                            a.index, &a,
-                        )));
+                        return Staged::Done(Proposal::ReplyAfter {
+                            output: crate::app::applied_bytes(a.index, &a),
+                            entries: self.unlogged_runs(ts_ms, &timed_out),
+                        });
                     }
                     answered = true;
                     moved_runs = moves_runs(&outcome);
@@ -2956,6 +2982,7 @@ impl Node {
                     });
                 }
             };
+            usage_logged = false;
             refused = None;
             answered = false;
             replayed = false;
@@ -3082,9 +3109,19 @@ impl Node {
         let proposed = g
             .propose_pipelined(&mut build, crate::node::app_write_deadline())
             .await;
-        for usage in timed_out {
-            self.log_unlogged_run(g, &meter, RunKind::Mutation, usage)
-                .await;
+        match &proposed {
+            Ok(p) if usage_logged => {
+                for (usage, _) in timed_out.iter().zip(&p.left).filter(|(_, logged)| **logged) {
+                    self.usage
+                        .add_call_units(&meter, RunKind::Mutation, usage.call_units);
+                }
+            }
+            _ => {
+                for usage in timed_out {
+                    self.log_unlogged_run(g, &meter, RunKind::Mutation, usage)
+                        .await;
+                }
+            }
         }
         let p = proposed
             .inspect_err(|e| self.discard_failed(&req.app_id, std::mem::take(&mut persisted), e))?;
@@ -4932,6 +4969,11 @@ fn forwarded(caller: &calimero_app_host::Caller) -> Option<Caller> {
     }
 }
 
+/// The entry that logs what a run that timed out used.
+fn unlogged_run(ts_ms: u64, usage: RunUsage) -> Vec<u8> {
+    crate::component::encode_entry(&ComponentCmd::UnloggedRun { ts_ms, usage })
+}
+
 /// [`forwarded`] for the caller an action's record names.
 fn served(caller: &Caller) -> Option<Caller> {
     match caller {
@@ -4941,6 +4983,22 @@ fn served(caller: &Caller) -> Option<Caller> {
 }
 
 impl Node {
+    /// [`unlogged_run`] for each of `runs`, in their order.
+    #[cfg_attr(not(feature = "testing"), allow(clippy::unused_self))]
+    fn unlogged_runs(&self, ts_ms: u64, runs: &[RunUsage]) -> Vec<Vec<u8>> {
+        #[cfg(feature = "testing")]
+        if self
+            .probes
+            .oversize_next_usage
+            .swap(false, Ordering::Relaxed)
+        {
+            return vec![vec![0; calimero_log::MAX_ENTRY_BYTES + 1]; runs.len()];
+        }
+        (runs.iter())
+            .map(|usage| unlogged_run(ts_ms, *usage))
+            .collect()
+    }
+
     /// Log what a call or tick that hit its wall-clock deadline used, as
     /// `componentUnloggedRun`, so the app's usage book, and with it the developer's daily fuel
     /// cap, counts it ([#4736](https://github.com/calimero-network/core/issues/4736)). Only
@@ -4960,12 +5018,7 @@ impl Node {
         self.price(&mut usage);
         let logged = g
             .propose_led(
-                |m, _, _| {
-                    Proposal::Append(crate::component::encode_entry(&ComponentCmd::UnloggedRun {
-                        ts_ms: self.stamp(m),
-                        usage,
-                    }))
-                },
+                |m, _, _| Proposal::Append(unlogged_run(self.stamp(m), usage)),
                 crate::node::app_write_deadline(),
             )
             .await;

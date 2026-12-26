@@ -219,8 +219,12 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   not good says why in its `backup.reason`, in `ops status` for an app and in `ops
   groups` for the rest: `failed` (the disk is full, say), `stopped` or `behind` ask
   for a look at the node's log (`behind` is also a group whose leader did not answer,
-  as on the survivors of a lost majority), `unreadable` for moving the damaged file away (the backup, its manifest, or the app's
-  `segments/.waiting`, which the log line `does not read` names), and
+  as on the survivors of a lost majority), `unreadable` for another look after the
+  next two passes (the node writes its own last backup again; a file that stays
+  damaged is one it does not replace: move it away, unless `ops backup` fails and names
+  the group: then its snapshot does not open either, and it needs a newer one, which the
+  node takes as the group goes on writing; the app's `segments/.waiting`, which the log
+  line `does not read` names, is also moved away), and
   `unclear` for moving older backups away. `files` means some bytes of the app's
   files are not in the directory yet: a pass copies them for 20 seconds at most and
   rests between them, so an app with many takes several passes, and 100 GiB
@@ -239,7 +243,7 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   complete one. It reads the node's own directory, not
   where you copied it, and does not read again the file contents in `segments/` or
   the code in `code/` it wrote before. It tells of the last pass only: after `ops backup
-  --all` on a survivor, ask again until it answers `filesWaiting: 0`, and read the status within a minute, before the
+  --all` on a survivor, ask again until it answers `filesWaiting: 0`, and read that command's answer, or the status within a minute, before the
   next pass, which covers only the groups the node leads, replaces it. A key copy that
   is not good is never overwritten: move `cluster-key/{release}` away and the
   next backup writes a new one.
