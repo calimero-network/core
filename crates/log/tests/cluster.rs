@@ -897,10 +897,11 @@ async fn snapshot_files_hold_no_plaintext() {
     for g in c.groups.values() {
         assert!(g.wait_applied(index, Duration::from_secs(5)).await);
     }
+    // Held: a replica that follows keeps no file longer than someone reads it.
+    let mut held = Vec::new();
     for g in c.groups.values() {
-        g.snapshot_now().await.unwrap();
+        held.push(g.sealed_snapshot(Duration::from_secs(10)).await.unwrap());
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
     for dir in &c.dirs {
         let snapshots = dir.path().join("snapshots");
         assert!(
@@ -2181,7 +2182,7 @@ async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
 }
 
 /// Snapshots are each replica's own: under a size-aware cadence every replica,
-/// not only the leader, builds one, as openraft's `LogsSinceLast` does under the
+/// not only the leader, takes one, as openraft's `LogsSinceLast` does under the
 /// fixed cadence, so a follower's log is purged too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_replica_snapshots_when_the_cadence_is_size_aware() {
@@ -2218,16 +2219,16 @@ async fn every_replica_snapshots_when_the_cadence_is_size_aware() {
     for i in 0..30 {
         let _index = put(&c, &format!("k{i}"), &format!("v{i}")).await;
     }
-    for (id, engine) in &engines {
+    for (id, _) in &engines {
         let mut snapped = None;
         for _ in 0..80 {
-            if let Some((at, _, _)) = engine.snapshot_file(1).unwrap() {
-                snapped = Some(at);
+            snapped = c.groups[id].metrics().snapshot.map(|l| l.index);
+            if snapped.is_some() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let at = snapped.unwrap_or_else(|| panic!("node {id} never built a snapshot"));
+        let at = snapped.unwrap_or_else(|| panic!("node {id} never took a snapshot"));
         assert!(
             at >= 20,
             "node {id}'s snapshot covers the applied entries: {at}"
@@ -2916,8 +2917,9 @@ mod snapshot_leases {
 
         fn delete_snapshot_files(&self) {
             for id in self.groups.keys() {
-                let (_, _, file) = self.engine(*id).snapshot_file(1).unwrap().unwrap();
-                std::fs::remove_file(&file).unwrap();
+                if let Some((_, _, file)) = self.engine(*id).snapshot_file(1).unwrap() {
+                    std::fs::remove_file(&file).unwrap();
+                }
             }
         }
 
@@ -3083,7 +3085,7 @@ mod snapshot_leases {
             assert!(g.wait_applied(last, Duration::from_secs(10)).await, "{id}");
             assert_eq!(g.status().restarts, 0, "node {id}");
         }
-        wait_for("one file", || files(&dir).len() == 1).await;
+        wait_for("the old leader's file to go", || files(&dir).is_empty()).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3191,6 +3193,182 @@ mod snapshot_leases {
         assert_eq!(opened, Vec::<String>::new());
         let _go = c.net.paused.lock().unwrap().remove(&lagging);
         assert!(g.wait_applied(last, Duration::from_secs(20)).await);
+    }
+
+    /// The leader keeps a file; a follower's snapshots are points, which cut its log all the same.
+    /// The lead moves: the old leader's file goes, and the new one serves a new node on demand.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn only_the_leader_keeps_a_file_at_rest() {
+        let mut c = DiskCluster::new(3).await;
+        let old = c.leader().await;
+        let mut last = 0;
+        for i in 0..130 {
+            last = c.put("n", &format!("{i}")).await;
+        }
+        let kept = |c: &DiskCluster, id: NodeId| files(&c.dir(id)).len();
+        let others: Vec<NodeId> = (1..=3).filter(|id| *id != old).collect();
+        wait_for("the leader's file alone", || {
+            kept(&c, old) == 1 && others.iter().all(|id| kept(&c, *id) == 0)
+        })
+        .await;
+        for id in &others {
+            let m = c.groups[id].metrics();
+            assert!(m.snapshot.is_some_and(|l| l.index >= 100), "node {id}");
+            assert!(m.purged.is_some(), "node {id} cut its log");
+        }
+
+        // A follower without a file starts again from its point, and writes none.
+        let dir = c.stop(others[0]).await;
+        let g = c.start_node(others[0], dir).await;
+        assert_eq!(kept(&c, others[0]), 0);
+        assert!(g.wait_applied(last, Duration::from_secs(10)).await);
+
+        let _cut = c.net.down.lock().unwrap().insert(old);
+        let leads = |id: &&NodeId| c.groups[*id].status().is_leader;
+        wait_for("another leader", || others.iter().any(|id| leads(&id))).await;
+        let _back = c.net.down.lock().unwrap().remove(&old);
+        wait_for("the old leader's file to go", || kept(&c, old) == 0).await;
+        let new = c.leader().await;
+        assert_ne!(new, old);
+        let term = c.groups[&new].status().term;
+        caught_up(c.join(new, 4).await).await;
+        c.assert_never_stopped(new, term);
+        wait_for("the new leader's file alone", || {
+            kept(&c, new) == 1 && kept(&c, 4) == 0
+        })
+        .await;
+    }
+
+    /// The new leader is asked for a snapshot as soon as it leads: it keeps the file it seals.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_new_leader_keeps_the_file_a_follower_waited_for() {
+        let mut c = DiskCluster::new(3).await;
+        let old = c.leader().await;
+        let (behind, next) = (old % 3 + 1, (old + 1) % 3 + 1);
+        let mut last = c.put("n", "first").await;
+        assert!(
+            c.groups[&behind]
+                .wait_applied(last, Duration::from_secs(5))
+                .await
+        );
+        let dir = c.stop(behind).await;
+        for i in 0..10 {
+            last = c.put("n", &format!("{i}")).await;
+        }
+        for id in [old, next] {
+            assert!(
+                c.groups[&id]
+                    .wait_applied(last, Duration::from_secs(5))
+                    .await
+            );
+            c.groups[&id]
+                .snapshot_through(last, Duration::from_secs(5))
+                .await
+                .unwrap();
+            c.groups[&id]
+                .purge_log_through(last, Duration::from_secs(5))
+                .await
+                .unwrap();
+        }
+        wait_for("the follower to let its file go", || {
+            files(&c.dir(next)).is_empty()
+        })
+        .await;
+        let _cut = c.net.down.lock().unwrap().insert(old);
+        let g = c.start_node(behind, dir).await;
+        assert!(g.wait_applied(last, Duration::from_secs(20)).await);
+        assert!(c.groups[&next].status().is_leader);
+        // Past the check that notes who leads.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let kept = files(&c.dir(next));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        let sent = c.net.snapshots.lock().unwrap().clone();
+        assert!(sent.iter().any(|(_, id)| kept[0].contains(id.as_str())));
+    }
+
+    /// The point is recorded durably before the log it stands for goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_crash_right_after_a_point_and_a_cut_keeps_the_state() {
+        let c = DiskCluster::new(3).await;
+        let leader = c.leader().await;
+        let follower = leader % 3 + 1;
+        let g = &c.groups[&follower];
+        // The first may still be a file: the replica had not noted who leads.
+        for i in 0..2 {
+            let last = c.put("k", &format!("{i}")).await;
+            assert!(g.wait_applied(last, Duration::from_secs(5)).await);
+            g.snapshot_through(last, Duration::from_secs(5))
+                .await
+                .unwrap();
+            g.purge_log_through(last, Duration::from_secs(5))
+                .await
+                .unwrap();
+            wait_for("no file", || files(&c.dir(follower)).is_empty()).await;
+        }
+        let (held, _, opened) = after_a_crash(&c.dir(follower), "k").await;
+        assert_eq!(held.as_deref(), Some("1"));
+        assert!(opened.is_empty(), "no file: {opened:?}");
+    }
+
+    /// Whoever asks for a file gets one of all that is applied, or an error: never the older
+    /// file that is there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sealed_snapshot_is_never_older_than_asked_for() {
+        let c = DiskCluster::new(3).await;
+        let first = c.put("k", "old").await;
+        c.cut(first).await;
+        let leader = c.leader().await;
+        let last = c.put("k", "new").await;
+        for (id, g) in &c.groups {
+            assert!(g.wait_applied(last, Duration::from_secs(10)).await);
+            hold_build(&c.dir(*id), 1, BuildPoint::Read);
+            let late = g.sealed_snapshot(Duration::from_millis(300)).await;
+            let late = late.unwrap_err().to_string();
+            assert!(late.contains("not sealed within"), "{late}");
+            release_build(&c.dir(*id), 1);
+            let (at, _, file) = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+            assert!(at >= last && file.exists(), "node {id}: {at}");
+            wait_for("openraft to know of it", || {
+                g.metrics().snapshot.is_some_and(|l| l.index >= at)
+            })
+            .await;
+            // Another reader of the same state shares the file.
+            let again = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap().2;
+            assert_eq!(*again, *file);
+            drop((file, again));
+            let left = usize::from(*id == leader);
+            wait_for("the last reader's file", || {
+                files(&c.dir(*id)).len() == left
+            })
+            .await;
+        }
+    }
+
+    /// An install replaces the state before `applied` follows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sealed_snapshot_is_of_the_state_though_applied_lags() {
+        let c = DiskCluster::new(3).await;
+        let first = c.put("k", "old").await;
+        let g = &c.groups[&c.leader().await];
+        let old = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+        assert_eq!(old.0, first);
+        let last = c.put("k", "new").await;
+        g.lag_applied(first);
+        let sealed = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+        assert_eq!(sealed.0, last);
+    }
+
+    /// openraft cannot be told of the file: it is handed out all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sealed_snapshot_comes_though_the_core_has_stopped() {
+        let c = DiskCluster::new(3).await;
+        let last = c.put("k", "kept").await;
+        let follower = c.leader().await % 3 + 1;
+        let g = &c.groups[&follower];
+        assert!(g.wait_applied(last, Duration::from_secs(5)).await);
+        g.raft().shutdown().await.unwrap();
+        let (at, _, file) = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+        assert!(at >= last && file.exists());
     }
 
     /// Entries, snapshots and log cuts go on while a new node is sent a file, which is replaced

@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::ops::{Bound, RangeBounds};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -1534,6 +1534,12 @@ pub(crate) struct GroupFlags {
     /// it instead of writing its own.
     pub(crate) sealing: Arc<tokio::sync::Mutex<()>>,
     pub(crate) seal_retry: crate::leases::SealRetry,
+    /// Wakes the seals that wait their turn: the group has a new file.
+    pub(crate) file_recorded: tokio::sync::Notify,
+    /// Another node leads the group: this one keeps no snapshot file at rest.
+    pub(crate) led_elsewhere: AtomicBool,
+    /// The index of the snapshot openraft last heard of: it cuts the log no further.
+    pub(crate) reported: AtomicU64,
     /// Set (under the snapshot-record lock and the applied-state write lock)
     /// when the engine removes the group: a snapshot build still running then
     /// writes and records nothing more for it.

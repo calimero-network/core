@@ -146,7 +146,7 @@ fn backup_dir(c: &Cluster, i: usize) -> PathBuf {
         .unwrap()
 }
 
-async fn restore(
+pub(crate) async fn restore(
     c: &Cluster,
     at: usize,
     app: &str,
@@ -939,9 +939,29 @@ async fn a_cluster_is_founded_again_from_its_backups() {
     };
     assert!(format!("{e:#}").contains("no cluster key"), "{e:#}");
 
+    // The store's newest system backup is far ahead of where the new cluster's log starts.
+    let key = old_key(store.path());
+    let system = calimero_node::backup::SYSTEM;
+    let newest =
+        calimero_node::backup::find_newest(store.path(), &key, system, |_, _| true).unwrap();
+    let mut ahead = newest.manifest.clone().unwrap();
+    ahead.index += 1_000_000;
+    assert!(calimero_node::backup::write(store.path(), &key, &newest.path, &ahead).unwrap());
+
+    let system_files = || {
+        std::fs::read_dir(store.path().join(system))
+            .unwrap()
+            .count()
+    };
+    let before = system_files();
     let new = found_again(&name, store.path()).await;
     let founder = &new.nodes[0].as_ref().unwrap().node;
     assert_eq!(founder.cluster_key(), &old_key(store.path()));
+    let _own = founder.backup_everything().await.unwrap();
+    assert!(
+        system_files() > before,
+        "the new cluster's own system backup"
+    );
     alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1"), ("b", "2")]).await;
 }
 
