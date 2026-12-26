@@ -258,9 +258,9 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_REPLICAS")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replicas: Option<usize>,
-    /// Where this node writes encrypted backups of the groups it leads, every
-    /// 60 seconds. Set it on every node: a group led by a node without it is
-    /// not backed up.
+    /// Where this node writes encrypted backups of the groups it backs up, every
+    /// 60 seconds. Set it on every node: an app is backed up by a follower, an
+    /// organization by the node that leads it.
     #[arg(long, env = "MEROD_BACKUP_DIR")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup_dir: Option<PathBuf>,

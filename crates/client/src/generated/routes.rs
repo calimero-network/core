@@ -2330,7 +2330,7 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// Snapshot the apps this node leads.
+    /// Snapshot the groups this node backs up.
     ///
     /// `POST /ops/backup` (`ops_backup`). Who: the ops token.
     pub async fn backup(self, all: Option<bool>) -> Result<BackupWritten> {

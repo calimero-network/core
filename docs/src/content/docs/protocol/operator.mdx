@@ -80,7 +80,7 @@ refused by the log. With no key recorded, operator decisions are refused
 | `GET` / `POST /ops/joint-accounts` | Whether accounts may make [joint accounts](/protocol/identities/#joint-accounts) (off until turned on), setting signed |
 | `GET /ops/served-origins` | Custom domains packages registered as served origins (`{ origin, host, label, addedAt }`, no package names), for certificates and routing |
 | `POST /ops/sign-up`, `/ops/sign-up/invites[/{key}]` | The sign-up policy and cluster sign-up invites, signed, until the cluster's owner is named ([Sign-up](/protocol/governance/#sign-up)) |
-| `POST /ops/backup` | Write sealed snapshots of the app groups this node leads (below) |
+| `POST /ops/backup` | Write sealed snapshots of the groups this node backs up (below) |
 | `POST /ops/apps/{app}/restore` | Restore an app from a backup or a recovery file, signed (below) |
 | `GET` / `POST /ops/backup-key`, `GET /ops/recovery-files`, `POST /ops/recover` | The recovery disk: the operator's backup key, the recovery files' headers, founding the cluster again from them ([below](#the-recovery-disk)) |
 | `POST /ops/releases/{version}/deadline { after, operatorProof }`, `DELETE …` | Set (RFC 3339) or lift (`after: null`, or `DELETE` with the proof in its body) a release's end-of-new-work deadline, signed with the operator key (`428` first): after it, a party that has not approved the release creates, installs and upgrades nothing until it does; running apps go on ([Release deadlines](/protocol/governance/#release-deadlines)). Public at `GET /releases` |
@@ -261,14 +261,14 @@ while a majority of its replicas run.
 ## Backups
 
 With `--backup-dir`, every node writes, every 60 seconds (and on
-`POST /ops/backup`), a copy of a snapshot file of each app group and
-each organization's tenant group it leads.
+`POST /ops/backup`), a copy of a snapshot file of each app group it
+[backs up](#who-backs-an-app-up) and each organization's tenant group it leads.
 A group is left alone, nothing sealed or written, while the last backup this process wrote of it, or found good, is at exactly the index the node has applied, and its file and manifest still have the size and time they had.
 When a pass finds that the group's newest backup does not open, or cannot tell which it is, it opens the last one this process wrote; if that one does not open, the next pass writes the group again, though it has not moved.
 It does not where the snapshot it would copy does not open either: the backup fails and names the group, and the status goes on saying `unreadable`, until the group has a newer one.
 A file this process did not write causes no further copy.
 No other file in the directory counts: a cluster founded again starts its log at a low index beside older backups at higher ones.
-So each group is backed up once more after a restart, unless the leader still has the same snapshot file.
+So each group is backed up once more after a restart, unless the node still has the same snapshot file.
 For any other group the node takes the snapshot file it has, or seals a new one if that is older than what it has applied.
 A backup is the log's own snapshot file, sealed frame by frame
 under the cluster key K_c, stored as
@@ -282,11 +282,12 @@ file name. Only a node holding the cluster's K_c can open either
 A backup lists the groups it takes, then backs each up in turn, and answers
 what it did with each (`backup::BackupReport`): `backedUp`, the groups whose
 backup the directory now holds; `skipped`, the groups the node stopped holding
-or leading while the backup ran, the organization and session groups it holds
-nothing of yet and does not lead, and the organizations' groups it left to their leader,
+or backing up while the backup ran, the organization and session groups it holds
+nothing of yet and does not lead, the apps it follows and could not bring up to
+their leader, and the organizations' groups it left to their leader,
 which answered while this node's copy was behind; `behind`, the control-plane groups
-no leader confirmed as current, and an app whose first copy is still on its way to the
-node, named there with `null` for `index`.
+no leader confirmed as current, the apps asked for with `all` that this node could not bring up to their leader,
+and an app whose first copy is still on its way to the node, named there with `null` for `index`.
 A group whose snapshot is not sealed in time (a minute, and a second more for each 20 MiB of state) has failed, and is never backed up from an older one.
 A group leaves a node
 while a backup runs when an app is deleted or moves off it, and, on more than
@@ -326,20 +327,82 @@ again once the directory changed, after a restart, and otherwise every 10 minute
   checked;
 - each hosted app's `backup: { index, writtenAt, good, reason }`, and the same for each
   control-plane group in `GET /ops/groups`, left out while this node does not
-  back the group up.
+  back the group up;
+- on every node that holds an app, whether it backs it up or not, `backedUpBy` (the node that
+  does now) and `newestBackup: { node, index, writtenAt }`, the newest good backup in any
+  node's directory.
 
 A group is `good` only when the pass backed it up at what the node had applied,
 and only while the key copy is: without it no new node could open the backup. The
 system group, a session group or an organization's group is also brought up to its
-leader first, and is `behind` when none answered: the copy may be an old one.
+leader first, and is `behind` when none answered: the copy may be an old one. An app this node
+follows is `behind` too when it could not be brought up to its leader; then nothing was written,
+unless every group was asked for (`all`).
 Otherwise `reason` says why: `failed`, `stopped` (the group's Raft core is stopped
 on this node), `behind`, `unreadable`, `files` (some bytes of the app's files are
 not in the directory yet), `unclear` (below) or `keyCopy`. `good` does not read again
 the segments and the code kept there before. A group that is idle is not written again while the backup this
 node wrote of it opens, so its backup is current
-while its `index` is what the group applied, however old `writtenAt` is. Each
-node reports its own directory and the groups it leads, so read every node, and
+while its `index` is what the group applied, however old `writtenAt` is. `backup` tells
+of the node's own directory and the groups it backs up, so read every node, and
 take a group no node reports as not backed up.
+
+### Who backs an app up
+
+A follower that is up to date backs an app up, so that the leader's disk and CPU serve the app
+(`node/app_backups.rs`). It is the first voter of the app's group that does not lead, in an order
+that is the same on every node and differs from group to group (the lowest
+`SHA-256(group || node)`), so the work spreads over the nodes. The leader backs up a group with no
+other voter. The system group, the session groups and the organizations' groups are backed up as
+[below](#restore).
+
+- **Caught up, or nothing.** Before it writes, the follower asks the leader for its read index
+  (`internal/app/index`, as a strong view does) and writes only once it applied that far. The
+  apps it cannot bring that far cost a pass at most `CATCH_UP_PER_PASS` (20 seconds) in all, and as much again those it leads. A
+  follower that is behind writes nothing: an older state written later leaves unclear which
+  backup is the newest. So does one that is not the app's to back up any more once it would write.
+  A leader in the follower's place first has a majority confirm that it still leads: cut off from the
+  others, which may have elected another, it writes nothing.
+- **An idle app costs no request.** The leader's request of every minute (below) names the index it
+  applied. While the follower's last backup holds all it applied and the leader named no later
+  index, the pass leaves the app as it is. An index counts for two rounds (`INDEX_FRESH_FOR`)
+  and only from the node that leads; without one, the follower asks. A new state is written only
+  after asking, however fresh the index: the leader may have backed up a later one meanwhile.
+- **What the leader hears.** Every node has a backup directory of its own. As the leader compares
+  [state digests](/protocol/replication/#state-digests), every 60 seconds, each replica also
+  answers the newest good backup of the app in its own directory, as soon as a pass has written and
+  checked it and the bytes of its files are there, and the leader's next request
+  tells every replica the newest of all and who writes. A node goes on naming its last good backup
+  when another one backs the app up, or while it cannot write a newer one (after a restart, once it
+  backed the app up again). A backup that its node no longer names, one deleted or damaged, is the
+  newest on no node. So every node's status is right within
+  two minutes.
+- **The leader stands in.** When an entry is in no backup of the follower, and none covers it two
+  rounds later (`ROUNDS_WITHOUT_A_BACKUP`, two minutes), the leader backs the app up itself from
+  its next pass on, until the follower names a backup that covers it. When the follower does not
+  answer a round, the leader does so at once, but leaves it an app whose every entry is in the backup
+  that follower named last, for an hour (`SILENT_FOR`), so that a short silence makes no second copy of
+  its quiet apps. Back from a restart, the follower names each backup only once its pass came to that app again, and
+  the leader takes over one it did not come to within two rounds. A leader that has not heard the follower yet does not wait. A follower that is down, slow, behind, without
+  `--backup-dir`, or whose directory is full or takes no files all end there. Only a good backup
+  counts, so also one that lacks bytes of the app's files does not.
+- **Both at once** is harmless: each writes into its own directory, whole files under names of
+  their own. A backup's time (`writtenAt`) is when writing it began, before the leader was asked, and
+  never before that of an earlier state's backup its node knows of, as far as that one's clock was not ahead. So the one with the later time
+  holds the state at the higher index as far as the nodes' clocks agree. Where one node began first,
+  ended last and had not heard of the other's backup, the next backup of the app makes it clear again: an idle app's comes only with its next write or a new leader.
+- **A leader the app's record does not name** takes no calls for the app and does not back it up, and no
+  other node backs it up meanwhile. It warns once a minute (`this node leads an app's group whose
+  record names other nodes`): [send the app's move again](/operate/runbooks/#move-an-apps-replicas).
+- **Clocks** decide nothing here: the leader compares log indexes. In `newestBackup` a time ahead of
+  a node's own clock counts as when that node first heard of the backup, so a backup from a
+  clock that is ahead grows old like any other.
+- **A change of leader** can change the writer. The next one starts with a whole backup and the
+  bytes of the app's files, which it holds as a replica; the last one keeps the backups it wrote, and
+  goes on copying the bytes they wait for.
+
+Until the cluster version brings `followerBackups`
+([the cluster version](/protocol/upgrades/#the-cluster-version)) the app's leader backs it up.
 
 **The bytes of an app's files** are kept beside its backups, one file per segment:
 `{dir}/{app}/segments/{name}` (`backup::keep_segment`). The state names a file's
@@ -382,13 +445,14 @@ back for a restore stays until it is uploaded again. The uploader has to upload 
 again once its entry is that old, or the backup stays for good. `parts` says nothing of it, but where the state
 file does not read, or a time in `parts` is 0 or missing, no backup counts either. None goes while it is
 not clear which is the newest, while one looked at does not read, while none of the newest 3
-is complete, or while the app is being restored or moved, from the moment the node takes the request. A backup of a group no pass covers here, as of a deleted app or
-one another node leads now, stays. Without an uploader the node deletes no backup.
+is complete, or while the app is being restored or moved, from the moment the node takes the request. A backup of a group no pass covers here, as of a deleted app, one another node
+backs up now or an organization another node leads now, stays: also what a leader wrote in a
+follower's place, until it backs that app up again. Without an uploader the node deletes no backup.
 
 The log says once when no segment counts as uploaded (`counts no file bytes as uploaded`, with the
 `kind`: `unreadable`, `noParts`, `nothingYet`, `inTheFuture` or `tooOld`).
 
-A segment waits from just before the first backup that lists it is written until it is copied, over restarts too
+On the node that writes the backup, a segment waits from just before the first backup that lists it is written until it is copied, over restarts too
 (`.waiting`, sealed), also once the app deleted the file or another node backs the app up.
 While an app's `.waiting` does not read, its backup is `unreadable` in the status and the node
 deletes no app's file bytes, in its store or in the directory, as any may be one that waits; every app's backups and copying go on.

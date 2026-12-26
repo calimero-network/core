@@ -490,6 +490,7 @@ from .ops_sign_up_invite_create_body import OpsSignUpInviteCreateBody
 from .ops_sign_up_set_body import OpsSignUpSetBody
 from .ops_status import OpsStatus
 from .ops_status_items_item import OpsStatusItemsItem
+from .ops_status_items_item_newest_backup import OpsStatusItemsItemNewestBackup
 from .ops_status_outbound import OpsStatusOutbound
 from .ops_upgrade_body import OpsUpgradeBody
 from .org import Org
@@ -1279,6 +1280,7 @@ __all__ = (
     "OpsSignUpSetBody",
     "OpsStatus",
     "OpsStatusItemsItem",
+    "OpsStatusItemsItemNewestBackup",
     "OpsStatusOutbound",
     "OpsUpgradeBody",
     "Org",

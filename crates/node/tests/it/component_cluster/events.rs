@@ -996,7 +996,7 @@ async fn a_stream_resumed_after_a_restore_gets_what_happens_next() {
         let _i = t.tell(&format!("kept{n}")).await;
     }
     let node = &t.c.nodes[t.leader].as_ref().unwrap().node;
-    let _written = node.backup().await.unwrap();
+    let _written = node.backup_everything().await.unwrap();
     let seen = t.tell("lost").await;
     let mut open = Vec::new();
     for i in 0..4 {

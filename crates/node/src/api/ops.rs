@@ -102,10 +102,15 @@ async fn ops_status(
         })
         .into_iter()
         .filter_map(|(app, _g)| {
-            node.hosted_even_empty(&app).map(|g| HostedGroup {
-                status: g.status(),
-                backup: checked.as_ref().and_then(|c| c.group(&app)),
-                app,
+            node.hosted_even_empty(&app).map(|g| {
+                let (backed_up_by, newest_backup) = node.app_backup(&g);
+                HostedGroup {
+                    status: g.status(),
+                    backup: checked.as_ref().and_then(|c| c.group(&app)),
+                    backed_up_by,
+                    newest_backup,
+                    app,
+                }
             })
         })
         .collect();
@@ -2002,12 +2007,19 @@ pub(super) struct OutboundStatus {
 
 /// An app group this node hosts, and its status here.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct HostedGroup {
     app: String,
     status: calimero_log::Status,
     /// Its newest backup, while this node backs it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backup: Option<crate::backup::GroupBackup>,
+    /// The node that backs it up, as far as this node knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backed_up_by: Option<u64>,
+    /// Its newest good backup this node knows of, whichever node holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    newest_backup: Option<crate::node::BackupAt>,
 }
 
 /// `GET /ops/placement`: where every app's replicas are, and each node's zone, role, attested
