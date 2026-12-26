@@ -107,17 +107,38 @@ async fn an_export_refused_for_a_replica_that_is_behind_keeps_its_approval() {
     assert_eq!(send().await.unwrap().status().as_u16(), 200);
 }
 
-/// A leader slow to name its newest entry keeps an export waiting for `Config::read_wait` in all.
+/// Where no replica can name the newest entry, an export waits for `Config::read_wait` in all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_export_whose_leader_is_slow_to_answer_is_refused_in_the_time_it_waits() {
     let mut w = open(false).await;
     let f = follower(&mut w).await;
     let read_wait = w.c.nodes[f.at].as_ref().unwrap().node.config.read_wait;
-    let leader = &w.c.urls[w.c.app_leader(&w.app).unwrap()];
-    let slow = Some((leader.as_str(), Duration::from_secs(8)));
+    let leads = w.c.app_leader(&w.app).unwrap();
+    let leader = w.c.nodes[leads].as_ref().unwrap().node.hosted(&w.app);
+    let leader = leader.unwrap();
+    for url in &w.c.urls {
+        calimero_node::testing::silence_raft(url, f.group.id(), true);
+    }
+    let lease_ends = async { while leader.read_strong(|_, _| ()).await.is_ok() {} };
+    tokio::time::timeout(EVENTUALLY, lease_ends).await.unwrap();
+    let slow = Some((w.c.urls[leads].as_str(), Duration::from_secs(8)));
     calimero_node::testing::mislead_read_rounds(&w.c.urls[f.at], slow);
     let asked = std::time::Instant::now();
     refused_unasked(&f, &w.app).await;
     let took = asked.elapsed();
     assert!(took < read_wait * 2, "{took:?}");
+}
+
+/// Where the replica a node remembers as the leader is slow to answer, the one that leads names its
+/// newest entry, and the export goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_export_goes_on_past_a_remembered_leader_that_is_slow() {
+    let mut w = open(false).await;
+    let f = follower(&mut w).await;
+    let file = put(&f.leader, &w.app, 70_000, 9).await;
+    let leads = w.c.app_leader(&w.app).unwrap();
+    let remembered = (0..3).find(|i| ![f.at, leads].contains(i)).unwrap();
+    let slow = Some((w.c.urls[remembered].as_str(), Duration::from_secs(8)));
+    calimero_node::testing::mislead_read_rounds(&w.c.urls[f.at], slow);
+    exports(&mut w, &f, &file).await;
 }
