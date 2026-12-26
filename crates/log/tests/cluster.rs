@@ -1476,7 +1476,8 @@ async fn portable_rows_seed_a_group_under_another_clusters_key() {
     let engine = Arc::clone(&c.net.engines.read().unwrap()[&lid]);
     let (_index, snapshot_id, file) = engine.snapshot_file(1).unwrap().unwrap();
     let mut rows = Vec::new();
-    calimero_log::read_snapshot_rows(&KEY, 1, &snapshot_id, &file, |row| {
+    let file = std::fs::File::open(&file).unwrap();
+    calimero_log::read_snapshot_rows(&KEY, 1, &snapshot_id, file, |row| {
         rows.push(row);
         Ok(())
     })

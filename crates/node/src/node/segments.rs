@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use super::{off_workers, Node};
+use crate::backup::SegmentHash;
 use crate::types::AppId;
 
 /// How long a segment no app references stays before it is deleted: an upload's or a push's
@@ -19,7 +20,7 @@ pub const SEGMENT_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 pub const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// Segments fetched at most per repair pass, one at a time: a pass moves at most 256 MiB.
-const REPAIR_PER_PASS: usize = 16;
+pub(super) const REPAIR_PER_PASS: usize = 16;
 
 /// How long a peer has to give a segment an entry just listed.
 const LISTED_WAIT: Duration = Duration::from_secs(5);
@@ -63,7 +64,11 @@ fn missing(listed: Vec<String>, stored: &HashSet<String>) -> HashSet<String> {
 }
 
 /// Adds `hashes` to `wanted`, with each of `peers` not yet there to ask for them.
-fn want(wanted: &mut HashMap<String, Vec<String>>, hashes: HashSet<String>, peers: &[String]) {
+pub(super) fn want(
+    wanted: &mut HashMap<String, Vec<String>>,
+    hashes: HashSet<String>,
+    peers: &[String],
+) {
     for hash in hashes {
         let asked = wanted.entry(hash).or_default();
         for peer in peers {
@@ -75,7 +80,10 @@ fn want(wanted: &mut HashMap<String, Vec<String>>, hashes: HashSet<String>, peer
 }
 
 /// Up to `max` of `wanted` that have a peer to ask: one with none cannot be fetched.
-fn to_fetch(wanted: HashMap<String, Vec<String>>, max: usize) -> Vec<(String, Vec<String>)> {
+pub(super) fn to_fetch(
+    wanted: HashMap<String, Vec<String>>,
+    max: usize,
+) -> Vec<(String, Vec<String>)> {
     (wanted.into_iter())
         .filter(|(_, peers)| !peers.is_empty())
         .take(max)
@@ -157,7 +165,7 @@ impl Node {
             let Some(g) = self.replica_group(&app) else {
                 continue;
             };
-            let listed = g.read_local(|m, _| m.listed_segments());
+            let listed = g.read_local(|m, _| m.listed_segments().cloned().collect());
             want(
                 &mut wanted,
                 missing(listed, &stored),
@@ -213,8 +221,7 @@ impl Node {
     }
 
     /// Whether segment `hash` is settled: held here, listed no more, or given by one of `peers`.
-    /// A peer that takes longer than [`LISTED_WAIT`] joins `silent`, whose nodes are not asked
-    /// again before the last try.
+    /// `silent` is [`Self::fetch_in_turn`]'s.
     async fn fetch_from_one(
         &self,
         hash: &str,
@@ -225,6 +232,17 @@ impl Node {
         if !lacks || !self.holds_segment(hash) {
             return true;
         }
+        self.fetch_in_turn(hash, peers, silent).await
+    }
+
+    /// Whether one of `peers` gave segment `hash`, kept here after. A peer that takes longer than
+    /// [`LISTED_WAIT`] joins `silent`, whose nodes are not asked.
+    pub(super) async fn fetch_in_turn(
+        &self,
+        hash: &str,
+        peers: &[String],
+        silent: &mut HashSet<String>,
+    ) -> bool {
         for peer in peers {
             if silent.contains(peer) {
                 continue;
@@ -270,7 +288,7 @@ impl Node {
 
     /// Deletes the stored segments no app hosted here lists and nothing pins, once unlisted for
     /// [`SEGMENT_GRACE`] since first seen so (the earliest `now` a sweep saw it unlisted at); a pin
-    /// restarts that time.
+    /// restarts that time, and a backup that waits to copy the segment only puts off its deletion.
     pub fn sweep_segments_at(&self, now: Instant) {
         let stored = match self.engine.list_segments() {
             Ok(stored) => stored,
@@ -287,6 +305,8 @@ impl Node {
             .segment_sweep
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let backups = self.held_for_backups();
+        let mut held = 0_u64;
         let present: HashSet<&String> = stored.iter().collect();
         self.placed
             .retain(|h| present.contains(&h.to_owned()) && !self.holds_segment(h));
@@ -306,6 +326,13 @@ impl Node {
                 .entry(hash.clone())
                 .and_modify(|first| *first = (*first).min(now))
                 .or_insert(now);
+            if backups
+                .as_ref()
+                .is_none_or(|b| SegmentHash::parse(hash).is_some_and(|h| b.contains(&h)))
+            {
+                held += 1;
+                continue;
+            }
             if now.saturating_duration_since(first) < SEGMENT_GRACE {
                 continue;
             }
@@ -317,6 +344,7 @@ impl Node {
                 Err(e) => warn!(segment = %hash, error = %e, "segment not deleted"),
             }
         }
+        self.backup_files.held.store(held, Ordering::Relaxed);
     }
 }
 

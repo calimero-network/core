@@ -657,7 +657,7 @@ pub(super) async fn ops_restore(
         let _moving = guard;
         // What the seed hands over must be here before the restore is logged: after,
         // no node but the seed hosts a group that lists it.
-        node.fetch_backup_segments(&found).await?;
+        node.fetch_backup_segments(&app_id, &found).await?;
         let out = node
             .sys_write(&SystemCmd::RestoreApp {
                 app_id: app_id.clone(),

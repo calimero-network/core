@@ -1656,7 +1656,7 @@ pub fn read_snapshot_file(
 }
 
 /// [`read_snapshot_file`] of an open `file`, read in order to its end.
-pub fn read_snapshot(
+fn read_snapshot(
     storage_key: &[u8; 32],
     group: GroupId,
     snapshot_id: &str,
@@ -1778,20 +1778,20 @@ pub enum PortableRow {
     },
 }
 
-/// [`read_snapshot_file`], each row as a [`PortableRow`]: what a backup that
+/// [`read_snapshot_file`] of an open `file`, each row as a [`PortableRow`]: what a backup that
 /// does not depend on this cluster's key holds.
 pub fn read_snapshot_rows(
     storage_key: &[u8; 32],
     group: GroupId,
     snapshot_id: &str,
-    path: &std::path::Path,
+    file: impl Read,
     mut f: impl FnMut(PortableRow) -> eyre::Result<()>,
 ) -> eyre::Result<()> {
     let hider = ring::hmac::Key::new(
         ring::hmac::HMAC_SHA256,
         &crate::store::derive(storage_key, HIDDEN_KEYS_LABEL),
     );
-    read_snapshot_file(storage_key, group, snapshot_id, path, |k, plain| {
+    read_snapshot(storage_key, group, snapshot_id, file, |k, plain| {
         f(portable_row(&hider, group, k, plain))
     })
 }
@@ -2279,7 +2279,7 @@ mod large_rows {
         .unwrap();
 
         let mut kept = Vec::new();
-        read_snapshot_rows(&key, 4, "dst", &out, |r| {
+        read_snapshot_rows(&key, 4, "dst", std::fs::File::open(&out).unwrap(), |r| {
             kept.push(r);
             Ok(())
         })
@@ -2300,6 +2300,7 @@ mod large_rows {
         );
         let bytes = std::fs::read(&out).unwrap();
         assert!(!bytes.windows(10).any(|w| w == b"SECRET-KEY"));
-        assert!(read_snapshot_rows(&key, 4, "src", &out, |_| Ok(())).is_err());
+        let file = std::fs::File::open(&out).unwrap();
+        assert!(read_snapshot_rows(&key, 4, "src", file, |_| Ok(())).is_err());
     }
 }

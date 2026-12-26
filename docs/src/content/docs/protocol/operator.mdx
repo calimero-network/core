@@ -301,7 +301,9 @@ snapshot cannot be sealed) does not keep the groups after it from being backed
 up. A group whose Raft core stopped, on an entry it cannot decode for example,
 is backed up as far as it has applied. A node
 runs one backup at a time: one the operator asks for while the 60-second one
-runs waits for it, rather than both copying a snapshot into the same file. A
+runs waits for it, rather than both copying a snapshot into the same file. It does not
+wait for the bytes of files, which the 60-second one copies afterwards: it answers once
+the states are written, with how many segments are still to be copied (`filesWaiting`). A
 backup that fails answers `500` naming the groups that failed and the first
 failure, and so does one the operator asks for where a backup it answers for does not open. A caller that disconnects does not end it, and until it ends another one asked
 for is refused `409 BACKUP_IN_PROGRESS`.
@@ -330,13 +332,61 @@ and only while the key copy is: without it no new node could open the backup. Th
 system group, a session group or an organization's group is also brought up to its
 leader first, and is `behind` when none answered: the copy may be an old one.
 Otherwise `reason` says why: `failed`, `stopped` (the group's Raft core is stopped
-on this node), `behind`, `unreadable`, `unclear` (below) or `keyCopy`. `good` does
-not cover the contents of an app's files, which no backup holds, or code already
-in `code/`. A group that is idle is not written again while the backup this
+on this node), `behind`, `unreadable`, `files` (some bytes of the app's files are
+not in the directory yet), `unclear` (below) or `keyCopy`. `good` does not read again
+the segments and the code kept there before. A group that is idle is not written again while the backup this
 node wrote of it opens, so its backup is current
 while its `index` is what the group applied, however old `writtenAt` is. Each
 node reports its own directory and the groups it leads, so read every node, and
 take a group no node reports as not backed up.
+
+**The bytes of an app's files** are kept beside its backups, one file per segment:
+`{dir}/{app}/segments/{name}` (`backup::keep_segment`). The state names a file's
+segments; the 60-second pass, once every group is backed up, copies the ones the directory lacks,
+also those an asked backup noted,
+sealed under a key derived from the app's file key and
+the segment's hash, for at most `SEGMENT_COPY_PER_PASS` (20 seconds), each app in turn,
+from the one after the last of the pass before. After each segment the pass rests three times as
+long as copying it took (`COPY_REST`), so that the apps keep most of the node: where a copy
+runs at 130 MB a second, the first of 100 GiB of files takes about four hours. While less than 15 % of the directory's
+disk is free it copies none, so that the backups of the states have the room.
+The name is a MAC of the segment's hash under the app's file key; the directory shows the
+sizes of the segments and how many there are. A segment the
+newest backup no longer lists stays until every backup there at that time is gone
+from the directory (`.unlisted` notes when the latest of them was written). A backup is written only once what it
+lists again is off that note. The segments of an app with no backup left in the directory
+go a day after the directory last changed.
+
+A segment waits from just before the first backup that lists it is written until it is copied, over restarts too
+(`.waiting`, sealed), also once the app deleted the file or another node backs the app up.
+While an app's `.waiting` does not read, its backup is `unreadable` in the status and the node
+deletes no app's file bytes, as any may be one that waits; every app's backups and copying go on.
+One the node lacks is asked of the app's other replicas in the time the pass has left,
+which serve it while the app lists it; a replica that takes over 5 seconds is not asked
+again in that pass. Meanwhile the node's own clean-up leaves it
+(`Node::held_for_backups`), for at most 7 days after the first backup that lists it
+(`BACKUP_HOLD_SECS`) and only while at least 15 % of the data disk is free (`LOW_DISK_PERCENT`), so a backup
+directory that takes no more files does not fill the disk. Watch
+`calimero_backup_segments_waiting`, which falls to 0 once everything is copied,
+`calimero_backup_segments_held` (kept for a backup alone, at the last sweep) and
+`calimero_backup_segments_lost_total`: gone before they were copied. The backups that list
+such a segment are then marked as not complete (in `.waiting`). A restore of one is refused
+before anything changes (`409 RECOVERY_SEGMENTS_MISSING`), and the answer names the next
+complete backup, else the last one before it (`completeBackup`). Newer backups this release
+cannot read, as those of a later release, are named beside it (`unreadBackups`).
+
+**What copies the directory elsewhere** may rely on this, without reading a file:
+
+- A name ending in `.tmp` is being written. Every other file is whole: it is written
+  under such a name, synced and renamed.
+- `X.snap.manifest` is final once `X.snap` is there. A crash between the two leaves a
+  manifest alone, which a later pass may write again.
+- No other file is changed after that.
+- Names starting with `.` are the node's own notes: not part of a backup, and not to be
+  copied into another node's directory, whose own they would replace.
+- `cluster-key/` and `code/` files are sealed with a fresh nonce, so two nodes' files of
+  one name differ, and either serves. A segment is the same bytes on every node.
+- The node deletes segments only, as above, and nothing else in the directory.
 
 **The newest backup** is the one whose manifest says it was written last, as long
 as no other is at a higher log index (`backup::find_newest`). Neither says it

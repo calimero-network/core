@@ -39,9 +39,9 @@ class OpsGroupsItemsItem:
             pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this
             node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back
             it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or
-            a system, session or organization group no leader confirmed as current), `unreadable`, `unclear` (the backup
-            written last is not the one at the highest log index) or `keyCopy`. An idle group's backup stays the newest
-            while `index` is what the group applied.
+            a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of
+            the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest
+            log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied.
     """
 
     family: str

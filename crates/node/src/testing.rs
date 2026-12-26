@@ -446,6 +446,15 @@ pub(crate) fn segment_read_delay(public_url: &str) -> Option<Duration> {
         .map(|(_, d)| *d)
 }
 
+/// How long the segments of an app without a backup stay in a backup directory, by node.
+pub(crate) static ORPHANED_AFTER: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` delete the segments in its backup directory of
+/// an app without a backup there `after` the directory last changed, not a day.
+pub fn orphaned_after(data_dir: &std::path::Path, after: Duration) {
+    ORPHANED_AFTER.set(data_dir, after);
+}
+
 /// How long a stopped restore waits before its group's leader takes it up again, by node.
 pub(crate) static RESTORE_RESUME: PerNode<Duration> = PerNode::new();
 
@@ -565,20 +574,57 @@ pub(crate) fn files_hidden(data_dir: &std::path::Path) -> bool {
     is_on(&HIDDEN_FILES, data_dir)
 }
 
+/// Backup directories where a backup's rename is not made durable.
+static UNSYNCED_BACKUPS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Have each backup written into `dir` fail once its file has its name, or not.
+pub fn fail_backup_sync(dir: &std::path::Path, on: bool) {
+    toggle(&UNSYNCED_BACKUPS, dir, on);
+}
+
+pub(crate) fn backup_renamed(dir: &std::path::Path) -> std::io::Result<()> {
+    if is_on(&UNSYNCED_BACKUPS, dir) {
+        return Err(std::io::ErrorKind::Other.into());
+    }
+    Ok(())
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =
     Mutex::new(Vec::new());
 
-/// Make each file a backup writes into `dir` (a snapshot copy, kept code, the
-/// kept cluster key) hold the thread that writes it for `delay`, or until
-/// [`heal_backup_files`], as a slow or contended disk's copy and fsync would.
+/// Make each file a backup writes into `dir` (a snapshot copy, kept code, a
+/// segment, the kept cluster key) hold the thread that writes it for `delay`, or until
+/// [`heal_backup_files`], as a slow or contended disk's copy and fsync would; a new `delay` counts
+/// for a write held now too.
 /// [`backup_file_waiting`] says whether one waits meanwhile.
 pub fn slow_backup_files(dir: &std::path::Path, delay: Duration) {
     if let Ok(mut s) = SLOW_BACKUP_FILES.lock() {
         s.retain(|(d, ..)| d != dir);
         s.push((dir.to_owned(), delay, 0));
     }
+}
+
+/// Data directories a test says are on a disk that is low, or is not.
+static LOW_DISKS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Has the node of `data_dir` find its disk low, or not; not, unless a test said so.
+pub fn low_disk(data_dir: &std::path::Path, low: bool) {
+    if let Ok(mut s) = LOW_DISKS.lock() {
+        s.retain(|d| d != data_dir);
+        if low {
+            s.push(data_dir.to_owned());
+        }
+    }
+}
+
+/// What [`low_disk`] said of `data_dir`, never how full the machine that runs the tests is.
+pub(crate) fn disk_low(data_dir: &std::path::Path) -> Option<bool> {
+    LOW_DISKS
+        .lock()
+        .ok()
+        .map(|s| s.iter().any(|d| d == data_dir))
 }
 
 /// Let backup files into `dir` be written at the disk's speed again, a write
@@ -614,11 +660,11 @@ pub(crate) fn backup_file_write(dir: &std::path::Path) {
         e.2 = e.2.saturating_add_signed(n);
         Some(e.1)
     };
-    let Some(delay) = slowed(1) else {
+    if slowed(1).is_none() {
         return;
-    };
+    }
     let started = std::time::Instant::now();
-    while started.elapsed() < delay && slowed(0).is_some() {
+    while slowed(0).is_some_and(|delay| started.elapsed() < delay) {
         std::thread::sleep(Duration::from_millis(1));
     }
     let _left = slowed(-1);
@@ -629,7 +675,8 @@ pub(crate) fn backup_file_write(dir: &std::path::Path) {
 static HELD_BACKUPS: Mutex<Vec<(std::path::PathBuf, usize)>> = Mutex::new(Vec::new());
 
 /// Make a backup into `dir` hold once it has listed the groups it backs up, until
-/// [`release_backups`]: a test changes which groups the node holds meanwhile.
+/// [`release_backups`]: a test changes which groups the node holds meanwhile. With the directory
+/// of one subject in it, only that subject's backup holds, before its snapshot is taken.
 /// [`backup_held`] says whether one waits there.
 pub fn hold_backups(dir: &std::path::Path) {
     if let Ok(mut h) = HELD_BACKUPS.lock() {
