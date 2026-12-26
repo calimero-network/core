@@ -264,11 +264,8 @@ async fn a_survivor_s_backup_that_does_not_open_is_written_again() {
 }
 
 /// So is one whose manifest does not open the first time it is read back.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_backup_whose_manifest_never_opened_is_written_again() {
-    use std::os::unix::fs::PermissionsExt;
-
     let c = Cluster::start_dense(1).await;
     let node = &c.nodes[0].as_ref().unwrap().node;
     let subject = node.config.backup_dir.clone().unwrap().join("system");
@@ -276,13 +273,13 @@ async fn a_backup_whose_manifest_never_opened_is_written_again() {
     ops.use_api_key("ops-secret").await;
     back_up_until_idle(node).await;
 
-    // A directory that does not list has the next pass read every manifest as if for the first time.
-    damage(&newest_file(&subject).with_extension("snap.manifest"));
-    let mode = |m| std::fs::set_permissions(&subject, std::fs::Permissions::from_mode(m)).unwrap();
-    mode(0o300);
-    let report = node.backup_everything().await;
-    mode(0o700);
-    assert_eq!(report.unwrap().written, 0, "the group has not moved");
+    // A pass that finds no newest backup checks the one it wrote last again.
+    let file = newest_file(&subject);
+    damage(&file.with_extension("snap.manifest"));
+    let above = without_manifest_above(&file);
+    let report = node.backup_everything().await.unwrap();
+    assert_eq!(report.written, 0, "the group has not moved");
+    std::fs::remove_file(&above).unwrap();
     assert_eq!(system_backup(&ops).await["reason"], "unreadable");
     let _report = node.backup_everything().await.unwrap();
     let _report = node.backup_everything().await.unwrap();

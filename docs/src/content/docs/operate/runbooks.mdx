@@ -37,7 +37,7 @@ learner of the system group once it is registered.
    Registering a node is an operator decision: the node answers `428
    OPERATOR_SIGNATURE_REQUIRED` and meroctl signs it with the operator key, as
    it does for `ops remove-node`, `ops move` and `ops set-quotas`. Only the
-   nodes in the first leader's `--peers` are registered without it, at genesis.
+   nodes in the founder's `--peers` are registered without it, at genesis.
 
 3. The system leader adds it as a learner; the log shows `a registered node
    joined the system group`. `meroctl ops status` lists it under the system
@@ -363,10 +363,16 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    the one at the highest log index. It refuses (`400 BAD_BACKUP`, with the file)
    where that one has no manifest that opens, or another was written later: name one
    then. Right after a restore, or an undo that moved the app, the present group has none yet (`404
-   BACKUP_NOT_FOUND`): name one of an earlier group. While an earlier restore of the
-   app is not done, or after the cluster was founded again, it takes the newest of
-   the group backed up last, never one of the group that restore fills. The answer
-   names the backup taken. A restore
+   BACKUP_NOT_FOUND`): name one of an earlier group.
+
+   While an earlier restore of the app is not done, it takes the backup that restore
+   took, and answers `409` on a node that does not hold it.
+   While the app waits for its backup after the cluster was founded again, or an earlier
+   restore from a recovery file is not done, it takes the newest of the group backed up last.
+   Name the backup when the cluster was founded again into its old backup directory.
+   A backup of the group a restore is filling is never taken.
+
+   The answer names the backup taken. A restore
    is an operator decision: the node answers `428 OPERATOR_SIGNATURE_REQUIRED`
    over `<app> / __restore_app / { backup, sha256 }` and meroctl signs it.
 
@@ -403,8 +409,8 @@ up: `503`), the app stays in `APP_RESTORING` until the seed takes it up again,
 the new group, from the backup the restore logged (its log warns `a restore
 that had stopped did not end`).
 Sending the restore again also starts it over, in a newer group.
-Name the same backup again (`--backup <name>`): without a name the node takes the newest
-backup of the group backed up last, which may be another one.
+Without a name it takes the same backup again, on a node that holds it; name another
+(`--backup <name>`) to restore from that one.
 One move or restore of an app runs at a time (`409 MOVE_IN_PROGRESS`).
 If the restore waits for a node that does not come back,
 [move the app](#move-an-apps-replicas) onto running nodes, the seed among them:
@@ -471,16 +477,17 @@ cluster (the cluster identity and every app's keys derive from K_c).
    merod run --bootstrap --restore-from /backups --backup-dir /backups-new --peers 1=...,2=...,3=... ...
    ```
 
-   Give it an empty `--backup-dir`. The new cluster's log indexes start again at
-   1, so beside the old files its own backups are not clearly the newest: until the
-   old ones are moved away, `ops status` answers `unclear` for them, and another
-   founding from that directory stops.
+   Give every node an empty `--backup-dir`. The new cluster's log indexes start again at
+   1, so beside the old files its own backups would not be clearly the newest: the founder
+   refuses the directory it is founded from, and a node backs up nothing into one that
+   holds a newer system backup than it writes.
+   Keep `--restore-from` on the founder until every app is restored.
 
    It opens `cluster-key/{release}` with its storage key (`no cluster key in
    ... opens with this node's storage key` names the releases that kept one),
    forms the system group alone, seeds it with the newest backups of the system,
    session and tenant groups and loads the code. While one of those is not good the
-   founder seeds nothing, logs `the cluster was not founded again from its backups`
+   founder seeds nothing, logs `the cluster is not founded yet`
    with a code (`BAD_BACKUP` where none is named here) and the file, and tries again:
 
    - the backup at the highest index has no manifest, or does not open: copy it, or
@@ -504,10 +511,13 @@ cluster (the cluster identity and every app's keys derive from K_c).
    that are not in it are removed, job nodes stay. Start the other `--peers`
    as in [Add a node](#add-a-node), without `--bootstrap`, each on an empty data
    directory too, as group ids start again: they get K_c from
-   the founder and join as learners, and the first two become voters.
+   the founder and join as learners once the restored state is in place, and the
+   first two become voters.
    Do not stop the founder before `system.voters` in `meroctl ops status` shows
    `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
    `voters` for every organization and session group, which get theirs later.
+   Use `--accept-rollback` only when the newest disks are lost: for a planned
+   founding, where mero-kms has seen the old node ids, give the nodes new ones.
 
 4. People sign in again with their passkeys, or refresh their sessions:
    refresh tokens come back with the system state; sessions the old nodes
@@ -517,12 +527,12 @@ cluster (the cluster identity and every app's keys derive from K_c).
    Found a cluster with every node on one release: finish an upgrade first.
 
 5. Every app waits for its own backup (`409 APP_RESTORING`, hosted nowhere).
-   Restore each one as in [Restore an app](#restore-an-app), on the founder or
-   any node holding its backup in its `--backup-dir`:
+   An app of an organization that a joint account owns cannot be restored, so it does not come back ([Under a joint owner](/protocol/identities/#under-a-joint-owner)).
+   Restore each other one as in [Restore an app](#restore-an-app), on the founder, which
+   finds its backup in `--restore-from`, or on any node holding it in its `--backup-dir`:
 
    ```bash
    for app in $(ls /backups | grep -vE '^(system|session-.*|tenant-.*|cluster-key|code)$'); do
-     cp -R "/backups/$app" /backups-new/
      meroctl --operator-key-file operator.key ops restore "$app"
    done
    ```
@@ -543,7 +553,17 @@ cluster (the cluster identity and every app's keys derive from K_c).
 
 </Steps>
 
-**Trust.** Founding again grants nothing new: K_c reaches the founder only
+What the system backup does not hold of an organization is in the organization's own backup
+(`tenant-<org>/`), and comes back as of that one.
+An organization without one comes back with its members, teams and apps: make its invites
+again, and review its approvals.
+
+If the founder is lost before the last organization is back (its members' changes
+wait until then), found the cluster again from the same backups, every node on an
+empty data directory.
+
+**Trust.** A cluster founded again has the release approvals its backup had: review
+them after every restore, before you add nodes. K_c reaches the founder only
 through a copy wrapped under the K_r of a release, which only a TD of that
 release and cluster name, attested by that release's mero-kms, derives, the
 same bar a node's own disk sets. A backup copied anywhere else opens nowhere.
@@ -647,7 +667,8 @@ are kept.
    key with the backup key, and sends only those (`POST /ops/recover`).
    People, organizations and packages are back; every app waits for its own
    file (`409 APP_RESTORING`). Start the other `--peers` without
-   `--bootstrap`, each on an empty data directory too; they join as on any founding.
+   `--bootstrap`, each on an empty data directory too; they join as on any founding. A recovery disk does not hold all that an
+   organization's own backup does: make the invites again, and review each organization's approvals.
    Do not stop the founder before `system.voters` in `meroctl ops status` shows
    `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
    `voters` for every organization and session group, which get theirs later.
@@ -673,7 +694,8 @@ are kept.
 
 Where owners upgrade apps, an organization's apps come back on a cluster
 that does not hold them, from the files under `org-<id>/`. Attach the disk to
-a replica node of that cluster as its `--recovery-dir`. Every registered node
+a replica node of that cluster as its `--recovery-dir`; a founder refuses a disk
+that holds files on its first start, so attach it to another node or later. Every registered node
 must be up and run this node's release or a newer one, or be
 [removed](#remove-a-node) first: until then the import answers
 [`409 UPGRADE_PENDING`](#409-upgrade_pending). The organization's
@@ -727,7 +749,10 @@ without a majority: the surviving nodes found the cluster again.
 
    Each survivor writes the system group, the session groups, and every
    organization's and app's group it holds, as far as it applied them, and its
-   copy of the cluster key. It answers how many pieces of apps' files are still to be
+   copy of the cluster key.
+   Where it refuses because its `--backup-dir` holds a newer system backup, as a directory
+   several nodes share may, start it again with a new one.
+   It answers how many pieces of apps' files are still to be
    copied (`filesWaiting`): ask again, a minute apart, until it is 0. Where it stays above 0,
    no survivor may hold those bytes; `ops status` then says `files` for the apps that lack them.
 
@@ -886,12 +911,15 @@ app's data moves only to nodes on a release approved for it.
    [`ops move`](#move-an-apps-replicas). A move onto a node whose release the
    app's owner has not approved is refused.
 
+   Retire the earlier release's mero-kms as the last step of the rollout.
+
 5. **Retire the old nodes** once they host no app: remove them
    ([Remove a node](#remove-a-node)), then stop them. Until every old node is
    removed, commands the new release brings are refused `409
    FEATURE_NOT_ACTIVE`; then the system leader raises the [cluster
    version](/protocol/upgrades/#the-cluster-version) (`clusterVersion` in `GET
-   /ops/placement`), and no node of an older release joins again.
+   /ops/placement`), and no node of an older release joins again. Retire the mero-kms
+   of an earlier release when no node runs that release any more.
 
 </Steps>
 

@@ -91,7 +91,8 @@ fn config(dir: &Path, port: u16, release: &str) -> Config {
         listen: format!("127.0.0.1:{port}").parse().unwrap(),
         data_dir: dir.to_owned(),
         peers: BTreeMap::from([(1, url)]),
-        bootstrap: false,
+        // Still set on a founder that restarts, as in a deployment.
+        bootstrap: true,
         cluster: CLUSTER.into(),
         storage_key: calimero_identity::sha256(
             format!("calimero-dev-storage-key|{CLUSTER}").as_bytes(),
@@ -275,7 +276,10 @@ async fn replay(fixture: &Path) {
         .as_str()
         .unwrap_or("test")
         .to_owned();
-    let r = run(config(&dir, port, &release)).await.unwrap();
+    let config = config(&dir, port, &release);
+    let storage_key = config.storage_key;
+    let r = run(config).await.unwrap();
+    assert_eq!(r.node.cluster_key(), &storage_key, "{name}: its founder's");
     let base = format!("http://127.0.0.1:{port}/");
     let http = reqwest::Client::new();
     let keys = expected["keys"].as_object().unwrap();

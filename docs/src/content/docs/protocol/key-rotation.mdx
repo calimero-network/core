@@ -24,7 +24,7 @@ process that made them. This page lists them all, shortest-lived first.
 | Job key (Ed25519) | A job node, in memory, at start; attested with its transport key | Until the process stops | On restart; the leader attests the job node again |
 | Storage key K_r | HKDF of the KMS key and the cluster name | One mero-tee release (each has its own mero-kms) | Replaced with the release; it only wraps K_c and the receipt key |
 | Rollback session key | mero-kms, per key release; only in the TD's memory | Until the process stops | At the next start |
-| Cluster key K_c | The founding node's K_r; handed to new nodes by attestation | The cluster's lifetime | Not rotated; a cluster recovered from its recovery disk gets a new one |
+| Cluster key K_c | Made by the founding node; handed to new nodes by attestation | The cluster's lifetime | Not rotated; a cluster recovered from its recovery disk gets a new one |
 | Cluster identity (Ed25519) | Derived from K_c | As K_c | With K_c |
 | Backup key (X25519) | The holder (operator, organization or account) on its own machine; only the public half is logged | Until the holder sets another | `SetBackupKey`; files already written stay sealed to the old key |
 

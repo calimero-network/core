@@ -86,6 +86,11 @@ that implements it. A module's own detail is in its `//!` doc. Read
   the wording.
 - **Routing** (`node.rs`). System writes go to the system leader; calls and strong views go to
   the app's leader (a strong view may run on a replica that applied the leader's read index).
+- **The founder founds, once.** The node row `cluster_key::Founding`, written before the system
+  group is formed, says where its K_c came from: it writes the genesis (`New`), or first puts in
+  place the state of its backups (`Restoring`) or of the operator's recovery (`Recovering`), whatever
+  options a later start has; a node without it founds nothing. A node that knows no genesis ends
+  its reconcile pass in `Node::found`, before anything is written.
 - **Peer channels are attested.** Nodes talk over sealed channels (`internal/*`) whose key is
   attested like any client's, plus the cluster secret (an HMAC of K_c).
 - **Peer identity.** A channel names its node (`x-calimero-node`); `Node::identify_peer` attests

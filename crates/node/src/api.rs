@@ -2748,9 +2748,18 @@ pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     bool::from(subtle::ConstantTimeEq::ct_eq(a, b))
 }
 
-/// How many cluster-key requests one node judges at once (each verifies a
+/// How many nodes that ask for the cluster key one node attests at once (each verifies a
 /// quote, which in TDX mode fetches a release); past it, `429`.
 pub const MAX_CONCURRENT_KEY_RELEASES: usize = 4;
+
+/// How many cluster-key requests one node holds at once, most of them waiting for a system leader's
+/// answer (`KEY_ROUNDS_WAIT`) in a round they share; past it, `429`.
+pub const MAX_HELD_KEY_REQUESTS: usize = 64;
+
+/// How long a node asked for the cluster key goes on asking for a system leader: one request that is
+/// lost and an election, well under the 30 s the asker waits.
+pub(crate) const KEY_ROUNDS_WAIT: Duration =
+    crate::node::FORWARD_TIMEOUT.saturating_add(calimero_log::ELECTION_WAIT);
 
 /// How often, at most, `internal_raft` warns that it accepted a Raft message
 /// without an addressee: a peer on an earlier release sends one per heartbeat.

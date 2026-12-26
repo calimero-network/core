@@ -1076,7 +1076,7 @@ async fn start_draining(c: &Cluster, leader: u64, id: u64) {
     let _drained = at(c, leader).sys_write(&drain).await.unwrap();
 }
 
-async fn drain(c: &Cluster, leader: u64, id: u64) {
+pub(super) async fn drain(c: &Cluster, leader: u64, id: u64) {
     start_draining(c, leader, id).await;
     let node = at(c, leader);
     harness::poll::until(harness::poll::EVENTUALLY, "no group votes on it", || {
@@ -1142,7 +1142,7 @@ fn release_removals(c: &Cluster) {
 
 /// Strike `id`, drained, from the fleet and leave it in the system group. Answers the signature it
 /// used.
-async fn strike(c: &Cluster, leader: u64, id: u64) -> Value {
+pub(super) async fn strike(c: &Cluster, leader: u64, id: u64) -> Value {
     let used = proof(c, id);
     let node = at(c, leader);
     // The cluster version can be raised between the check and the write.

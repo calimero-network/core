@@ -50,7 +50,7 @@
 //! waits for its own backup (`PendingRestore::AWAITING_BACKUP`).
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -64,14 +64,19 @@ use super::{MoveGuard, Node, SYSTEM_GROUP};
 use crate::api::ops::hold_with_files_on;
 use crate::app::AppMachine;
 use crate::backup::Found;
+use crate::cluster_key::{is_being_founded, Founding};
 use crate::component::ComponentCmd;
 use crate::error::ApiError;
-use crate::system::{normalize_addr, SystemCmd, SystemState};
-use crate::types::{AppRecord, NodeRecord, NodeRole};
+use crate::system::{normalize_addr, SystemCmd, SystemMachine, SystemState};
+use crate::types::{AppRecord, Invite, NodeRecord, NodeRole, RestoreSource};
 
 /// How long the seed waits for its new group to elect it, for a snapshot and
 /// for the purge.
 pub const SEED_WAIT: Duration = Duration::from_secs(30);
+
+/// The most invites, and used proofs, one `RestoreTenant` holds: well under an entry's size.
+const RESTORED_INVITES: usize = 100;
+const RESTORED_PROOFS: usize = 4096;
 
 /// How long the seed waits for each other replica to catch up as a learner, and a replica move
 /// for a node that gets no further.
@@ -345,6 +350,43 @@ fn refuse_unsharded(state: &SystemState) -> eyre::Result<()> {
     Ok(())
 }
 
+/// What a tenant group's backup holds that root's mirror does not: its pending invites (by key)
+/// and the proofs it used.
+#[derive(Debug, Serialize, Deserialize)]
+struct TenantRestore {
+    invites: Vec<(String, Invite)>,
+    used_proofs: Vec<String>,
+}
+
+impl TenantRestore {
+    /// Of `org`, whose tenant group's state is `tenant`.
+    fn of(org: &str, tenant: SystemState) -> Self {
+        Self {
+            invites: (tenant.orgs.invites.into_inner().into_iter())
+                .filter(|(_, i)| i.org == org)
+                .collect(),
+            used_proofs: tenant.used_proofs.keys().collect(),
+        }
+    }
+
+    /// The entries that write it back into `org`'s tenant group.
+    fn cmds(&self, org: &str) -> Vec<SystemCmd> {
+        let cmd = |invites: &[(String, Invite)], used_proofs: &[String]| SystemCmd::RestoreTenant {
+            org: org.to_owned(),
+            invites: invites.to_vec(),
+            used_proofs: used_proofs.to_vec(),
+        };
+        let invites = self.invites.chunks(RESTORED_INVITES).map(|i| cmd(i, &[]));
+        let proofs = self.used_proofs.chunks(RESTORED_PROOFS);
+        invites.chain(proofs.map(|p| cmd(&[], p))).collect()
+    }
+}
+
+/// The node row that keeps `org`'s [`TenantRestore`].
+fn tenant_restore_row(org: &str) -> String {
+    format!("tenant-restore/{org}")
+}
+
 impl Node {
     /// On the founder of a cluster founded again (`--bootstrap
     /// --restore-from DIR`), while its system state is empty: seed the system
@@ -358,13 +400,10 @@ impl Node {
     /// while a replica node of the cluster backed up still answers at an
     /// address the new fleet does not reuse: two live clusters must never
     /// share one K_c.
-    pub(crate) async fn refound(&self) -> eyre::Result<()> {
-        let Some(dir) = self.config.restore_from.clone() else {
-            return Ok(());
-        };
+    async fn refound(&self, dir: &Path) -> eyre::Result<()> {
         let key = self.cluster_key;
         let (mut state, _) =
-            super::off_workers(|| founding_state(&dir, &key, crate::backup::SYSTEM, SYSTEM_GROUP))?
+            super::off_workers(|| founding_state(dir, &key, crate::backup::SYSTEM, SYSTEM_GROUP))?
                 .ok_or_else(|| eyre::eyre!("{} holds no system backup", dir.display()))?;
         refuse_unsharded(&state)?;
         // The sessions the session groups held, folded into root's state: each
@@ -373,21 +412,14 @@ impl Node {
             let subject = crate::backup::session_subject(k);
             let group = crate::system::shard::session_group(k);
             let Some((session, _)) =
-                super::off_workers(|| founding_state(&dir, &key, &subject, group))?
+                super::off_workers(|| founding_state(dir, &key, &subject, group))?
             else {
                 continue;
             };
             crate::system::fold_sessions(&mut state, &session);
         }
-        // Each tenant group's pending invites and used proofs, put back once
-        // the new fleet has seeded it (`Node::restore_tenant`).
-        let tenants: Vec<(String, u64)> = state
-            .tenant_groups
-            .iter()
-            .map(|(o, g)| (o.clone(), *g))
-            .collect();
         let unknown = super::off_workers(|| {
-            crate::backup::tenants_beside(&dir, |org| state.tenant_groups.contains_key(org))
+            crate::backup::tenants_beside(dir, |org| state.tenant_groups.contains_key(org))
         });
         if unknown > 0 {
             warn!(
@@ -396,46 +428,102 @@ impl Node {
                  they are left out"
             );
         }
-        let mut written = Vec::new();
-        for (org, group) in tenants {
-            let subject = crate::backup::tenant_subject(&org);
-            let found = super::off_workers(|| founding_state(&dir, &key, &subject, group))?;
-            written.push(found.as_ref().map(|(_, at)| *at));
-            let Some((tenant, _)) = found else {
-                continue;
-            };
-            let invites: Vec<(String, crate::types::Invite)> = tenant
-                .orgs
-                .invites
-                .into_inner()
-                .into_iter()
-                .filter(|(_, i)| i.org == org)
-                .collect();
-            let used: Vec<String> = tenant.used_proofs.keys().collect();
-            if !invites.is_empty() || !used.is_empty() {
-                let _prev = self
-                    .tenant_restores
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(org, (invites, used));
-            }
-        }
-        if !written.is_empty() {
-            log_tenant_backups(&written, crate::types::now_secs());
-        }
         self.check_same_deployment(&state)?;
         self.refuse_while_old_nodes_answer(&state).await?;
-        let code = super::off_workers(|| crate::backup::code(&dir, &key))?;
+        // Before the code is written: one organization's backup that is not good stops the pass.
+        let restores = self.keep_tenant_restores(dir, &state)?;
+        let code = super::off_workers(|| crate::backup::code(dir, &key))?;
         for (hash, bytes) in code {
             self.disk().put_blob(&hash, &bytes)?;
         }
-        let (apps, accounts) = self.seed_system(state).await?;
+        let (apps, accounts) = self.seed_system(state, &restores).await?;
         info!(
             apps,
             accounts,
             "founded the cluster again from its system backup; restore each app from its own"
         );
         Ok(())
+    }
+
+    /// Keep in this node's store what of `state`'s tenant groups only their own backups in `dir`
+    /// hold, until each is written back ([`Self::restore_tenant`]). Answers their groups.
+    fn keep_tenant_restores(&self, dir: &Path, state: &SystemState) -> eyre::Result<Vec<GroupId>> {
+        let (mut groups, mut written) = (Vec::new(), Vec::new());
+        for (org, group) in state.tenant_groups.iter() {
+            // An earlier try's, maybe of another backup.
+            self.drop_tenant_restore(org)?;
+            let subject = crate::backup::tenant_subject(org);
+            let found =
+                super::off_workers(|| founding_state(dir, &self.cluster_key, &subject, *group))?;
+            written.push(found.as_ref().map(|(_, at)| *at));
+            let Some((tenant, _)) = found else {
+                continue;
+            };
+            let restore = TenantRestore::of(org, tenant);
+            if restore.invites.is_empty() && restore.used_proofs.is_empty() {
+                continue;
+            }
+            self.disk()
+                .put_node_meta(&tenant_restore_row(org), &restore)?;
+            groups.push(*group);
+        }
+        if !written.is_empty() {
+            log_tenant_backups(&written, crate::types::now_secs());
+        }
+        Ok(groups)
+    }
+
+    /// Before tenant group `g` of `org`, which this node leads, is seeded: write back what this
+    /// node keeps for it ([`Self::keep_tenant_restores`]), and keep it no longer once it applied.
+    pub(super) async fn restore_tenant(
+        &self,
+        g: &Group<SystemMachine>,
+        org: &str,
+    ) -> eyre::Result<()> {
+        let kept: Option<TenantRestore> = self.engine.get_node_meta(&tenant_restore_row(org))?;
+        let Some(restore) = kept else {
+            return Ok(());
+        };
+        #[cfg(feature = "testing")]
+        crate::testing::founding_reached(&self.config.data_dir, "tenant restore").await?;
+        for cmd in restore.cmds(org) {
+            #[cfg(feature = "testing")]
+            if let Some(pause) = crate::testing::TENANT_RESTORE.get(&self.config.data_dir) {
+                tokio::time::sleep(pause).await;
+            }
+            let bytes = crate::system::encode_cmd(&cmd)?;
+            let (_index, output) = g.write(bytes, super::system_write_deadline()).await?;
+            let _null = crate::system::output(&output).map_err(|e| eyre::eyre!("{e}"))?;
+        }
+        self.drop_tenant_restore(org)
+    }
+
+    /// Keep no restore for `org`'s tenant group any longer.
+    pub(super) fn drop_tenant_restore(&self, org: &str) -> eyre::Result<()> {
+        let row = tenant_restore_row(org);
+        if self.engine.get_node_meta::<TenantRestore>(&row)?.is_some() {
+            self.disk().delete_node_meta(&row)?;
+        }
+        Ok(())
+    }
+
+    /// On the founder of a cluster founded again, as its system group's leader: put the state it
+    /// restores in place, or what a pass before left of it. An operator's recovery comes with
+    /// `POST /ops/recover`.
+    pub(crate) async fn restore_system(&self, how: Founding) -> eyre::Result<()> {
+        if !self.sys(is_being_founded) {
+            return self.finish_seed().await;
+        }
+        match (how, &self.config.restore_from, &self.config.recover_from) {
+            (Founding::Recovering, _, Some(_)) => Ok(()),
+            (Founding::Recovering, ..) => eyre::bail!(
+                "it waits for the operator's recovery file: start this node with --recover-from"
+            ),
+            (_, Some(dir), _) => self.refound(dir).await,
+            _ => eyre::bail!(
+                "it is being founded again from backups: start this node with --restore-from"
+            ),
+        }
     }
 
     /// The state's governance and operator key are this founder's: the
@@ -462,8 +550,13 @@ impl Node {
     /// Seed the system group, which this founder is the only member of, with
     /// `state` made the state of this fleet (`system::refound`), and make
     /// that the only way the other nodes catch up. Answers how many apps and
-    /// accounts it holds.
-    async fn seed_system(&self, mut state: SystemState) -> eyre::Result<(usize, usize)> {
+    /// accounts it holds. This node founds the tenant groups `restores` alone:
+    /// it holds what they take first ([`Self::keep_tenant_restores`]).
+    async fn seed_system(
+        &self,
+        mut state: SystemState,
+        restores: &[GroupId],
+    ) -> eyre::Result<(usize, usize)> {
         let founders: Vec<NodeRecord> = self
             .config
             .peers
@@ -478,6 +571,9 @@ impl Node {
             })
             .collect();
         crate::system::refound(&mut state, &founders, self.config.replicas);
+        for group in restores {
+            let _placed = state.founding.insert(*group, vec![self.config.node_id]);
+        }
         let counts = (state.apps.records.len(), state.accounts.records.len());
         let rows = state.to_rows()?;
         let _written = super::off_workers(|| {
@@ -488,10 +584,18 @@ impl Node {
                 Ok(())
             })
         })?;
+        self.finish_seed().await?;
+        Ok(counts)
+    }
+
+    /// Hand the seeded state on to the nodes that join, then let them.
+    async fn finish_seed(&self) -> eyre::Result<()> {
+        #[cfg(feature = "testing")]
+        crate::testing::founding_reached(&self.config.data_dir, "switched in").await?;
         self.system
             .hand_on_replaced(tokio::time::Instant::now() + SEED_WAIT)
             .await?;
-        Ok(counts)
+        self.founded()
     }
 
     /// On the founder of a cluster founded again from a recovery disk
@@ -517,7 +621,19 @@ impl Node {
                 "this node was not started with --bootstrap --recover-from",
             ));
         };
-        if !self.holds_no_cluster() {
+        let _one = self.restoring_system.lock().await;
+        let restoring = self
+            .founding()
+            .map_err(|e| ApiError::internal(&e.to_string()))?;
+        if restoring != Some(Founding::Recovering) {
+            return Err(ApiError::new(
+                409,
+                "NOT_RECOVERING",
+                "this node does not wait for a recovery file: it was not founded with --bootstrap \
+                 --recover-from, or its state is in place",
+            ));
+        }
+        if !self.sys(is_being_founded) {
             return Err(ApiError::new(
                 409,
                 "NOT_RECOVERING",
@@ -576,7 +692,7 @@ impl Node {
                 .map_err(|e| ApiError::internal(&e.to_string()))?;
         }
         let (apps, accounts) = self
-            .seed_system(state)
+            .seed_system(state, &[])
             .await
             .map_err(|e| ApiError::unavailable(&format!("{e:#}")))?;
         info!(file = %name, index, apps, accounts, "founded the cluster again from its recovery disk; restore each app from its own file");
@@ -839,8 +955,9 @@ impl Node {
     /// once the restore has stopped for [`RESUME_AFTER`] (a try that failed, a seed that
     /// restarted), take it up again in a task of its own, while this node leads `g`. A group
     /// that holds the backup's state ends its seeding; on the seed, one that does not is
-    /// seeded from the backup the restore logged, in this node's `--backup-dir` or among
-    /// its restore points. While a move or another try holds the app, a later pass takes it up.
+    /// seeded from the backup the restore logged, in one of [`Self::backup_dirs`] or among
+    /// this node's restore points. While a move or another try holds the app, a later pass takes
+    /// it up.
     pub(crate) fn resume_restore(&self, app: &AppRecord, g: &Arc<Group<AppMachine>>) {
         #[cfg(feature = "testing")]
         let after =
@@ -915,19 +1032,7 @@ impl Node {
             .ok_or_else(|| {
                 ApiError::conflict("the restore's group holds no state to end it with here")
             })?;
-        let key = self.cluster_key;
-        let dirs = [
-            self.config.backup_dir.clone(),
-            Some(self.restore_points_dir()),
-        ];
-        let found = super::off_workers(|| {
-            dirs.iter().flatten().find_map(|dir| {
-                crate::backup::find(dir, &key, &app.app_id, &source.name)
-                    .ok()
-                    .filter(|f| f.sha256 == source.sha256)
-            })
-        })
-        .ok_or_else(|| {
+        let found = self.logged_backup(&app, &source).ok_or_else(|| {
             ApiError::conflict(
                 "this node no longer holds the backup the restore logged; send the restore again",
             )
@@ -935,6 +1040,32 @@ impl Node {
         self.seed_restore(app_id, app.group, &found, moving)
             .await
             .map(|_restored| ())
+    }
+
+    /// The backup a restore of `app` logged as its `source`, while this node holds that very file:
+    /// in one of [`Self::backup_dirs`] or among its restore points.
+    pub(crate) fn logged_backup(&self, app: &AppRecord, source: &RestoreSource) -> Option<Found> {
+        let mut dirs = self.backup_dirs(app);
+        dirs.push(self.restore_points_dir());
+        super::off_workers(|| {
+            dirs.iter().find_map(|dir| {
+                crate::backup::find(dir, &self.cluster_key, &app.app_id, &source.name)
+                    .ok()
+                    .filter(|f| f.sha256 == source.sha256)
+            })
+        })
+    }
+
+    /// Where this node looks for `app`'s backups, the first that holds one: its own, then the
+    /// ones it was founded from (`--restore-from`), which come first for an app that waits for its
+    /// backup.
+    pub(crate) fn backup_dirs(&self, app: &AppRecord) -> Vec<PathBuf> {
+        let (own, from) = (&self.config.backup_dir, &self.config.restore_from);
+        let mut dirs: Vec<PathBuf> = own.iter().chain(from).cloned().collect();
+        if app.restore.as_ref().is_some_and(|r| r.awaits_backup()) {
+            dirs.reverse();
+        }
+        dirs
     }
 
     /// Before a restore from `found` is logged: put every segment the backup's files list
@@ -1139,6 +1270,51 @@ mod unsharded_tests {
         assert!(e.to_string().contains("1.0.0-rc.40"), "{e}");
         let _prev = state.tenant_groups.insert("acme".into(), 1 << 32);
         refuse_unsharded(&state).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tenant_restore_tests {
+    use super::*;
+
+    fn restore(invites: usize, proofs: usize) -> TenantRestore {
+        let invite: Invite = serde_json::from_value(serde_json::json!({
+            "org": "acme", "role": "member", "expiresAt": 1, "usesLeft": 1,
+            "teams": vec!["t".repeat(64); crate::system::MAX_TEAM_BATCH],
+        }))
+        .unwrap();
+        TenantRestore {
+            invites: (0..invites)
+                .map(|i| (format!("{i:064}"), invite.clone()))
+                .collect(),
+            used_proofs: (0..proofs).map(|i| format!("{i:064}")).collect(),
+        }
+    }
+
+    /// However much an organization had, it is written back whole, in entries the log takes.
+    #[test]
+    fn a_large_restore_is_written_in_entries_the_log_takes() {
+        let whole = restore(1000, 20_000);
+        let (mut invites, mut proofs) = (Vec::new(), Vec::new());
+        for cmd in whole.cmds("acme") {
+            assert!(
+                crate::system::encode_cmd(&cmd).unwrap().len() <= calimero_log::MAX_ENTRY_BYTES
+            );
+            let SystemCmd::RestoreTenant {
+                org,
+                invites: i,
+                used_proofs: p,
+            } = cmd
+            else {
+                panic!("{cmd:?}");
+            };
+            assert_eq!(org, "acme");
+            invites.extend(i.into_iter().map(|(key, _)| key));
+            proofs.extend(p);
+        }
+        assert!(invites.iter().eq(whole.invites.iter().map(|(key, _)| key)));
+        assert_eq!(proofs, whole.used_proofs);
+        assert!(restore(0, 0).cmds("acme").is_empty());
     }
 }
 

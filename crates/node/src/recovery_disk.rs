@@ -124,6 +124,30 @@ pub fn holder_dir(dir: &Path, holder: &BackupHolder) -> PathBuf {
     dir.join(holder.key().replace(':', "-"))
 }
 
+/// Whether `dir` holds a recovery file or a file's segment in a holder's directory
+/// ([`holder_dir`]).
+pub fn in_use(dir: &Path) -> EyreResult<bool> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let holder = entry.file_name().to_string_lossy().into_owned();
+        if !entry.file_type()?.is_dir() || !(holder == "operator" || holder.starts_with("org-")) {
+            continue;
+        }
+        for file in std::fs::read_dir(entry.path())? {
+            let name = file?.file_name().to_string_lossy().into_owned();
+            if name.ends_with(SUFFIX) || name.starts_with("seg-") {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn hex_sha256(ctx: Context) -> String {
     hex::encode(ctx.finish())
 }

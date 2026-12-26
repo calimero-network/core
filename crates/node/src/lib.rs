@@ -167,6 +167,8 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         config.tee_profile.as_deref(),
     )
     .await?;
+    // Before the cluster key: a founder that stops with one starts again on an empty directory.
+    node::check_sys_read_lease(config.sys_read_lease, &config.raft)?;
     let listener = TcpListener::bind(config.listen).await?;
     // A new node waits here, serving only what lets a peer deliver K_c.
     let (cluster_key, listener) = cluster_key::resolve(&config, listener).await?;

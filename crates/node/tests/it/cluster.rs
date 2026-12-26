@@ -20,6 +20,7 @@ use reqwest::Method;
 mod apps;
 mod attestation;
 mod calls;
+mod cluster_key;
 mod cluster_version;
 mod founding;
 mod frontends;

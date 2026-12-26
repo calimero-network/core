@@ -201,7 +201,7 @@ fixed the same way; see [Deployment](/operate/deployment/#governance)):
 - The default is `owner` for all three.
 - The party that does not hold a decision is refused (`403`), and the system
   log refuses the command too.
-- The first leader writes the choice to the system state at genesis; it cannot
+- The founder writes the choice to the system state at genesis; it cannot
   change afterwards, whatever later starts are given.
 - Every receipt-key quote binds it, so `meroctl attest app` and
   `verify_app_cluster` in the clients prove it to users.

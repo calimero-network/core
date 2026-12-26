@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_node::attest::Mode;
-use calimero_node::rollback::{Counter, MemoryCounter, CHECKPOINT_EVERY};
+use calimero_node::rollback::{
+    Counter, CounterFuture, Entry, Grant, MemoryCounter, CHECKPOINT_EVERY,
+};
 use calimero_node::{run, Config, Running};
 
 use crate::harness::free_port;
@@ -199,4 +201,74 @@ async fn a_store_from_before_the_counter_starts_and_gains_one() {
     kms.forget_counters();
     let why = refusal(config(&dir, 1, Some(Arc::clone(&kms)))).await;
     assert!(why.contains("answered without one"), "{why}");
+}
+
+/// A node mero-kms has seen that starts on an empty data directory is refused before it takes a
+/// cluster key, so the same directory founds with `--accept-rollback`. One stopped with its key
+/// saved and no group formed is told both: an empty directory, and the flag or a new node id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_founder_mero_kms_has_seen_founds_on_an_empty_directory() {
+    use calimero_node::cluster_key::FILE;
+    let (seen, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let counter = Arc::new(MemoryCounter::default());
+    run_a_while(config(seen.path(), 1, Some(Arc::clone(&counter)))).await;
+
+    let mut cfg = config(dir.path(), 1, Some(counter));
+    let e = refusal(cfg.clone()).await;
+    assert!(e.contains("--accept-rollback"), "{e}");
+    assert!(!dir.path().join(FILE).exists());
+
+    // What a stop after the first checkpoint leaves: a store with no group formed.
+    let _bytes = std::fs::copy(seen.path().join(FILE), dir.path().join(FILE)).unwrap();
+    (cfg.bootstrap, cfg.accept_rollback) = (false, true);
+    run_a_while(cfg.clone()).await;
+    (cfg.bootstrap, cfg.accept_rollback) = (true, false);
+    let e = refusal(cfg.clone()).await;
+    for part in ["empty data directory", "--accept-rollback", "new node id"] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+
+    std::fs::remove_dir_all(dir.path()).unwrap();
+    std::fs::create_dir(dir.path()).unwrap();
+    cfg.accept_rollback = true;
+    run_a_while(cfg).await;
+}
+
+/// A counter whose answers are lost once it took what it is told.
+#[derive(Debug)]
+struct Unanswered(Arc<MemoryCounter>);
+
+impl Counter for Unanswered {
+    fn grant(&self) -> Option<Grant> {
+        self.0.grant()
+    }
+
+    fn raise(&self, to: Entry) -> CounterFuture<'_> {
+        Box::pin(async move {
+            let _taken = self.0.raise(to).await?;
+            Err(eyre::eyre!("not acknowledged"))
+        })
+    }
+
+    fn reset(&self, mark: u64) -> CounterFuture<'_> {
+        self.0.reset(mark)
+    }
+}
+
+/// A founder whose first checkpoint mero-kms does not acknowledge founds its cluster, under the
+/// key it made, when it is started again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_founder_without_its_first_checkpoint_founds_at_its_next_start() {
+    use calimero_node::cluster_key::FILE;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path(), 1, None);
+    let counter = Arc::new(MemoryCounter::default());
+    cfg.rollback = Some(Arc::new(Unanswered(Arc::clone(&counter))));
+    let e = refusal(cfg.clone()).await;
+    assert!(e.contains("not acknowledged"), "{e}");
+    let key = std::fs::read(dir.path().join(FILE)).unwrap();
+
+    cfg.rollback = Some(counter);
+    run_a_while(cfg).await;
+    assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), key);
 }
