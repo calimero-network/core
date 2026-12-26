@@ -7,9 +7,12 @@
   than its limit, and at least 4 of the 5 pairs are higher.
 - A figure that ends in "not judged" is only told.
 - A machine is discarded when CPU steal averages over 2 % across its runs, or over 5 % in two or more.
-- A p99 is judged only on a machine where the base's own runs lie within 20 % of their median.
+- A p99 is judged over all machines together: the median of the differences within each pair. The
+  noise is the median difference, up or down, between any two base runs of one machine; where it is
+  over the limit too, the p99 is not decided.
 """
 
+import itertools
 import json
 import statistics
 import sys
@@ -36,17 +39,31 @@ def steal(path):
 
 
 def judged(name, base, pr):
-    """"worse", "ok", "open" where the base itself is not steady, or nothing for a figure only told."""
-    if name not in LIMITS:
+    """"worse", "ok", or nothing for a figure only told or judged over all machines."""
+    if name not in LIMITS or "p99" in name:
         return ""
     limit, percent, _ = LIMITS[name]
     middle = statistics.median(base)
-    if "p99" in name and (max(base) - min(base)) / middle > 0.2:
-        return "open"
     more = statistics.median(pr) - middle
     more = 100 * more / middle if percent else more
     higher = sum(p > b for b, p in zip(base, pr))
     return "worse" if more > limit and higher >= 4 else "ok"
+
+
+def together(name, kept):
+    """Judges a figure over the pairs of every machine: "FAILED", "passed" or "NOT DECIDED"."""
+    limit = LIMITS[name][0]
+    rows = [m["rows"][name] for m in kept]
+    pairs = [100 * (p / b - 1) for r in rows for b, p in zip(r["base"], r["pr"])]
+    noise = statistics.median(
+        abs(100 * (b / a - 1)) for r in rows for a, b in itertools.combinations(r["base"], 2))
+    middle = statistics.median(pairs)
+    if len(kept) < MACHINES or noise > limit:
+        said = "NOT DECIDED"
+    else:
+        said = "FAILED" if middle > limit else "passed"
+    shown = ", ".join(f"{x:+.0f}" for x in pairs)
+    return said, f"{middle:+.1f} % in the middle, base against base {noise:.1f} %; all pairs in %: {shown}"
 
 
 def machine(d):
@@ -88,12 +105,16 @@ def verdict(dirs):
         if name not in LIMITS:
             continue
         limit, percent, needed = LIMITS[name]
+        if "p99" in name:
+            said, why = together(name, kept)
+            failed |= said == "FAILED"
+            print(f"- {said}: {name}, at most +{limit} %: {why}")
+            continue
         each = [m["rows"][name]["judged"] for m in kept]
-        steady = len(each) - each.count("open")
         if each.count("worse") >= needed:
             said, failed = "FAILED", True
         else:
-            said = "passed" if steady >= MACHINES else f"NOT DECIDED, {steady} steady machines of {MACHINES}"
+            said = "passed" if len(each) >= MACHINES else f"NOT DECIDED, {len(each)} machines of {MACHINES}"
         print(f"- {said}: {name}, at most +{limit}{' %' if percent else ''}: {', '.join(each)}")
     sys.exit(failed)
 
