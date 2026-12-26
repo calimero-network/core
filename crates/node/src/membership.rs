@@ -121,6 +121,7 @@ mod tests {
             learners: Vec::new(),
             stopped: None,
             restarts: 0,
+            holds_broken: 0,
         };
         assert!(may_be_the_only_copy(&group(&[1], false), 1));
         assert!(may_be_the_only_copy(&group(&[1, 2], true), 1));

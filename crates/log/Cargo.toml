@@ -16,6 +16,7 @@ futures-util.workspace = true
 openraft = { version = "0.10.2", features = ["serde", "type-alias"] }
 ring.workspace = true
 rocksdb.workspace = true
+rustix.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 hex.workspace = true

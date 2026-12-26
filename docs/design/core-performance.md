@@ -225,7 +225,6 @@ Decided: `Config::snapshot_scale_bytes` defaults to 16 MiB (`DEFAULT_SNAPSHOT_SC
 
 Building it found that the engine-driven cadence triggered builds on the leader only, so under a
 size-aware cadence a follower never snapshotted and never purged its log. Every replica now
-triggers its own (`every_replica_snapshots_when_the_cadence_is_size_aware`), as openraft's
-`LogsSinceLast` does. Snapshots are each replica's own and their format does not change, so nodes
+cuts its own by size (`every_replica_cuts_its_log_when_the_cadence_is_size_aware`). Snapshots are each replica's own and their format does not change, so nodes
 on different settings (a rolling upgrade from the fixed cadence) share a log safely: no Feature
 gate, no format raise.
