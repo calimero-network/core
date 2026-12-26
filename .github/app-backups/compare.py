@@ -58,7 +58,18 @@ def judged(shape, name, base, change):
     return "worse" if statistics.median(change) - middle > limit and higher >= len(base) - 1 else "ok"
 
 
+def told(d):
+    """What `drive.py` tells beside the pairs, if this machine has it."""
+    if (at := d / "switch.json").exists():
+        print("\nOnly told: a cluster that goes over with its backups, and a node away:\n")
+        for step, figures in json.loads(at.read_text()).items():
+            print(f"- {step}: {figures}")
+    print()
+
+
 def machine(d, shape, pairs):
+    if not pairs:
+        return told(d)
     runs = {s: [d / f"{s}-{i}.json" for i in range(1, pairs + 1)] for s in SIDES}
     reports = {s: [json.loads(p.read_text()) for p in runs[s]] for s in SIDES}
     stolen = [steal(p.with_suffix(".vmstat")) for s in SIDES for p in runs[s]]
@@ -88,11 +99,7 @@ def machine(d, shape, pairs):
               f"| {each} | {r['judged'] or 'only told'} |")
     for side in SIDES:
         print(f"\nRequests of the last run by route, {side}: {reports[side][-1]['routes']}")
-    if (told := d / "switch.json").exists():
-        print("\nA cluster that goes over with its backups, only told:\n")
-        for step, figures in json.loads(told.read_text()).items():
-            print(f"- {step}: {figures}")
-    print()
+    told(d)
 
 
 def verdict(shape, pairs, dirs):
