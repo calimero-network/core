@@ -1582,7 +1582,7 @@ impl Drop for CatchUp {
 }
 
 /// The code of a replica that waited to catch up and did not ([`not_caught_up`]).
-const NOT_CAUGHT_UP: &str = "NOT_CAUGHT_UP";
+pub(crate) const NOT_CAUGHT_UP: &str = "NOT_CAUGHT_UP";
 
 /// The code an upgrade run knows an app it upgraded already by ([`run_upgraded`]).
 pub(crate) const RUN_UPGRADED: &str = "RUN_UPGRADED";
@@ -8538,6 +8538,17 @@ impl Node {
                 }
             })
             .await
+    }
+
+    /// Whether this node shows, within `Config::read_wait`, that it applied all that `g`, the group
+    /// of `app_id`, had confirmed when this was asked. `false` too when no leader answered.
+    pub(crate) async fn applied_confirmed(&self, g: &Group<AppMachine>, app_id: &str) -> bool {
+        let wait = self.config.read_wait;
+        let applied = async {
+            let index = self.newest_entry(g, app_id).await?;
+            g.wait_applied(index, wait).await.then_some(())
+        };
+        matches!(tokio::time::timeout(wait, applied).await, Ok(Some(())))
     }
 
     /// Where a stream of `app_id`'s events from entry `from` on starts in `g`'s ring. A `from`
