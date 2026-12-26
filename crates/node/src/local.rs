@@ -198,6 +198,7 @@ fn node_configs(dir: &Path, ops_token: &str, options: &Options) -> eyre::Result<
             metrics_listen: None,
             replicas: usize::try_from(options.nodes.min(3))?,
             backup_dir: Some(dir.join("backups")),
+            backup_upload_state: None,
             recovery_dir: Some(dir.join("recovery")),
             restore_from: None,
             recover_from: None,

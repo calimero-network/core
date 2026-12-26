@@ -305,6 +305,21 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   it with the backups, and delete from a copy only what the node's own directory no
   longer holds. The node drops a segment once no backup left in its directory may
   need it, so delete old backups (`.snap` and `.manifest`) and leave `segments/` to it.
+- Without an uploader the node deletes no backup, however old. Each one of an app that changed is one more
+  whole copy of its state, so the directory grows for as long as anything is written. Delete old
+  backups by age, never the newest of an app, and watch the free space of the directory's disk:
+  the node has no metric for the directory's size.
+- Where an uploader copies the directory and `--backup-upload-state` names its state file, the node
+  drops such a segment only once that file says it is uploaded, and deletes old backups by itself:
+  those uploaded and written before the newest complete one
+  ([the rule](/protocol/operator/#backups)). So look for an older backup where the uploader
+  put it, not on the node. When its `parts.at` stands still, `keptBefore` does
+  too: what was written since stays, and the directory grows. After 7 days no segment is deleted
+  at all, and the log says `counts no file bytes as uploaded` with `kind="tooOld"`. Backups go on, and
+  copying does until the disk is low. Look at the file with `jq .parts`, and get the
+  uploader going again; the next passes then clean up. If you stop using an uploader for good, start the
+  node without `--backup-upload-state`: it then drops a segment as soon as no backup may need it, and
+  deletes no backup.
 - Copy them off the machine; the directory stands in for object storage.
   A file whose name starts with `.` or ends in `.tmp` is unfinished or the node's own
   note: skip it. Every other file is complete and sealed once it is there, and the node
@@ -319,7 +334,7 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   and memberships made after the system backup are lost when a cluster is
   founded again. Copy `--backup-dir` off every node at least as often as
   you can afford to lose; keep several generations per app (the files are
-  named by index, so a plain sync keeps them all) and prune by age.
+  named by index, so a sync that deletes nothing at its target keeps them all) and prune by age.
 - **RTO** (how long a restore takes) is about the time to read the backup
   once on the seed and stream it once to each other replica: seconds for
   megabytes, minutes for gigabytes. The app answers `409 APP_RESTORING`
@@ -348,7 +363,8 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
 1. Pick the backup: `{backup-dir}/{app}/{name}` and its `.manifest`, the
    newest one before the damage. Put both into the `--backup-dir` of a node
    that holds app replicas, under `{backup-dir}/{app}/` (the node that wrote
-   it already has them). For an app with files, put the files of `segments/` under
+   it already has them, unless it deleted them as [uploaded](#back-up-app-state): bring them
+   back, and restore soon, as they may go again once they are uploaded again). For an app with files, put the files of `segments/` under
    `{backup-dir}/{app}/segments/` too, without those whose names start with a dot: they are
    the notes of the node that wrote them. That node will seed the restore and become the
    app's first replica.
@@ -409,6 +425,8 @@ up: `503`), the app stays in `APP_RESTORING` until the seed takes it up again,
 the new group, from the backup the restore logged (its log warns `a restore
 that had stopped did not end`).
 Sending the restore again also starts it over, in a newer group.
+On a node with an uploader, look first whether the backup is still in the directory: where the request
+timed out, a clean-up may have come before the restore was known here. Bring it back from the uploads.
 Without a name it takes the same backup again, on a node that holds it; name another
 (`--backup <name>`) to restore from that one.
 One move or restore of an app runs at a time (`409 MOVE_IN_PROGRESS`).
@@ -481,6 +499,9 @@ cluster (the cluster identity and every app's keys derive from K_c).
    1, so beside the old files its own backups would not be clearly the newest: the founder
    refuses the directory it is founded from, and a node backs up nothing into one that
    holds a newer system backup than it writes.
+   With an uploader, give each new directory a new `--backup-upload-state` file too: the old one
+   says what is uploaded of the old directory, and the node would take it for the new one's file bytes.
+   The node deletes backups in its `--backup-dir` alone, never in `--restore-from`.
    Keep `--restore-from` on the founder until every app is restored.
 
    It opens `cluster-key/{release}` with its storage key (`no cluster key in
@@ -642,7 +663,36 @@ are kept.
 1. Make sure every node of the old cluster is stopped for good: `ops
    recover` is refused while one still answers (`409 OLD_CLUSTER_ANSWERS`).
 
-2. Attach a surviving recovery disk (or a copy of it) to a new node and found
+2. When several recovery disks survive, compare them first. Each holds what its
+   own node had applied, and only the apps that node hosted. Work on copies of
+   the disks, never on an only original. With the copies mounted side by side,
+   print what each file's header says:
+
+   ```bash
+   LC_ALL=C grep -aoEm1 '"group":[0-9]+,"index":[0-9]+,"writtenAt":[0-9]+' \
+     /mnt/*/operator/system.*.rbak /mnt/*/operator/app-*.rbak
+   ```
+
+   - Set aside everything from before the cluster was last founded: whole disks,
+     and on a copy that holds files of both, move each `system.*` and `app-*` file
+     whose `writtenAt` is earlier than that founding out of `operator/`. Each
+     founding starts the `system` log again at a low index under the same `group`,
+     so an older file can show a higher index. An app that was not restored after
+     that founding has only an older file: keep that one, with its `seg-<app>.*`
+     files.
+   - Among the `system` files left, the highest `index` holds the most, at the
+     same index the latest `writtenAt`. Attach the copy of that disk.
+   - Judge each app on its own. Within one `group` the higher `index` holds more.
+     A restore moves an app to a new group whose index starts low: take each
+     group's file with the highest `index` and compare their `writtenAt`; the
+     group where it is latest is the present one.
+   - Where another disk is further for an app, or alone has it, copy that disk's
+     `app-<app>.*` files into `operator/` on the attached copy before you restore
+     the app, and the app's `seg-<app>.*` files from every disk you kept. Copy
+     every `code-*` file the attached copy lacks before `ops recover`.
+   - Note the name and index of the file you chose for `system` and for each app.
+
+3. Attach a copy of that recovery disk to a new node and found
    the cluster on it with the same `--cluster`, governance flags and
    `--operator-key` as before, on an empty data directory:
 
@@ -654,7 +704,7 @@ are kept.
    It forms the system group alone under a new cluster key, writes no
    genesis, and waits.
 
-3. Bring the system state back from your machine:
+4. Bring the system state back from your machine:
 
    ```bash
    meroctl --api https://n1.eu1.example.com/ --ops-token "$OPS_TOKEN" \
@@ -665,6 +715,11 @@ are kept.
    one's signature and the attestation of the node that wrote it under your
    trust flags, opens the newest `system` file's and every `code` file's data
    key with the backup key, and sends only those (`POST /ops/recover`).
+   The answer's `index` must be that of the `system` file you chose. If it is
+   lower, that file was damaged and left out; if it is higher, a file you meant
+   to set aside is still there. In either case start no other node: stop the
+   founder, put the files right from the original disk, and begin again at step 3
+   on an empty data directory.
    People, organizations and packages are back; every app waits for its own
    file (`409 APP_RESTORING`). Start the other `--peers` without
    `--bootstrap`, each on an empty data directory too; they join as on any founding. A recovery disk does not hold all that an
@@ -673,20 +728,25 @@ are kept.
    `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
    `voters` for every organization and session group, which get theirs later.
 
-4. Restore each app from its file, signed with the operator key:
+5. Restore each app from its file, signed with the operator key:
 
    ```bash
    meroctl --operator-key-file operator.key ops restore <app> \
      --recovery-key-file operator-backup.key            # the app's newest file
    ```
 
+   With files of several disks side by side, name the one you chose with
+   `--recovery-file <name>`: it is refused if the node cannot read it. The answer's
+   `backup.index` says which state is back.
+
    The app's files (uploads, compute outputs) come back with it: the node
    opens their segments beside the app's file with the old cluster's file key
    the app's file carries, checks each against its hash and stores it as it is
    (`409 RECOVERY_SEGMENTS_MISSING` while one is missing or altered).
 
-5. Check the backup key the restored state names (`meroctl ops backup-key`),
-   and give the new nodes a recovery disk of their own (`--recovery-dir`).
+6. Check the backup key the restored state names (`meroctl ops backup-key`),
+   and give each new node a new, empty recovery disk (`--recovery-dir`) and a
+   new, empty `--backup-dir`, so that no directory holds files of both clusters.
 
 </Steps>
 

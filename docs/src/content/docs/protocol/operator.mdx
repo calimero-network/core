@@ -358,10 +358,40 @@ from the directory (`.unlisted` notes when the latest of them was written). A ba
 lists again is off that note. The segments of an app with no backup left in the directory
 go a day after the directory last changed.
 
+**With an uploader** (a program that copies the directory elsewhere, and whose state file, format 1,
+`--backup-upload-state` names) a segment goes only once it is uploaded too (`backup::uploads`). The file
+says so for all of them at once, in Unix seconds:
+`{ "format": 1, "parts": { "keptBefore": …, "at": … } }`. A segment counts as uploaded when it was
+last written (the later of its `ctime` and `mtime`) before `keptBefore`, or before `at` if that is earlier. What the node wrote since
+its process started counts only once `at` is later than that start. No segment counts while `at` is
+over 7 days old or in the future, while either time is 0 or missing, or while the file is not there, does not
+read, is over 64 MiB or of another format. The node reads it again before each clean-up, so its
+times may go back. A segment copied while `at` is in the future, as the node's clock is behind, gets `at` as
+its `mtime`, so that it waits for the uploader's next look. One dated later than the node's clock once `at` is not in the future any more is dated anew, to that clock, and waits for the next look. Without `--backup-upload-state` there is no uploader, and the rule above stands alone.
+
+With an uploader the node also deletes backups, a snapshot with its manifest, that nothing here
+needs any more (`CheckedGroup::drop_uploaded`). Every pass, for each group it covers, it looks for the
+newest complete backup: the newest that holds the app's state and whose segments are all in the directory. That one stays, and
+so does everything written after it, so while the newest backup still waits for bytes the
+complete one before it stays too. A backup before it goes once both of its files are uploaded; its
+segments follow in a later pass, by the rule above. A file counts as uploaded only by its entry in the
+state file's `done`, by its path in the directory: `"{app}/{name}": [size, mtime_ns, uploaded_at]`,
+where the size and the modification time in nanoseconds are those of the file now, and `uploaded_at`,
+Unix seconds, is at most 7 days old, not in the future and not before the file's `ctime`: one brought
+back for a restore stays until it is uploaded again. The uploader has to upload a file
+again once its entry is that old, or the backup stays for good. `parts` says nothing of it, but where the state
+file does not read, or a time in `parts` is 0 or missing, no backup counts either. None goes while it is
+not clear which is the newest, while one looked at does not read, while none of the newest 3
+is complete, or while the app is being restored or moved, from the moment the node takes the request. A backup of a group no pass covers here, as of a deleted app or
+one another node leads now, stays. Without an uploader the node deletes no backup.
+
+The log says once when no segment counts as uploaded (`counts no file bytes as uploaded`, with the
+`kind`: `unreadable`, `noParts`, `nothingYet`, `inTheFuture` or `tooOld`).
+
 A segment waits from just before the first backup that lists it is written until it is copied, over restarts too
 (`.waiting`, sealed), also once the app deleted the file or another node backs the app up.
 While an app's `.waiting` does not read, its backup is `unreadable` in the status and the node
-deletes no app's file bytes, as any may be one that waits; every app's backups and copying go on.
+deletes no app's file bytes, in its store or in the directory, as any may be one that waits; every app's backups and copying go on.
 One the node lacks is asked of the app's other replicas in the time the pass has left,
 which serve it while the app lists it; a replica that takes over 5 seconds is not asked
 again in that pass. Meanwhile the node's own clean-up leaves it
@@ -382,12 +412,16 @@ cannot read, as those of a later release, are named beside it (`unreadBackups`).
   under such a name, synced and renamed.
 - `X.snap.manifest` is final once `X.snap` is there. A crash between the two leaves a
   manifest alone, which a later pass may write again.
-- No other file is changed after that.
+- No other file is changed after that, but the time of a segment that is dated in the future may be.
 - Names starting with `.` are the node's own notes: not part of a backup, and not to be
   copied into another node's directory, whose own they would replace.
 - `cluster-key/` and `code/` files are sealed with a fresh nonce, so two nodes' files of
   one name differ, and either serves. A segment is the same bytes on every node.
-- The node deletes segments only, as above, and nothing else in the directory.
+- The node deletes segments and, with an uploader, uploaded backups, as above, and nothing else in
+  the directory. It moves no
+  directory that holds segments, only single files into place.
+- The uploader's state file is not in the directory. The node reads it and never writes it: write it
+  under another name and rename it, so that the node never reads half of it.
 
 **The newest backup** is the one whose manifest says it was written last, as long
 as no other is at a higher log index (`backup::find_newest`). Neither says it

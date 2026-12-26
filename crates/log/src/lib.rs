@@ -93,7 +93,8 @@ pub struct Config {
     /// shrank since: a state within one `scale` keeps the base
     /// cadence, a `k`-unit state snapshots every `k` intervals (capped at
     /// [`MAX_SNAPSHOT_SCALE`]), so the re-seal stays a bounded fraction of the
-    /// bytes written. The engine drives these builds itself, since openraft's
+    /// bytes written. It also waits until the log since the last one takes over two
+    /// budgets ([`LogBudget`]). The engine drives these builds itself, since openraft's
     /// policies are only `LogsSinceLast(n)` and `Never`, on the leader alone:
     /// a follower snapshots when it needs one to cut its log ([`LogBudget`]).
     pub snapshot_scale_bytes: Option<u64>,
@@ -686,10 +687,11 @@ trait RpcTarget: Send + Sync {
     /// The size-aware snapshot check ([`snapshot_supervisor`]): if this node
     /// has applied enough entries past the group's last snapshot
     /// for the state's size (`snapshot_every * clamp(state_bytes / scale, 1,
-    /// MAX_SNAPSHOT_SCALE)`), trigger a build. A follower keeps no file and records a
+    /// MAX_SNAPSHOT_SCALE)`) and their log is long enough ([`cut::is_long_after`]),
+    /// trigger a build. A follower keeps no file and records a
     /// snapshot only to cut its log ([`RpcTarget::cut_log`]). A stopped core or a
     /// group without the entries does nothing.
-    fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()>;
+    fn snapshot_if_due(&self, every: u64, scale: u64, budget: LogBudget) -> BoxFuture<()>;
     /// Keep the snapshot file at rest only where the group is led ([`snapshot_supervisor`]).
     /// While no leader is known, whatever was kept stays.
     fn follow_leader(&self) -> BoxFuture<()>;
@@ -858,13 +860,7 @@ impl<M: Machine> Group<M> {
             fresh_from.set(0, within);
             return Some((purged, cut::decide_uncounted(purged, covered)?));
         };
-        let applied = self.applied();
-        let log = cut::Extent {
-            purged,
-            applied,
-            last: m.last_log_index.unwrap_or(0).max(applied),
-            bytes,
-        };
+        let log = cut::Extent::of(&m, self.applied(), bytes);
         let sealed = fresh_from.last_sealed();
         fresh_from.set(cut::fresh_from(log, state_bytes, budget, sealed), within);
         let answers = |id: NodeId| answers_heartbeats(&m, id, within);
@@ -2761,17 +2757,15 @@ impl<M: Machine> RpcTarget for Group<M> {
         })
     }
 
-    fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()> {
+    fn snapshot_if_due(&self, every: u64, scale: u64, budget: LogBudget) -> BoxFuture<()> {
         let status = self.status();
         // A follower takes one when its log's size asks for it ([`Self::cut_log`]).
-        let by_size = || {
-            let db = &self.reopen.db;
-            let known = |size: eyre::Result<Option<u64>>| size.is_ok_and(|s| s.is_some());
-            known(db.log_bytes(self.id)) && known(db.state_bytes(self.id))
-        };
+        let db = &self.reopen.db;
+        let known = |size: eyre::Result<Option<u64>>| size.ok().flatten();
+        let sizes = known(db.log_bytes(self.id)).zip(known(db.state_bytes(self.id)));
         let follows = self.state.flags.led_elsewhere.load(Ordering::Acquire);
         // A stopped core would answer an error.
-        if status.stopped.is_some() || (follows && by_size()) {
+        if status.stopped.is_some() || (follows && sizes.is_some()) {
             return Box::pin(std::future::ready(()));
         }
         // No snapshot yet: both 0, so the first build lands at the base cadence, as
@@ -2783,9 +2777,13 @@ impl<M: Machine> RpcTarget for Group<M> {
         let raft = self.raft();
         // openraft cuts the log only up to a snapshot it knows of, and a seal for a follower
         // moves the record alone.
-        let known = raft.metrics().borrow_watched().snapshot;
-        let at = cadence_from(at, known.map(|l| l.index));
-        if !snapshot_due(status.applied, at, bytes, every, scale) {
+        let m = raft.metrics().borrow_watched().clone();
+        let at = cadence_from(at, m.snapshot.map(|l| l.index));
+        let long = sizes.is_none_or(|(log_bytes, state_bytes)| {
+            let log = cut::Extent::of(&m, status.applied, log_bytes);
+            cut::is_long_after(log, state_bytes, at, budget)
+        });
+        if !long || !snapshot_due(status.applied, at, bytes, every, scale) {
             return Box::pin(std::future::ready(()));
         }
         Box::pin(async move {
@@ -3796,7 +3794,7 @@ const CHECKS_AT_ONCE: usize = 8; // groups
 /// Every [`SNAPSHOT_CHECK_EVERY`], have each group keep its snapshot file only where it is led
 /// ([`RpcTarget::follow_leader`]) and, under a size-aware cadence
 /// ([`Config::snapshot_scale_bytes`]; openraft's own policy is then `Never`), build a snapshot if
-/// it has applied enough entries here past its last one for the state's size
+/// it has applied enough entries here past its last one for the state's size and their log is long
 /// ([`RpcTarget::snapshot_if_due`]); then have it cut its log if that outgrew its budget
 /// ([`RpcTarget::cut_log`]). Spawned once; ends when the engine drops.
 async fn snapshot_supervisor(
@@ -3825,7 +3823,7 @@ async fn snapshot_supervisor(
         let check = |t: Arc<dyn RpcTarget>| async move {
             t.follow_leader().await;
             if let Some(scale) = scale {
-                t.snapshot_if_due(every, scale).await;
+                t.snapshot_if_due(every, scale, budget).await;
             }
             t.cut_log(budget).await;
         };
@@ -3894,7 +3892,7 @@ mod heartbeat_ticks {
         fn drop_data(&self) -> eyre::Result<()> {
             unreachable!()
         }
-        fn snapshot_if_due(&self, _: u64, _: u64) -> BoxFuture<()> {
+        fn snapshot_if_due(&self, _: u64, _: u64, _: LogBudget) -> BoxFuture<()> {
             unreachable!()
         }
         fn follow_leader(&self) -> BoxFuture<()> {

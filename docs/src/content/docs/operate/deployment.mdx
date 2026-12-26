@@ -113,7 +113,7 @@ ramfs only.
    A founder lost later is replaced like any [lost node](/operate/runbooks/#a-node-is-lost): with a new node id and without `--bootstrap`.
    Never let a script add `--accept-rollback`: it is an operator's decision about one start.
    A founder started with `--restore-from` keeps that flag until every app is restored.
-   Each founding gets a `--backup-dir` and a `--recovery-dir` of its own.
+   Each founding gets a `--backup-dir`, its `--backup-upload-state` file and a `--recovery-dir` of its own.
    Founding again without `--restore-from` gives a new cluster identity, which job nodes need (`--cluster-identity`).
 
 3. **Start them all** with `merod --node nX run`. The founder writes the

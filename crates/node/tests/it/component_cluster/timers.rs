@@ -257,13 +257,13 @@ async fn a_timed_out_tick_is_not_logged_and_its_slot_runs_again() {
         .await
         .map(|a| a.app_id)
         .unwrap();
-    // Ticks whose entry time is within the next hour and 1.5 s spin past the deadline.
+    // Ticks whose entry time is within the next hour and 5 s spin past the deadline.
     let stall = alice
         .apps()
         .call(
             &app,
             "stallBeats",
-            Some(json!({ "ms": (HOUR + 1500).to_string() })),
+            Some(json!({ "ms": (HOUR + 5000).to_string() })),
             None,
             None,
             None,
@@ -274,21 +274,19 @@ async fn a_timed_out_tick_is_not_logged_and_its_slot_runs_again() {
     let leader = c.app_leader(&app).unwrap();
     let at = c.applied_on(leader, &app);
     c.advance_all(HOUR);
-    tokio::time::sleep(Duration::from_millis(700)).await;
     // Not logged as a tick: the timer has no applied slot. Each timed-out run leaves its usage (`componentUnloggedRun`), and
     // nothing else.
+    applied_past(&c, leader, &app, at).await;
+    let now = c.nodes[leader].as_ref().unwrap().node.app_clock().now_ms();
+    assert!(now < until, "nothing was logged while ticks timed out");
     let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
     assert_eq!(
         g.read_local(|m, _| m.state.component.head.timers.get("beat").copied()),
         None,
         "a timed-out tick was logged"
     );
-    assert!(
-        c.applied_on(leader, &app) > at,
-        "a timed-out tick's usage was not logged"
-    );
     assert!(beats(&alice, &app).await.is_empty());
-    let rows = beats_reach(&alice, &app, 1, 10).await;
+    let rows = beats_reach(&alice, &app, 1, 20).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let rows_later = beats(&alice, &app).await;
     assert_eq!(rows_later, rows, "{rows_later:?}");

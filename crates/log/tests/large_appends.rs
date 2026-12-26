@@ -447,16 +447,18 @@ async fn many_groups_catch_one_follower_up_and_small_writes_reach_it_meanwhile()
     let behind = backlogs(&c, 12, 4, MAX_ENTRY_BYTES).await;
     assert!(c.net.down.lock().unwrap().remove(&3));
     let caught_up = |(groups, last): &(Replicas, u64)| groups[&3].applied() >= *last;
-    let from = Instant::now();
+    let by = Instant::now() + PATIENCE;
     let mut meanwhile = 0;
-    while !behind.iter().all(caught_up) {
+    loop {
         let index = write(&c.groups, vec![1, 1]).await;
-        let there = &c.groups[&3];
-        assert!(there.wait_applied(index, Duration::from_secs(2)).await);
-        assert!(from.elapsed() < Duration::from_secs(25), "not caught up");
+        let left = by.saturating_duration_since(Instant::now());
+        assert!(c.groups[&3].wait_applied(index, left).await, "not there");
+        if behind.iter().all(caught_up) {
+            break;
+        }
         meanwhile += 1;
     }
-    assert!(meanwhile > 1);
+    assert!(meanwhile > 1, "small writes waited for the large ones");
     assert_eq!(c.net.refused.load(Ordering::SeqCst), 0);
 }
 

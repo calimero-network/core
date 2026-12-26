@@ -442,7 +442,7 @@ async fn export_whole(
     let me = asking(&p)?;
     let running = Running::take(&node, &app.app_id)?;
     let slot = export_slot(&node, &me, &app.app_id, true)?;
-    let group = hosted_group(&node, &app)?;
+    let group = level_group(&node, &app).await?;
     // The request that only asks for the step-up spends nothing, and a refused approval no token.
     if confirm.is_some() {
         require_export_budget(&node, &me)?;
@@ -483,13 +483,23 @@ async fn export_whole(
     )
 }
 
-/// The group of `app` this node hosts, else `503`.
-fn hosted_group(node: &Node, app: &AppRecord) -> Result<Arc<Group<AppMachine>>, ApiError> {
-    node.hosted(&app.app_id)
+/// The group of `app` this node hosts, once it holds every write confirmed so far
+/// ([`Node::applied_confirmed`]), else `503`.
+async fn level_group(node: &Node, app: &AppRecord) -> Result<Arc<Group<AppMachine>>, ApiError> {
+    let group = (node.hosted(&app.app_id))
         .filter(|g| g.id() == app.group)
         .ok_or_else(|| {
             ApiError::unavailable("this node does not host the app; ask one of its replicas")
-        })
+        })?;
+    if !node.applied_confirmed(&group, &app.app_id).await {
+        return Err(ApiError::new(
+            503,
+            crate::node::NOT_CAUGHT_UP,
+            "this replica could not show that it holds all of the app's writes; try again, or ask \
+             another of its replicas",
+        ));
+    }
+    Ok(group)
 }
 
 /// What building a whole export may take: files listed, bytes of state and time.
