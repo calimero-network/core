@@ -1037,12 +1037,14 @@ mod tests {
             json!({ "fuel": over, "wallMs": "1" }),
             json!({ "fuel": "1", "wallMs": (MAX_STATED_WALL_MS + 1).to_string() }),
             json!({ "fuel": "99999999999999999999999", "wallMs": "1" }),
+            json!({ "fuel": format!("{}1", "0".repeat(MAX_STATED_BUDGET_BYTES)), "wallMs": "1" }),
             json!({ "fuel": "1" }),
             json!({ "fuel": "1", "wallMs": "1", "cpu": "1" }),
             json!("1,1"),
             json!(null),
         ] {
-            let e = stated_budget(Some(&bad)).unwrap_err();
+            let raw = serde_json::value::to_raw_value(&bad).unwrap();
+            let e = stated_budget(Some(&raw)).unwrap_err();
             assert_eq!((e.status, e.code.as_str()), (400, "BAD_MAX_USAGE"), "{bad}");
         }
     }
