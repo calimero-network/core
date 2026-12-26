@@ -3659,11 +3659,20 @@ enum Leaves {
 
 /// Hold a replica move at `point`, one that adds a node and takes `leaves` out, and let its app go
 /// to another organization with the record from before the move: the node that joins keeps its
-/// copy, and the move ends on its target.
-async fn a_move_whose_app_leaves_ends(point: &'static str, leaves: Leaves, version: Option<&str>) {
+/// copy, and the move ends on its target. A cluster held at 1.0.9 is raised between the two writes of
+/// the app's move; one at this build's version (`None`) refuses such a record, and the app stays.
+async fn a_move_whose_app_leaves_ends(
+    point: &'static str,
+    leaves: Leaves,
+    version: Option<&'static str>,
+) {
+    use crate::common::egress::{lands_before_root_knows, raise_between_the_writes};
     use calimero_node::testing::{advertise_cluster_version, hold_org_moves, parked_org_moves};
     use harness::poll::{until, EVENTUALLY};
     let c = Cluster::start_with(4, |cfg| {
+        if version.is_some() {
+            lands_before_root_knows(cfg);
+        }
         advertise_cluster_version(&cfg.public_url, version);
     })
     .await;
@@ -3696,7 +3705,7 @@ async fn a_move_whose_app_leaves_ends(point: &'static str, leaves: Leaves, versi
     .await;
     let dirs: Vec<PathBuf> = (0..4).map(|i| node(i).config.data_dir.clone()).collect();
     for dir in &dirs {
-        hold_org_moves(dir, true);
+        hold_org_moves(dir, 0, true);
     }
     let mover = c.client(0);
     mover.use_session(alice.session().await.unwrap()).await;
@@ -3705,7 +3714,7 @@ async fn a_move_whose_app_leaves_ends(point: &'static str, leaves: Leaves, versi
         async move { mover.apps().app_move(&kv, &acme, None, Some(&mut pk)).await }
     });
     until(EVENTUALLY, "the organization move read the record", || {
-        leaving.is_finished() || dirs.iter().any(|dir| parked_org_moves(dir) == 1)
+        leaving.is_finished() || dirs.iter().any(|dir| parked_org_moves(dir, 0) == 1)
     })
     .await;
     assert!(!leaving.is_finished(), "{:?}", leaving.await);
@@ -3722,16 +3731,27 @@ async fn a_move_whose_app_leaves_ends(point: &'static str, leaves: Leaves, versi
         }
     });
     until(EVENTUALLY, point, || node(at).move_held_at() == Some(point)).await;
+    let raised = version == Some("1.0.9");
     for dir in &dirs {
-        hold_org_moves(dir, false);
+        hold_org_moves(dir, 1, raised);
+        hold_org_moves(dir, 0, false);
     }
-    let _left = leaving.await.unwrap().unwrap();
+    if raised {
+        let nodes: Vec<_> = (0..4).map(|i| Arc::clone(node(i))).collect();
+        raise_between_the_writes(&nodes).await;
+    }
+    let left = leaving.await.unwrap();
+    let leaves = version.is_some();
+    match left {
+        Ok(_) => assert!(leaves, "a record from before the replica move went along"),
+        Err(e) => assert!(!leaves && e.to_string().contains("changed while"), "{e}"),
+    }
     let joined = usize::try_from(joins).unwrap() - 1;
-    until(EVENTUALLY, "the older record is Acme's", || {
+    until(EVENTUALLY, "the older record is Acme's, or none is", || {
         [at, joined].iter().all(|i| {
             node(*i).sys(|s| {
                 let app = &s.apps.records[&kv];
-                app.org == acme && !app.replicas.contains(&joins)
+                (app.org == acme) == leaves && !(leaves && app.replicas.contains(&joins))
             })
         })
     })
@@ -3745,11 +3765,15 @@ async fn a_move_whose_app_leaves_ends(point: &'static str, leaves: Leaves, versi
     node(at).stop_move_at(None, false);
     let _moved = moving.await.unwrap().unwrap();
     let both = (sorted(target.clone()), sorted(target.clone()));
-    until(EVENTUALLY, "the move's replicas hold the app", || {
-        voters_and_record(&c, joined, &kv) == both
-    })
+    until(
+        EVENTUALLY,
+        "the move ended and its replicas hold the app",
+        || {
+            let ended = node(joined).sys(|s| s.apps.records[&kv].moving.is_none());
+            ended && voters_and_record(&c, joined, &kv) == both
+        },
+    )
     .await;
-    assert!(node(joined).sys(|s| s.apps.records[&kv].moving.is_none()));
     let index = set(&alice, &kv, "after", "1").await;
     for id in &target {
         let i = usize::try_from(*id).unwrap() - 1;
@@ -3760,28 +3784,39 @@ async fn a_move_whose_app_leaves_ends(point: &'static str, leaves: Leaves, versi
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_ends_though_its_app_went_to_another_organization_after_its_voter_change() {
-    a_move_whose_app_leaves_ends("voted", Leaves::AFollower, None).await;
+    a_move_whose_app_leaves_ends("voted", Leaves::AFollower, Some("1.0.9")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_ends_though_its_app_went_to_another_organization_before_its_voter_change() {
-    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, None).await;
+    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, Some("1.0.9")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_that_adds_a_node_ends_though_its_app_went_to_another_organization() {
-    a_move_whose_app_leaves_ends("voted", Leaves::Nobody, None).await;
+    a_move_whose_app_leaves_ends("voted", Leaves::Nobody, Some("1.0.9")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_that_votes_its_leader_out_ends_though_its_app_went_to_another_organization() {
-    a_move_whose_app_leaves_ends("voted", Leaves::ItsLeader, None).await;
+    a_move_whose_app_leaves_ends("voted", Leaves::ItsLeader, Some("1.0.9")).await;
 }
 
 /// Below the cluster version that names moves too, where such a move writes the record once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_without_steps_that_adds_a_node_ends_though_its_app_went_to_another_organization() {
     a_move_whose_app_leaves_ends("voted", Leaves::Nobody, Some("1.0.0")).await;
+}
+
+/// At this build's version the older record does not go along, wherever the replica move is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_stays_when_its_replicas_move_before_its_organization_lets_go() {
+    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_stays_when_its_leader_is_voted_out_before_its_organization_lets_go() {
+    a_move_whose_app_leaves_ends("voted", Leaves::ItsLeader, None).await;
 }
 
 /// A replica added to an app restored on one node starts from the snapshot its group serves,

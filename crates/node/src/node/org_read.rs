@@ -638,7 +638,7 @@ impl Node {
                     .cloned(),
                 members_digest: o.filter(|_| body.members).map(Org::members_digest),
                 app: app
-                    .and_then(|a| m.state.apps.records.get(a))
+                    .and_then(|a| m.state.apps.in_use(a))
                     .filter(|a| a.org == org)
                     .cloned(),
                 upgraded: (body.run.as_ref().zip(app))

@@ -225,9 +225,10 @@ async fn a_membership_change_counts_for_streams_before_roots_mirror_has_it() {
 
 /// A member of the organization an app left is no member of the app's, whatever root's mirror
 /// still names.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands() {
-    let mut w = open(false).await;
+async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands_in(
+    lag: Lag,
+) {
+    let mut w = open_with(false, |cfg| lag.configure(cfg)).await;
     let target = s(&w
         .alice
         .orgs()
@@ -236,16 +237,30 @@ async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirr
         .map(wire)
         .unwrap()["orgId"]);
     assert_eq!(stream(&w, &w.bob).await.unwrap(), file_bytes());
-    hold_mirrors(&w.c, true);
-    let _moved = w
-        .alice
-        .apps()
-        .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
-        .await
-        .unwrap();
+    let moving = lagging(&mut w, &target, lag).await;
+    if lag == Lag::LetGo {
+        assert!(stream(&w, &w.bob).await.is_err(), "let go");
+        moving.ends().await;
+        not_found(stream(&w, &w.bob).await, "moved");
+        assert_eq!(stream(&w, &w.alice).await.unwrap(), file_bytes(), "owner");
+        return;
+    }
     not_found(stream(&w, &w.bob).await, "moved, mirror behind");
     assert_eq!(stream(&w, &w.alice).await.unwrap(), file_bytes(), "owner");
-    hold_mirrors(&w.c, false);
+    moving.ends().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands() {
+    a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands_in(Lag::Landed)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands_while_it_moves(
+) {
+    a_member_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands_in(Lag::LetGo)
+        .await;
 }
 
 const START_LIMIT: u32 = 1; // egress starts a minute the limit tests allow: its wait is too long for the client to retry

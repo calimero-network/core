@@ -2143,12 +2143,7 @@ pub fn read_only_in(node: &Node, app: &crate::types::AppRecord, account: Option<
         let Some(app) = fresh_record(s, app) else {
             return false;
         };
-        // Only through teams: a name, or the whole organization, writes.
-        let teams = app.access.teams();
-        if teams.is_empty() || a == app.owner || app.access.org_wide() || app.access.names(a) {
-            return false;
-        }
-        org.is_some_and(|o| teams.iter().all(|t| !o.writes_team(a, t)))
+        org.is_some_and(|o| o.only_reads(a, app))
     })
 }
 

@@ -53,7 +53,7 @@ pub use approvals::{
     egress_args, managed_package_args, ApprovedReleases, Deadlines, EgressSet, ManagedPackages,
     OutboundApproved, VersionDeadline,
 };
-pub use apps::{Apps, MOVE_REPLACED};
+pub use apps::{Apps, CHANGED_WHILE_MOVING, MOVE_ENDED, MOVE_REPLACED, MOVE_WAITS};
 pub use byte_caps::ByteCaps;
 pub use compute::Compute;
 pub use deployments::DeploymentTables;
@@ -78,6 +78,7 @@ pub use orgs::tenant_marks_lag;
 pub use orgs::Orgs;
 pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
+    AN_APP_MOVES,
 };
 pub use packages::Packages;
 pub use packages::{PublisherBound, Uninstalled, HANDOVER_NEEDS_APPROVE_RELEASES};
@@ -3006,6 +3007,10 @@ impl SystemState {
     fn remove_app(&mut self, app_id: &str) {
         self.set_app_file_bytes(app_id, 0);
         let _gone = self.apps.records.remove(app_id);
+        // Root would hand an app deleted here to where it went once, not delete it.
+        if self.cluster_brings(cluster_version::Feature::WaitingMoves) {
+            let _note = self.apps.moved_out.remove(app_id);
+        }
         self.forget_app_origins(app_id);
         self.forget_operator_grants(&Grantee::App(app_id.to_owned()));
         // A grant from or to the app goes with it. The accounts and apps that name it are
@@ -5226,6 +5231,12 @@ impl SystemState {
             .is_some_and(|v| compare_versions(v, feature.since()) != std::cmp::Ordering::Less)
     }
 
+    /// Whether a member whose row on an open team is read-only may not make it a member's.
+    #[must_use]
+    pub fn readers_stay(&self) -> bool {
+        self.cluster_brings(cluster_version::Feature::WaitingMoves)
+    }
+
     /// Whether `group` is a session group, or the tenant group of an organization that exists.
     #[must_use]
     pub(crate) fn is_family_group(&self, group: u64) -> bool {
@@ -5805,6 +5816,7 @@ fn set_team_row(
     role: TeamRole,
     capabilities: Option<u32>,
     actor: &str,
+    readers_stay: bool, // `SystemState::readers_stay`
 ) -> Result<(), Rejection> {
     use crate::types::caps;
 
@@ -5815,7 +5827,11 @@ fn set_team_row(
     let joins_self = actor == account
         && role == TeamRole::Member
         && t.join == TeamJoin::Everyone
-        && o.in_team(actor, team);
+        && if readers_stay {
+            o.writes_team(actor, team)
+        } else {
+            o.in_team(actor, team)
+        };
     let manages = o.manages_team(actor, team)
         || (role != TeamRole::Lead && o.may(actor, Some(team), caps::MANAGE_MEMBERS));
     if !joins_self && !manages {
@@ -5897,12 +5913,21 @@ pub fn judge_team_rows(
     account: &str,
     rows: &[TeamRow],
     actor: &str,
+    readers_stay: bool, // `SystemState::readers_stay`
 ) -> Result<(), Rejection> {
     check_team_batch(rows.iter().map(|r| r.team.as_str()))?;
     let mut next = o.clone();
     for row in rows {
         let role = row.role.unwrap_or(TeamRole::Member);
-        set_team_row(&mut next, &row.team, account, role, row.capabilities, actor)?;
+        set_team_row(
+            &mut next,
+            &row.team,
+            account,
+            role,
+            row.capabilities,
+            actor,
+            readers_stay,
+        )?;
     }
     Ok(())
 }
@@ -6684,7 +6709,7 @@ impl SystemCmd {
             Self::UndoUpgrade { .. } => Area::Updates,
             Self::TransferApp { .. } | Self::SpendJointExport { .. } => Area::Apps,
             Self::MoveApp { .. } => Area::Apps,
-            Self::ReleaseApp { .. } => Area::Apps,
+            Self::ReleaseApp { .. } | Self::KeepApp { .. } | Self::LandApp { .. } => Area::Apps,
             Self::SetDelegation { .. } => Area::Apps,
             Self::LinkApp { .. } => Area::Apps,
             Self::DeleteApp { .. } => Area::Apps,
@@ -6982,6 +7007,12 @@ impl SystemCmd {
                 source: Some(_),
                 ..
             } => Scope::Org(to_org.clone()),
+            // By the source it names: root may name the target already.
+            Self::ReleaseApp {
+                judged: Some(judged),
+                ..
+            } => Scope::Org(judged.app.org.clone()),
+            Self::KeepApp { org, .. } | Self::LandApp { org, .. } => Scope::Org(org.clone()),
             Self::ReleaseApp { app_id, .. } => Scope::OfApp(app_id.clone()),
             // An instance's invites and links live with the instance.
             Self::CreateAppInvite { invite, .. } => Scope::OfApp(invite.app.clone()),
@@ -7291,6 +7322,46 @@ pub struct MovePayer {
     pub app_file_bytes: BTreeMap<AppId, u64>,
     pub payer_file_bytes: BTreeMap<String, u64>,
     pub compute: BTreeMap<AppId, BTreeMap<String, RunSlot>>,
+}
+
+/// What the target judged a move of an app to another organization on: the source lets go only
+/// of this ([`SystemCmd::ReleaseApp`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JudgedMove {
+    pub app: AppRecord,                     // as the source held it
+    pub reached: Vec<(AccountId, OrgRole)>, // who is brought along, at their role in the source
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub read_only: BTreeSet<AccountId>, // who of them only reads it
+    pub owner_reached: bool,                // whether its owner reached it
+    pub nonce: String,                      // the move's id
+}
+
+/// Where an app that left an organization went ([`SystemCmd::ReleaseApp`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MovedOut {
+    To(OrgId),                       // to a target that held it already
+    By { to: OrgId, nonce: String }, // to one where the move `nonce` waited
+}
+
+impl MovedOut {
+    #[must_use]
+    pub fn to(&self) -> &OrgId {
+        match self {
+            Self::To(to) | Self::By { to, .. } => to,
+        }
+    }
+}
+
+/// A move into this organization its source has not let go of, or that did not land yet: no app,
+/// member or team of the organization, and no reader's to see.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingMove {
+    pub to: OrgId, // this organization
+    pub judged: JudgedMove,
+    pub actor: AccountId,
 }
 
 /// What a person consents to when setting an update policy
@@ -7631,6 +7702,10 @@ pub enum SystemCmd {
         /// of the target's apps.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payer: Option<Box<MovePayer>>,
+        /// The move is judged here and waits ([`WaitingMove`]) until [`Self::LandApp`]; answers
+        /// the [`JudgedMove`]. Always from [`cluster_version::Feature::WaitingMoves`] on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        waits: bool,
     },
     /// The second half of a `MoveApp`: the source
     /// organization's tenant group lets app `app_id` go to `to_org`, once the
@@ -7647,6 +7722,27 @@ pub enum SystemCmd {
         consent: Value,
         #[serde(default)]
         bring_members: bool,
+        /// What the target judged: refused unless the app's record is this one still and
+        /// exactly those named reach it, at that role. Absent where the target took the app already.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        judged: Option<Box<JudgedMove>>,
+    },
+    /// Settles a move out of `org` that its own request did not end: where the app is still
+    /// here its record changes, so no release judged before applies after. Answers `released`,
+    /// whether `org` let it go by the move `nonce`. Written by the node, on `org`'s tenant group.
+    KeepApp {
+        org: OrgId,
+        app_id: AppId,
+        nonce: String,
+    },
+    /// Ends the move `nonce` waiting in `org`: the app, its people and its team rows arrive
+    /// where the source `released` it, else nothing of it stays. The source has let go, so
+    /// nothing is judged again. Written by the node, on `org`'s tenant group.
+    LandApp {
+        org: OrgId,
+        app_id: AppId,
+        nonce: String,
+        released: bool,
     },
     DeleteApp {
         app_id: AppId,
@@ -8835,6 +8931,10 @@ pub enum SystemCmd {
         /// authoritative for them from here on.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         apps: Vec<crate::types::AppRecord>,
+        /// Of those, the ones root was handed by a move and has no report of yet
+        /// ([`Apps::moved_in`]).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        moved_in: BTreeMap<AppId, String>,
     },
     /// Node-written, never from a client, once: what a cluster founded again
     /// from its backups puts back into an organization's tenant group before
@@ -9786,12 +9886,15 @@ impl SystemMachine {
         if !keeps_registries(&cmd) {
             self.registries_epoch = next_registries_epoch();
         }
+        // A landing takes nothing away, also where it makes the package's app team.
+        let lands = matches!(cmd, SystemCmd::LandApp { .. });
+        let held = (!lands).then(|| self.state.held_by_who_moves_in());
         let m = &mut Apply {
             state: &mut self.state,
             role: &self.role,
             cluster: &self.cluster,
         };
-        match cmd.area() {
+        let applied = match cmd.area() {
             Area::Fleet => fleet::apply(m, cmd),
             Area::Packages => packages::apply(m, cmd),
             Area::Apps => apps::apply(m, cmd),
@@ -9804,7 +9907,9 @@ impl SystemMachine {
             Area::SignUp => sign_up::apply(m, cmd),
             Area::Orgs => orgs::apply(m, cmd),
             Area::Updates => updates::apply(m, cmd),
-        }
+        };
+        self.state.leave_waiting_moves(&held.unwrap_or_default());
+        applied
     }
 }
 

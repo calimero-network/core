@@ -310,9 +310,8 @@ async fn a_member_demoted_to_guest_exports_nothing_before_roots_mirror_has_it() 
 /// An admin of the organization an app left exports nothing more of it, before root's mirror has the
 /// move and on a node that holds no copy of the app's new organization: the export under way is
 /// cut, and the node says it is behind to everyone until it knows where the app is.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_admin_of_the_organization_an_app_left_exports_nothing_more() {
-    let mut w = open(false).await;
+async fn an_admin_of_the_organization_an_app_left_exports_nothing_more_in(lag: Lag) {
+    let mut w = open_with(false, |cfg| lag.configure(cfg)).await;
     let (dave, mut dave_pk) = signed_up(&w.c, 1, "dave").await;
     join(&w.alice, &mut w.alice_pk, &w.org, "admin", &dave).await;
     let _s = dave.sign_in(&mut dave_pk).await;
@@ -333,10 +332,7 @@ async fn an_admin_of_the_organization_an_app_left_exports_nothing_more() {
     let _first = futures_util::StreamExt::next(&mut chunks).await.unwrap();
 
     node.read_org_remotely(&target, true);
-    hold_mirrors(&w.c, true);
-    let apps = w.alice.apps();
-    let moved = apps.app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk));
-    let _moved = moved.await.unwrap();
+    let moving = lagging(&mut w, &target, lag).await;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     let mut cut = false;
     while let Some(chunk) = futures_util::StreamExt::next(&mut chunks).await {
@@ -347,7 +343,7 @@ async fn an_admin_of_the_organization_an_app_left_exports_nothing_more() {
     }
     // Asked once no export runs: a second one at a time is refused 503 too.
     let answers = [asked(&dave).await, asked(&owner).await];
-    hold_mirrors(&w.c, false);
+    moving.ends().await;
     assert_eq!(answers, [503, 503]);
     assert!(cut, "the export under way was cut");
     let mut later = 503;
@@ -363,6 +359,16 @@ async fn an_admin_of_the_organization_an_app_left_exports_nothing_more() {
         "its new organization's owner is asked to approve"
     );
     assert_eq!(asked(&dave).await, 403);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_admin_of_the_organization_an_app_left_exports_nothing_more() {
+    an_admin_of_the_organization_an_app_left_exports_nothing_more_in(Lag::Landed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_admin_of_the_organization_an_app_left_exports_nothing_more_while_it_moves() {
+    an_admin_of_the_organization_an_app_left_exports_nothing_more_in(Lag::LetGo).await;
 }
 
 /// A session on the app's own page takes no file out, whoever signed in and whatever the switch

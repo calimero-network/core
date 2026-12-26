@@ -327,15 +327,14 @@ async fn an_app_gone_from_this_nodes_copy_waits_for_roots_mirror() {
     assert!(wrote.is_ok(), "before the move: {:?}", wrote.err());
     // The organization the app leaves is the only one of the two it holds.
     node.read_org_remotely(&target, true);
-    p.hold_mirrors(true);
-    p.move_to(&target).await;
+    let moving = p.lagging(&target, Lag::LetGo).await;
     let now = node.app_now_for_test(&p.app, &p.bob_id).await;
     let read = at.apps().get(&p.app).await.map(drop);
     let gated = at.events(&p.app, 0).await.map(drop);
     // Its gate holds the target: the leader is the one that cannot tell.
     let led = call_once(&p.bob, &p.app, "set", set()).await.map(drop);
     let stale = node.sys(|s| s.apps.records[&p.app].org == p.org);
-    p.hold_mirrors(false);
+    moving.ends().await;
     assert!(stale, "root still has it there");
     assert_eq!(now, Err(503));
     let refused = [read, gated, led].map(|r| r.err().map(status_of));
@@ -436,11 +435,10 @@ async fn an_app_gone_from_its_organization_waits_for_roots_mirror() {
     for org in [&p.org, &target] {
         node.read_org_remotely(org, true);
     }
-    p.hold_mirrors(true);
-    p.move_to(&target).await;
+    let moving = p.lagging(&target, Lag::LetGo).await;
     let stale = node.sys(|s| s.apps.records[&p.app].org == p.org);
     let now = node.app_now_for_test(&p.app, &p.bob_id).await;
-    p.hold_mirrors(false);
+    moving.ends().await;
     assert!(stale, "root still has it there");
     assert_eq!(now, Err(503));
 }
@@ -1189,9 +1187,8 @@ async fn an_app_on_the_move_holds_up_no_other_of_its_organization() {
     let run = orgs.publisher_upgrade(&publisher, "com.test.kv", "0.2.0", None, Some(&mut p.a));
     let run = id_of(&run.await.map(wire).unwrap(), "runId");
     let _started = run_when(&p, &publisher, &run, "root has the run", |_| true).await;
-    p.hold_mirrors(true);
     p.app.clone_from(&first);
-    p.move_to(&target).await;
+    let moving = p.lagging(&target, Lag::LetGo).await;
     drop(held);
     // Its next pass, begun after the move, is its last.
     node.retry_runs_for(Duration::ZERO);
@@ -1203,16 +1200,22 @@ async fn an_app_on_the_move_holds_up_no_other_of_its_organization() {
         })
     })
     .await;
-    p.hold_mirrors(false);
+    moving.ends().await;
     assert!(ended.failed.contains_key(&first), "{ended:?}");
     assert_eq!(ended.done, [second], "{ended:?}");
 }
 
 /// An app that left the organization a node holds for one it does not is moved on by nobody there
 /// until root's mirror shows where it is: one organization has it at any time.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_app_is_moved_on_only_from_the_organization_that_has_it() {
-    let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
+async fn an_app_is_moved_on_only_from_the_organization_that_has_it_in(lag: Lag) {
+    let mut p = Placed::start_with(
+        |cfg| lag.configure(cfg),
+        0,
+        "fixture-kv",
+        Reach::Org,
+        "member",
+    )
+    .await;
     let target = shared_org(&p.alice, &mut p.a, &p.bob).await;
     let third = shared_org(&p.alice, &mut p.a, &p.bob).await;
     let orgs = [p.org.clone(), target.clone(), third.clone()];
@@ -1225,16 +1228,19 @@ async fn an_app_is_moved_on_only_from_the_organization_that_has_it() {
     };
     let at = p.alice_at(p.behind).await;
     p.node(p.behind).read_org_remotely(&target, true);
-    p.hold_mirrors(true);
-    p.move_to(&target).await;
+    let moving = p.lagging(&target, lag).await;
     let app = p.app.clone();
     let on = at
         .apps()
         .app_move(&app, &third, Some(false), Some(&mut p.a));
     let on = on.await.err().map(status_of);
     let held_by = has(&p);
-    p.hold_mirrors(false);
-    assert_eq!(held_by, [false, true, false], "answered {on:?}");
+    moving.ends().await;
+    assert_eq!(
+        held_by,
+        [false, lag == Lag::Landed, false],
+        "answered {on:?}"
+    );
     assert_eq!(on, Some(503));
     until(EVENTUALLY, "root shows the move", || {
         p.node(p.behind).sys(|s| s.apps.records[&app].org == target)
@@ -1245,4 +1251,14 @@ async fn an_app_is_moved_on_only_from_the_organization_that_has_it() {
         .app_move(&app, &third, Some(false), Some(&mut p.a));
     let _moved = on.await.unwrap();
     assert_eq!(has(&p), [false, false, true]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_moved_on_only_from_the_organization_that_has_it() {
+    an_app_is_moved_on_only_from_the_organization_that_has_it_in(Lag::Landed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_moved_on_only_from_the_organization_that_has_it_while_it_moves() {
+    an_app_is_moved_on_only_from_the_organization_that_has_it_in(Lag::LetGo).await;
 }

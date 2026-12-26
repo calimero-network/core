@@ -734,7 +734,8 @@ fn set_teams(
     }
     let (o, _role) = org_for(s, &org, actor)?;
     o.role(&account).ok_or_else(not_a_member)?;
-    crate::system::judge_team_rows(&o, &account, &teams, actor).map_err(|e| match e.kind() {
+    let judged = crate::system::judge_team_rows(&o, &account, &teams, actor, s.readers_stay());
+    judged.map_err(|e| match e.kind() {
         crate::system::RejectionKind::Rejected => refusal(e.message(), "BAD_TEAMS"),
         _ => crate::node::rejected(e),
     })?;

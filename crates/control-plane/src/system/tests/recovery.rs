@@ -2,6 +2,7 @@
 //! [`super::super::recovery`] area.
 
 use super::*;
+use crate::system::{JudgedMove, WaitingMove};
 
 /// A canonical recovery code and its public key.
 fn recovery_code() -> (String, String) {
@@ -720,6 +721,23 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         },
     );
     grant_operator(&mut m, &[crate::system::Grantee::App("app".into())]);
+    // An app of hers on its way into the organization, with her and bob.
+    let mut app = m.state.apps.records["app"].clone();
+    app.app_id = "moving".into();
+    let waiting = WaitingMove {
+        to: "org".into(),
+        judged: JudgedMove {
+            app,
+            reached: ["alice", "bob"]
+                .map(|m| (m.to_owned(), OrgRole::Member))
+                .into(),
+            read_only: Default::default(),
+            owner_reached: true,
+            nonce: "m".into(),
+        },
+        actor: "alice".into(),
+    };
+    let _new = (m.state.apps.waiting_moves).insert("moving".into(), waiting);
     let done = m
         .run(finish(
             "carol",
@@ -747,6 +765,9 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         m.state.apps.records["app"].owner, "carol",
         "the org's apps moved with it"
     );
+    let judged = &m.state.apps.waiting_moves["moving"].judged;
+    assert_eq!(judged.reached, [("bob".to_owned(), OrgRole::Member)]);
+    assert_eq!(judged.app.owner, "carol", "as the organization's own apps");
     assert_eq!(m.state.origins_of_app("app").count(), 0);
     assert!(
         m.state.origin_registration(NOTES, Some("p"), "r").is_none(),

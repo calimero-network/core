@@ -1916,7 +1916,11 @@ async fn app_move(
     };
     // Moved during the waits: the round was the former organization's.
     let now = node.app(&app_id).await?;
-    require_caught_up(now.org == app.org && !node.left_unseen(&app_id))?;
+    let left = node.left_unseen(&app_id);
+    if left && now.org == body.to_org && node.sys(|s| s.is_org_admin(to_org.as_ref(), &actor)) {
+        return Err(crate::node::rejected(crate::system::MOVE_WAITS));
+    }
+    require_caught_up(now.org == app.org && !left)?;
     let app = now;
     if !manages_app(&node, &app, Some(&actor)) {
         let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_MOVE);
@@ -1925,7 +1929,18 @@ async fn app_move(
     if !node.sys(|s| s.is_org_admin(to_org.as_ref(), &actor)) {
         return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_MOVE_IN));
     }
-    // Before the passkey step-up: a node that could not apply it refuses it anyway.
+    // Before the passkey step-up: a node that could not apply it refuses it anyway. Below that
+    // version the target takes the app as it was read here, whatever its source changed since.
+    let waits = node
+        .require_features(&[crate::system::cluster_version::Feature::WaitingMoves])
+        .await;
+    #[cfg(feature = "testing")]
+    let at_once = waits.is_err() && crate::testing::moves_at_once(&node.config.data_dir);
+    #[cfg(not(feature = "testing"))]
+    let at_once = false;
+    if !at_once {
+        waits?;
+    }
     let args = crate::system::move_app_args(&body.to_org, body.bring_members);
     let consent = consent(&node, &p, &app_id, "__move", &args, body.confirm).await?;
     // The move applies on the target's tenant group, judged against the app and
@@ -1994,36 +2009,96 @@ async fn app_move(
         })
     }));
     #[cfg(feature = "testing")]
-    crate::testing::park_org_move(&node.config.data_dir).await;
-    let moved = node
-        .sys_write(&SystemCmd::MoveApp {
-            app_id: app_id.clone(),
-            to_org: body.to_org.clone(),
-            actor: actor.clone(),
-            consent: consent.clone(),
-            bring_members: body.bring_members,
-            nonce: b64url(&random::<16>()),
-            app: baked_app,
-            source,
-            accounts,
-            payer,
-        })
-        .await?;
-    let mut moved = moved;
-    let released = node
-        .sys_write(&SystemCmd::ReleaseApp {
-            app_id,
-            to_org: body.to_org.clone(),
-            actor,
-            consent,
-            bring_members: body.bring_members,
-        })
-        .await?;
-    // The source revoked its own invites the app's team no longer needs.
+    crate::testing::park_org_move(&node.config.data_dir, 0).await;
+    let from = app.org.clone();
+    let nonce = b64url(&random::<16>());
+    let judge = SystemCmd::MoveApp {
+        app_id: app_id.clone(),
+        to_org: body.to_org.clone(),
+        actor: actor.clone(),
+        consent: consent.clone(),
+        bring_members: body.bring_members,
+        nonce: nonce.clone(),
+        app: baked_app,
+        source,
+        accounts,
+        payer,
+        waits: !at_once,
+    };
+    let release = SystemCmd::ReleaseApp {
+        app_id: app_id.clone(),
+        to_org: body.to_org.clone(),
+        actor,
+        consent,
+        bring_members: body.bring_members,
+        judged: None,
+    };
+    #[cfg(feature = "testing")]
+    if at_once {
+        return move_at_once(node, judge, release).await;
+    }
+    let ends = crate::node::org_moves::Move {
+        app_id,
+        from,
+        to: body.to_org,
+        nonce,
+    };
+    // A task of its own: a caller who leaves does not stop a move half way.
+    let moved = tokio::spawn(move_to_org(node, judge, release, ends));
+    moved
+        .await
+        .map_err(|e| ApiError::internal(&e.to_string()))?
+}
+
+/// [`app_move`] as a node of an earlier release makes it (`testing::move_at_once`): the first write
+/// is the landing.
+#[cfg(feature = "testing")]
+async fn move_at_once(node: Arc<Node>, judge: SystemCmd, release: SystemCmd) -> ApiResult {
+    let mut moved = node.sys_write(&judge).await?;
+    crate::testing::park_org_move(&node.config.data_dir, 1).await;
+    let released = node.sys_write(&release).await?;
     moved["revokedInvites"] = released["revokedInvites"].clone();
+    if let SystemCmd::ReleaseApp { to_org, .. } = &release {
+        node.remirror(to_org).await;
+    }
+    Ok(Json(moved))
+}
+
+/// The writes of [`app_move`]: the target judges the move, the source lets the app go, and it
+/// lands.
+async fn move_to_org(
+    node: Arc<Node>,
+    judge: SystemCmd,
+    mut release: SystemCmd,
+    m: crate::node::org_moves::Move,
+) -> ApiResult {
+    let answer = node.sys_write(&judge).await?;
+    #[cfg(feature = "testing")]
+    crate::testing::park_org_move(&node.config.data_dir, 1).await;
+    let SystemCmd::ReleaseApp { to_org, judged, .. } = &mut release else {
+        return Err(ApiError::internal("a move is released by a ReleaseApp"));
+    };
+    let to_org = to_org.clone();
+    *judged = serde_json::from_value(answer).map_err(|e| ApiError::internal(&e.to_string()))?;
+    let released = node.release(&m, &release).await;
+    #[cfg(feature = "testing")]
+    crate::testing::park_org_move(&node.config.data_dir, 2).await;
+    // What a move ended beside this task does not answer.
+    let mut moved = json!({
+        "appId": m.app_id, "from": m.from, "org": m.to, "grants": [], "created": false, "added": []
+    });
+    let Some(landed) = node.end_move(m, released.is_ok()).await? else {
+        let ended = crate::node::rejected(crate::system::MOVE_ENDED);
+        return Err(released.err().unwrap_or(ended));
+    };
+    for (field, value) in landed.as_object().into_iter().flatten() {
+        moved[field] = value.clone();
+    }
+    // The source revoked its own invites the app's team no longer needs.
+    moved["revokedInvites"] = released.map_or(json!(0), |r| r["revokedInvites"].clone());
     // The target's mirror could not take the app while root's named the
     // source; now it can.
-    node.remirror(&body.to_org).await;
+    node.remirror(&to_org).await;
     Ok(Json(moved))
 }
 

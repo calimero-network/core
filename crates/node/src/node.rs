@@ -38,6 +38,7 @@ pub mod digests;
 pub(crate) mod disk;
 mod engines;
 mod job;
+pub(crate) mod org_moves;
 pub(crate) mod org_read;
 pub(crate) mod peers;
 pub(crate) mod read_index;
@@ -969,6 +970,8 @@ pub struct Node {
     stored_groups: Mutex<BTreeSet<GroupId>>,
     /// Apps whose replicas this node is moving or restoring now ([`Node::begin_move`]).
     moving: Mutex<HashSet<String>>,
+    /// The moves waiting in the organizations led here ([`Node::end_left_moves`]).
+    moves_seen: Mutex<BTreeMap<(crate::types::OrgId, String), org_moves::Seen>>,
     /// The restores under way here, so one that stopped is taken up again
     /// ([`Node::resume_restore`]).
     seeding: restore::Seeding,
@@ -1990,6 +1993,7 @@ impl Node {
             copies_kept: Mutex::default(),
             stored_groups: Mutex::new(engine.stored_groups()?),
             moving: Mutex::default(),
+            moves_seen: Mutex::default(),
             seeding: restore::Seeding::default(),
             api_key_turns: Mutex::default(),
             members_turn: Arc::default(),
@@ -2708,6 +2712,13 @@ impl Node {
                 .entry(org.to_owned())
                 .or_default(),
         )
+    }
+
+    /// Test hook: this node reports to root what it holds of organization `org`'s tenant group,
+    /// as after any write of it.
+    #[cfg(feature = "testing")]
+    pub async fn report_org(&self, org: &str) {
+        self.remirror(org).await;
     }
 
     /// Test hook: the read-index rounds this node began on organization `org`'s tenant group.
@@ -6576,6 +6587,9 @@ impl Node {
         let _cut = self
             .while_org_lives(org, self.mirror_tenant(org, g.applied()))
             .await;
+        if !write_in_flight(g) {
+            let _cut = Box::pin(self.while_org_lives(org, self.end_left_moves(g, org))).await;
+        }
     }
 
     /// One tenant group's share of the reconcile: host it, seed it once, and on
@@ -6626,19 +6640,22 @@ impl Node {
                     (o.clone(), members, s.apps.highest_group_of(group))
                 })
             }) {
-                let apps: Vec<crate::types::AppRecord> = self.sys(|s| {
-                    s.apps
-                        .records
-                        .values()
-                        .filter(|a| a.org == org)
-                        .cloned()
-                        .collect()
+                let (apps, moved_in) = self.sys(|s| {
+                    let ours = s.apps.records.values().filter(|a| a.org == org);
+                    let apps: Vec<crate::types::AppRecord> = ours.cloned().collect();
+                    let by = |a: &crate::types::AppRecord| {
+                        let by = s.apps.moved_in.get(&a.app_id)?;
+                        Some((a.app_id.clone(), by.clone()))
+                    };
+                    let moved_in = apps.iter().filter_map(by).collect();
+                    (apps, moved_in)
                 });
                 let cmd = SystemCmd::SeedTenant {
                     org: Box::new(record),
                     members,
                     app_groups_from,
                     apps,
+                    moved_in,
                 };
                 match crate::system::encode_cmd(&cmd) {
                     Ok(bytes) => match self
@@ -6950,7 +6967,8 @@ impl Node {
     pub(crate) async fn mirror_tenant(&self, org: &str, index: u64) {
         use crate::system::tenant_sync;
         #[cfg(feature = "testing")]
-        if crate::testing::mirror_held(&self.config.public_url) {
+        if crate::testing::mirror_held(&self.config.public_url) || crate::testing::mirror_held(org)
+        {
             return;
         }
         let Some(g) = self.hosted_tenant(org) else {
@@ -6967,19 +6985,36 @@ impl Node {
         let _applied = g.wait_applied(index, self.config.read_wait).await;
         let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
         loop {
-            let (base, through, records) = g.read_local(|m, tenant_index| {
-                self.sys(|root| {
-                    (
-                        root.mirrored.get(org).copied().unwrap_or_default(),
-                        tenant_index,
-                        tenant_sync::mirror_diff(org, root, &m.state),
-                    )
+            let diff = || {
+                g.read_local(|m, tenant_index| {
+                    self.sys(|root| {
+                        (
+                            root.mirrored.get(org).copied().unwrap_or_default(),
+                            tenant_index,
+                            tenant_sync::mirror_diff(org, root, &m.state),
+                        )
+                    })
                 })
-            });
-            if records.is_empty() {
+            };
+            let (read, _, unconfirmed) = diff();
+            if unconfirmed.is_empty() {
                 return;
             }
-            let mut base = base;
+            // A copy behind what root's mirror was made from would undo it, down to an app on its
+            // way here: reported is only what the group's leader confirms after root was read.
+            if self.tenant_fresh_with(org, Duration::ZERO).await != Some(true) {
+                return;
+            }
+            #[cfg(feature = "testing")]
+            crate::testing::park_mirror(&self.config.data_dir, org).await;
+            let (mut base, through, records) = diff();
+            // Another mirror came between: what was confirmed is older than root's now.
+            if base != read {
+                if tokio::time::Instant::now() < deadline {
+                    continue;
+                }
+                return;
+            }
             let mut mirrored = true;
             for chunk in tenant_sync::chunks(records) {
                 let cmd = SystemCmd::MirrorTenant {
@@ -6993,7 +7028,7 @@ impl Node {
                     mirrored = false;
                     break;
                 }
-                base = base.max(through);
+                base = self.sys(|root| tenant_sync::mirrored_after(root, base, through));
             }
             // Read-your-writes: this node's root applies the mirror before the
             // request that changed the tenant is answered.
@@ -7034,7 +7069,7 @@ impl Node {
         if let Some(app) = named
             .filter(|org| !self.told_to_read_remotely(org))
             .and_then(|org| self.hosted_tenant(&org))
-            .and_then(|g| g.read_local(|m, _| m.state.apps.records.get(app_id).cloned()))
+            .and_then(|g| g.read_local(|m, _| m.state.apps.in_use(app_id).cloned()))
         {
             return Some(app);
         }
@@ -7065,7 +7100,7 @@ impl Node {
             .filter(|g| meant.contains(&g.id()))
             .collect();
         live.iter()
-            .find_map(|g| g.read_local(|m, _| m.state.apps.records.get(app_id).cloned()))
+            .find_map(|g| g.read_local(|m, _| m.state.apps.in_use(app_id).cloned()))
     }
 
     /// The system group's members, voters and learners: the nodes that host every tenant and

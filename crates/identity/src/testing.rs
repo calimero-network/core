@@ -40,6 +40,17 @@ impl SoftAuthenticator {
         }
     }
 
+    /// A copy for a ceremony beside this one's later ones, whose counters are all higher.
+    #[must_use]
+    pub fn split(&mut self) -> Self {
+        let copy = Self {
+            counter: self.counter,
+            ..Self::with_key(self, &self.rp_id, &self.origin)
+        };
+        self.counter += 100;
+        copy
+    }
+
     /// The same key used from another origin or RP (to test refusals).
     #[must_use]
     pub fn with_key(other: &Self, rp_id: &str, origin: &str) -> Self {

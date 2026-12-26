@@ -9,7 +9,10 @@ use super::super::apps::{
 };
 use super::*;
 use crate::limits::MAX_UNIT_DEPTH;
-use crate::system::{cluster_version, MoveStep, MOVE_REPLACED};
+use crate::system::{
+    cluster_version, JudgedMove, MoveStep, MovedOut, AN_APP_MOVES, CHANGED_WHILE_MOVING,
+    MOVE_REPLACED, MOVE_WAITS,
+};
 use crate::types::UnitJoin;
 
 /// An organization-wide run is consented to once; each app's upgrade
@@ -1981,7 +1984,7 @@ fn a_move_begins_only_in_the_organization_it_read_the_app_in() {
         proof: signed("oa", "__set_replicas", &json!({ "replicas": [2] })),
     };
     let (mut m, ..) = moving();
-    *m.state.cluster_version = Some(cluster_version::supported().to_owned());
+    *m.state.cluster_version = Some("1.0.9".into());
     let _ok = m.run_unproven(bring()).unwrap();
     assert_eq!(epoch(&m), 1);
     for (org, epoch) in [("org", 1), ("new", 0)] {
@@ -4621,10 +4624,906 @@ fn a_moved_instance_is_judged_by_roots_accounting_and_the_tenant_keeps_none() {
             source,
             accounts,
             payer: Some(Box::new(baked)),
+            waits: false,
         };
         let moved = m.run_unproven(cmd);
         assert_eq!(moved.is_ok(), moves, "{version}: {moved:?}");
         assert!(m.state.apps.app_file_bytes.is_empty(), "{version}");
         assert!(m.state.compute.runs.is_empty(), "{version}");
     }
+}
+
+/// Root, the tenant groups of `org` (the source) and `new` (the target), at the newest cluster
+/// version: alice owns both and `oa`, which bob reaches on its app team.
+struct Shards {
+    root: SystemMachine,
+    source: SystemMachine,
+    target: SystemMachine,
+}
+
+const VISIT: &str = "n1"; // the id of the tests' first move
+const RETURN: &str = "n2"; // and of the one back
+
+fn shards() -> Shards {
+    let [mut root, mut source, mut target] = std::array::from_fn(|_| {
+        let mut m = moving().0;
+        *m.state.cluster_version = Some(cluster_version::supported().into());
+        m.state.apps.records.get_mut("oa").unwrap().owner = "alice".into();
+        m
+    });
+    let _prev = root.state.tenant_groups.insert("org".into(), 101);
+    let _prev = root.state.tenant_groups.insert("new".into(), 102);
+    let _gone = source.state.orgs.records.remove("new");
+    let _gone = target.state.orgs.records.remove("org");
+    let _gone = target.state.apps.records.remove("oa");
+    Shards {
+        root,
+        source,
+        target,
+    }
+}
+
+/// `to` judges alice's move of `oa` from `from`, with its people: what it judged.
+fn judge(
+    from: &SystemMachine,
+    to: &mut SystemMachine,
+    nonce: &str,
+) -> Result<JudgedMove, Rejection> {
+    let record = from.state.apps.records["oa"].clone();
+    let home = from.state.orgs.records[&record.org].clone();
+    let there = if record.org == "org" { "new" } else { "org" };
+    let mut cmd = move_app("oa", there, "alice", true, Value::Null);
+    if let SystemCmd::MoveApp {
+        app,
+        source,
+        waits,
+        nonce: id,
+        ..
+    } = &mut cmd
+    {
+        *app = Some(Box::new(record));
+        *source = Some(Box::new(home));
+        *waits = true;
+        *id = nonce.into();
+    }
+    to.run_unproven(cmd)
+        .map(|judged| serde_json::from_value(judged).unwrap())
+}
+
+/// The source's half of a move `judged` to `to`.
+fn release(judged: &JudgedMove, to: &str) -> SystemCmd {
+    SystemCmd::ReleaseApp {
+        app_id: "oa".into(),
+        to_org: to.into(),
+        actor: "alice".into(),
+        consent: Value::Null,
+        bring_members: true,
+        judged: Some(Box::new(judged.clone())),
+    }
+}
+
+/// Whether `from` let `oa` go by the move `nonce`, asked as that move is settled.
+fn settle(from: &mut SystemMachine, org: &str, nonce: &str) -> bool {
+    let cmd = SystemCmd::KeepApp {
+        org: org.into(),
+        app_id: "oa".into(),
+        nonce: nonce.into(),
+    };
+    from.run_unproven(cmd).unwrap()["released"] == true
+}
+
+fn land(m: &mut SystemMachine, org: &str, nonce: &str, released: bool) -> Value {
+    let cmd = SystemCmd::LandApp {
+        org: org.into(),
+        app_id: "oa".into(),
+        nonce: nonce.into(),
+        released,
+    };
+    m.run_unproven(cmd).unwrap()
+}
+
+impl Shards {
+    /// Brings root's mirrors of both organizations level a few times over, as every pass does.
+    fn mirror(&mut self) {
+        for _ in 0..3 {
+            for org in ["org", "new"] {
+                self.mirror_of(org);
+            }
+        }
+    }
+
+    fn mirror_of(&mut self, org: &str) {
+        let base = self.root.state.mirrored.get(org).copied();
+        let report = self.report(org, base.unwrap_or_default() + 1);
+        if self.root.state.tenant_groups.contains_key(org) {
+            let _ok = self.root.run_unproven(report).unwrap();
+        }
+    }
+
+    /// What a node reports to root of `org`'s group, read at `through`.
+    fn report(&self, org: &str, through: u64) -> SystemCmd {
+        let (tenant, group) = match org {
+            "org" => (&self.source, 101),
+            _ => (&self.target, 102),
+        };
+        let base = self.root.state.mirrored.get(org).copied();
+        SystemCmd::MirrorTenant {
+            org: org.into(),
+            group,
+            base: base.unwrap_or_default(),
+            through,
+            records: super::tenant_sync::mirror_diff(org, &self.root.state, &tenant.state),
+        }
+    }
+
+    /// The organization root names for `oa`.
+    fn named(&self) -> Option<&str> {
+        self.root
+            .state
+            .apps
+            .records
+            .get("oa")
+            .map(|a| a.org.as_str())
+    }
+
+    /// Moves `oa` to `new`, whole.
+    fn move_there(&mut self) {
+        let judged = judge(&self.source, &mut self.target, VISIT).unwrap();
+        let _ok = self.source.run_unproven(release(&judged, "new")).unwrap();
+        let _landed = land(&mut self.target, "new", VISIT, true);
+        self.mirror();
+    }
+}
+
+/// A move that waits in the target is no app, member or team of it, nor a record of root's; once
+/// the source let the app go it lands with its people.
+#[test]
+fn a_move_is_nothing_of_the_target_until_the_source_let_the_app_go() {
+    let mut s = shards();
+    let org = json!(s.target.state.orgs.records["new"]);
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    assert_eq!(json!(s.target.state.orgs.records["new"]), org);
+    assert!(!s.target.state.apps.records.contains_key("oa"));
+    s.mirror();
+    assert_eq!(s.named(), Some("org"));
+
+    let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+    let moved = land(&mut s.target, "new", VISIT, true);
+    assert_eq!(moved["added"], json!(["bob", "carol"]));
+    s.mirror();
+    assert_eq!(s.named(), Some("new"));
+    let app = &s.root.state.apps.records["oa"];
+    assert!(s.root.state.manages_app_self(app, "alice"));
+    assert!(s.root.state.may_reach_self(app, Some("bob")));
+    assert!(s.target.state.apps.waiting_moves.is_empty());
+}
+
+/// Root keeps the app while the target waits for it to land: between the source's release and the
+/// landing the app is in neither organization's own records.
+#[test]
+fn root_keeps_an_app_between_its_release_and_its_landing() {
+    let mut s = shards();
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+    s.mirror();
+    assert_eq!(s.named(), Some("new"));
+    assert!(settle(&mut s.source, "org", VISIT));
+    let _landed = land(&mut s.target, "new", VISIT, true);
+    s.mirror();
+    assert_eq!(s.named(), Some("new"));
+    assert!(s.target.state.apps.records.contains_key("oa"));
+}
+
+/// A public link of `oa` as its record holds it.
+fn link_of_oa(key: &str) -> crate::types::Grant {
+    let link = json!({ "kind": "link", "link": key, "ratePerMinute": 5, "maxBodyBytes": 9 });
+    serde_json::from_value(link).unwrap()
+}
+
+/// A link that comes along admits visitors only where the target allows public links.
+#[test]
+fn a_link_that_moves_in_follows_the_targets_switch() {
+    for allowed in [true, false] {
+        let mut s = shards();
+        let app = s.source.state.apps.records.get_mut("oa").unwrap();
+        app.access.0.push(link_of_oa("k1"));
+        let home = s.source.state.orgs.records.get_mut("org").unwrap();
+        home.allow_public_links = !allowed;
+        let there = s.target.state.orgs.records.get_mut("new").unwrap();
+        there.allow_public_links = allowed;
+        let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+        assert!(s.target.state.public_link("k1").is_none());
+        let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+        assert!(s.target.state.public_link("k1").is_none());
+        let _landed = land(&mut s.target, "new", VISIT, true);
+        let admits = s.target.state.public_link_admits("k1", 1).is_some();
+        assert_eq!(admits, allowed);
+    }
+}
+
+/// Whether an organization lets its apps call out is its own setting: the target's holds for an app
+/// that came, whatever the source's was or became meanwhile.
+#[test]
+fn the_targets_own_switch_for_outbound_calls_holds_for_an_app_that_moved_in() {
+    for (org, off) in [("org", false), ("new", true)] {
+        let mut s = shards();
+        let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+        let side = if off { &mut s.target } else { &mut s.source };
+        let turned = SystemCmd::SetEgress {
+            org: org.into(),
+            app: None,
+            egress: false,
+            actor: "alice".into(),
+            consent: Value::Null,
+            standing: None,
+        };
+        let _ok = side.run_unproven(turned).unwrap();
+        let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+        let _landed = land(&mut s.target, "new", VISIT, true);
+        let state = &s.target.state;
+        let by = state.egress_off(&state.apps.records["oa"]);
+        assert_eq!(by.is_some(), off);
+    }
+}
+
+/// An app deleted in the target before root heard that it landed is deleted.
+#[test]
+fn an_app_deleted_as_soon_as_it_landed_is_deleted() {
+    let mut s = shards();
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+    s.mirror();
+    assert_eq!(s.root.state.apps.moved_in["oa"], VISIT);
+    let _landed = land(&mut s.target, "new", VISIT, true);
+    let _ok = (s.target.run_unproven(delete_app("oa", "alice"))).unwrap();
+    s.mirror();
+    assert_eq!(s.named(), None);
+    assert!(s.root.state.apps.moved_in.is_empty());
+}
+
+/// A target that holds root's own record of an app it was handed, as one founded again from root's
+/// copy does, reports it, so that deleting the app deletes it.
+#[test]
+fn a_target_seeded_with_the_app_root_was_handed_reports_it() {
+    let mut s = shards();
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+    s.mirror();
+    s.target = shards().target;
+    let app = s.root.state.apps.records["oa"].clone();
+    let _new = s.target.state.apps.records.insert("oa".into(), app);
+    s.mirror();
+    assert!(s.root.state.apps.moved_in.is_empty());
+    let _ok = (s.target.run_unproven(delete_app("oa", "alice"))).unwrap();
+    s.mirror();
+    assert_eq!(s.named(), None);
+}
+
+/// Root's note of who let an app go outlives the source: another organization under its id, which
+/// knows nothing of the move, does not undo it. It ends once the target reported the app.
+#[test]
+fn root_notes_by_which_move_an_app_came_until_the_target_reports_it() {
+    let mut s = shards();
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+    s.mirror();
+    let mut again = shards().source;
+    let _gone = again.state.apps.records.remove("oa");
+    s.source = again;
+    assert!(!settle(&mut s.source, "org", VISIT));
+    s.mirror();
+    assert_eq!(s.root.state.apps.moved_in["oa"], VISIT);
+    let _landed = land(&mut s.target, "new", VISIT, true);
+    s.mirror();
+    assert_eq!(s.named(), Some("new"));
+    assert!(s.root.state.apps.moved_in.is_empty());
+    assert_eq!(s.target.state.apps.moved_in["oa"], VISIT);
+
+    let judged = judge(&s.target, &mut s.source, RETURN).unwrap();
+    let _ok = s.target.run_unproven(release(&judged, "org")).unwrap();
+    assert!(s.target.state.apps.moved_in.is_empty());
+}
+
+/// Once a move is settled as not released, its release changes nothing whenever it comes: late,
+/// twice, or after the app went away and came back.
+#[test]
+fn a_settled_move_is_never_released() {
+    let mut s = shards();
+    // Whatever its note says, an app that is here was not let go.
+    let _note = (s.source.state.apps.moved_out).insert(
+        "oa".into(),
+        MovedOut::By {
+            to: "new".into(),
+            nonce: VISIT.into(),
+        },
+    );
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    assert!(!settle(&mut s.source, "org", VISIT));
+    let late = s.source.run_unproven(release(&judged, "new"));
+    assert_eq!(late.unwrap_err(), CHANGED_WHILE_MOVING);
+    assert_eq!(land(&mut s.target, "new", VISIT, false), Value::Null);
+
+    s.move_there();
+    let back = judge(&s.target, &mut s.source, RETURN).unwrap();
+    let _ok = s.target.run_unproven(release(&back, "org")).unwrap();
+    assert!(s.target.run_unproven(release(&back, "org")).is_err());
+    let _landed = land(&mut s.source, "org", RETURN, true);
+    assert!(s.source.state.apps.moved_out.is_empty(), "it is back");
+    s.mirror();
+    assert_eq!(s.named(), Some("org"));
+    let late = s.source.run_unproven(release(&judged, "new"));
+    assert_eq!(late.unwrap_err(), CHANGED_WHILE_MOVING);
+    assert!(!settle(&mut s.source, "org", VISIT));
+}
+
+/// A move is settled the same by its own request and by the pass beside it, in any order, and a
+/// landing meant for a move that ended does nothing to a later one.
+#[test]
+fn a_move_settled_twice_ends_the_same() {
+    let mut s = shards();
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+    assert!(settle(&mut s.source, "org", VISIT));
+    let first = land(&mut s.target, "new", VISIT, true);
+    let app = json!(s.target.state.apps.records["oa"]);
+    assert!(settle(&mut s.source, "org", VISIT));
+    let again = land(&mut s.target, "new", VISIT, true);
+    assert_eq!(
+        (&again["org"], &again["grants"]),
+        (&first["org"], &first["grants"])
+    );
+    assert_eq!(json!(s.target.state.apps.records["oa"]), app);
+
+    let _back = judge(&s.target, &mut s.source, RETURN).unwrap();
+    for released in [true, false] {
+        assert_eq!(land(&mut s.source, "org", VISIT, released), Value::Null);
+        assert!(s.source.state.apps.waiting_moves.contains_key("oa"));
+    }
+}
+
+/// While a move of an app waits, the target takes no other move of it.
+#[test]
+fn a_target_takes_one_move_of_an_app_at_a_time() {
+    let mut s = shards();
+    let _judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let second = judge(&s.source, &mut s.target, RETURN);
+    assert_eq!(second.unwrap_err(), MOVE_WAITS);
+    assert_eq!(s.target.state.apps.waiting_moves["oa"].judged.nonce, VISIT);
+    let _dropped = land(&mut s.target, "new", VISIT, false);
+    let _judged = judge(&s.source, &mut s.target, RETURN).unwrap();
+}
+
+/// Of two moves of an app to two organizations, the source lets it go once.
+#[test]
+fn an_app_goes_to_one_of_two_targets() {
+    let mut s = shards();
+    let mut other = moving().0;
+    *other.state.cluster_version = Some(cluster_version::supported().into());
+    let _gone = other.state.orgs.records.remove("org");
+    let _gone = other.state.apps.records.remove("oa");
+    let first = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let second = judge(&s.source, &mut other, RETURN).unwrap();
+    let _ok = s.source.run_unproven(release(&first, "new")).unwrap();
+    assert!(s.source.run_unproven(release(&second, "third")).is_err());
+    assert!(!settle(&mut s.source, "org", RETURN));
+    assert!(settle(&mut s.source, "org", VISIT));
+}
+
+/// An app that went away and came back is gone once it is deleted, and stays gone.
+#[test]
+fn an_app_that_came_back_stays_deleted() {
+    let mut s = shards();
+    s.move_there();
+    let back = judge(&s.target, &mut s.source, RETURN).unwrap();
+    let _ok = s.target.run_unproven(release(&back, "org")).unwrap();
+    s.mirror();
+    let _landed = land(&mut s.source, "org", RETURN, true);
+    s.mirror();
+    assert_eq!(s.named(), Some("org"));
+    let _ok = s.source.run_unproven(delete_app("oa", "alice")).unwrap();
+    for _ in 0..2 {
+        s.mirror();
+        assert_eq!(s.named(), None);
+    }
+}
+
+/// The source notes every app it let go to a target that waits for it, however many there are.
+#[test]
+fn a_source_keeps_the_note_of_every_app_it_let_go() {
+    let mut s = shards();
+    for i in 0..100 {
+        let _prev =
+            (s.source.state.apps.moved_out).insert(format!("app{i}"), MovedOut::To("new".into()));
+    }
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let mut bare = release(&judged, "new");
+    if let SystemCmd::ReleaseApp { judged, .. } = &mut bare {
+        *judged = None;
+    }
+    let _ok = s.source.run_unproven(bare).unwrap();
+    assert_eq!(s.source.state.apps.moved_out.len(), 101);
+}
+
+/// A move is of its cluster version: one that waits below it, or that does not from it on, is
+/// refused.
+#[test]
+fn a_move_waits_from_its_cluster_version_on() {
+    let mut s = shards();
+    *s.target.state.cluster_version = Some("1.0.9".into());
+    let early = judge(&s.source, &mut s.target, VISIT).unwrap_err();
+    let mut cmd = move_app("oa", "new", "alice", true, Value::Null);
+    if let SystemCmd::MoveApp { app, source, .. } = &mut cmd {
+        *app = Some(Box::new(s.source.state.apps.records["oa"].clone()));
+        *source = Some(Box::new(s.source.state.orgs.records["org"].clone()));
+    }
+    *s.target.state.cluster_version = Some("1.0.10".into());
+    let late = s.target.run_unproven(cmd).unwrap_err();
+    assert_eq!(early, late);
+    assert!(!s.target.state.apps.records.contains_key("oa"));
+}
+
+/// A move settles by its own id: a note another move left answers for that one alone.
+#[test]
+fn a_note_answers_for_its_own_move() {
+    let mut s = shards();
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+    assert!(!settle(&mut s.source, "org", RETURN));
+    assert!(settle(&mut s.source, "org", VISIT));
+}
+
+/// An app whose mover lost the role lands with its owner where they are a member of the target.
+#[test]
+fn an_app_keeps_an_owner_who_is_a_member_of_the_target() {
+    let mut s = shards();
+    let there = s.target.state.orgs.records.get_mut("new").unwrap();
+    let _prev = there.members.insert("zoe".into(), OrgRole::Owner);
+    let _prev = there.members.insert("alice".into(), OrgRole::Admin);
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let demote = SystemCmd::SetOrgRole {
+        org: "new".into(),
+        account: "alice".into(),
+        role: OrgRole::Member,
+        actor: "zoe".into(),
+        consent: Value::Null,
+        member: None,
+    };
+    let _ok = s.target.run_unproven(demote).unwrap();
+    let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+    let landed = land(&mut s.target, "new", VISIT, true);
+    assert_eq!(landed["added"], json!([]));
+    assert_eq!(s.target.state.apps.records["oa"].owner, "alice");
+}
+
+/// What a member of the target keeps while a move waits, they keep as it lands.
+#[test]
+fn a_command_that_takes_nothing_away_changes_nothing_of_a_waiting_move() {
+    let mut s = shards();
+    let _judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let waiting = |s: &Shards| json!(s.target.state.apps.waiting_moves["oa"]);
+    let before = waiting(&s);
+    let create = SystemCmd::SetOrgMetadata {
+        org: "new".into(),
+        metadata: json!({ "a": 1 }),
+        actor: "alice".into(),
+    };
+    let _ok = s.target.run_unproven(create).unwrap();
+    assert_eq!(waiting(&s), before);
+}
+
+/// A target is not handed to a joint account while a move waits in it.
+#[test]
+fn a_target_with_a_waiting_move_goes_to_no_joint_account() {
+    let mut s = shards();
+    let there = s.target.state.orgs.records.get_mut("new").unwrap();
+    there.default_capabilities = 0;
+    for t in there.teams.values_mut() {
+        t.default_capabilities = None;
+    }
+    let _judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let rule = crate::types::JointRule {
+        members: [("alice".to_owned(), true), ("bob".to_owned(), true)].into(),
+        threshold: 2,
+        salt: "c2FsdHNhbHRzYWx0c2FsdA".into(),
+    };
+    let id = rule.id();
+    let joint = crate::types::Account::joint(id.clone(), "both".into(), 0, rule);
+    let _new = s.target.state.accounts.records.insert(id.clone(), joint);
+    let hand = SystemCmd::SetOrgRole {
+        org: "new".into(),
+        account: id,
+        role: OrgRole::Owner,
+        actor: "alice".into(),
+        consent: Value::Null,
+        member: None,
+    };
+    let refused = s.target.run_unproven(hand.clone()).unwrap_err().to_string();
+    assert!(refused.contains("moving into it"), "{refused}");
+    let _dropped = land(&mut s.target, "new", VISIT, false);
+    let _ok = s.target.run_unproven(hand).unwrap();
+}
+
+/// Each step of a move is judged where its organization lives, whatever root names by then.
+#[test]
+fn a_moves_steps_go_to_the_organization_they_name() {
+    let mut s = shards();
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let keep = SystemCmd::KeepApp {
+        org: "org".into(),
+        app_id: "oa".into(),
+        nonce: VISIT.into(),
+    };
+    let land = SystemCmd::LandApp {
+        org: "new".into(),
+        app_id: "oa".into(),
+        nonce: VISIT.into(),
+        released: true,
+    };
+    for named in ["org", "new"] {
+        s.root.state.apps.records.get_mut("oa").unwrap().org = named.into();
+        for (cmd, org) in [
+            (release(&judged, "new"), "org"),
+            (keep.clone(), "org"),
+            (land.clone(), "new"),
+        ] {
+            let on = cmd.tenant_in(&s.root.state);
+            assert_eq!(on.as_deref(), Some(org), "{cmd:?}, root names {named}");
+        }
+    }
+}
+
+/// A landing in an organization that is gone is refused, and the move waits on.
+#[test]
+fn an_app_lands_in_no_organization_that_is_gone() {
+    let mut s = shards();
+    let _judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let _gone = s.target.state.orgs.records.remove("new");
+    let land = SystemCmd::LandApp {
+        org: "new".into(),
+        app_id: "oa".into(),
+        nonce: VISIT.into(),
+        released: true,
+    };
+    assert!(s.target.run_unproven(land).is_err());
+    assert!(s.target.state.apps.waiting_moves.contains_key("oa"));
+    assert!(!s.target.state.apps.records.contains_key("oa"));
+}
+
+/// The source lets an app go only with its manager's consent to that very move.
+#[test]
+fn a_release_of_a_judged_move_needs_its_consent() {
+    let (mut m, mut alice, _bob) = moving();
+    *m.state.cluster_version = Some(cluster_version::supported().into());
+    m.state.apps.records.get_mut("oa").unwrap().owner = "alice".into();
+    let mut target = moving().0;
+    *target.state.cluster_version = Some(cluster_version::supported().into());
+    let _gone = target.state.orgs.records.remove("org");
+    let _gone = target.state.apps.records.remove("oa");
+    let judged = judge(&m, &mut target, VISIT).unwrap();
+    needs_consent(
+        &mut m,
+        &mut alice,
+        ("oa", "__move"),
+        &super::move_app_args("new", true),
+        &super::move_app_args("new", false),
+        |c| {
+            let mut cmd = release(&judged, "new");
+            if let SystemCmd::ReleaseApp { consent, .. } = &mut cmd {
+                *consent = c;
+            }
+            cmd
+        },
+    );
+    assert!(!m.state.apps.records.contains_key("oa"));
+}
+
+/// A move that waits carries the app and its source: one without them is refused.
+#[test]
+fn a_move_waits_only_with_the_record_it_was_judged_on() {
+    for (without_app, without_source) in [(true, false), (false, true)] {
+        let mut s = shards();
+        let mut cmd = move_app("oa", "new", "alice", true, Value::Null);
+        if let SystemCmd::MoveApp {
+            app, source, waits, ..
+        } = &mut cmd
+        {
+            *app = Some(Box::new(s.source.state.apps.records["oa"].clone()));
+            *source = Some(Box::new(s.source.state.orgs.records["org"].clone()));
+            *waits = true;
+            if without_app {
+                *app = None;
+            }
+            if without_source {
+                *source = None;
+            }
+        }
+        // It would route to the source, which holds both.
+        let there = s.target.state.orgs.records["new"].clone();
+        let _new = s.source.state.orgs.records.insert("new".into(), there);
+        assert!(s.source.run_unproven(cmd).is_err());
+        assert!(s.source.state.apps.waiting_moves.is_empty());
+    }
+}
+
+/// Root names the moves that wait in an organization, and deletes neither side of one: the target
+/// until the move ended, the source until the app is the target's or the move ended.
+#[test]
+fn neither_side_of_a_move_is_deleted_under_it() {
+    let delete = |org: &str| SystemCmd::DeleteOrg {
+        org: org.into(),
+        actor: "alice".into(),
+        consent: Value::Null,
+        at: 0,
+    };
+    let refused = |s: &mut Shards, org: &str| {
+        assert_eq!(s.root.run_unproven(delete(org)).unwrap_err(), AN_APP_MOVES);
+    };
+    for released in [true, false] {
+        let mut s = shards();
+        s.mirror();
+        let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+        s.mirror();
+        let named = json!(s.root.state.orgs.records["new"].arriving);
+        assert_eq!(named, json!({ VISIT: "oa" }));
+        refused(&mut s, "new");
+        refused(&mut s, "org");
+        if released {
+            let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+            refused(&mut s, "org");
+            s.mirror();
+            refused(&mut s, "new");
+            let _ok = s.root.run_unproven(delete("org")).unwrap();
+            assert_eq!(s.named(), Some("new"));
+        }
+        let _ended = land(&mut s.target, "new", VISIT, released);
+        assert!(s.target.state.orgs.records["new"].arriving.is_empty());
+        s.mirror_of("new");
+        assert!(s.root.state.orgs.records["new"].arriving.is_empty());
+        let _ok = s.root.run_unproven(delete("new")).unwrap();
+        assert_eq!(s.named(), (!released).then_some("org"));
+    }
+}
+
+/// A report of the target from before a move waited in it is refused once another was applied, so
+/// it takes no move off root's list, also where the target's log is behind what root counted.
+#[test]
+fn a_report_from_before_a_move_takes_nothing_off_the_list() {
+    for counted in [0, 1_000] {
+        let mut s = shards();
+        s.mirror();
+        let _set = s.root.state.mirrored.insert("new".into(), counted);
+        let there = s.target.state.orgs.records.get_mut("new").unwrap();
+        there.name = "Renamed".into();
+        let held_up = s.report("new", counted + 1);
+        let behind = s.report("new", 7);
+        let _judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+        let through = if counted == 0 { 9 } else { 8 };
+        let listing = s.report("new", through);
+        let _ok = s.root.run_unproven(listing).unwrap();
+        for late in [held_up, behind] {
+            assert!(s.root.run_unproven(late).is_err());
+        }
+        let named = &s.root.state.orgs.records["new"].arriving;
+        assert!(named.contains_key(VISIT), "{counted}");
+    }
+}
+
+/// An app is let go again only once its organization reported it to root: until then root could
+/// not hand it on.
+#[test]
+fn an_app_that_came_by_a_move_is_let_go_once_root_heard_of_it() {
+    let mut s = shards();
+    s.mirror();
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let may = |s: &Shards, from, to, nonce| s.root.state.may_let_go("oa", from, to, nonce);
+    assert!(!may(&s, "org", "new", VISIT), "root does not name the move");
+    s.mirror();
+    assert!(may(&s, "org", "new", VISIT));
+    assert!(!may(&s, "new", "new", VISIT), "nor another source");
+    let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+    s.mirror_of("org");
+    let _landed = land(&mut s.target, "new", VISIT, true);
+
+    let back = judge(&s.target, &mut s.source, RETURN).unwrap();
+    s.mirror_of("org");
+    assert!(!may(&s, "new", "org", RETURN), "root has not heard of it");
+    s.mirror_of("new");
+    assert!(may(&s, "new", "org", RETURN));
+    let _ok = s.target.run_unproven(release(&back, "org")).unwrap();
+    s.mirror();
+    let _landed = land(&mut s.source, "org", RETURN, true);
+    s.mirror();
+    assert_eq!(s.named(), Some("org"));
+}
+
+/// Numbers in no order, the same ones for a seed.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % n
+    }
+}
+
+impl Shards {
+    fn group_of(&mut self, org: &str) -> &mut SystemMachine {
+        if org == "org" {
+            &mut self.source
+        } else {
+            &mut self.target
+        }
+    }
+
+    /// Ends the move that waits in `org`, as its leader's pass does (`Node::end_move`).
+    fn end_waiting(&mut self, org: &str, log: &mut Vec<String>) {
+        let waits = self.group_of(org).state.apps.waiting_moves.get("oa");
+        let Some(judged) = waits.map(|w| w.judged.clone()) else {
+            return;
+        };
+        let (nonce, from) = (judged.nonce, judged.app.org);
+        let handed = self.root.state.apps.moved_in.get("oa") == Some(&nonce);
+        let known = handed || self.named() == Some(org);
+        let released = if known {
+            handed
+        } else {
+            settle(self.group_of(&from), &from, &nonce)
+        };
+        if released && self.named() != Some(org) {
+            self.mirror_of(&from);
+            if self.named() != Some(org) {
+                return;
+            }
+        }
+        let _landed = land(self.group_of(org), org, &nonce, released);
+        log.push(format!("end {nonce} in {org}, released: {released}"));
+    }
+}
+
+/// Moves, reports, ends and a deletion of one app in the order `seed` gives; then everything is
+/// reported and ended.
+fn moves_in_the_order_of(seed: u64) -> Result<(), String> {
+    let mut s = shards();
+    s.mirror();
+    let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut asked: Option<(SystemCmd, String, String, String)> = None;
+    let (mut moves, mut deleted, mut log) = (0, false, Vec::new());
+    for _ in 0..40 {
+        let Some(from) = s.named().map(str::to_owned) else {
+            break;
+        };
+        let to = if from == "org" { "new" } else { "org" };
+        match dice.below(12) {
+            0..=2 => {
+                let source = s.group_of(&from).state.clone();
+                let Some(app) = source.apps.records.get("oa").cloned() else {
+                    continue;
+                };
+                moves += 1;
+                let id = format!("m{moves}");
+                let mut cmd = move_app("oa", to, "alice", true, Value::Null);
+                if let SystemCmd::MoveApp {
+                    app: record,
+                    source: home,
+                    waits: apart,
+                    nonce,
+                    ..
+                } = &mut cmd
+                {
+                    *record = Some(Box::new(app));
+                    *home = Some(Box::new(source.orgs.records[&from].clone()));
+                    *apart = true;
+                    nonce.clone_from(&id);
+                }
+                if let Ok(answer) = s.group_of(to).run_unproven(cmd) {
+                    let judged = Some(serde_json::from_value(answer).unwrap());
+                    let let_go = SystemCmd::ReleaseApp {
+                        app_id: "oa".into(),
+                        to_org: to.into(),
+                        actor: "alice".into(),
+                        consent: Value::Null,
+                        bring_members: true,
+                        judged,
+                    };
+                    log.push(format!("{id} from {from} to {to}"));
+                    asked = Some((let_go, from, to.into(), id));
+                }
+            }
+            3 | 4 => {
+                let Some((let_go, source, target, id)) = asked.take() else {
+                    continue;
+                };
+                if s.root.state.may_let_go("oa", &source, &target, &id) {
+                    let done = s.group_of(&source).run_unproven(let_go).is_ok();
+                    log.push(format!("{source} lets go by {id}: {done}"));
+                } else {
+                    asked = Some((let_go, source, target, id));
+                }
+            }
+            5 => s.end_waiting("org", &mut log),
+            6 => s.end_waiting("new", &mut log),
+            7 | 8 => {
+                s.mirror_of("org");
+                log.push("org reports".into());
+            }
+            9 => {
+                s.mirror_of("new");
+                log.push("new reports".into());
+            }
+            10 => asked = None,
+            _ if dice.below(6) == 0 => {
+                let done = (s.group_of(&from).run_unproven(delete_app("oa", "alice"))).is_ok();
+                deleted |= done;
+                log.push(format!("deleted in {from}: {done}"));
+            }
+            _ => {}
+        }
+    }
+    log.push("settled".into());
+    for _ in 0..8 {
+        s.mirror();
+        s.end_waiting("org", &mut log);
+        s.end_waiting("new", &mut log);
+    }
+    s.mirror();
+    let named = s.named().map(str::to_owned);
+    let mut holds = Vec::new();
+    let mut waits = false;
+    for org in ["org", "new"] {
+        let apps = &s.group_of(org).state.apps;
+        waits |= !apps.waiting_moves.is_empty();
+        holds.extend(apps.records.contains_key("oa").then(|| org.to_owned()));
+    }
+    let right = match &named {
+        None => deleted && holds.is_empty(),
+        Some(org) => !deleted && holds == [org.as_str()],
+    };
+    if right && !waits {
+        return Ok(());
+    }
+    let log = log.join("\n  ");
+    Err(format!(
+        "seed {seed}: held by {holds:?}, root names {named:?}, waits: {waits}\n  {log}"
+    ))
+}
+
+/// Whatever the order of its moves, their ends and the reports to root, an app ends in the one
+/// organization root names, or nowhere once deleted.
+#[test]
+fn an_app_ends_in_one_organization_whatever_the_order() {
+    let wrong = (1..=300).filter_map(|seed| moves_in_the_order_of(seed).err());
+    let wrong: Vec<String> = wrong.collect();
+    let shortest = wrong.iter().min_by_key(|w| w.len());
+    assert!(
+        wrong.is_empty(),
+        "{} of 300: {}",
+        wrong.len(),
+        shortest.unwrap()
+    );
+}
+
+/// A target seeded again from root's copy knows which apps root was handed, so one deleted there
+/// before its first report is deleted.
+#[test]
+fn a_target_seeded_again_knows_what_root_was_handed() {
+    let mut s = shards();
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+    s.mirror();
+    let root = &s.root.state;
+    let seed = SystemCmd::SeedTenant {
+        org: Box::new(root.orgs.records["new"].clone()),
+        members: Vec::new(),
+        app_groups_from: 0,
+        apps: vec![root.apps.records["oa"].clone()],
+        moved_in: (*root.apps.moved_in).clone(),
+    };
+    s.target = shards().target;
+    let _gone = s.target.state.orgs.records.remove("new");
+    let _ok = s.target.run_unproven(seed).unwrap();
+    let _ok = (s.target.run_unproven(delete_app("oa", "alice"))).unwrap();
+    s.mirror();
+    assert_eq!(s.named(), None);
 }

@@ -133,6 +133,10 @@ pub enum Feature {
     /// commands that add and remove an origin, and every node applies them by it.
     /// With it, a failure noted for an app its run moved already changes nothing.
     CarriedStandings,
+    /// A move to another organization waits in the target until the source let the app go
+    /// (`MoveApp::waits`, `ReleaseApp::judged`, `KeepApp`, `LandApp`): an older node would put
+    /// the app in the target at once.
+    WaitingMoves,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -167,6 +171,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::ReplicaMoveSteps,
     Feature::TenantLeaderBackups,
     Feature::CarriedStandings,
+    Feature::WaitingMoves,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -207,6 +212,7 @@ impl Feature {
             Self::ReplicaMoveSteps => "replicaMoveSteps",
             Self::TenantLeaderBackups => "tenantLeaderBackups",
             Self::CarriedStandings => "carriedStandings",
+            Self::WaitingMoves => "waitingMoves",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -250,6 +256,8 @@ impl Feature {
             Self::CarriedStandings => "1.0.8",
             // Above 1.0.8, which builds whose first step names no record advertise.
             Self::ReplicaMoveSteps => "1.0.9",
+            // Above 1.0.9, which builds without `WaitingMoves` advertise.
+            Self::WaitingMoves => "1.0.10",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -488,6 +496,15 @@ impl SystemCmd {
                 vec![Feature::PackageHandover]
             }
             Self::SetReplicas { step: Some(_), .. } => vec![Feature::ReplicaMoveSteps],
+            Self::MoveApp { waits: true, .. }
+            | Self::ReleaseApp {
+                judged: Some(_), ..
+            }
+            | Self::KeepApp { .. }
+            | Self::LandApp { .. } => vec![Feature::WaitingMoves],
+            Self::SeedTenant { moved_in, .. } if !moved_in.is_empty() => {
+                vec![Feature::WaitingMoves]
+            }
             Self::UpgradeApp {
                 class: Some(class), ..
             }
@@ -876,6 +893,58 @@ mod tests {
             let carrying: SystemCmd = serde_json::from_value(entry).unwrap();
             assert_eq!(carrying.features(), vec![Feature::CarriedStandings], "{op}");
         }
+    }
+
+    /// An older node would put a moved app in the target at once, so each command of a move that
+    /// waits is refused below its version; a move that does not wait is not.
+    #[test]
+    fn a_move_that_waits_needs_its_cluster_version() {
+        let app = json!({
+            "appId": "a", "name": "a", "group": 5, "bundle": "b", "owner": "alice", "org": "o",
+            "replicas": [1], "createdAt": 0
+        });
+        let judged = json!({ "app": app, "reached": [], "ownerReached": true, "nonce": "n" });
+        for (op, field, value) in [
+            ("moveApp", "waits", json!(true)),
+            ("releaseApp", "judged", judged),
+        ] {
+            let mut entry = json!({
+                "op": op, "args": { "app_id": "a", "to_org": "p", "actor": "alice" }
+            });
+            let bare: SystemCmd = serde_json::from_value(entry.clone()).unwrap();
+            assert!(bare.features().is_empty(), "{op}");
+            let written = serde_json::to_value(&bare).unwrap();
+            assert!(written["args"].get(field).is_none(), "{written}");
+            entry["args"][field] = value;
+            assert_gated(
+                &serde_json::from_value(entry).unwrap(),
+                Feature::WaitingMoves,
+            );
+        }
+        let (org, app_id, nonce) = ("o".to_owned(), "a".to_owned(), "n".to_owned());
+        let keep = SystemCmd::KeepApp { org, app_id, nonce };
+        assert_gated(&keep, Feature::WaitingMoves);
+        let (org, app_id, nonce) = ("p".to_owned(), "a".to_owned(), "n".to_owned());
+        let land = SystemCmd::LandApp {
+            org,
+            app_id,
+            nonce,
+            released: true,
+        };
+        assert_gated(&land, Feature::WaitingMoves);
+        let seed = |more: serde_json::Value| -> SystemCmd {
+            let org = json!({ "orgId": "o", "name": "o", "members": {}, "teams": {} });
+            let mut args = json!({ "org": org, "members": [] });
+            args.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            serde_json::from_value(json!({ "op": "seedTenant", "args": args })).unwrap()
+        };
+        assert!(seed(json!({})).features().is_empty());
+        assert_gated(
+            &seed(json!({ "moved_in": { "a": "n" } })),
+            Feature::WaitingMoves,
+        );
     }
 
     /// An older node would end a move without asking whether it is still the app's, so each step is
