@@ -1237,7 +1237,7 @@ pub(crate) async fn package_return_to(
         Some(a) => Some(a),
         None => {
             // Installed or registered through another node a moment ago, perhaps.
-            let _caught_up = node.sys_fresh().await;
+            crate::node::require_caught_up(node.sys_fresh().await)?;
             ours(node)
         }
     };

@@ -109,18 +109,21 @@ impl Node {
         let advertised = self.advertised_versions().await;
         let floor = cv::floor(advertised.values().map(Option::as_deref));
         match cv::admit(logged.as_deref(), floor.as_deref(), features) {
-            cv::Admission::Admitted => Ok(()),
-            cv::Admission::Refused(refused) => Err(not_active(refused)),
+            cv::Admission::Admitted => return Ok(()),
+            cv::Admission::Refused(_) => {}
             cv::Admission::LogFirst(version) => {
                 if let Err(why) = self.raise_cluster_version_once().await {
                     warn!(%version, %why, "could not log the cluster version a proposal needs");
                 }
-                // Whoever logged it, this node judges on its own copy of the log.
-                let _fresh = self.sys_fresh().await;
-                let logged = self.sys(|s| s.cluster_version.clone());
-                cv::check(logged.as_deref(), features).map_err(not_active)
             }
         }
+        // Whoever logged it, this node judges on its own copy of the log.
+        let caught_up = self.sys_fresh().await;
+        let logged = self.sys(|s| s.cluster_version.clone());
+        cv::check_logged(logged.as_deref(), floor.as_deref(), features).or_else(|refused| {
+            super::require_caught_up(caught_up)?;
+            Err(not_active(refused))
+        })
     }
 
     /// Whether the logged cluster version brings `feature`: what the node's leader may write.

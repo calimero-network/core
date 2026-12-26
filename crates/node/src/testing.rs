@@ -1040,6 +1040,8 @@ pub enum RemovalStep {
     Leaving,
     /// A background pass is about to add a registered node to the group.
     Admitting,
+    /// The node is about to drop its copy of a tenant group it is no longer meant to hold.
+    DroppingCopy,
 }
 
 /// Nodes whose next removal is parked, by public URL, at which step, and whether it is there yet.

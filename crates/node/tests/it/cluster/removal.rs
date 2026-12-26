@@ -2546,3 +2546,112 @@ async fn a_removal_checked_by_the_leader_before_is_refused_by_the_next() {
     assert!(is_member(&now, second), "it votes still");
     assert!(now.sys(|s| s.fleet.nodes.contains_key(&first)));
 }
+
+/// An organization one of whose voters is node `gone`, which was down while its vote moved to
+/// another node and Bob left the organization, and runs again. Answers the cluster, Alice who owns
+/// the organization, Bob, `gone` and the organization.
+async fn back_after_its_vote_moved() -> (Cluster, Client, Client, u64, String) {
+    let mut c = Cluster::start_dense(4).await;
+    let leads = |n: &Arc<Node>| n.system.status().is_leader;
+    let leader = others(&c, 0).into_iter().find(leads).unwrap();
+    let leader = leader.config.node_id;
+    let (alice, mut passkey) = signed_up(&c, leader as usize - 1, "alice").await;
+    let (bob, _passkey) = signed_up(&c, leader as usize - 1, "bob").await;
+    let bob_id = wire(bob.auth().me().await.unwrap())["accountId"].clone();
+    let bob_id = bob_id.as_str().unwrap();
+    let made = alice.orgs().create("Acme", None, None).await.unwrap();
+    let org = made.org_id;
+    let of_group = |id: u64| {
+        let named = |s: &calimero_node::system::SystemState| {
+            s.group_voters.get(s.tenant_groups.get(&org)?).cloned()
+        };
+        at(&c, id).sys(named).unwrap_or_default()
+    };
+    until(EVENTUALLY, "its group has three voters", || {
+        of_group(leader).len() == 3
+    })
+    .await;
+    let gone = of_group(leader).into_iter().find(|v| *v != leader).unwrap();
+    until(EVENTUALLY, "its copy votes", || {
+        let copy = at(&c, gone).tenant_status(&org);
+        copy.is_some_and(|s| s.voters.contains(&gone))
+    })
+    .await;
+    let joins = alice.orgs();
+    let joined = joins.set_member(&org, bob_id, OrgRole::Member, Some(&mut passkey));
+    let _ = joined.await.unwrap();
+
+    c.stop(gone as usize - 1).await;
+    drain(&c, leader, gone).await;
+    // Alice's client may have been told that `gone` holds the organization.
+    let anew = anew_at(&c, &alice, leader).await;
+    let left = (anew.orgs()).remove_member(&org, bob_id, Some(&mut passkey));
+    let _ = left.await.unwrap();
+    c.start_again(gone as usize - 1).await;
+
+    (c, alice, bob, gone, org)
+}
+
+/// `who` at node `id`, not yet told of a node that holds what it asks for.
+async fn anew_at(c: &Cluster, who: &Client, id: u64) -> Client {
+    let there = c.client(id as usize - 1);
+    there.use_session(who.session().await.unwrap()).await;
+    there
+}
+
+/// A voter whose vote moved while it was down answers for the organization through a node that
+/// holds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_whose_vote_moved_while_it_was_down_answers_through_a_holder() {
+    let (c, alice, _bob, gone, org) = back_after_its_vote_moved().await;
+    let node = at(&c, gone);
+    harness::poll::eventually(EVENTUALLY, "it answers a read", || async {
+        let there = anew_at(&c, &alice, gone).await;
+        there.orgs().get(&org, None, None).await.map(drop)
+    })
+    .await;
+    let relayed = node.relayed_requests();
+    let there = anew_at(&c, &alice, gone).await;
+    let _ = (there.orgs().metadata(&org, json!({ "at": "home" })).await).unwrap();
+    let there = anew_at(&c, &alice, gone).await;
+    let read = wire(there.orgs().get(&org, None, None).await.unwrap());
+    assert_eq!(read["metadata"]["at"], "home", "{read}");
+    assert_eq!(node.relayed_requests(), relayed + 2);
+}
+
+/// The same node refuses who left the organization meanwhile, as a node that holds it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_whose_vote_moved_while_it_was_down_refuses_who_left_the_organization() {
+    let (c, _alice, bob, gone, org) = back_after_its_vote_moved().await;
+    let holder = || others(&c, gone).into_iter().find(|n| n.leads_org(&org));
+    until(EVENTUALLY, "its group has a leader", || holder().is_some()).await;
+    let at_holder = anew_at(&c, &bob, holder().unwrap().config.node_id).await;
+    let refused = |r: Result<(), Error>| match r {
+        Err(Error::Api { status, .. }) => status,
+        other => panic!("who left is refused: {other:?}"),
+    };
+    let read = refused(at_holder.orgs().get(&org, None, None).await.map(drop));
+    let told = json!({ "at": "home" });
+    let write = refused(
+        at_holder
+            .orgs()
+            .metadata(&org, told.clone())
+            .await
+            .map(drop),
+    );
+    assert!(matches!(read, 403 | 404), "{read}");
+    assert!(matches!(write, 403 | 404), "{write}");
+    harness::poll::eventually(EVENTUALLY, "it refuses a read as the holder", || async {
+        let there = anew_at(&c, &bob, gone).await;
+        let here = refused(there.orgs().get(&org, None, None).await.map(drop));
+        if here == read {
+            Ok(())
+        } else {
+            Err(here)
+        }
+    })
+    .await;
+    let there = anew_at(&c, &bob, gone).await;
+    let here = refused(there.orgs().metadata(&org, told).await.map(drop));
+    assert_eq!(here, write);
+}

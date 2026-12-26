@@ -1643,10 +1643,33 @@ pub(crate) struct GroupFlags {
     /// when the engine removes the group: a snapshot build still running then
     /// writes and records nothing more for it.
     pub(crate) removed: AtomicBool,
+    /// Since when this node has known no leader of the group ([`crate::Group::leaderless_for`]).
+    pub(crate) leaderless: Mutex<Option<tokio::time::Instant>>,
     /// Asks the group's supervisor to count a size that is not known ([`crate::sizes`]).
     pub(crate) recount: tokio::sync::Notify,
+    /// Holds an install up before it takes the state's place (`Group::hold_switch`).
+    #[cfg(feature = "testing")]
+    pub(crate) switch: Mutex<()>,
     /// Set while memory does not hold the disk's state: [`GroupState::begin_install`].
     pub(crate) installing: AtomicBool,
+}
+
+impl GroupFlags {
+    /// How long the group has had no leader here, now that it has one or not (`led`).
+    pub(crate) fn leaderless_for(&self, led: bool) -> std::time::Duration {
+        let mut since = (self.leaderless.lock()).unwrap_or_else(PoisonError::into_inner);
+        if led {
+            *since = None;
+            return std::time::Duration::ZERO;
+        }
+        since
+            .get_or_insert_with(tokio::time::Instant::now)
+            .elapsed()
+    }
+
+    pub(crate) fn count_leaderless_anew(&self) {
+        *(self.leaderless.lock()).unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 /// Rows written ahead of the log, by key: `None` deletes. A persistent map, so a copy that

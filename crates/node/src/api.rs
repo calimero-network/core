@@ -759,10 +759,12 @@ pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
 /// know is looked up again on fresh state: a package installed or an origin
 /// registered through another node a moment ago is not in this node's copy of
 /// the directory until it applies that entry.
-async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
-    let origin = calimero_identity::claimed_origin(client_data_json)?;
+async fn claimed_app(node: &Node, client_data_json: &str) -> Result<Option<AppOrigin>, ApiError> {
+    let Some(origin) = calimero_identity::claimed_origin(client_data_json) else {
+        return Ok(None);
+    };
     if let Some(app) = app_origin(node, &origin) {
-        return Some(app);
+        return Ok(Some(app));
     }
     // The cluster's own origins are no app's: nothing to look up again.
     if node
@@ -772,11 +774,11 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
         .any(|o| o.trim_end_matches('/') == origin)
         || node.api_origins().contains(&origin)
     {
-        return None;
+        return Ok(None);
     }
     // As `begin_rp_id` does for the begin.
-    let _fresh = node.sys_fresh().await;
-    app_origin(node, &origin)
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    Ok(app_origin(node, &origin))
 }
 
 /// Why a passkey held to an app's site approves nothing on the cluster's own pages
@@ -1780,12 +1782,8 @@ async fn attestation(
     };
     let app_hash: [u8; 32] = match (&q.app, &q.app_hash) {
         (Some(app), _) => {
-            // In the clear and without a credential, so judged as an anonymous
-            // `GET /apps/{app}` is: on the cluster's latest system state,
-            // and an app nobody anonymous may reach answers as one that does not
-            // exist, so the bound hash never says that a private app exists or
-            // which release it runs. Read at once after the round: an unknown id
-            // does not wait for the directory to name it.
+            // Asked without a credential, and only a signed-in account reaches an app: every
+            // app answers as one that does not exist.
             let _fresh = node.sys_fresh().await;
             let org = node
                 .sys(|s| s.apps.records.get(app).map(|a| a.org.clone()))
@@ -1813,7 +1811,7 @@ async fn attestation(
             // app placed here runs is refused, so a quote naming it says the node runs it.
             // Only a bundle's own hash, which only those who hold the bundle know, finds
             // it; a guess learns nothing.
-            let _fresh = node.sys_fresh().await;
+            let caught_up = node.sys_fresh().await;
             let wanted = hex::encode(hash);
             let me = node.config.node_id;
             let runs = node.sys(|s| {
@@ -1823,6 +1821,7 @@ async fn attestation(
                     .any(|a| a.bundle == wanted && a.replicas.contains(&me))
             });
             if !runs {
+                crate::node::require_caught_up(caught_up)?;
                 return Err(ApiError::not_found("no app here runs this bundle"));
             }
             hash
@@ -1932,7 +1931,7 @@ async fn check_assertion_for(
     any_app: bool,
 ) -> Result<(String, Option<AppOrigin>), ApiError> {
     let app = claimed_app(node, &assertion.client_data_json)
-        .await
+        .await?
         .filter(|a| any_app || bound == Some(a.package.as_str()));
     let (owner, cred, site) = node
         .sys_until(|s| {
@@ -2248,7 +2247,8 @@ async fn gate_once(
     // and a grant is seen at once. A copy that lags judges nothing (`credential` required root's).
     // Moved to another organization since the caller read it: that one was not waited for.
     let moved = node.app(&app.app_id).await?.org != app.org;
-    crate::node::require_caught_up(org_fresh && !moved && !node.left_unseen(&app.app_id))?;
+    let here = !moved && !node.left_unseen(&app.app_id) && !node.reads_org_remotely(&app.org);
+    crate::node::require_caught_up(org_fresh && here)?;
     // A visitor through a public link: its instance's methods only, whatever its access (the
     // ABI's `public` flag is judged where the call runs), and its presence where the release
     // allows it.

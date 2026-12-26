@@ -14,6 +14,8 @@ pub struct SoftAuthenticator {
     rp_id: String,
     origin: String,
     counter: u32,
+    /// Whether each assertion raises `counter`.
+    counts: bool,
     /// `crossOrigin` in the client data, left out when `None`.
     cross_origin: Option<bool>,
     /// `topOrigin` in the client data, left out when `None`.
@@ -35,6 +37,7 @@ impl SoftAuthenticator {
             rp_id: rp_id.to_owned(),
             origin: origin.to_owned(),
             counter: 0,
+            counts: true,
             cross_origin: Some(false),
             top_origin: None,
         }
@@ -49,6 +52,7 @@ impl SoftAuthenticator {
             rp_id: rp_id.to_owned(),
             origin: origin.to_owned(),
             counter: other.counter + 100,
+            counts: other.counts,
             cross_origin: other.cross_origin,
             top_origin: other.top_origin.clone(),
         }
@@ -93,6 +97,7 @@ impl SoftAuthenticator {
                 .as_u64()
                 .and_then(|c| u32::try_from(c).ok())
                 .unwrap_or(0),
+            counts: true,
             cross_origin: Some(false),
             top_origin: None,
         })
@@ -110,6 +115,12 @@ impl SoftAuthenticator {
     #[must_use]
     pub fn credential_id(&self) -> String {
         b64url(&self.credential_id)
+    }
+
+    /// Report `0` from now on, as a synced passkey does.
+    pub fn stop_counting(&mut self) {
+        self.counter = 0;
+        self.counts = false;
     }
 
     /// Use `id` as the credential's id from now on.
@@ -193,7 +204,7 @@ impl SoftAuthenticator {
 
     /// Answer `navigator.credentials.get`.
     pub fn assert(&mut self, challenge: &[u8]) -> Assertion {
-        self.counter += 1;
+        self.counter += u32::from(self.counts);
         let client_data = self.client_data("webauthn.get", challenge);
         let auth_data = self.auth_data(0x01 | 0x04, None);
         let mut message = auth_data.clone();

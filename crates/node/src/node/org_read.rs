@@ -19,10 +19,12 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use calimero_log::Group;
 use serde::{Deserialize, Serialize};
 
 use super::{Node, FORWARD_TIMEOUT};
 use crate::error::ApiError;
+use crate::system::SystemMachine;
 use crate::types::Org;
 
 /// The most accounts one `internal/org-read` names: a governance command judges its actor and
@@ -324,8 +326,8 @@ impl Node {
     /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md),
     /// "Who holds a tenant group"): when root names
     /// this node among the group's voters (`group_voters`, else `founding`), this node's own
-    /// copy says it votes, or it is a replica of one of the organization's apps. An
-    /// organization root names no group or voters for (deleted, or not founded yet) is held
+    /// copy says it votes and has not been without a leader for `read_wait`, or it is a replica of one of the organization's apps.
+    /// An organization root names no group or voters for (deleted, or not founded yet) is held
     /// where it was.
     pub(crate) fn meant_to_hold(&self, org: &str) -> bool {
         let me = self.config.node_id;
@@ -340,7 +342,34 @@ impl Node {
         named
             || self
                 .hosted_tenant_copy(org)
-                .is_some_and(|g| g.status().voters.contains(&me))
+                .is_some_and(|g| self.votes_by(&g))
+    }
+
+    /// Whether `copy` says that this node votes, until it has known no leader for `read_wait`:
+    /// nobody tells a node that was away that its vote moved, so then root's voters decide.
+    fn votes_by(&self, copy: &Group<SystemMachine>) -> bool {
+        let now = copy.status();
+        let led = now.leader.is_some() || copy.leaderless_for() < self.config.read_wait;
+        led && now.voters.contains(&self.config.node_id)
+    }
+
+    /// What `f` answers of organization `org` in this node's own copy, for a request that confirmed
+    /// it; `503` when this node no longer answers from that copy, never root's mirror. An
+    /// organization root names no tenant group for is read from root.
+    pub(crate) fn own_copy_of<R>(
+        &self,
+        org: &str,
+        f: impl FnOnce(&Org) -> R,
+    ) -> Result<Option<R>, ApiError> {
+        if !self.sys(|s| s.tenant_groups.contains_key(org)) {
+            return Ok(self.sys(|s| s.orgs.records.get(org).map(f)));
+        }
+        (self
+            .hosted_tenant(org)
+            .filter(|_| !self.told_to_read_remotely(org)))
+        .and_then(|g| g.read_local(|m, _| m.state.orgs.records.get(org).map(f)))
+        .map(Some)
+        .ok_or_else(super::not_caught_up)
     }
 
     /// Hold the next request here once it confirmed an organization, until `on` is `false`.
@@ -379,7 +408,7 @@ impl Node {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .filter(|g| g.status().voters.contains(&me))
+            .filter(|g| self.votes_by(g))
             .map(|g| g.id())
             .collect();
         self.sys_machine(|m| {
@@ -608,7 +637,7 @@ impl Node {
         }
         // A group formed a moment ago holds no record yet, which is not one that is gone.
         let deadline = tokio::time::Instant::now() + self.config.read_wait;
-        self.await_tenant_ready(&body.org, deadline).await;
+        let _known = self.await_tenant_ready(&body.org, deadline).await;
         let index = self
             .tenant_read_index(org)
             .await

@@ -357,3 +357,38 @@ pub fn members(
         ..entry(term, index, None)
     }
 }
+
+/// What the leader `group` follows sends to end the group's voters with `voters`, after the last
+/// entry `group` has, not yet committed.
+pub async fn voters_after<M: crate::Machine>(
+    group: &crate::Group<M>,
+    voters: std::collections::BTreeSet<u64>,
+) -> crate::RpcRequest {
+    let raft = group.raft();
+    let state = raft.with_raft_state(|st| (*st.vote_ref(), st.log_ids.last().copied()));
+    let (vote, last) = state.await.expect("the group runs");
+    let last = last.expect("the group has entries");
+    let mut change = members(0, last.index + 1, vec![voters]);
+    change.log_id.leader_id = last.leader_id;
+    crate::RpcRequest::Append(openraft::raft::AppendEntriesRequest {
+        vote,
+        leader_commit: None,
+        prev_log_id: Some(last),
+        entries: vec![change],
+    })
+}
+
+/// Stands in for a later leader's message that tells `group` all it has is committed: a real one
+/// carries that leader's own entry too, and goes only to the group's members.
+pub async fn all_committed<M: crate::Machine>(group: &crate::Group<M>) -> crate::RpcRequest {
+    let raft = group.raft();
+    let state = raft.with_raft_state(|st| (*st.vote_ref(), st.log_ids.last().copied()));
+    let (vote, last) = state.await.expect("the group runs");
+    let wrote = last.expect("the group has entries").leader_id.node_id;
+    crate::RpcRequest::Append(openraft::raft::AppendEntriesRequest {
+        vote: openraft::Vote::new_committed(vote.leader_id.term + 1, wrote),
+        leader_commit: last,
+        prev_log_id: last,
+        entries: vec![],
+    })
+}

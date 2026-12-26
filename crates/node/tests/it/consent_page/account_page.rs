@@ -1282,3 +1282,40 @@ async fn the_account_screens_change_what_is_the_persons_with_a_passkey() {
     let (code, _) = screens.post("model", k(json!({}))).await;
     assert_eq!(code, 401);
 }
+
+/// A node behind the system log answers `503` for a package or a page it does not know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_behind_the_system_log_calls_no_page_unknown() {
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (c, alice, mut alice_pk, _origin, back) = publish(c).await;
+    let alice_id = account_of(&alice).await;
+    let keys = HandoffKeys::new();
+    let _known = request(&c, &keys, &back, "signUp", json!({}))
+        .await
+        .unwrap();
+    let node = &c.nodes[1].as_ref().unwrap().node;
+    let root = calimero_node::node::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(&node.config.data_dir, root);
+    let _unseen = alice
+        .deployments()
+        .create(
+            "unseen",
+            typed(json!({ "account": alice_id })),
+            Some(&mut alice_pk),
+        )
+        .await
+        .unwrap();
+    let package = json!({ "package": "com.test.unknown" });
+    let (package, page) = tokio::join!(
+        request(&c, &keys, &back, "signUp", package),
+        request(&c, &keys, "https://nowhere.example/", "signUp", json!({})),
+    );
+    calimero_log::testing::release_apply(&node.config.data_dir, root);
+    for (what, answered) in [("package", package), ("page", page)] {
+        let e = answered.unwrap_err();
+        assert!(
+            matches!(e, calimero_client::Error::Api { status: 503, .. }),
+            "{what}: {e}"
+        );
+    }
+}

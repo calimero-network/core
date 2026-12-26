@@ -564,7 +564,21 @@ async fn a_sign_in_from_a_frontend_installed_a_moment_ago_reaches_a_node_behind(
         .unwrap();
     let behind = (0..3).find(|i| *i != leader).unwrap();
     let (alice, alice_key) = signed_up(&c, leader, "alice").await;
-    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let org = org.org_id;
+    // The node held below may lead the organization's group, whose first record only its leader writes.
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the organization's group has its first record",
+        || {
+            let holds = |n: &calimero_node::Running| {
+                let copy = n.node.tenant_copy(&org);
+                copy.is_some_and(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(&org)))
+            };
+            c.nodes.iter().flatten().any(holds)
+        },
+    )
+    .await;
     let behind_node = &c.nodes[behind].as_ref().unwrap().node;
     crate::harness::poll::until(
         crate::harness::poll::EVENTUALLY,

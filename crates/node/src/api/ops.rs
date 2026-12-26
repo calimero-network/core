@@ -1031,10 +1031,14 @@ async fn move_replicas(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let app = node.app_caught_up(&app_id, None).await?;
     // Asked of the nodes where the log does not say yet: a move without steps could undo another.
-    let steps = node
+    let steps = match node
         .require_features(&[crate::system::cluster_version::Feature::ReplicaMoveSteps])
         .await
-        .is_ok();
+    {
+        Ok(()) => true,
+        Err(e) if e.code == FEATURE_NOT_ACTIVE => false,
+        Err(e) => return Err(e),
+    };
     let g = node
         .hosted_even_empty(&app_id)
         .ok_or_else(|| ApiError::bad_request("NOT_HOSTED", "send this to a current replica"))?;
@@ -1507,7 +1511,7 @@ async fn ops_instance_cap_get(
     Path(id): Path<String>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     Ok(Json(json!(instance_cap_view(&node, &id)?)))
 }
 
@@ -1646,7 +1650,7 @@ async fn ops_secret(
     Path(name): Path<String>,
 ) -> ApiResult<Json<crate::system::OperatorSecretView>> {
     operator(&node, &headers)?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
         s.deployments
             .operator_secrets
@@ -1729,7 +1733,7 @@ async fn ops_secret_grants(
 ) -> ApiResult<Json<OperatorSecretGrants>> {
     operator(&node, &headers)?;
     let (limit, after) = (q.limit()?, q.after()?);
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let grants: BTreeSet<String> = node
         .sys(|s| {
             s.deployments
@@ -1756,7 +1760,7 @@ async fn ops_secret_usage(
 ) -> ApiResult<Json<OperatorSecretUsage>> {
     operator(&node, &headers)?;
     let (limit, after) = (q.limit()?, q.after()?);
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let month = crate::system::utc_month(now_secs());
     let (limits, total, grantees) = node
         .sys(|s| {

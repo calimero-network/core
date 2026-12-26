@@ -1142,7 +1142,7 @@ impl Drive<'_> {
     }
 
     /// Whether the compute component the run pinned is no longer installed (its release was
-    /// uninstalled), judged on the system state as of now.
+    /// uninstalled), judged on the system state as of now: a node that cannot catch up says no.
     async fn component_is_gone(&self) -> bool {
         let Some(hash) = &self.rec.compute_bundle else {
             return false;
@@ -1151,8 +1151,7 @@ impl Drive<'_> {
         if known(self.node) {
             return false;
         }
-        let _fresh = self.node.sys_fresh().await;
-        !known(self.node)
+        self.node.sys_fresh().await && !known(self.node)
     }
 
     async fn acquire(&self) -> Acquired {
