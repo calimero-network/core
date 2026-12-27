@@ -782,6 +782,7 @@ async fn create_instance(
                 components,
                 release,
                 restore: None,
+                secrets_as_of: None,
                 links,
                 attached: BTreeMap::new(),
                 restore_point: None,

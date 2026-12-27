@@ -144,7 +144,7 @@ pub(super) fn local_stream(
                 .map(|g| g.read_local(|m, _| m.effects.subscribe()));
             let _task = tokio::spawn(drive(
                 Arc::clone(node),
-                Arc::clone(&stream),
+                (Arc::clone(&stream), g.id()),
                 changes,
                 system,
                 session,
@@ -212,10 +212,10 @@ fn frame(n: Notice) -> Event {
 /// system entry, judges the holder again and marks the views that read the directory), runs
 /// what is due (the first change at once, then at most once per watch interval, or at once
 /// when a client resumes), and forgets the stream once it has been without a client for
-/// [`crate::watch::RESUME_GRACE`] or the app leaves this node.
+/// [`crate::watch::RESUME_GRACE`] or the app leaves `group` here.
 async fn drive(
     node: Arc<Node>,
-    stream: Arc<WatchStream>,
+    (stream, group): (Arc<WatchStream>, u64),
     mut changes: broadcast::Receiver<Arc<Changed>>,
     mut system: broadcast::Receiver<Arc<(u64, SysEffect)>>,
     mut session: Option<broadcast::Receiver<Arc<(u64, SysEffect)>>>,
@@ -263,6 +263,9 @@ async fn drive(
                 }
             }
             () = stream.wake.notified() => {}
+        }
+        if (node.hosted_even_empty(&stream.app)).is_none_or(|g| g.id() != group) {
+            break;
         }
         next = flush(&node, &stream).await;
     }

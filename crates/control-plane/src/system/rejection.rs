@@ -85,6 +85,8 @@ pub enum RejectionKind {
     UndoWindowPassed,
     /// `409 UNDO_STALE`: [`super::UNDO_STALE`].
     UndoStale,
+    /// `409 APP_GROUP_CHANGED`: [`super::APP_GROUP_CHANGED`].
+    AppGroupChanged,
     /// `409 UPGRADED_GROUP_GONE`: [`super::UPGRADED_GROUP_GONE`].
     UpgradedGroupGone,
     /// `409 UNDO_NOT_AS_NAMED`: [`super::UNDO_NOT_AS_NAMED`].
@@ -157,6 +159,7 @@ impl RejectionKind {
         Self::NoRestorePoint,
         Self::UndoWindowPassed,
         Self::UndoStale,
+        Self::AppGroupChanged,
         Self::UpgradedGroupGone,
         Self::FleetChanged,
         Self::UndoNotAsNamed,
@@ -212,6 +215,7 @@ impl RejectionKind {
             Self::NoRestorePoint => "NO_RESTORE_POINT",
             Self::UndoWindowPassed => "UNDO_WINDOW_PASSED",
             Self::UndoStale => "UNDO_STALE",
+            Self::AppGroupChanged => "APP_GROUP_CHANGED",
             Self::UpgradedGroupGone => "UPGRADED_GROUP_GONE",
             Self::FleetChanged => "FLEET_CHANGED",
             Self::UndoNotAsNamed => "UNDO_NOT_AS_NAMED",
@@ -267,6 +271,7 @@ impl RejectionKind {
             | Self::NoRestorePoint
             | Self::UndoWindowPassed
             | Self::UndoStale
+            | Self::AppGroupChanged
             | Self::UpgradedGroupGone
             | Self::UndoNotAsNamed
             | Self::UndoReleaseGone
@@ -476,7 +481,7 @@ mod tests {
     /// `node::rejected` answered for it when it matched the message.
     #[test]
     fn each_named_refusal_keeps_its_status_and_code() {
-        let named: [(&Rejection, u16, &str); 41] = [
+        let named: [(&Rejection, u16, &str); 42] = [
             (&system::NOT_A_DEPLOYER, 403, "DEPLOY_NOT_GRANTED"),
             (&system::GUESTS_NOT_ALLOWED, 409, "GUESTS_NOT_ALLOWED"),
             (&system::CANNOT_GRANT_UNHELD, 403, "CANNOT_GRANT_UNHELD"),
@@ -521,6 +526,7 @@ mod tests {
             (&system::NO_RESTORE_POINT, 409, "NO_RESTORE_POINT"),
             (&system::UNDO_WINDOW_PASSED, 409, "UNDO_WINDOW_PASSED"),
             (&system::UNDO_STALE, 409, "UNDO_STALE"),
+            (&system::APP_GROUP_CHANGED, 409, "APP_GROUP_CHANGED"),
             (&system::UPGRADED_GROUP_GONE, 409, "UPGRADED_GROUP_GONE"),
             (&system::UNDO_NOT_AS_NAMED, 409, "UNDO_NOT_AS_NAMED"),
             (&system::UNDO_RELEASE_GONE, 409, "UNDO_RELEASE_GONE"),

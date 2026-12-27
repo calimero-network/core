@@ -2577,6 +2577,9 @@ impl Node {
             });
         }
         let app = self.app_here(&req.app_id);
+        if self.left_for(&req.app_id, g.id()) {
+            return Err(WriteError::Unavailable(crate::node::ANOTHER_GROUP.into()).into());
+        }
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
         let visitor_out = match &req.caller {
@@ -3543,7 +3546,7 @@ impl Node {
         if args_bytes(&req.args).len() > MAX_ARGS_BYTES {
             return Err(args_too_large());
         }
-        let app = self.app(&req.app_id).await?;
+        let mut app = self.app(&req.app_id).await?;
         self.refuse_while_restoring(&app).await?;
         crate::types::require_app_component(&app)?;
         if !came_keyed {
@@ -3568,6 +3571,10 @@ impl Node {
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
                 break;
+            }
+            if self.left_for(&req.app_id, app.group) {
+                app = self.app(&req.app_id).await?;
+                self.refuse_while_restoring(&app).await?;
             }
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
@@ -4049,7 +4056,19 @@ impl Node {
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
-        Ok(to_host_applied(a))
+        let mut applied = to_host_applied(a);
+        #[cfg(feature = "testing")]
+        crate::testing::secret_change_held(&self.config.data_dir).await;
+        // A restore logged by now may not have read this one, and its new group is without it.
+        let there = Box::pin(self.app_now(&req.app_id, &[])).await;
+        if !there.is_ok_and(|(app, _org)| app.group == g.id()) {
+            applied.status = Status::AppError;
+            applied.error = json!(
+                "the app is being restored or undone, or this could not be told, so the change \
+                 may be lost: make it again once the app takes calls"
+            );
+        }
+        Ok(applied)
     }
 
     /// Start the app's pending actions ([`Self::run_actions`]) once this node caught up on the

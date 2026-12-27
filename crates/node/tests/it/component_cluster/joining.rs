@@ -890,42 +890,6 @@ async fn upgraded(n: u64) -> (Cluster, Vec<Client>, SoftAuthenticator, String, u
     (c, clients, pk, app, through)
 }
 
-/// An undo that waited while another try filled the app's new group and ended leaves what the app
-/// wrote since, though the end is not in root's records yet. On one node, the group's one voter.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_undo_that_waited_leaves_the_writes_since_another_try_ended() {
-    let (c, clients, mut pk, app, seed) = upgraded(1).await;
-    let on = shared_node(&c, seed);
-    let old = on.hosted(&app).unwrap().id();
-    let held = on.begin_move(&app).unwrap();
-    let undo = async { clients[0].apps().undo(&app, None, Some(&mut pk)).await };
-    let meanwhile = async {
-        poll::until(EVENTUALLY, "the undo's group is formed", || {
-            (on.hosted_even_empty(&app)).is_some_and(|g| g.id() != old && g.status().is_leader)
-        })
-        .await;
-        egress::hold_mirrors(&c, true);
-        drop(held);
-        on.resume_restore_now(&app).await.unwrap();
-        let held = on.begin_move(&app).unwrap();
-        poll::eventually(EVENTUALLY, "the app takes a write", || async {
-            set(&clients[0], &app, "kept")
-                .await
-                .map_err(|e| e.to_string())
-        })
-        .await;
-        assert!(on.sys(|s| s.apps.records[&app].restore.is_some()));
-        drop(held);
-        // The undo that waited goes on by now.
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        egress::hold_mirrors(&c, false);
-    };
-    let (undone, ()) = tokio::join!(undo, meanwhile);
-    assert_eq!(wire(undone.unwrap())["restored"], true);
-    let read = get(&clients[0], &app, ViewsRequestConsistency::Strong, None).await;
-    assert_eq!(read.unwrap(), json!("kept"));
-}
-
 /// A move about to change the voters as another node's undo puts the app into a new group is
 /// refused, and leaves that group as the undo made it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -953,7 +917,10 @@ async fn an_undo_on_another_node_than_a_moves_is_not_changed_by_it() {
             moves.move_held_at() == Some("voting")
         })
         .await;
-        let undone = clients[0].apps().undo(&app, None, Some(&mut pk)).await;
+        let undone = clients[0]
+            .apps()
+            .undo(&app, None, None, Some(&mut pk))
+            .await;
         assert_eq!(wire(undone.unwrap())["restored"], true);
         assert_eq!(moves.move_held_at(), Some("voting"));
         let placed = node(&c, 0).sys(|s| s.apps.records[&app].clone());
@@ -1009,7 +976,10 @@ async fn an_upgrade_through_an_empty_replica_is_undone_to_the_apps_state() {
     m.still_empty();
     set(&m.clients[0], &m.app, "after").await.unwrap();
 
-    let undone = m.clients[0].apps().undo(&m.app, None, Some(&mut pk)).await;
+    let undone = m.clients[0]
+        .apps()
+        .undo(&m.app, None, None, Some(&mut pk))
+        .await;
     assert_eq!(wire(undone.unwrap())["restored"], true);
     let read = get(&m.clients[0], &m.app, ViewsRequestConsistency::Strong, None).await;
     assert_eq!(read.unwrap(), json!("before"));

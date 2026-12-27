@@ -737,6 +737,7 @@ pub struct Group<M: Machine> {
     /// The snapshot a leader is sending this node, piece by piece ([`network::SnapshotChunk`]).
     receiving: Arc<Mutex<Option<Receiving>>>,
     left: bool, // whether this node left the group before ([`Engine::mark_left`])
+    closed: watch::Sender<bool>, // whether it proposes no entry any more ([`Group::end_proposals`])
     elections: Arc<std::sync::Mutex<Elections>>,
     /// How far each follower is through the snapshot this node sends it.
     sent: network::SnapshotsSent,
@@ -788,6 +789,10 @@ fn members_of(
     (committed.nodes().chain(newest.nodes()))
         .map(|(id, _)| (*id, settled && votes(committed, *id) && votes(newest, *id)))
         .collect()
+}
+
+fn closed_here() -> WriteError {
+    WriteError::NotLeader { leader: None } // its entry never commits, so its caller may undo it
 }
 
 fn has_no_log<M: Machine>(raft: &Raft<M>) -> bool {
@@ -1387,9 +1392,13 @@ impl<M: Machine> Group<M> {
     where
         F: FnMut(&M, u64) -> Proposal,
     {
-        let _guard = by(deadline, LOCK, self.propose_lock.lock()).await?;
-        by(deadline, DRAIN, self.pipeline.drained()).await?;
-        by(deadline, LEAD, self.leads_here()).await??;
+        let _guard = self
+            .before_raft(deadline, LOCK, self.propose_lock.lock())
+            .await?;
+        self.before_raft(deadline, DRAIN, self.pipeline.drained())
+            .await?;
+        self.before_raft(deadline, LEAD, self.leads_here())
+            .await??;
         self.propose_held(|stage| at_once(stage, &mut build), None, deadline)
             .await
     }
@@ -1442,10 +1451,14 @@ impl<M: Machine> Group<M> {
     where
         F: FnMut(Stage<'_, M, P>, Leadership) -> Staged<P>,
     {
-        let _guard = by(deadline, LOCK, self.propose_lock.lock()).await?;
-        by(deadline, DRAIN, self.pipeline.drained()).await?;
-        let leadership = by(deadline, LEAD, self.led_term()).await??;
-        by(deadline, CATCHING_UP, self.catch_up(leadership)).await??;
+        let _guard = self
+            .before_raft(deadline, LOCK, self.propose_lock.lock())
+            .await?;
+        self.before_raft(deadline, DRAIN, self.pipeline.drained())
+            .await?;
+        let leadership = self.before_raft(deadline, LEAD, self.led_term()).await??;
+        self.before_raft(deadline, CATCHING_UP, self.catch_up(leadership))
+            .await??;
         self.propose_held(|stage| build(stage, leadership), Some(leadership), deadline)
             .await
     }
@@ -1482,10 +1495,14 @@ impl<M: Machine> Group<M> {
     where
         F: FnMut(Stage<'_, M, P>, Basis) -> Staged<P>,
     {
-        let guard = by(deadline, LOCK, self.propose_lock.lock()).await?;
-        by(deadline, ROOM, self.pipeline.room()).await?;
-        let leadership = by(deadline, LEAD, self.led_term()).await??;
-        by(deadline, CATCHING_UP, self.catch_up(leadership)).await??;
+        let guard = self
+            .before_raft(deadline, LOCK, self.propose_lock.lock())
+            .await?;
+        self.before_raft(deadline, ROOM, self.pipeline.room())
+            .await?;
+        let leadership = self.before_raft(deadline, LEAD, self.led_term()).await??;
+        self.before_raft(deadline, CATCHING_UP, self.catch_up(leadership))
+            .await??;
         let mut spec = self
             .spec
             .lock()
@@ -1501,7 +1518,8 @@ impl<M: Machine> Group<M> {
         if stale || spec.is_none() {
             // Build on the applied state, which must then hold every entry proposed.
             spec = None;
-            by(deadline, DRAIN, self.pipeline.drained()).await?;
+            self.before_raft(deadline, DRAIN, self.pipeline.drained())
+                .await?;
             self.pipeline.broken.store(false, Ordering::Release);
         }
         let (mut proposal, mut built_at) = match &spec {
@@ -1529,7 +1547,8 @@ impl<M: Machine> Group<M> {
             // A reply may rest on entries in flight: once they commit, build again on the
             // applied state.
             spec = None;
-            by(deadline, DRAIN, self.pipeline.drained()).await?;
+            self.before_raft(deadline, DRAIN, self.pipeline.drained())
+                .await?;
             self.pipeline.broken.store(false, Ordering::Release);
             (proposal, built_at) = self.build_with_digest(&mut |stage, digest| {
                 build(
@@ -1546,7 +1565,9 @@ impl<M: Machine> Group<M> {
             Proposal::Append(cmd) => cmd,
             reply => {
                 // A read: confirmed as `propose_held` confirms one.
-                let read = by(deadline, LEAD, self.confirm_leader()).await??;
+                let read = self
+                    .before_raft(deadline, LEAD, self.confirm_leader())
+                    .await??;
                 if built_at >= read {
                     return self
                         .settle(reply, built_at, Some(leadership), deadline)
@@ -1604,7 +1625,8 @@ impl<M: Machine> Group<M> {
             ),
             None => (None, None),
         };
-        by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
+        self.before_raft(deadline, LEAD, self.renew_quorum_if_lapsed())
+            .await??;
         let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
         // Handed to Raft or not, should the deadline pass: either way nothing is in flight to
         // count (an entry handed over answers, but only its `Late` waits for it).
@@ -1740,7 +1762,9 @@ impl<M: Machine> Group<M> {
         if matches!(proposal, Proposal::Append(_)) {
             return self.settle(proposal, built_at, built_in, deadline).await;
         }
-        let read = by(deadline, LEAD, self.confirm_leader()).await??;
+        let read = self
+            .before_raft(deadline, LEAD, self.confirm_leader())
+            .await??;
         if built_at >= read {
             return self.settle(proposal, built_at, built_in, deadline).await;
         }
@@ -1817,7 +1841,8 @@ impl<M: Machine> Group<M> {
                 max: MAX_ENTRY_BYTES,
             });
         }
-        by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
+        self.before_raft(deadline, LEAD, self.renew_quorum_if_lapsed())
+            .await??;
         let (responder, mut rx) = openraft::impls::ProgressResponder::complete_only();
         let raft = self.raft();
         let entry = raft.write(Bytes(cmd)).with_option(self.admit(built_in));
@@ -2247,6 +2272,30 @@ impl<M: Machine> Group<M> {
             _lock: lock,
             leader,
         })
+    }
+
+    /// Have this node propose no entry on the group any more, for good. One that waits for its turn
+    /// or is being built is refused at once, as never taken; those handed to Raft stay in flight.
+    pub fn end_proposals(&self) {
+        let _was = self.closed.send_replace(true);
+    }
+
+    /// [`by`] for a wait before the entry is handed to Raft, which [`Self::end_proposals`] ends.
+    async fn before_raft<T>(
+        &self,
+        deadline: Deadline,
+        waiting: &'static str,
+        fut: impl std::future::Future<Output = T>,
+    ) -> Result<T, WriteError> {
+        let mut closed = self.closed.subscribe();
+        let ended = async {
+            let _closed = closed.wait_for(|c| *c).await.is_ok();
+        };
+        tokio::select! {
+            biased;
+            () = ended => Err(closed_here()),
+            done = by(deadline, waiting, fut) => done,
+        }
     }
 
     /// Wait, until `deadline`, for this node to lead the group no more: a leader voted out goes
@@ -3515,6 +3564,7 @@ impl Engine {
             receiving: Arc::new(Mutex::new(None)),
             sent,
             left,
+            closed: watch::Sender::new(false),
             elections: Arc::default(),
         });
         // Checked under the lock a removal takes the group out under: a

@@ -409,13 +409,23 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    as long as a node that will not come back is still registered: remove that node, or
    choose an older backup by name).
 
-5. The app moves to a new group: the node seeds it from the backup alone,
-   then adds the app's other replicas, which copy the restored state, and
-   makes them voters. The answer is `{ app, group, rows, backup: { name,
-   index, format, merod, release }, status }`. The old group is dropped on
-   every node. Calls and views answer `409 APP_RESTORING` until then.
+5. The node reads the app's present secret values, before the app moves and once
+   more after: the app keeps them. If the answer has `secretsAsOf`, the second read
+   failed: set again any secret changed around that time. A `503` may still apply
+   later. Where the app's group does not confirm them (its replicas
+   were lost, say), nothing is restored: `409 PRESENT_SECRETS_UNREACHABLE`. Bring its
+   replicas back, or add `--use-backup-secrets` to restore with the backup's values,
+   from [the cluster version](/protocol/upgrades/#the-cluster-version) of `presentSecrets`
+   on (`409 FEATURE_NOT_ACTIVE` below it;
+   [why](/protocol/secrets/#a-restore-keeps-the-present-values)).
 
-6. If the restore took the place of an unfinished move, the app is on the old
+6. The app moves to a new group: the node seeds it from the backup, with those
+   secret values, then adds the app's other replicas, which copy the restored state, and
+   makes them voters. The answer is `{ app, group, rows, backup: { name,
+   index, format, merod, release }, status }`, with `useBackupSecrets: true` where you
+   chose that. The old group is dropped on every node. Calls and views answer `409 APP_RESTORING` until then.
+
+7. If the restore took the place of an unfinished move, the app is on the old
    nodes and the new ones: check its nodes in `GET /ops/placement` and
    [move it](#move-an-apps-replicas) onto the nodes it should be on (three by
    default).
@@ -994,6 +1004,31 @@ app's data moves only to nodes on a release approved for it.
    of an earlier release when no node runs that release any more.
 
 </Steps>
+
+<Aside type="caution" title="No undo and no restore while the cluster is upgraded">
+  Do not undo an app's upgrade and do not restore an app until the last old node is
+  removed and `clusterVersion` has risen. One made meanwhile may be left with no present
+  secret values to finish with: the app stays in `409 APP_RESTORING` and its seed
+  logs `PRESENT_SECRETS_UNREACHABLE`. For a unit of an organization that a joint
+  account owns there is no way out afterwards, as it takes no restore: the rule is
+  absolute there. Elsewhere, an app undone on its own can be undone again
+  with `--use-backup-secrets`. An app that was undone as a member of a unit cannot:
+  [restore it](#restore-an-app) with `ops restore --use-backup-secrets --backup
+  <name>`, then set its secrets again. The restore takes the release, the state and
+  the secret values of the backup, so:
+
+  - Name a backup from before the upgrade; without `--backup` the node takes the
+    newest of the group backed up last.
+  - An app with a pinned lineage takes no backup of a release older than the one it
+    was upgraded to, also after the undo (`409 LINEAGE_OLDER_RELEASE`). Name a
+    backup taken since the upgrade, or the state the undo kept (`kept` in its answer
+    names the file and the node to send the restore to). The app then runs the
+    release it was upgraded to; what is wrong with that one is fixed by a newer one.
+  - For an app with files, send the restore to a node that held the app before the
+    undo, within a day of it: no other node serves the files' bytes, and a node
+    deletes them 24 hours after it finds no app that lists them. Without them the
+    answer is `409 RECOVERY_SEGMENTS_MISSING` and nothing changes.
+</Aside>
 
 <Aside type="caution" title="Not across a hard cutover">
   A hard-cutover release (its notes list the breaking PR) cannot read what the releases

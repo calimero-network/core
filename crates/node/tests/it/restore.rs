@@ -184,7 +184,7 @@ async fn an_app_is_restored_from_its_backup_on_every_replica_and_takes_writes() 
     let e = ops_at(&c, at)
         .await
         .ops()
-        .restore(&kv, None, None, None)
+        .restore(&kv, None, None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("OPERATOR_SIGNATURE_REQUIRED"), "{e}");
@@ -3631,15 +3631,21 @@ async fn a_move_waits_until_a_restores_seed_holds_the_backup() {
         sha256: backup.sha256,
         index: backup.index,
     };
-    let args = node.sys(|s| s.restore_args(&kv, &source, &app.bundle, None));
+    let args = node.sys(|s| s.restore_args(&kv, &source, (&app.bundle, None), false));
     // Logged as a restore logs it, by a seed that stops there.
+    let _group = node
+        .hold_secrets_for_test(&kv, &source.sha256)
+        .await
+        .unwrap();
     let out = node
         .sys_write(&calimero_node::system::SystemCmd::RestoreApp {
+            left: None,
             app_id: kv.clone(),
             replicas: replicas.clone(),
             bundle: app.bundle,
             compute_bundle: None,
             source,
+            use_backup_secrets: false,
             proof: signed(node, &kv, "__restore_app", &args),
         })
         .await

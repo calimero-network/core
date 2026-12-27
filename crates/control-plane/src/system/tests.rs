@@ -759,6 +759,8 @@ fn lineage_fixture_as(passkey: Option<&mut Soft>) -> SystemMachine {
 
 fn undo(app: &str) -> SystemCmd {
     SystemCmd::UndoUpgrade {
+        left: std::collections::BTreeMap::new(),
+        use_backup_secrets: false,
         app_id: app.into(),
         apps: serde_json::from_value(json!({ app: [] })).unwrap(),
         actor: "alice".into(),

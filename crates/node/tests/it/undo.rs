@@ -14,6 +14,7 @@ use calimero_client::Client;
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_log::testing::BuildPoint;
 use calimero_node::node::{Node, PeerBlobs, SEGMENT_GRACE, SYSTEM_GROUP};
+use calimero_node::system::cluster_version::Feature;
 use calimero_node::testing::{hold_undos, undo_waits, UndoStep};
 use calimero_node::types::RestorePointFile;
 use serde_json::{json, Value};
@@ -160,7 +161,7 @@ async fn undo_after_late_writes(late: Late) {
     let undone = w
         .alice
         .apps()
-        .undo(&w.app, None, Some(&mut w.alice_pk))
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
         .await;
     assert_eq!(undone.map(wire).unwrap()["restored"], true, "{late:?}");
     for (index, id, bytes) in files {
@@ -277,7 +278,7 @@ async fn an_undo_is_refused_while_a_file_it_needs_is_on_no_node() {
     let refused = w
         .alice
         .apps()
-        .undo(&w.app, None, Some(&mut w.alice_pk))
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
         .await;
     let refused = refused.unwrap_err();
     assert_eq!(
@@ -310,7 +311,7 @@ async fn an_undo_brings_back_a_deleted_file_whose_bytes_are_held() {
     let undone = w
         .alice
         .apps()
-        .undo(&w.app, None, Some(&mut w.alice_pk))
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
         .await;
     assert_eq!(undone.map(wire).unwrap()["restored"], true);
     for i in 0..3 {
@@ -330,7 +331,7 @@ async fn an_undo_brings_back_a_file_swept_everywhere_else() {
     let undone = w
         .alice
         .apps()
-        .undo(&w.app, None, Some(&mut w.alice_pk))
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
         .await;
     assert_eq!(undone.map(wire).unwrap()["restored"], true);
     for i in 0..3 {
@@ -381,7 +382,7 @@ async fn an_undo_takes_a_files_bytes_from_beside_the_backups() {
         },
     )
     .await;
-    let undone = (w.alice.apps()).undo(&w.app, None, Some(&mut w.alice_pk));
+    let undone = (w.alice.apps()).undo(&w.app, None, None, Some(&mut w.alice_pk));
     let undone = undone.await.map(wire).unwrap();
     assert_eq!(undone["restored"], true, "{undone}");
     assert_eq!(egress::stream(&w, &w.alice).await.unwrap(), bytes);
@@ -410,7 +411,7 @@ async fn bytes_a_restore_point_lists_stay_when_another_app_with_them_is_deleted(
     poll::until(poll::EVENTUALLY, "the other app is gone", gone).await;
     let read = |h: &String| node(&w, at).engine.get_segment(h).unwrap().is_some();
     assert!(segments.iter().all(read), "the restore point lists them");
-    let undone = (w.alice.apps()).undo(&w.app, None, Some(&mut w.alice_pk));
+    let undone = (w.alice.apps()).undo(&w.app, None, None, Some(&mut w.alice_pk));
     assert_eq!(undone.await.map(wire).unwrap()["restored"], true);
     assert_eq!(
         egress::stream(&w, &w.alice).await.unwrap(),
@@ -454,7 +455,7 @@ async fn undo_with_bytes_lost(
         tokio::time::sleep(Duration::from_secs(3)).await; // longer than the seed takes with them
     };
     tokio::select! {
-        undone = on.apps().undo(&app, None, Some(&mut w.alice_pk)) => panic!("{undone:?}"),
+        undone = on.apps().undo(&app, None, None, Some(&mut w.alice_pk)) => panic!("{undone:?}"),
         () = logged => {}
     }
 }
@@ -469,14 +470,14 @@ async fn an_undo_takes_bytes_that_do_not_read_from_another_replica() {
     let _up = upgrade(&mut w, &on).await.unwrap();
     let at = holder(&w, &restore_point(&w).await);
     lose_bytes(node(&w, at), &segments);
-    let undone = on.apps().undo(&w.app, None, Some(&mut w.alice_pk));
+    let undone = on.apps().undo(&w.app, None, None, Some(&mut w.alice_pk));
     assert_eq!(undone.await.map(wire).unwrap()["restored"], true);
     assert_eq!(egress::stream(&w, &on).await.unwrap(), egress::file_bytes());
 }
 
 /// Alice's undo through `on` without her passkey: its check of the files, and why it refused.
 async fn check(w: &egress::World, on: &Client) -> Result<(), String> {
-    let asked = on.apps().undo(&w.app, None, None).await.unwrap_err();
+    let asked = on.apps().undo(&w.app, None, None, None).await.unwrap_err();
     match asked.code() {
         Some("CONFIRM_REQUIRED") => Ok(()),
         _ => Err(asked.to_string()),
@@ -541,7 +542,10 @@ async fn a_check_of_the_files_goes_on_after_its_undo_was_answered() {
     assert_eq!(files(&w, &on).await, reading);
     checked(&w, &on).await;
     assert_eq!(me.segment_reads() - before, 2, "each looked for here once");
-    let undone = on.apps().undo(&w.app, None, Some(&mut w.alice_pk)).await;
+    let undone = on
+        .apps()
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
+        .await;
     let undone = undone.map(wire).unwrap();
     assert_eq!(undone["restored"], true, "{undone}");
 }
@@ -755,7 +759,10 @@ async fn a_restore_point_that_changed_since_its_check_is_read_again() {
     damage(&w, &point, false);
     let why = check(&w, &on).await.unwrap_err();
     assert!(why.contains("the restore point is gone"), "{why}");
-    let undone = on.apps().undo(&w.app, None, Some(&mut w.alice_pk)).await;
+    let undone = on
+        .apps()
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
+        .await;
     let refused = undone.unwrap_err();
     assert_eq!(
         refused.code(),
@@ -954,7 +961,7 @@ async fn an_undo_that_cannot_keep_the_newest_state_is_refused_unless_asked_for()
     let e = w
         .alice
         .apps()
-        .undo(&w.app, None, Some(&mut w.alice_pk))
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
         .await;
     let e = e.unwrap_err();
     assert_eq!(e.code(), Some("NEWEST_STATE_NOT_KEPT"), "{e}");
@@ -963,7 +970,7 @@ async fn an_undo_that_cannot_keep_the_newest_state_is_refused_unless_asked_for()
     let undone = w
         .alice
         .apps()
-        .undo(&w.app, Some(true), Some(&mut w.alice_pk))
+        .undo(&w.app, Some(true), None, Some(&mut w.alice_pk))
         .await;
     let undone = undone.map(wire).unwrap();
     assert_eq!(undone["restored"], true, "{undone}");
@@ -995,7 +1002,7 @@ async fn kept_state_restored(mut w: egress::World) {
     let undone = w
         .alice
         .apps()
-        .undo(&w.app, None, Some(&mut w.alice_pk))
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
         .await;
     let undone = undone.map(wire).unwrap();
     assert_eq!(undone["restored"], true, "{undone}");
@@ -1052,7 +1059,7 @@ async fn a_kept_state_is_swept_after_its_week_or_with_its_app() {
     let undone = w
         .alice
         .apps()
-        .undo(&w.app, None, Some(&mut w.alice_pk))
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
         .await;
     let undone = undone.map(wire).unwrap();
     let kept = &undone["kept"][0];
@@ -1204,7 +1211,7 @@ async fn undone(w: &mut egress::World, was: Option<String>, bytes: &[u8]) {
     let undone = w
         .alice
         .apps()
-        .undo(&w.app, None, Some(&mut w.alice_pk))
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
         .await;
     assert_eq!(undone.map(wire).unwrap()["restored"], true);
     poll::until(poll::EVENTUALLY, "the app runs its old code", || {
@@ -1575,7 +1582,7 @@ async fn an_upgrade_through_a_node_without_a_replica_can_be_undone() {
     let undone = w
         .alice
         .apps()
-        .undo(&w.app, None, Some(&mut w.alice_pk))
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
         .await;
     assert_eq!(undone.map(wire).unwrap()["restored"], true);
     w.file = file;
@@ -1669,7 +1676,7 @@ async fn an_undo_through_a_node_that_still_joins_the_app_ends() {
     let _newest = put(&w, &[8; 50]).await;
     let joins = cut_short_as_a_node_joins(&w).await;
     let through = alice_on(&w, joins).await;
-    let undone = (through.apps()).undo(&w.app, None, Some(&mut w.alice_pk));
+    let undone = (through.apps()).undo(&w.app, None, None, Some(&mut w.alice_pk));
     let undone = undone.await.map(wire).unwrap();
     assert_eq!(undone["restored"], true, "{undone}");
     assert_ne!(undone["kept"][0]["node"], node(&w, joins).config.node_id);
@@ -1707,7 +1714,10 @@ async fn undo_held<T>(
     let data = &at.config.data_dir;
     hold_undos(data, Some(step));
     let undo = async {
-        let undone = on.apps().undo(&app, None, Some(&mut w.alice_pk)).await;
+        let undone = on
+            .apps()
+            .undo(&app, None, None, Some(&mut w.alice_pk))
+            .await;
         let group = at.sys(|s| s.apps.records[&app].group);
         (undone.map(wire), group)
     };
@@ -1798,7 +1808,7 @@ async fn an_upgrade_recorded_after_an_undo_is_refused() {
             hosted.read_local(|m, _| m.state.bundle.clone()) != first
         })
         .await;
-        let undone = dave.apps().undo(&app, None, Some(&mut dave_pk)).await;
+        let undone = dave.apps().undo(&app, None, None, Some(&mut dave_pk)).await;
         calimero_node::testing::hold_upgrade_records(&data, false);
         undone.map(wire)
     };
@@ -1909,7 +1919,7 @@ async fn an_undo_overtaken_by_another_keeps_no_state() {
     let dirs: Vec<_> = (0..3).map(|i| data_dir(&w, i)).collect();
     let kept = || kept_states(&dirs, &app);
     let first = async {
-        let undone = dave.apps().undo(&app, None, Some(&mut dave_pk)).await;
+        let undone = dave.apps().undo(&app, None, None, Some(&mut dave_pk)).await;
         (undone.map(wire).unwrap(), kept())
     };
     let (second, group, (first, kept_by_first)) =
@@ -1985,7 +1995,7 @@ async fn an_undo_by_one_who_may_no_longer_is_refused() {
         hold_undos(&data, None);
     };
     let apps = dave.apps();
-    let undo = apps.undo(&w.app, None, Some(&mut dave_pk));
+    let undo = apps.undo(&w.app, None, None, Some(&mut dave_pk));
     let (undone, ()) = tokio::join!(undo, removal);
     hold_mirrors(false);
     let e = undone.unwrap_err().to_string();
@@ -2005,10 +2015,16 @@ async fn an_undo_sent_again_ends_the_first() {
     let bytes = [8; 70];
     let was = upgraded_unanswered(&mut w, &on, &bytes).await;
     node(&w, 0).lose_next_upgrade_answer();
-    let lost = on.apps().undo(&w.app, None, Some(&mut w.alice_pk)).await;
+    let lost = on
+        .apps()
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
+        .await;
     let lost = lost.unwrap_err();
     assert!(lost.to_string().contains("the answer was lost"), "{lost}");
-    let again = on.apps().undo(&w.app, None, Some(&mut w.alice_pk)).await;
+    let again = on
+        .apps()
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
+        .await;
     let again = again.map(wire).unwrap();
     assert_eq!(again["restored"], true, "{again}");
     assert_eq!(again["kept"], json!([]), "{again}");
@@ -2039,7 +2055,10 @@ async fn a_move_waits_until_an_undos_seed_holds_its_state() {
     assert_eq!(restore_point(&w).await.node, me);
     let before = group_of(&w, at);
     node(&w, at).lose_next_upgrade_answer();
-    let lost = on.apps().undo(&w.app, None, Some(&mut w.alice_pk)).await;
+    let lost = on
+        .apps()
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
+        .await;
     let _lost = lost.unwrap_err();
     let status = || node(&w, at).hosted_even_empty(&w.app).map(|g| g.status());
     poll::until(poll::EVENTUALLY, "the seed leads the new group", || {
@@ -2056,7 +2075,10 @@ async fn a_move_waits_until_an_undos_seed_holds_its_state() {
     assert_eq!(e.code(), Some("MOVE_IN_PROGRESS"), "{e}");
     assert_eq!(status().unwrap().voters, [me]);
 
-    let again = on.apps().undo(&w.app, None, Some(&mut w.alice_pk)).await;
+    let again = on
+        .apps()
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
+        .await;
     assert_eq!(again.map(wire).unwrap()["restored"], true);
     w.alice = on;
     brought_back(&w, at, &was, &bytes).await;
@@ -2150,7 +2172,7 @@ async fn a_group_an_undo_fills_takes_no_code() {
     hold_undos(&data, Some(UndoStep::Seed));
     let app = w.app.clone();
     tokio::select! {
-        undone = on.apps().undo(&app, None, Some(&mut w.alice_pk)) => panic!("{undone:?}"),
+        undone = on.apps().undo(&app, None, None, Some(&mut w.alice_pk)) => panic!("{undone:?}"),
         () = poll::until(poll::EVENTUALLY, "the undo waits", || undo_waits(&data)) => {}
     }
     poll::until(poll::EVENTUALLY, "the new group leads", || {
@@ -2216,7 +2238,7 @@ async fn an_upgrade_waits_for_an_undo_whose_node_stopped() {
     hold_undos(&data, Some(UndoStep::Seed));
     let app = w.app.clone();
     tokio::select! {
-        undone = on.apps().undo(&app, None, Some(&mut w.alice_pk)) => panic!("{undone:?}"),
+        undone = on.apps().undo(&app, None, None, Some(&mut w.alice_pk)) => panic!("{undone:?}"),
         () = poll::until(poll::EVENTUALLY, "the undo waits", || undo_waits(&data)) => {}
     }
     w.c.stop(out).await;
@@ -2269,7 +2291,10 @@ async fn an_undo_ends_though_its_organizations_leader_changes_before_the_answer(
         .await;
     };
     let undo = async {
-        let undone = on.apps().undo(&w.app, None, Some(&mut w.alice_pk)).await;
+        let undone = on
+            .apps()
+            .undo(&w.app, None, None, Some(&mut w.alice_pk))
+            .await;
         hold_undos(&data, None);
         undone
     };
@@ -2299,7 +2324,7 @@ async fn a_run_an_undo_overtook_leaves_the_undos_record() {
             hosted.read_local(|m, _| m.state.bundle.clone()) != first
         })
         .await;
-        let undone = dave.apps().undo(&app, None, Some(&mut dave_pk)).await;
+        let undone = dave.apps().undo(&app, None, None, Some(&mut dave_pk)).await;
         calimero_node::testing::hold_upgrade_records(&data, false);
         undone.map(wire).unwrap()
     };
@@ -2321,7 +2346,7 @@ async fn an_undo_overtaken_after_its_commit_says_so() {
     let _point = restore_point(&w).await;
     let app = w.app.clone();
     let second = async {
-        let undone = dave.apps().undo(&app, None, Some(&mut dave_pk)).await;
+        let undone = dave.apps().undo(&app, None, None, Some(&mut dave_pk)).await;
         (undone.map(wire).unwrap(), std::time::Instant::now())
     };
     let (first, _, (second, at)) = undo_held(&mut w, (0, &on), UndoStep::Seed, second).await;
@@ -2334,10 +2359,16 @@ async fn an_undo_overtaken_after_its_commit_says_so() {
 }
 
 /// An undo beside an earlier one is not taken for overtaken while root still has the earlier one's
-/// group: the organization's own group says whose the app's is.
+/// group: the organization's own group says whose the app's is. From `Feature::PresentSecrets` an
+/// undo that waited at its entry is refused instead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_undo_is_not_overtaken_by_the_one_before_it() {
-    let mut w = upgradable().await;
+    let before_present_secrets = |config: &mut calimero_node::Config| {
+        let version = Some(Feature::WholeUndos.since());
+        calimero_node::testing::advertise_cluster_version(&config.public_url, version);
+    };
+    let c = common::Cluster::start_with(3, before_present_secrets).await;
+    let mut w = upgradable_in(c).await;
     resume_after(&w, Duration::from_secs(3600));
     let (dave, mut dave_pk) = second_admin(&mut w, 1).await;
     let on = alice_on(&w, 0).await;
@@ -2363,7 +2394,7 @@ async fn an_undo_is_not_overtaken_by_the_one_before_it() {
         hold_undos(&other, Some(UndoStep::Seed));
         let logged = || at.sys(|s| s.apps.records[&app].group) != before;
         tokio::select! {
-            undone = dave.apps().undo(&app, None, Some(&mut dave_pk)) => panic!("{undone:?}"),
+            undone = dave.apps().undo(&app, None, None, Some(&mut dave_pk)) => panic!("{undone:?}"),
             () = poll::until(poll::EVENTUALLY, "the first undo is logged", logged) => {}
         }
         hold(true);
@@ -2436,7 +2467,7 @@ async fn run_beside_an_undo(
     let data = data_dir(&w, 0);
     hold_undos(&data, Some(UndoStep::Seed));
     let undo = async {
-        let undone = dave.apps().undo(&app, None, Some(&mut dave_pk)).await;
+        let undone = dave.apps().undo(&app, None, None, Some(&mut dave_pk)).await;
         undone.map(wire).unwrap()
     };
     let run = async {
@@ -2543,7 +2574,7 @@ async fn run_before_an_undo_of(first: &str, asked_first: bool) {
         if !asked_first {
             run_waiting.await.unwrap();
         }
-        let undone = dave.apps().undo(&app, Some(true), Some(&mut dave_pk));
+        let undone = dave.apps().undo(&app, Some(true), None, Some(&mut dave_pk));
         let undone = undone.await.map(wire).unwrap();
         for data in &dirs {
             calimero_log::testing::release_build(data, old);
@@ -2600,7 +2631,7 @@ async fn an_undo_while_a_run_switches_the_app_is_followed_by_the_runs_release() 
             hosted.read_local(|m, _| m.state.bundle.clone()) != was
         })
         .await;
-        let undone = dave.apps().undo(&app, None, Some(&mut dave_pk)).await;
+        let undone = dave.apps().undo(&app, None, None, Some(&mut dave_pk)).await;
         calimero_node::testing::hold_upgrade_records(&data, false);
         undone.map(wire).unwrap()
     };
@@ -2620,7 +2651,10 @@ async fn an_undo_while_a_run_switches_the_app_is_followed_by_the_runs_release() 
 
     let again = w.alice.apps().undo_view(&w.app).await.map(wire).unwrap();
     assert_eq!(again["available"], true, "{again}");
-    let undone = on.apps().undo(&w.app, None, Some(&mut w.alice_pk)).await;
+    let undone = on
+        .apps()
+        .undo(&w.app, None, None, Some(&mut w.alice_pk))
+        .await;
     let undone = undone.map(wire).unwrap();
     assert_eq!(undone["restored"], true, "{undone}");
     let shown = w.alice.apps().get(&w.app).await.map(wire).unwrap();
@@ -2659,7 +2693,7 @@ async fn an_undo_ends_in_the_organization_its_app_moved_to_before_its_seed() {
     let nodes = egress::nodes_of(&w.c);
     let (app, before, data) = (w.app.clone(), group_of(&w, 0), data_dir(&w, 1));
     hold_undos(&data, Some(UndoStep::Seed));
-    let undo = dave.apps().undo(&app, None, Some(&mut dave_pk));
+    let undo = dave.apps().undo(&app, None, None, Some(&mut dave_pk));
     let moved = async {
         poll::until(poll::EVENTUALLY, "the undo waits", || undo_waits(&data)).await;
         let moved = on.apps().app_move(&app, &acme, None, Some(&mut w.alice_pk));
@@ -2708,7 +2742,7 @@ async fn an_undo_beside_a_move_to_another_organization_is_kept() {
             nodes.iter().any(read)
         })
         .await;
-        let undone = dave.apps().undo(&app, None, Some(&mut dave_pk)).await;
+        let undone = dave.apps().undo(&app, None, None, Some(&mut dave_pk)).await;
         let undone = undone.unwrap();
         assert!(undone.restored, "{undone:?}");
         hold(false);

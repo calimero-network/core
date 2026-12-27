@@ -174,6 +174,8 @@ switch whose record never followed (a crash, a refusal at apply) leaves the
 group ahead: a later upgrade judged on the recorded code is refused
 `BundleMoved`, which names the bundle the group runs. Upgrading to that release
 repairs it: nothing runs, the record catches up and no restore point is taken.
+The upgrade then has no undo, which its answer does not say
+(`GET /apps/{app}/undo` does: `NO_RESTORE_POINT`).
 It first waits 3 s for the record of an upgrade still ending through another node,
 which it leaves as it is, restore point included.
 If that release was uninstalled meanwhile, install it again first (or undo, or
@@ -639,7 +641,13 @@ that copies it, where it stays for `KEPT_STATE_FOR` (7 days, at most
 names the node and the file, which an operator restores there with
 `ops restore --backup`. Where it cannot be copied nothing is undone
 (`409 NEWEST_STATE_NOT_KEPT`, after the passkey), unless `withoutKeptState` gives
-it up. What the app wrote between the copy and the undo's entry is not in it. An undo sent again
+it up. What the app wrote between the copy and the undo's entry is not in it.
+The app [keeps its present secret values](/protocol/secrets/#a-restore-keeps-the-present-values);
+where its group does not confirm them nothing is undone
+(`409 PRESENT_SECRETS_UNREACHABLE`, after the passkey), unless `useBackupSecrets`
+takes the restore point's. `secretsAsOf` in the answer names the apps with a secret to
+[set again](/protocol/secrets/#a-restore-keeps-the-present-values). An undo whose app
+was restored or undone meanwhile is refused (`409 APP_GROUP_CHANGED`). An undo sent again
 copies nothing: the group it would copy is replaced already.
 Refusals, all before the passkey: `409 NO_RESTORE_POINT`,
 `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app no longer runs what the upgrade
@@ -992,6 +1000,7 @@ the cluster's system log; the other nodes go on.
 | `replicaMoveSteps` | the two steps of a [replica move](/protocol/replication/#replica-moves) (`step` in `SetReplicas`, whose beginning names the organization and the `replicasEpoch` it read), and in the app's record the move's id (`moving`) and `replicasEpoch`, which each step, restore, undo and move to another organization raises, whether the move lands or the app stays; below it a move runs without steps and the count stays 0 (nothing refused) | 1.0.9 |
 | `waitingMoves` | an app moved to [another organization](/protocol/instance-lifecycle/#moving-an-app-to-another-organization) waits in the target until its source let it go (`waits` in `MoveApp`, `judged` in `ReleaseApp`, `KeepApp` and `LandApp`), and root names it (`arriving`) and deletes neither organization under it; below it `POST /apps/{app}/move` answers `409 FEATURE_NOT_ACTIVE` (a node of an earlier release puts the app in the target at once, and the source lets it go after). A read-only row on an open team is then changed only by whoever manages the team; below it the member could join the team as a plain member | 1.0.10 |
 | `wholeUndos` | rules of [restore points and undo](#restore-points-and-undo): an upgrade recorded a second time (the app's record names its code and release already) keeps the app's restore point; an update on its own that changes only the compute component needs a restore point with a file; an undo of a unit's instance takes back the members a later run of the unit moved to its release, and only members in its organization; an upgrade's record names the group it ran on (`UpgradeApp`'s `group`), and is refused once an undo or a restore gave the app another one, or while one still fills it (below it no record names one; a node that does not know yet that the version rose writes one more without it, which is accepted and can so name a release the app's new group does not run: upgrade the app again then); a run moves no app an undo took back since it began, but for one whose group runs the run's code already, and its failure leaves an undo the app's last upgrade; an upgrade that failed after an undo keeps the releases at or below the undone one from applying on their own | 1.0.11 |
+| `presentSecrets` | a restore and an undo may choose the backup's secret values (`useBackupSecrets`); below it that is refused, and one without it goes on. Their entries name the group each app leaves, and the app's record may have `secretsAsOf`. One logged with [no present values kept for it](/protocol/secrets/#a-restore-keeps-the-present-values) waits; below it, it takes the backup's | 1.0.12 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
 non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged

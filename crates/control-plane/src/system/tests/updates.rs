@@ -613,6 +613,8 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
         ))
         .unwrap();
     let undo = |actor: &str, apps: Value, at: u64| SystemCmd::UndoUpgrade {
+        left: std::collections::BTreeMap::new(),
+        use_backup_secrets: false,
         app_id: "inst".into(),
         apps: serde_json::from_value(apps).unwrap(),
         actor: actor.into(),
@@ -652,7 +654,7 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
             .is_err(),
         "without the owner's passkey"
     );
-    let args = m.state.undo_args(["inst".to_owned()].iter());
+    let args = m.state.undo_args(["inst".to_owned()].iter(), false);
     assert_eq!(args["apps"]["inst"]["to"]["version"], "1.0.0", "{args}");
     assert_eq!(args["apps"]["inst"]["from"]["version"], "1.0.1", "{args}");
     assert_eq!(
@@ -695,6 +697,7 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
     assert_eq!(again["groups"]["inst"], group);
     let _ok = m
         .run_unproven(SystemCmd::FinishRestore {
+            secrets_confirmed: false,
             app_id: "inst".into(),
             group,
         })
@@ -817,6 +820,8 @@ fn an_upgrade_recorded_twice_keeps_its_first_restore_point() {
         let _ok = (m.run_unproven(up("1.0.1", Some(taken_on(1, 3))))).unwrap();
         let _ok = m
             .run_unproven(SystemCmd::UndoUpgrade {
+                left: std::collections::BTreeMap::new(),
+                use_backup_secrets: false,
                 app_id: "inst".into(),
                 apps: serde_json::from_value(json!({ "inst": [1, 2] })).unwrap(),
                 actor: "cora".into(),
@@ -826,7 +831,12 @@ fn an_upgrade_recorded_twice_keeps_its_first_restore_point() {
             })
             .unwrap();
         let (app_id, group) = ("inst".into(), inst(&m).group);
-        let _ok = (m.run_unproven(SystemCmd::FinishRestore { app_id, group })).unwrap();
+        let _ok = (m.run_unproven(SystemCmd::FinishRestore {
+            secrets_confirmed: false,
+            app_id,
+            group,
+        }))
+        .unwrap();
         let _ok = (m.run_unproven(up("1.0.1", Some(taken_on(2, 9))))).unwrap();
         let again = inst(&m).restore_point.unwrap();
         assert_eq!(again.file, taken_on(2, 9).file, "{version}");
@@ -878,6 +888,8 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
         m
     };
     let undo = || SystemCmd::UndoUpgrade {
+        left: std::collections::BTreeMap::new(),
+        use_backup_secrets: false,
         app_id: "inst".into(),
         apps: serde_json::from_value(json!({ "inst": [] })).unwrap(),
         actor: "cora".into(),
@@ -911,6 +923,8 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
         let _ok = m.run_unproven(up).unwrap();
     }
     let seeded = || SystemCmd::UndoUpgrade {
+        left: std::collections::BTreeMap::new(),
+        use_backup_secrets: false,
         app_id: "inst".into(),
         apps: serde_json::from_value(json!({ "inst": [2, 1] })).unwrap(),
         actor: "cora".into(),
@@ -1283,6 +1297,8 @@ fn undone_with_inst(m: &SystemMachine) -> Vec<String> {
 
 fn undo_unit(apps: Value) -> SystemCmd {
     SystemCmd::UndoUpgrade {
+        left: std::collections::BTreeMap::new(),
+        use_backup_secrets: false,
         app_id: "inst".into(),
         apps: serde_json::from_value(apps).unwrap(),
         actor: "cora".into(),
@@ -1815,8 +1831,10 @@ fn an_upgrades_record_is_of_the_apps_present_group() {
         Err(NOT_AN_UPGRADE_APPROVER.into())
     );
     let filling = crate::types::PendingRestore {
+        secrets_as_of: None,
         seed: Some(1),
         source: None,
+        use_backup_secrets: false,
     };
     m.state.apps.records.get_mut("inst").unwrap().restore = Some(filling);
     assert_eq!(
@@ -1831,6 +1849,32 @@ fn an_upgrades_record_is_of_the_apps_present_group() {
     let _ok = m.run_unproven(up(None, other)).unwrap();
 }
 
+/// An undo is refused where an app is in another group than it says that app leaves.
+#[test]
+fn an_undo_leaves_the_groups_its_seeds_read() {
+    let mut m = auto_fixture();
+    automatic(&mut m, 24);
+    upgrade_with_point(&mut m, "1.0.1", 50);
+    let before = m.state.apps.records["inst"].clone();
+    let undo = |group: u64| SystemCmd::UndoUpgrade {
+        use_backup_secrets: false,
+        left: serde_json::from_value(json!({ "inst": { "group": group, "secretsAsOf": 60 } }))
+            .unwrap(),
+        app_id: "inst".into(),
+        apps: serde_json::from_value(json!({ "inst": [1, 2] })).unwrap(),
+        actor: "cora".into(),
+        at: 100,
+        consent: Value::Null,
+        standing: None,
+    };
+    let refused = m.run_unproven(undo(before.group + 1));
+    assert_eq!(refused.unwrap_err(), crate::system::APP_GROUP_CHANGED);
+    assert_eq!(json!(m.state.apps.records["inst"]), json!(before));
+    let _ok = m.run_unproven(undo(before.group)).unwrap();
+    let restore = m.state.apps.records["inst"].restore.clone().unwrap();
+    assert_eq!(restore.secrets_as_of, Some(60));
+}
+
 /// `inst` upgraded to 1.0.1 and taken back at 100, on a cluster of `version`.
 fn undone_at_100(version: &str) -> SystemMachine {
     let mut m = auto_fixture();
@@ -1840,8 +1884,8 @@ fn undone_at_100(version: &str) -> SystemMachine {
     m
 }
 
-/// Upgrades `inst` to `to` at `at` and takes it back 50 seconds later.
-fn upgraded_and_undone(m: &mut SystemMachine, to: &str, at: u64) {
+/// Upgrades `inst` to `to` at `at`, with a restore point.
+fn upgrade_with_point(m: &mut SystemMachine, to: &str, at: u64) {
     let mut up = classified_upgrade("cora", to, Some(green()), at);
     let mut taken = taken_on(1, 3);
     taken.file.as_mut().unwrap().group = m.state.apps.records["inst"].group;
@@ -1855,7 +1899,14 @@ fn upgraded_and_undone(m: &mut SystemMachine, to: &str, at: u64) {
         *restore_point = Some(taken);
     }
     let _ok = m.run_unproven(up).unwrap();
+}
+
+/// Upgrades `inst` to `to` at `at` and takes it back 50 seconds later.
+fn upgraded_and_undone(m: &mut SystemMachine, to: &str, at: u64) {
+    upgrade_with_point(m, to, at);
     let undo = SystemCmd::UndoUpgrade {
+        left: std::collections::BTreeMap::new(),
+        use_backup_secrets: false,
         app_id: "inst".into(),
         apps: serde_json::from_value(json!({ "inst": [1, 2] })).unwrap(),
         actor: "cora".into(),
@@ -1866,7 +1917,12 @@ fn upgraded_and_undone(m: &mut SystemMachine, to: &str, at: u64) {
     let _ok = m.run_unproven(undo).unwrap();
     let group = m.state.apps.records["inst"].group;
     let app_id = "inst".into();
-    let _ok = (m.run_unproven(SystemCmd::FinishRestore { app_id, group })).unwrap();
+    let _ok = (m.run_unproven(SystemCmd::FinishRestore {
+        secrets_confirmed: false,
+        app_id,
+        group,
+    }))
+    .unwrap();
 }
 
 /// `cust`'s run `r` of `inst` to 1.0.2, begun at `started_at`.

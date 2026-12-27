@@ -2061,8 +2061,14 @@ impl Node {
             json!({}),
             crate::types::Caller::System,
         );
-        if self.call(&req).await.is_ok() {
-            self.kick_runs();
+        match self.call(&req).await {
+            Ok(_) => self.kick_runs(),
+            Err(e) => warn!(
+                app = %app,
+                code = %e.code,
+                "an app's hand-over was not logged in its jobs: one of its earlier owner's ends at \
+                 its next attempt"
+            ),
         }
     }
 

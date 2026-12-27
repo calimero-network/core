@@ -560,12 +560,14 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             proof,
             bundle,
             compute_bundle,
+            use_backup_secrets,
             ..
         } => {
             let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+            let code = (bundle.as_str(), compute_bundle.as_deref());
             let args = proofs
                 .s
-                .restore_args(app_id, source, bundle, compute_bundle.as_deref());
+                .restore_args(app_id, source, code, *use_backup_secrets);
             proofs.states(&statement, app_id, "__restore_app", &|a| *a == args)?;
             Ok(Some(used))
         }
@@ -1058,9 +1060,24 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             bundle,
             compute_bundle,
             source,
+            use_backup_secrets,
+            left,
             ..
-        } => restore_app(state, app_id, replicas, (bundle, compute_bundle), source),
-        SystemCmd::FinishRestore { app_id, group } => finish_restore(state, app_id, group),
+        } => {
+            state.leaves(&app_id, left)?;
+            let restore = crate::types::PendingRestore {
+                seed: replicas.first().copied(),
+                source: Some(source),
+                use_backup_secrets,
+                secrets_as_of: left.and_then(|l| l.secrets_as_of),
+            };
+            restore_app(state, app_id, replicas, (bundle, compute_bundle), restore)
+        }
+        SystemCmd::FinishRestore {
+            app_id,
+            group,
+            secrets_confirmed,
+        } => finish_restore(state, app_id, (group, secrets_confirmed)),
         SystemCmd::SetAccess {
             app_id,
             access,
@@ -1604,6 +1621,7 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
             approved_by,
             auto,
             undo: false,
+            use_backup_secrets: false,
             after_undo: None,
         });
         // The restore point it took is the app's one undo, replacing any before;
@@ -1741,6 +1759,7 @@ fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Reje
         approved_by: None,
         auto: false,
         undo: false,
+        use_backup_secrets: false,
         after_undo,
     });
     state.note_run(run.as_deref(), &app_id, Some(error));
@@ -1983,7 +2002,7 @@ fn restore_app(
     app_id: AppId,
     replicas: Vec<u64>,
     (bundle, compute_bundle): (String, Option<String>),
-    source: crate::types::RestoreSource,
+    restore: crate::types::PendingRestore,
 ) -> Result<Value, Rejection> {
     if !state.packages.bundles.contains_key(&bundle) {
         return Err(RESTORE_BUNDLE_GONE.into());
@@ -1992,9 +2011,9 @@ fn restore_app(
         return Err(COMPUTE_NOT_SHIPPED.into());
     }
     let distinct: BTreeSet<u64> = replicas.iter().copied().collect();
-    let Some(&seed) = replicas.first() else {
+    if replicas.is_empty() {
         return Err(RESTORE_NAMES_REPLICAS);
-    };
+    }
     if distinct.len() != replicas.len()
         || replicas.iter().any(|id| state.replica_node(id).is_none())
     {
@@ -2033,23 +2052,31 @@ fn restore_app(
     app.moving = None;
     // The operator's restore replaces the state an undo would go back from.
     app.set_restore_point(None, None);
-    app.restore = Some(crate::types::PendingRestore {
-        seed: Some(seed),
-        source: Some(source),
-    });
+    app.restore = Some(restore);
     state.forget_moved_app_origins(&app_id);
     Ok(json!({ "group": group }))
 }
 
 /// End an app's restore into `group`, spending an undo's restore point.
-fn finish_restore(state: &mut SystemState, app_id: AppId, group: u64) -> Result<Value, Rejection> {
+fn finish_restore(
+    state: &mut SystemState,
+    app_id: AppId,
+    (group, secrets_confirmed): (u64, bool),
+) -> Result<Value, Rejection> {
     let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     if app.group != group || app.restore.is_none() {
         return Err(NO_RESTORE_UNDER_WAY);
     }
     // An undo's restore is done: its restore point is spent. Only an app an
     // `UndoUpgrade` reverted has one marked undone, so earlier logs replay alike.
-    let source = app.restore.take().and_then(|r| r.source);
+    let restore = app.restore.take();
+    if let Some(r) = &restore {
+        let unsure = r.secrets_as_of.filter(|_| !secrets_confirmed);
+        // One of an earlier restore stays, unless the backup's values took their place.
+        let earlier = app.secrets_as_of.filter(|_| !r.use_backup_secrets);
+        app.secrets_as_of = unsure.or(earlier);
+    }
+    let source = restore.and_then(|r| r.source);
     let spent = app.restore_point.as_ref().is_some_and(|p| {
         p.undone_at.is_some() && p.file.as_ref().map(|f| &f.source) == source.as_ref()
     });

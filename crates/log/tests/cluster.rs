@@ -4112,6 +4112,43 @@ mod snapshot_leases {
     }
 }
 
+/// Once a node ends its proposals, one that waits behind another is refused at once as never taken,
+/// and one handed to Raft before stays in flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_that_waits_as_the_proposals_end_is_refused_as_not_taken() {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lid]);
+    let others: Vec<NodeId> = c.groups.keys().copied().filter(|id| *id != lid).collect();
+    c.net.down.lock().unwrap().extend(&others);
+    let last = g.status().last_log;
+    let set = |entry: &'static str| {
+        let g = Arc::clone(&g);
+        let build = |_: &Kv, _: u64| Proposal::Append(entry.as_bytes().to_vec());
+        let until = tokio::time::Instant::now() + Duration::from_secs(8);
+        tokio::spawn(async move { g.propose(build, until).await })
+    };
+    let on_its_way = set("b=1");
+    while g.status().last_log == last {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let waits = set("c=1");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let ended = tokio::time::Instant::now();
+    g.end_proposals();
+    let refused = waits.await.unwrap();
+    assert!(
+        matches!(refused, Err(WriteError::NotLeader { leader: None })),
+        "{refused:?}"
+    );
+    assert!(ended.elapsed() < Duration::from_secs(2));
+    c.net.down.lock().unwrap().clear();
+    let _made = on_its_way.await.unwrap().unwrap();
+    assert_eq!(get(&g, "b"), Some("1".into()));
+    assert_eq!(get(&g, "c"), None);
+}
+
 /// A voter change that outlasts its caller holds back this node's proposals until it came.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn proposals_stay_held_until_a_voter_change_given_up_on_ends() {
