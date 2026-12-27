@@ -607,10 +607,14 @@ async fn a_view_no_replica_answers_ends_at_the_deadline() {
     let caller = account(&clients[0]).await;
     let view = ViewRequest::new(app, "get".into(), json!({ "key": "k" }), caller);
     let _read = node(&c, outside).view(&view).await.unwrap();
-    let mut silent = Vec::new();
-    for i in (0..4).filter(|i| *i != outside) {
-        silent.push(silenced(&mut c, i).await);
+    // All stopped before any is silent: a node that stops waits out what it still asks a silent one.
+    let replicas: Vec<usize> = (0..4).filter(|i| *i != outside).collect();
+    for i in &replicas {
+        c.stop(*i).await;
     }
+    let _silent: Vec<_> = (replicas.iter())
+        .map(|i| std::net::TcpListener::bind(c.configs[*i].listen).unwrap())
+        .collect();
     let asked = node(&c, outside);
     asked.set_request_wait(SHORT_WAIT);
     let sent = Instant::now();

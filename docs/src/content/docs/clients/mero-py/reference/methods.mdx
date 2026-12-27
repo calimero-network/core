@@ -116,7 +116,7 @@ Generated from core's `docs/public/openapi.json`.
 | `joint_create(name, members, threshold=…, confirm=None)` | `POST /joint-accounts` | Make a joint account. **passkey**. *Refusals:* `400 REJECTED`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
 | `joint_list()` | `GET /joint-accounts` | Your joint accounts |
 | `joint_withdraw(account, action, confirm=None)` | `POST /joint-accounts/{account}/withdraw` | Take back your approval. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `login_begin(origin=…, holder_key=…, then=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `login_begin(origin=…, holder_key=…, opens=…, then=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_HOLDER_KEY`, `400 BAD_OPENS`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `login_finish(challenge_id, assertion)` | `POST /auth/passkey/login/finish` | Finish a sign-in. *Refusals:* `401 PASSKEY_UNKNOWN_HERE`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `logout()` | `POST /auth/logout` | End this session |
 | `logout_all()` | `POST /auth/logout-all` | End every session of the account |
@@ -127,7 +127,7 @@ Generated from core's `docs/public/openapi.json`.
 | `passkey_remove(cred, confirm=None)` | `DELETE /auth/passkeys/{cred}` | Remove a passkey. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CHANGE_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `recovery_create(confirm=None)` | `POST /auth/recovery` | Make a recovery code. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `recovery_remove(confirm=None)` | `DELETE /auth/recovery` | Remove the recovery code. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CHANGE_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `refresh(refresh_token, holder_proof=…)` | `POST /auth/refresh` | Refresh a session. *Refusals:* `401 BAD_HOLDER_PROOF`, `401 HOLDER_PROOF_REQUIRED`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `refresh(refresh_token, holder_proof=…, opens=…)` | `POST /auth/refresh` | Refresh a session. *Refusals:* `401 BAD_HOLDER_PROOF`, `401 HOLDER_PROOF_REQUIRED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `register_begin(name=…, origin=…, invite=…, deployment=…)` | `POST /auth/passkey/register/begin` | Start a sign-up. *Refusals:* `403 SIGN_UP_REFUSED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
 | `register_finish(challenge_id, registration, invite=…, deployment=…, holder_key=…, confirm=None)` | `POST /auth/passkey/register/finish` | Finish a sign-up. **passkey**. *Refusals:* `400 BAD_HOLDER_KEY`, `400 BAD_REGISTRATION`, `400 WRONG_DEPLOYMENT`, `401 PASSKEY_UNKNOWN_HERE`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `403 SIGN_UP_REFUSED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
 | `session_revoke(session)` | `DELETE /auth/sessions/{session}` | End one session |
@@ -138,14 +138,15 @@ Generated from core's `docs/public/openapi.json`.
 
 | Method | Route | What it does |
 | --- | --- | --- |
-| `page_create(body)` | `POST /consent/requests` | Ask the account's owner to approve. *Refusals:* `400 UNKNOWN_CAPABILITIES`, `403 CANNOT_GRANT_UNHELD`, `409 FEATURE_NOT_ACTIVE`, `429 QUOTA_EXCEEDED` |
+| `page_create(body)` | `POST /consent/requests` | Ask the account's owner to approve. *Refusals:* `400 UNKNOWN_CAPABILITIES`, `403 CANNOT_GRANT_UNHELD`, `409 ALREADY_ADDED`, `409 FEATURE_NOT_ACTIVE`, `429 QUOTA_EXCEEDED` |
 | `page_result(request)` | `GET /consent/{request}/result` | What became of a consent request |
 
 ## `client.deployments`
 
 | Method | Route | What it does |
 | --- | --- | --- |
-| `account_page_create(package, return_to, holder_key, seal_key, mode, invite=…, name=…, deployment=…)` | `POST /account/requests` | Send a person to the account page. *Refusals:* `400 BAD_HOLDER_KEY`, `400 BAD_SEAL_KEY`, `400 DEPLOYMENT_NOT_FOR_PACKAGE`, `400 NAME_TOO_LONG`, `400 RETURN_TO_NOT_ALLOWED`, `403 SIGN_UP_REFUSED` |
+| `account_page_create(package, return_to, holder_key, seal_key, mode, invite=…, name=…, deployment=…, opens=…)` | `POST /account/requests` | Send a person to the account page. *Refusals:* `400 BAD_HOLDER_KEY`, `400 BAD_OPENS`, `400 BAD_SEAL_KEY`, `400 DEPLOYMENT_NOT_FOR_PACKAGE`, `400 NAME_TOO_LONG`, `400 RETURN_TO_NOT_ALLOWED`, `403 SIGN_UP_REFUSED`, `409 FEATURE_NOT_ACTIVE` |
+| `account_page_open_app(request, refresh_token, holder_proof=…)` | `POST /account/requests/{request}/open` | Open an app from a session that may. *Refusals:* `400 RETURN_TO_NOT_ALLOWED`, `401 BAD_HOLDER_PROOF`, `401 HOLDER_PROOF_REQUIRED`, `403 APP_NOT_APPROVED`, `409 FEATURE_NOT_ACTIVE` |
 | `create(name, owner, confirm=None)` | `POST /deployments` | Create a deployment. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RECOVERY_KEY_REQUIRED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `delete(id, confirm=None)` | `DELETE /deployments/{id}` | Delete a deployment. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `deployer_grant(deployer, until=…, confirm=None)` | `POST /deployers` | Grant a deployer. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
@@ -174,6 +175,8 @@ Generated from core's `docs/public/openapi.json`.
 
 | Method | Route | What it does |
 | --- | --- | --- |
+| `app_names_get()` | `GET /ops/app-names` | The names packages are served at |
+| `app_names_set(names, operator_proof=None)` | `PUT /ops/app-names` | Set the names packages are served at. **operator**. *Refusals:* `400 NOT_SERVING`, `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `apps(cursor=…, limit=…)` | `GET /ops/apps` | What each app runs |
 | `backup(all_=…)` | `POST /ops/backup` | Snapshot the apps this node leads |
 | `backup_key()` | `GET /ops/backup-key` | The operator's backup key |

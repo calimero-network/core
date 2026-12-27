@@ -308,7 +308,7 @@ async fn a_flood_of_sign_in_begins_does_not_stop_another_clients_sign_in() {
             .map(|_| async move {
                 flooding
                     .auth()
-                    .login_begin(None, None, None)
+                    .login_begin(None, None, None, None)
                     .await
                     .map(wire)
             })

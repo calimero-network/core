@@ -62,7 +62,7 @@ data class ConsentResult (
     /**
      * 
      *
-     * Values: RELEASE,UPGRADE,UPGRADE_UNIT,DELEGATE,OUTBOUND,CREATE_ORG,CREATE_INVITE,ACCEPT_INVITE,LEAVE_ORG,REMOVE_MEMBER,SET_MEMBER_ROLE,SET_MEMBER_TEAMS,REMOVE_MEMBER_TEAMS,REVOKE_INVITE,RENAME_ORG,DELETE_ORG,SET_CAPABILITIES,SET_ALL_APPS,SET_EGRESS,INSTALL,UPDATE_POLICY,UPDATES,CREATE_PUBLIC_LINK,REVOKE_PUBLIC_LINK,SET_BYTES_EGRESS
+     * Values: RELEASE,UPGRADE,UPGRADE_UNIT,DELEGATE,OUTBOUND,CREATE_ORG,CREATE_INVITE,ACCEPT_INVITE,LEAVE_ORG,REMOVE_MEMBER,SET_MEMBER_ROLE,SET_MEMBER_TEAMS,REMOVE_MEMBER_TEAMS,REVOKE_INVITE,RENAME_ORG,DELETE_ORG,ADD_APPS,SET_CAPABILITIES,SET_ALL_APPS,SET_EGRESS,INSTALL,UPDATE_POLICY,UPDATES,CREATE_PUBLIC_LINK,REVOKE_PUBLIC_LINK,SET_BYTES_EGRESS
      */
     @Serializable
     enum class Kind(val value: kotlin.String) {
@@ -82,6 +82,7 @@ data class ConsentResult (
         @SerialName(value = "revokeInvite") REVOKE_INVITE("revokeInvite"),
         @SerialName(value = "renameOrg") RENAME_ORG("renameOrg"),
         @SerialName(value = "deleteOrg") DELETE_ORG("deleteOrg"),
+        @SerialName(value = "addApps") ADD_APPS("addApps"),
         @SerialName(value = "setCapabilities") SET_CAPABILITIES("setCapabilities"),
         @SerialName(value = "setAllApps") SET_ALL_APPS("setAllApps"),
         @SerialName(value = "setEgress") SET_EGRESS("setEgress"),

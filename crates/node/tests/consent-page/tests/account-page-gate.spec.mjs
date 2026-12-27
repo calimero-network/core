@@ -27,7 +27,7 @@ const json = (body, status = 200) => ({
 });
 
 /** Serve the page at `NODE` with `mode`'s model; `answer` takes the step and gives its reply. */
-async function serve(page, mode, answer) {
+async function serve(page, mode, answer, opens = []) {
   await page.route(`${NODE}/**`, (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === `/account/${ID}`) {
@@ -37,6 +37,7 @@ async function serve(page, mode, answer) {
       return route.fulfill(
         json({
           gate: null,
+          opens,
           requestId: ID,
           mode,
           app: { package: 'com.test.gate', name: 'Gate test', returnOrigin: 'http://app.localhost:9' },
@@ -90,6 +91,24 @@ test('a gate that did not admit the person says so and offers the way back', asy
     await expect(page.locator('#status')).toContainText('go back to the app');
     await expect(page.locator('#cancel')).toHaveText('Back to the app');
     await expect(page.locator('#go')).toBeEnabled();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the page names every app the sign-in may open afterwards', async () => {
+  const browser = await launch();
+  try {
+    const page = await browser.newPage();
+    const opens = [
+      { package: 'com.test.chat', name: 'Chat' },
+      { package: 'com.test.crm', name: null },
+    ];
+    await serve(page, 'signIn', () => null, opens);
+    await page.goto(`${NODE}/account/${ID}`);
+    await expect(page.locator('#opens')).toHaveText(
+      'Gate test can then also open Chat (com.test.chat), com.test.crm in this browser, without your passkey again.',
+    );
   } finally {
     await browser.close();
   }

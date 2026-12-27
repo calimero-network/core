@@ -43,6 +43,7 @@ const READS_ALLOWED: &[(&str, &str, &str)] = &[
     ("api/upgrades.rs", "&& s.packages.records.get(&package).and_then(|pk| s.publisher_for_package(&package, &pk.signer_id))", "publisher_upgrade: the package's own publisher"),
     ("api/upgrades.rs", "s.packages.records.get(&release.at.package).and_then(|p| p.versions.get(&release.at.version))", "refuse_off_unit_range: the release the unit's instance runs"),
     ("api/public_links.rs", "let v = s.packages.records.get(&r.package)?.versions.get(&r.version)?;", "open_to_visitors: the release the instance already runs, which no client names"),
+    ("api/auth.rs", "let signer = |p: &str| s.packages.records.get(p).map(|r| r.signer_id.clone());", "open_app_session: two packages the session names already, its own and one its passkey approved; only their signers are compared, and a package the cluster lacks answers as another publisher's"),
     ("consent_page.rs", "None => s.packages.records.get(package)?.latest_where(|v| {", "newest_for: the account page's app name, only from a release open to anyone, as app_name"),
     ("consent_page.rs", "let v = s.packages.records.get(package)?.versions.get(version)?;", "requested_release: a unit member's target from unit_plan"),
     ("consent_page.rs", "node.sys(|s| s.packages.records.get(p)?.versions.get(v).cloned())", "target_manifest_hash: the target upgrade_app resolved"),

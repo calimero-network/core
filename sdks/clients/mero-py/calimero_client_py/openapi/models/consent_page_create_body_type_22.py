@@ -10,6 +10,7 @@ from ..models.consent_page_create_body_type_22_kind import (
     ConsentPageCreateBodyType22Kind,
 )
 from typing import cast
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.consent_page_create_body_type_22_subject import (
@@ -25,13 +26,13 @@ class ConsentPageCreateBodyType22:
     """
     Attributes:
         kind (ConsentPageCreateBodyType22Kind):
-        subject (ConsentPageCreateBodyType22Subject):
         return_to (str):
+        subject (Union[Unset, ConsentPageCreateBodyType22Subject]):
     """
 
     kind: ConsentPageCreateBodyType22Kind
-    subject: "ConsentPageCreateBodyType22Subject"
     return_to: str
+    subject: Union[Unset, "ConsentPageCreateBodyType22Subject"] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.consent_page_create_body_type_22_subject import (
@@ -40,19 +41,22 @@ class ConsentPageCreateBodyType22:
 
         kind = self.kind.value
 
-        subject = self.subject.to_dict()
-
         return_to = self.return_to
+
+        subject: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.subject, Unset):
+            subject = self.subject.to_dict()
 
         field_dict: dict[str, Any] = {}
 
         field_dict.update(
             {
                 "kind": kind,
-                "subject": subject,
                 "returnTo": return_to,
             }
         )
+        if subject is not UNSET:
+            field_dict["subject"] = subject
 
         return field_dict
 
@@ -65,14 +69,19 @@ class ConsentPageCreateBodyType22:
         d = dict(src_dict)
         kind = ConsentPageCreateBodyType22Kind(d.pop("kind"))
 
-        subject = ConsentPageCreateBodyType22Subject.from_dict(d.pop("subject"))
-
         return_to = d.pop("returnTo")
+
+        _subject = d.pop("subject", UNSET)
+        subject: Union[Unset, ConsentPageCreateBodyType22Subject]
+        if isinstance(_subject, Unset):
+            subject = UNSET
+        else:
+            subject = ConsentPageCreateBodyType22Subject.from_dict(_subject)
 
         consent_page_create_body_type_22 = cls(
             kind=kind,
-            subject=subject,
             return_to=return_to,
+            subject=subject,
         )
 
         return consent_page_create_body_type_22

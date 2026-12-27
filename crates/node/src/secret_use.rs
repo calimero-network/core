@@ -5,7 +5,7 @@
 //! (`Node::outbound_for`), which the outbound gate asks before attaching the secret
 //! ([`SecretMeter::admit`]) and tells once a request carrying it went out
 //! ([`SecretMeter::sent`]). The meter reads the limits and what the system state holds
-//! the grantee spent this UTC month, adds what this node spent and has not logged yet, and
+//! the grantee, and its organization, spent this UTC month, adds what this node spent and has not logged yet, and
 //! refuses once a limit is reached. Every request sent is counted by the node, whatever the
 //! app reports; the units an action reports with `env::usage` count toward every limited
 //! secret the same run carried, whichever came first ([`RunSpend`]).
@@ -17,7 +17,7 @@
 //!
 //! Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -58,6 +58,15 @@ impl Ledger for SystemLedger {
             Some((secret.limits.clone(), used, s.secret_use(name, None, month)))
         })
     }
+}
+
+/// Whom a run's spending with one secret counts toward, beside the secret's total.
+#[derive(Clone, Debug, Default)]
+pub struct Reach {
+    /// The grantees the secret reached the run through.
+    pub grantees: Vec<Grantee>,
+    /// The instance's organization ([`Grantee::Org`]), granted or not (`limits.perOrg`).
+    pub org: Option<Grantee>,
 }
 
 /// One secret and grantee's key in [`Spent`]; no grantee: the secret's total.
@@ -121,22 +130,34 @@ impl Ceilings {
         used
     }
 
-    /// The first limit of `name` reached this month, naming whom: one of `grantees`, or the
-    /// secret's total over everything it reached.
-    fn reached(&self, name: &str, grantees: &[Grantee]) -> Option<String> {
+    /// The first limit of `name` reached this month, naming whom: one of the grantees `reach`
+    /// names, its organization, or the secret's total over everything it reached.
+    fn reached(&self, name: &str, reach: &Reach) -> Option<String> {
         let month = self.month();
-        let (limits, logged, mut total) = self.ledger.read(name, grantees, month)?;
+        let lines: Vec<Grantee> = reach.grantees.iter().chain(&reach.org).cloned().collect();
+        let (limits, logged, mut total) = self.ledger.read(name, &lines, month)?;
         if limits.is_empty() {
             return None;
         }
         let spent = self.spent();
-        let mine = grantees.iter().zip(logged).find_map(|(g, mut used)| {
-            used.add(&self.local(&spent, &(name.to_owned(), Some(g.clone())), month));
+        let mut lines = lines
+            .iter()
+            .zip(logged)
+            .enumerate()
+            .map(|(i, (g, mut used))| {
+                used.add(&self.local(&spent, &(name.to_owned(), Some(g.clone())), month));
+                (g, used, i < reach.grantees.len())
+            });
+        let mine = lines.find_map(|(g, used, granted)| {
             let who = match g {
                 Grantee::App(_) => "the instance",
                 Grantee::Org(_) => "its organization",
                 Grantee::Deployment(_) => "its deployment",
             };
+            if !granted {
+                let limit = limits.per_org.reached(&used)?;
+                return Some(format!("{limit} for {who}"));
+            }
             limits
                 .reached(&used)
                 .map(|limit| format!("{limit} for {who}"))
@@ -155,16 +176,21 @@ impl Ceilings {
     /// it. The total counts whatever grant the run reached the secret through, `grantees`
     /// naming none of it included (a kind of grant the per-grantee limits do not know), so no
     /// grant opens a path past it.
-    fn add(&self, name: &str, grantees: &[Grantee], requests: u64, units: &BTreeMap<String, u64>) {
+    fn add(&self, name: &str, reach: &Reach, requests: u64, units: &BTreeMap<String, u64>) {
         let month = self.month();
         // Only a secret with a ceiling keeps use, as apply does.
         let Some((limits, _, _)) = self.ledger.read(name, &[], month) else {
             return;
         };
-        let lines = grantees
+        // An organization the secret is granted to is one line, not two.
+        let lines = reach
+            .grantees
             .iter()
+            .chain(&reach.org)
             .map(|g| Some(g.clone()))
             .chain([None])
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .filter(|g| limits.keeps(g.as_ref()));
         let mut spent = self.spent();
         for g in lines {
@@ -175,8 +201,8 @@ impl Ceilings {
             };
             for (unit, n) in units {
                 let patterns = limits.patterns(g.as_ref());
-                for pattern in patterns.keys().filter(|p| unit_matches(p, unit)) {
-                    let held = add.units.entry(pattern.clone()).or_default();
+                for pattern in patterns.into_iter().filter(|p| unit_matches(p, unit)) {
+                    let held = add.units.entry(pattern.to_owned()).or_default();
                     *held = held.saturating_add(*n);
                 }
             }
@@ -259,8 +285,8 @@ pub struct RunSpend {
 struct RunInner {
     /// Every unit the run reported, summed.
     reported: BTreeMap<String, u64>,
-    /// The limited secrets a request of the run carried, with their grantees.
-    carried: BTreeMap<String, Vec<Grantee>>,
+    /// The limited secrets a request of the run carried, with whom each counts toward.
+    carried: BTreeMap<String, Reach>,
 }
 
 impl RunSpend {
@@ -292,34 +318,34 @@ impl RunSpend {
             inner.carried.clone()
         };
         let one = BTreeMap::from([(unit.to_owned(), n)]);
-        for (name, grantees) in carried {
-            self.ceilings.add(&name, &grantees, 0, &one);
+        for (name, reach) in carried {
+            self.ceilings.add(&name, &reach, 0, &one);
         }
     }
 
     /// A request of the run carrying `name` for `grantees` was sent: counted, and the first
     /// time, with what the run reported so far.
-    fn sent(&self, name: &str, grantees: &[Grantee]) {
+    fn sent(&self, name: &str, reach: &Reach) {
         let earlier = {
             let mut inner = self.inner();
             if inner.carried.contains_key(name) {
                 BTreeMap::new()
             } else {
-                let _new = inner.carried.insert(name.to_owned(), grantees.to_vec());
+                let _new = inner.carried.insert(name.to_owned(), reach.clone());
                 inner.reported.clone()
             }
         };
-        self.ceilings.add(name, grantees, 1, &earlier);
+        self.ceilings.add(name, reach, 1, &earlier);
     }
 
-    /// The meter of the operator's limited secret `name`, granted to this run's instance
-    /// through `grantees` (the instance, its organization, or both).
+    /// The meter of the operator's limited secret `name`, which reached this run's instance
+    /// through `reach`.
     #[must_use]
-    pub fn meter(self: &Arc<Self>, name: &str, grantees: Vec<Grantee>) -> GateMeter {
+    pub fn meter(self: &Arc<Self>, name: &str, reach: Reach) -> GateMeter {
         GateMeter {
             run: Arc::clone(self),
             name: name.to_owned(),
-            grantees,
+            reach,
         }
     }
 }
@@ -328,19 +354,19 @@ impl RunSpend {
 pub struct GateMeter {
     run: Arc<RunSpend>,
     name: String,
-    grantees: Vec<Grantee>,
+    reach: Reach,
 }
 
 impl SecretMeter for GateMeter {
     fn admit(&self) -> Result<(), String> {
         self.run
             .ceilings
-            .reached(&self.name, &self.grantees)
+            .reached(&self.name, &self.reach)
             .map_or(Ok(()), Err)
     }
 
     fn sent(&self) {
-        self.run.sent(&self.name, &self.grantees);
+        self.run.sent(&self.name, &self.reach);
     }
 }
 
