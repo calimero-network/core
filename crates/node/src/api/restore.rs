@@ -8,6 +8,7 @@
 //! found, opens under this cluster's key for this app, its format and release
 //! are ones this node reads, and the bundle its state runs is installed.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -21,7 +22,7 @@ use crate::backup::BackupError;
 use crate::error::ApiError;
 use crate::node::present_secrets::SeedSecrets;
 use crate::node::restore::{backup_code, AppRestored};
-use crate::node::{off_workers, Node};
+use crate::node::{backup_choice, off_workers, Node};
 use crate::system::cluster_version::Feature;
 use crate::system::SystemCmd;
 use crate::types::{PendingRestore, RestoreSource};
@@ -663,6 +664,20 @@ pub(super) async fn ops_restore(
         })
         .map_err(|e| refused(&e))?,
     };
+    if b.backup.is_none() && present {
+        let why = match node.hosted_even_empty(&app_id) {
+            Some(g) => node.restore_needs_a_name(&g, (found.index, &found.name)),
+            None => {
+                let choice = backup_choice(app.group, &found.name, &BTreeSet::new(), None, None);
+                Some(format!(
+                    "this node holds no replica of the app, so it knows of no other's; {choice}"
+                ))
+            }
+        };
+        if let Some(why) = why {
+            return Err(ApiError::new(409, "NAME_A_BACKUP", &why));
+        }
+    }
     if !usable(found.group, &found.name) {
         return Err(ApiError::bad_request(
             "BAD_BACKUP",

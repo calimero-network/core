@@ -2,6 +2,7 @@
 //! slow attestations and replicas whose state differs.
 
 use super::*;
+use crate::common::put_a_row_of_no_entry;
 
 /// Idle groups go quiet: an organization's
 /// tenant group and an app's group stop heartbeating on every node, keeping their leaders and
@@ -214,21 +215,6 @@ async fn peers_that_attest_slower_than_a_heartbeat_still_form_a_cluster() {
         .expect("a system write committed");
 }
 
-/// A transport for a store opened while its node is stopped: no group runs.
-struct NoPeers;
-
-impl calimero_log::Transport for NoPeers {
-    fn send(
-        &self,
-        _target: calimero_log::NodeId,
-        _addr: String,
-        _group: calimero_log::GroupId,
-        _request: calimero_log::RpcRequest,
-    ) -> calimero_log::BoxFuture<Result<calimero_log::RpcResponse, String>> {
-        Box::pin(async { Err("the node is stopped".to_owned()) })
-    }
-}
-
 /// The leader of an app's group compares its replicas' state digests, and a
 /// replica whose state differs from the leader's at the same index (here a row
 /// that appeared on its disk outside the log, found when it restarts) is
@@ -287,41 +273,7 @@ async fn a_replica_whose_state_differs_from_its_leaders_is_reported() {
     // under a running group, the next entry it applied would store its digest
     // again without the row, and the restart would trust that digest.
     c.stop(follower).await;
-    {
-        let dir = c._dirs[follower].path();
-        let key = calimero_node::cluster_key::load(dir, &[42; 32])
-            .unwrap()
-            .unwrap();
-        // The stopped node's tasks may hold its store for a moment.
-        let mut engine = None;
-        for _ in 0..50 {
-            if let Ok(e) = calimero_log::Engine::open(
-                peer,
-                dir,
-                &key,
-                std::sync::Arc::new(NoPeers),
-                calimero_log::Config::default(),
-            ) {
-                engine = Some(e);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let engine = engine.expect("the stopped follower's store opens");
-        let state = engine.group_state(id);
-        let mut tx = calimero_log::StateTx::new(&state);
-        tx.put(b"\xffnot-from-the-log".to_vec(), b"x".to_vec());
-        tx.commit().unwrap();
-        let watch = engine.store_watch();
-        drop(state);
-        drop(engine);
-        for _ in 0..100 {
-            if !watch.is_open() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }
+    put_a_row_of_no_entry(c._dirs[follower].path(), peer, id, true).await;
     // An entry the follower applies after it restarts keeps the row counted.
     set_through(&alice, &app, "while-stopped", "v")
         .await

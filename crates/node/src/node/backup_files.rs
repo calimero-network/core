@@ -11,7 +11,7 @@ use tracing::{info, warn};
 
 use super::segments::REPAIR_PER_PASS;
 use super::{off_workers, Node};
-use crate::backup::uploads::Uploads;
+use crate::backup::uploads::{Uploads, NEWEST_KEPT};
 use crate::backup::{self, Checked, CheckedGroup, Found, SegmentHash, Span, Waiting, RELIST_AFTER};
 use crate::types::{now_secs, AppRecord};
 
@@ -27,6 +27,9 @@ const ORPHANED_AFTER: Duration = Duration::from_secs(86_400);
 const MAX_OFFERS: usize = 3;
 /// With less than this share of a disk free, nothing is held on it, or copied to it, for a backup.
 const LOW_DISK_PERCENT: u64 = 15;
+/// How many backups of an app left by a clean-up it warns of: those it keeps anyway of a day in which
+/// none counted.
+const MANY_KEPT: usize = NEWEST_KEPT + 24;
 
 /// What waits, by app: a pass works on a copy, which costs little however many segments wait.
 type AllWaiting = BTreeMap<String, Arc<Waiting>>;
@@ -392,6 +395,24 @@ impl Node {
         failed
     }
 
+    /// Has the leader hear of a new backup of `app` before the pass that `checked` it ends,
+    /// if it is good and `dir` has the bytes of its files.
+    pub(super) fn tell_backup(&self, dir: &Path, app: &str, checked: &Checked) {
+        let changed = checked.groups.get(app).filter(|g| g.relisted);
+        let Some((segments, _)) = changed.and_then(CheckedGroup::segments) else {
+            return;
+        };
+        let key = backup::file_key(&self.cluster_key, app);
+        let named = |hash: &SegmentHash| backup::segment_name(&key, &hash.to_string());
+        let whole = segments.is_empty()
+            || backup::kept_segments(dir, app)
+                .is_ok_and(|kept| segments.iter().all(|hash| kept.contains(&named(hash))));
+        if !whole || self.backup_files.unread().contains(app) {
+            return;
+        }
+        self.keep_own_backup(app, checked);
+    }
+
     fn note_listed(&self, dir: &Path, checked: &mut Checked) -> Vec<(String, eyre::Report)> {
         if let Err(e) = self.know_waiting() {
             (checked.groups.values_mut()).for_each(CheckedGroup::read_again);
@@ -737,18 +758,22 @@ impl Node {
         let mut failed = Vec::new();
         let me = self.this.lock().ok().and_then(|w| w.upgrade());
         for (subject, group) in &mut covered.groups {
+            // The other groups' backups are right by their leaders' word.
+            let known = (group.is_app()).then(|| self.right_backups(subject, group.group()));
+            let backups = group.backups();
+            let right = |name: &str| known.as_ref().is_none_or(|k| k.contains(name));
             let claim = || {
                 let claim = me.as_ref()?.begin_move(subject)?;
                 let restores = |a: &AppRecord| a.restore.is_some();
                 let restored = self.sys(|s| s.apps.records.get(subject).is_some_and(restores));
                 (!restored).then_some(claim)
             };
-            match group.drop_uploaded(dir, subject, &self.cluster_key, uploads, claim) {
-                Ok(0) => {}
+            match group.drop_uploaded(dir, subject, &self.cluster_key, (uploads, &right), claim) {
+                Ok(0) => tell_kept(subject, backups),
                 Ok(backups) => info!(
                     subject = %subject,
                     backups,
-                    "deleted uploaded backups older than the newest complete one"
+                    "deleted uploaded backups that are no longer needed"
                 ),
                 Err(e) => failed.push((subject.clone(), e)),
             }
@@ -769,11 +794,13 @@ impl Node {
     /// longer lists it, as no replica then serves it, or once it is past the time to hold.
     fn mark_lost(&self, checked: &Checked, waiting: &mut AllWaiting, not_listed: &HashSet<String>) {
         let now = now_secs();
+        #[cfg(feature = "testing")]
+        let now = now + (crate::testing::WAITED_MORE.get(&self.config.data_dir)).unwrap_or(0);
         for (app, waits) in waiting.iter_mut().filter(|(a, _)| !not_listed.contains(*a)) {
             let newest: HashSet<&SegmentHash> = (checked.groups.get(app))
                 .and_then(|g| g.segments())
                 .map_or_else(HashSet::new, |(segments, _)| segments.iter().collect());
-            let hosted = self.hosted(app).is_some();
+            let hosted = self.hosted_even_empty(app).is_some();
             let lost = mark_lost(waits, &newest, |segment, span| {
                 let hash = segment.to_string();
                 off_workers(|| self.engine.has_segment(&hash).unwrap_or(true))
@@ -792,6 +819,19 @@ impl Node {
             }
         }
         waiting.retain(|_, waits| !waits.is_empty());
+    }
+}
+
+/// Warns when a clean-up left [`MANY_KEPT`] of the backups of `subject` or more.
+fn tell_kept(subject: &str, backups: usize) {
+    if backups >= MANY_KEPT {
+        warn!(
+            subject = %subject,
+            backups,
+            "the backup directory keeps many backups: one is deleted once it is uploaded and older \
+             than one that a majority of the app's replicas confirms (see the runbook, \"Backups of \
+             an app pile up\")"
+        );
     }
 }
 
@@ -819,6 +859,14 @@ mod tests {
         assert_eq!(log(nothing()), "");
         assert_eq!(log(Some(Uploads::of(Ok(1)))), "");
         assert!(log(nothing()).contains("tooOld"));
+    }
+
+    #[test]
+    fn a_clean_up_that_leaves_many_backups_names_the_app() {
+        let log = |backups| logged(|| tell_kept("the-app", backups)).1;
+        assert_eq!(log(MANY_KEPT - 1), "");
+        let said = log(MANY_KEPT);
+        assert!(said.contains("subject=the-app backups=48"), "{said}");
     }
 
     #[test]

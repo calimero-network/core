@@ -154,6 +154,16 @@ pub struct DigestAt {
     pub digest: StateDigest,
 }
 
+/// Which copy of its state a replica holds: another one after each start, install and replacement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyMark {
+    /// Random, so that no two copies are taken for one.
+    pub id: u64,
+    /// The entry from which the state is as it is at the applied one.
+    pub same_from: u64,
+}
+
 /// What one replica tells another of its state ([`crate::Group::digests`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Digests {
@@ -164,6 +174,9 @@ pub struct Digests {
     /// Its digests at the latest indexes that are multiples of [`DIGEST_EVERY`],
     /// oldest first, at most [`DIGEST_KEPT`].
     pub recorded: Vec<DigestAt>,
+    /// `None` from a release that does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<CopyMark>,
 }
 
 /// How two replicas' [`Digests`] compare.
@@ -183,7 +196,9 @@ pub enum Comparison {
 }
 
 impl Digests {
-    fn at(&self) -> BTreeMap<u64, StateDigest> {
+    /// Every digest by its index.
+    #[must_use]
+    pub fn at(&self) -> BTreeMap<u64, StateDigest> {
         self.recorded
             .iter()
             .chain(std::iter::once(&self.applied))
@@ -280,18 +295,21 @@ mod tests {
             version: DIGEST_VERSION,
             applied: at(40, z),
             recorded: vec![at(16, x), at(32, y)],
+            copy: None,
         };
         // A follower a few entries behind: they meet at 32.
         let behind = Digests {
             version: DIGEST_VERSION,
             applied: at(35, y),
             recorded: vec![at(16, x), at(32, y)],
+            copy: None,
         };
         assert_eq!(ours.compare(&behind), Comparison::Agree { index: 32 });
         let diverged = Digests {
             version: DIGEST_VERSION,
             applied: at(35, y),
             recorded: vec![at(16, x), at(32, z)],
+            copy: None,
         };
         assert_eq!(
             ours.compare(&diverged),
@@ -306,12 +324,14 @@ mod tests {
             version: DIGEST_VERSION,
             applied: at(40, z),
             recorded: vec![],
+            copy: None,
         };
         assert_eq!(ours.compare(&same), Comparison::Agree { index: 40 });
         let far = Digests {
             version: DIGEST_VERSION,
             applied: at(3, x),
             recorded: vec![],
+            copy: None,
         };
         assert_eq!(ours.compare(&far), Comparison::Unknown);
         let other_release = Digests {

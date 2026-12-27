@@ -1010,8 +1010,9 @@ async fn a_restored_app_is_written_to_the_recovery_disk_beside_its_older_files()
     // Files are kept by the second they were written in.
     tokio::time::sleep(Duration::from_millis(1100)).await;
 
-    let _written = node.backup().await.unwrap();
-    let _out = crate::restore::restore(&c, leader, &kv, json!({}))
+    let _written = node.backup_everything().await.unwrap();
+    let newest = json!({ "backup": crate::common::newest_backup(&node, &kv) });
+    let _out = crate::restore::restore(&c, leader, &kv, newest)
         .await
         .unwrap();
     for _ in 0..100 {
@@ -1285,10 +1286,11 @@ async fn a_restored_app_stays_on_the_recovery_disk_at_its_new_groups_index() {
     assert_eq!(groups(), [before; disk::KEEP]);
 
     let _written = node.backup_everything().await.unwrap();
+    let newest = crate::common::newest_backup(&node, &kv);
     let restored = ops(&c.urls[at])
         .await
         .ops()
-        .restore(&kv, None, None, None, Some(&operator_sign))
+        .restore(&kv, Some(&newest), None, None, Some(&operator_sign))
         .await
         .map(wire)
         .unwrap();

@@ -939,3 +939,60 @@ pub async fn cut_log<M: calimero_log::Machine>(g: &calimero_log::Group<M>, index
     g.snapshot_through(index, within).await.unwrap();
     g.purge_log_through(index, within).await.unwrap();
 }
+
+/// A transport for a store opened while its node is stopped: no group runs.
+struct NoPeers;
+
+impl calimero_log::Transport for NoPeers {
+    fn send(
+        &self,
+        _target: calimero_log::NodeId,
+        _addr: String,
+        _group: calimero_log::GroupId,
+        _request: calimero_log::RpcRequest,
+    ) -> calimero_log::BoxFuture<Result<calimero_log::RpcResponse, String>> {
+        Box::pin(async { Err("the node is stopped".to_owned()) })
+    }
+}
+
+/// The file name of the newest backup of `app` in the node's own directory.
+pub(crate) fn newest_backup(node: &calimero_node::node::Node, app: &str) -> String {
+    let dir = node.config.backup_dir.as_ref().unwrap().join(app);
+    let names = std::fs::read_dir(dir).unwrap();
+    let names = names.map(|e| e.unwrap().file_name().into_string().unwrap());
+    names.filter(|n| n.ends_with(".snap")).max().unwrap()
+}
+
+/// Puts a row that no log entry wrote into the state of `group` in the store of node `node`, which
+/// is stopped, or takes it out again.
+pub(crate) async fn put_a_row_of_no_entry(dir: &std::path::Path, node: u64, group: u64, put: bool) {
+    let key = calimero_node::cluster_key::load(dir, &[42; 32])
+        .unwrap()
+        .unwrap();
+    let open = || {
+        let config = calimero_log::Config::default();
+        calimero_log::Engine::open(node, dir, &key, std::sync::Arc::new(NoPeers), config).ok()
+    };
+    // The stopped node's tasks may hold its store for a moment.
+    let engine = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the stopped node's store opens",
+        open,
+    )
+    .await;
+    let state = engine.group_state(group);
+    let mut tx = calimero_log::StateTx::new(&state);
+    let row = b"\xffnot-from-the-log".to_vec();
+    if put {
+        tx.put(row, node.to_be_bytes().to_vec());
+    } else {
+        tx.delete(row);
+    }
+    tx.commit().unwrap();
+    let watch = engine.store_watch();
+    drop((state, engine));
+    crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "the store closes", || {
+        !watch.is_open()
+    })
+    .await;
+}

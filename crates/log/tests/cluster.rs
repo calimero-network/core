@@ -2012,7 +2012,9 @@ async fn a_backup_seeds_another_group_that_replicas_then_join() {
     let none = seed.replace_state_rows(|_stage| Ok(())).unwrap_err();
     assert_eq!(none.to_string(), "the backup holds no state");
     let whole = |_key: &[u8], value| Ok(Some(value));
+    let empty = seed.copy_mark();
     let rows = (seed.replace_state(1, &snapshot_id, &backup, whole)).unwrap();
+    assert_ne!(seed.copy_mark(), empty, "a replaced state is another copy");
     assert!(rows >= 30, "{rows} rows");
     assert_eq!(seed.read_local(|m, _| m.get("k0")).as_deref(), Some("0"));
     let marker = seed
@@ -2149,6 +2151,7 @@ async fn replicas_that_applied_the_same_entries_hold_the_same_digest() {
             .unwrap();
     }
     let g4 = c.start_node(4, tempfile::tempdir().unwrap()).await;
+    let empty = g4.copy_mark();
     let lid = c.leader().await;
     c.groups[&lid]
         .add_learner(4, "node-4".into(), calimero_log::testing::soon())
@@ -2156,6 +2159,7 @@ async fn replicas_that_applied_the_same_entries_hold_the_same_digest() {
         .unwrap();
     last = c.put("after", "join").await;
     let all = digests_at(&c, last).await;
+    assert_ne!(g4.copy_mark(), empty, "an installed state is another copy");
     assert!(
         c.applies[&4].lock().unwrap().len() <= 1,
         "node 4 came by snapshot: {:?}",
@@ -2170,6 +2174,32 @@ async fn replicas_that_applied_the_same_entries_hold_the_same_digest() {
         );
     }
     drop(g4);
+}
+
+/// A replica says which copy of the state its digests are of, and from which entry it is as it is now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_marks_its_copy_of_the_state_and_since_when_it_is_the_same() {
+    let mut c = DiskCluster::new(3).await;
+    let written = c.put("k", "1").await;
+    let again = c.put("k", "1").await;
+    let all = digests_at(&c, again).await;
+    let copies: BTreeMap<_, _> = (all.iter()).map(|(id, d)| (*id, d.copy.unwrap())).collect();
+    for (id, copy) in &copies {
+        assert!(copy.same_from <= written, "node {id}: {copy:?}");
+        assert_eq!(copy.id, c.groups[id].copy_mark());
+    }
+    assert_ne!(copies[&1].id, copies[&2].id);
+    let other = c.put("k", "2").await;
+    let now = digests_at(&c, other).await[&3].copy.unwrap();
+    assert_eq!((now.id, now.same_from), (copies[&3].id, other));
+
+    let g3 = c.restart(3).await;
+    assert!(g3.wait_applied(other, Duration::from_secs(10)).await);
+    assert_ne!(g3.copy_mark(), now.id);
+    assert_eq!(g3.read_unless_installing(|_, applied| applied), Some(other));
+    let _installing = g3.hold_state();
+    assert_eq!(g3.read_unless_installing(|_, applied| applied), None);
+    assert_eq!(g3.digests_unless_installing(), None);
 }
 
 /// A replica that applies an entry differently from the others (as one that

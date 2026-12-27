@@ -727,6 +727,15 @@ pub fn orphaned_after(data_dir: &std::path::Path, after: Duration) {
     ORPHANED_AFTER.set(data_dir, after);
 }
 
+/// How many seconds longer than they did the segments of a backup waited to be copied, by node.
+pub(crate) static WAITED_MORE: PerNode<u64> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` take the segments its backups wait for as lost as
+/// if they had waited `secs` longer.
+pub fn backups_waited_more(data_dir: &std::path::Path, secs: u64) {
+    WAITED_MORE.set(data_dir, secs);
+}
+
 /// How long a stopped restore waits before its group's leader takes it up again, by node.
 pub(crate) static RESTORE_RESUME: PerNode<Duration> = PerNode::new();
 
@@ -1241,6 +1250,9 @@ pub(crate) fn backup_file_write(dir: &std::path::Path) {
     let _left = slowed(-1);
 }
 
+/// In a backup directory's place for [`hold_backups`]: the end of a pass.
+pub const PASS_END: &str = "pass-end";
+
 /// Backup directories where a backup holds once it has listed the groups it backs up, each
 /// with how many backups wait there now.
 static HELD_BACKUPS: Mutex<Vec<(std::path::PathBuf, usize)>> = Mutex::new(Vec::new());
@@ -1248,6 +1260,7 @@ static HELD_BACKUPS: Mutex<Vec<(std::path::PathBuf, usize)>> = Mutex::new(Vec::n
 /// Make a backup into `dir` hold once it has listed the groups it backs up, until
 /// [`release_backups`]: a test changes which groups the node holds meanwhile. With the directory
 /// of one subject in it, only that subject's backup holds, before its snapshot is taken.
+/// With [`PASS_END`] in it, a pass holds once every group is backed up and checked.
 /// [`backup_held`] says whether one waits there.
 pub fn hold_backups(dir: &std::path::Path) {
     if let Ok(mut h) = HELD_BACKUPS.lock() {
@@ -1706,6 +1719,29 @@ pub(crate) fn formed_marks_held(cluster: &str) -> bool {
     HELD_FORMED_MARKS
         .lock()
         .is_ok_and(|h| h.iter().any(|c| c == cluster))
+}
+
+/// Nodes whose address another node does not know, by its public URL.
+static UNKNOWN_ADDRESSES: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// Has the node at `public_url` know no address of node `peer` as it compares digests.
+pub fn forget_address(public_url: &str, peer: u64) {
+    if let Ok(mut unknown) = UNKNOWN_ADDRESSES.lock() {
+        unknown.push((public_url.to_owned(), peer));
+    }
+}
+
+/// Has the node at `public_url` know every address again.
+pub fn know_addresses(public_url: &str) {
+    if let Ok(mut unknown) = UNKNOWN_ADDRESSES.lock() {
+        unknown.retain(|(u, _)| u != public_url);
+    }
+}
+
+pub(crate) fn address_unknown(public_url: &str, peer: u64) -> bool {
+    UNKNOWN_ADDRESSES
+        .lock()
+        .is_ok_and(|n| n.iter().any(|(u, p)| u == public_url && *p == peer))
 }
 
 /// Raft groups a node refuses every Raft message for, by its public URL.

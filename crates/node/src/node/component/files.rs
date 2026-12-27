@@ -197,6 +197,8 @@ pub(crate) struct Probes {
     pub run_open_cap: std::sync::atomic::AtomicUsize,
     /// How long a backup pass copies file bytes, in ms.
     pub segment_copy_ms: std::sync::atomic::AtomicU64,
+    pub digest_groups_per_ask: std::sync::atomic::AtomicUsize,
+    pub digest_asks: std::sync::atomic::AtomicUsize,
     /// Fails the next mark commit: 1 before it is proposed, 2 after it applied, 3 after
     /// another upload committed under the same key.
     pub commit_fault: std::sync::atomic::AtomicU8,
@@ -337,6 +339,10 @@ impl Default for Probes {
             segment_copy_ms: std::sync::atomic::AtomicU64::new(
                 crate::node::SEGMENT_COPY_PER_PASS.as_millis() as u64,
             ),
+            digest_groups_per_ask: std::sync::atomic::AtomicUsize::new(
+                crate::node::digests::DIGEST_GROUPS_PER_ASK,
+            ),
+            digest_asks: std::sync::atomic::AtomicUsize::new(0),
             commit_fault: std::sync::atomic::AtomicU8::new(0),
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
             replica_behind: std::sync::atomic::AtomicBool::new(false),

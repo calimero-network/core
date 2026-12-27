@@ -407,7 +407,8 @@ async fn a_replica_led_elsewhere_keeps_no_file() {
     assert_eq!(now.meta.last_log_id.unwrap().index, 1);
     assert!(matches!(now.snapshot, SnapshotData::Pending(_)));
 
-    let (at, _, file) = sm.clone().file_through(1).await.unwrap();
+    let sealed = sm.clone().file_through(1).await.unwrap();
+    let (at, file) = (sealed.index, sealed.file);
     assert_eq!((at, files(dir.path())), (1, 1));
     // A point no newer takes nothing from the reader.
     let point = sm.get_snapshot_builder().await.build_snapshot().await;
@@ -444,7 +445,7 @@ async fn openraft_takes_the_file_a_backup_sealed() {
         payload: EntryPayload::Blank,
     };
     sm.apply_entries(vec![entry(1)]).await.unwrap();
-    let (_, sealed, _file) = sm.clone().file_through(1).await.unwrap();
+    let backup = sm.clone().file_through(1).await.unwrap();
     sm.apply_entries(vec![entry(2)]).await.unwrap();
     let mut told = Vec::new();
     for _ in 0..2 {
@@ -453,7 +454,7 @@ async fn openraft_takes_the_file_a_backup_sealed() {
     }
     let at = |s: &Snapshot| s.meta.last_log_id.unwrap().index;
     assert_eq!((at(&told[0]), at(&told[1])), (1, 2));
-    assert_eq!(told.remove(0).snapshot.file().id, sealed);
+    assert_eq!(told.remove(0).snapshot.file().id, backup.id);
 }
 
 /// A new leader that has not noted yet that it leads: the file a follower waits for stays.
@@ -560,4 +561,38 @@ async fn a_node_seals_a_few_files_at_once() {
         seal.await.unwrap().unwrap();
     }
     assert_eq!(files(dir.path()), groups.count());
+}
+
+/// A backup is of the state the group holds now: not the file of a copy from before a start or an
+/// install, though that is at the same entry.
+#[tokio::test]
+async fn a_file_of_another_copy_of_the_state_is_sealed_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let open = || {
+        let applied = Arc::new(watch::channel(0).0);
+        StateMachine::open(1, Arc::clone(&db), Nothing, applied).unwrap()
+    };
+    let copy = |sm: &StateMachine<Nothing>| Some(sm.state.flags.copy.load(Ordering::Acquire));
+    let mut sm = open();
+    let id = CommittedLeaderId {
+        term: 1,
+        node_id: 1,
+    };
+    let entry = Entry {
+        log_id: LogId::new(id, 1),
+        payload: EntryPayload::Blank,
+    };
+    sm.apply_entries(vec![entry]).await.unwrap();
+    let first = sm.clone().file_through(1).await.unwrap();
+    let again = sm.clone().file_through(1).await.unwrap();
+    assert_eq!((&again.id, again.copy), (&first.id, copy(&sm)));
+
+    let started = open();
+    let after = started.clone().file_through(1).await.unwrap();
+    assert_ne!(after.id, first.id);
+    assert_eq!((after.index, after.copy), (1, copy(&started)));
+    assert_ne!(after.copy, first.copy);
+    let again = started.clone().file_through(1).await.unwrap();
+    assert_eq!(again.id, after.id);
 }

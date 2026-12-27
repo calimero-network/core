@@ -1144,6 +1144,17 @@ pub(super) async fn no_pass_waits(c: &Cluster, i: usize, app: &str) {
         let _answer = n.digests_for(1, &[group]);
     })
     .await;
+    let ops = c.client(i);
+    ops.use_api_key("ops-secret").await;
+    at_once("the status", async move {
+        let _status = ops.ops().status(None, None).await.unwrap();
+    })
+    .await;
+    let n = Arc::clone(&node);
+    at_once("a backup pass", async move {
+        let _report = n.backup().await.unwrap();
+    })
+    .await;
     let n = Arc::clone(&node);
     let swept = Instant::now() + SEGMENT_GRACE * 2;
     at_once("sweeping segments", async move {

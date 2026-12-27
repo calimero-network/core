@@ -1660,6 +1660,10 @@ pub(crate) struct GroupFlags {
     pub(crate) switch: Mutex<()>,
     /// Set while memory does not hold the disk's state: [`GroupState::begin_install`].
     pub(crate) installing: AtomicBool,
+    /// Which copy of the applied state memory holds: [`GroupState::begin_copy`].
+    pub(crate) copy: AtomicU64,
+    /// The id of the snapshot this process recorded last, and the copy of the state it is of.
+    pub(crate) sealed_of: Mutex<Option<(String, u64)>>,
 }
 
 impl GroupFlags {
@@ -1702,6 +1706,27 @@ impl GroupState {
     /// until [`Self::end_install`]: never called after a read that failed half way.
     pub(crate) fn begin_install(&self) {
         self.flags.installing.store(true, Ordering::Release);
+    }
+
+    /// Marks the applied state as another copy, read from the disk or written whole: what was compared
+    /// of the one before says nothing of it. Called with the applied state's write lock.
+    pub(crate) fn begin_copy(&self) {
+        let mut mark = [0_u8; 8];
+        let _filled = SystemRandom::new().fill(&mut mark);
+        let mark = u64::from_le_bytes(mark);
+        self.flags.copy.store(mark, Ordering::Release);
+    }
+
+    /// Notes that snapshot `id` is of copy `copy` of the state.
+    pub(crate) fn note_sealed(&self, id: &str, copy: u64) {
+        let mut sealed = (self.flags.sealed_of.lock()).unwrap_or_else(PoisonError::into_inner);
+        *sealed = Some((id.to_owned(), copy));
+    }
+
+    /// The copy of the state the group's snapshot `id` is of; `None`: not one this process recorded last.
+    pub(crate) fn copy_sealed_as(&self, id: &str) -> Option<u64> {
+        let sealed = (self.flags.sealed_of.lock()).unwrap_or_else(PoisonError::into_inner);
+        sealed.as_ref().filter(|(of, _)| of == id).map(|(_, c)| *c)
     }
 
     pub(crate) fn end_install(&self) {

@@ -26,15 +26,16 @@ struct Written {
 }
 
 impl LastWritten {
-    /// Whether `group` was stored under `subject` at exactly `index`, every file of it still as
-    /// it was written.
-    pub(crate) fn holds(&self, subject: &Path, group: u64, index: u64) -> bool {
+    /// The index `group` was stored at under `subject`, if that is `since` or later and every file of
+    /// it is still as it was written.
+    pub(crate) fn holds(&self, subject: &Path, group: u64, since: u64) -> Option<u64> {
         // Not under the lock: a disk that hangs here holds up no other group's note.
         let last = self.lock().get(subject).cloned();
-        last.is_some_and(|w| {
+        let last = last.filter(|w| {
             let as_written = |f: &FileStamp| stamp(f.0.clone()).as_ref() == Some(f);
-            w.group == group && w.index == index && w.files.iter().all(as_written)
-        })
+            w.group == group && w.index >= since && w.files.iter().all(as_written)
+        });
+        last.map(|w| w.index)
     }
 
     pub(crate) fn note(&self, subject: PathBuf, group: u64, index: u64, files: Vec<PathBuf>) {
@@ -102,10 +103,11 @@ mod tests {
                 vec![file.clone(), manifest.clone()],
             );
         };
-        let holds = |group, index| last.holds(&subject, group, index);
+        let holds = |group, since| last.holds(&subject, group, since).is_some();
         assert!(!holds(7, 5), "nothing written");
         store(7, 5);
-        assert!(holds(7, 5) && !holds(7, 4) && !holds(7, 6));
+        assert!(holds(7, 5) && !holds(7, 6));
+        assert_eq!(last.holds(&subject, 7, 4), Some(5));
         // Restored into a new group, which starts again.
         assert!(!holds(8, 1) && !holds(8, 5));
         store(8, 1);
@@ -136,9 +138,12 @@ mod tests {
         let read = since();
         assert!(!last.recheck(dir.path(), Some("b"), |_| panic!("read again")));
         assert_eq!(since(), read, "not read, so no newer");
-        assert!(last.holds(dir.path(), 1, 5));
+        assert!(last.holds(dir.path(), 1, 5).is_some());
         assert!(last.recheck(dir.path(), Some("a"), |_| panic!("read again")));
-        assert!(!last.holds(dir.path(), 1, 5), "found damaged since");
+        assert!(
+            last.holds(dir.path(), 1, 5).is_none(),
+            "found damaged since"
+        );
 
         last.note(dir.path().to_owned(), 1, 5, vec![dir.path().join("a")]);
         assert!(!last.recheck(dir.path(), None, |_| true));
@@ -146,7 +151,10 @@ mod tests {
         *notes.get_mut(dir.path()).unwrap().opened.as_mut().unwrap() -= RELIST_AFTER;
         drop(notes);
         assert!(last.recheck(dir.path(), None, |_| false));
-        assert!(!last.holds(dir.path(), 1, 5), "read again after a while");
+        assert!(
+            last.holds(dir.path(), 1, 5).is_none(),
+            "read again after a while"
+        );
     }
 
     #[test]
@@ -156,7 +164,9 @@ mod tests {
         std::fs::write(&file, "rows").unwrap();
         let before = LastWritten::default();
         before.note(dir.path().to_owned(), 1, 100_000, vec![file]);
-        assert!(before.holds(dir.path(), 1, 100_000));
-        assert!(!LastWritten::default().holds(dir.path(), 1, 100_000));
+        assert!(before.holds(dir.path(), 1, 100_000).is_some());
+        assert!(LastWritten::default()
+            .holds(dir.path(), 1, 100_000)
+            .is_none());
     }
 }

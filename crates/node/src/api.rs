@@ -3024,6 +3024,20 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         held,
     );
     gauge(
+        "calimero_backups_stood_in",
+        "Apps this node leads and backs up itself because no backup of the follower that should comes.",
+        node.backups_stood_in(),
+    );
+    gauge(
+        "calimero_apps_without_backup",
+        "Apps this node leads whose state has been in no good backup it knows of for five minutes.",
+        if node.config.backup_dir.is_some() {
+            node.apps_without_backup()
+        } else {
+            0
+        },
+    );
+    gauge(
         "calimero_event_streams",
         "Event and presence streams open on this node.",
         node.event_streams.open() as u64,
@@ -3163,6 +3177,35 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     );
     for id in node.uncommitted_removals() {
         let _r = writeln!(out, "calimero_removed_node_still_member{{node=\"{id}\"}} 1");
+    }
+    let backups: Vec<_> = (hosted.iter())
+        .filter_map(|(app, s)| Some((s.group, node.app_backup(&*node.hosted(app)?))))
+        .collect();
+    let _r = writeln!(
+        out,
+        "# HELP calimero_app_backup_writer Always 1: the node that backs an app group up now, as far as this node knows.\n# TYPE calimero_app_backup_writer gauge"
+    );
+    for (group, (by, _)) in &backups {
+        if let Some(by) = by {
+            let _r = writeln!(
+                out,
+                "calimero_app_backup_writer{{group=\"{group}\",node=\"{by}\"}} 1"
+            );
+        }
+    }
+    let _r = writeln!(
+        out,
+        "# HELP calimero_app_backup_age_seconds Seconds since the newest good backup of an app group this node knows of was written, whichever node holds it. An idle app's is not written again.\n# TYPE calimero_app_backup_age_seconds gauge"
+    );
+    for (group, (_, newest)) in &backups {
+        if let Some(b) = newest {
+            let age = crate::types::now_secs().saturating_sub(b.written_at);
+            let _r = writeln!(
+                out,
+                "calimero_app_backup_age_seconds{{group=\"{group}\",node=\"{}\"}} {age}",
+                b.node
+            );
+        }
     }
     // Raft per group (the system group as `system`), disk, then requests.
     let mut samples = vec![crate::metrics::raft_sample(

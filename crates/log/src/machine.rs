@@ -202,9 +202,18 @@ pub struct Applied<M> {
     /// Its digests at the latest indexes that are multiples of
     /// [`crate::digest::DIGEST_EVERY`] this node applied, oldest first.
     pub recorded: VecDeque<DigestAt>,
+    /// The entry from which the state rows are as they are at `last_applied`, as far as this copy knows.
+    pub same_from: u64,
 }
 
 impl<M> Applied<M> {
+    /// Begins another copy of the state, at entry `index`: nothing recorded before is of it.
+    fn begin_copy(&mut self, state: &GroupState, index: u64) {
+        self.recorded.clear();
+        self.same_from = index;
+        state.begin_copy();
+    }
+
     #[must_use]
     pub fn applied_index(&self) -> u64 {
         self.last_applied.map_or(0, |l| l.index)
@@ -249,6 +258,18 @@ struct SnapshotRecord {
     /// which in turn reads past the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bytes: Option<u64>,
+    /// The copy of the state it is of ([`GroupState::begin_copy`]), which no later process knows.
+    #[serde(skip)]
+    copy: u64,
+}
+
+/// A sealed file of a group's state.
+pub(crate) struct Sealed {
+    pub(crate) index: u64,
+    pub(crate) id: String,
+    pub(crate) file: SnapshotLease,
+    /// The copy of the state it is of; `None`: one from before this process.
+    pub(crate) copy: Option<u64>,
 }
 
 /// The group meta row the state digest at the applied index lives in
@@ -576,9 +597,9 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
     }
     st.last_applied = applied.last_applied;
     st.membership = applied.membership;
-    // What was recorded in memory may be of batches that never committed.
-    st.recorded.clear();
     let (group, index) = (state.group(), st.applied_index());
+    // What was recorded in memory may be of batches that never committed.
+    st.begin_copy(state, index);
     let generation = state.generation.load(Ordering::Acquire);
     let kept = db.size_row::<StateBytesAt>(group, STATE_BYTES_META)?;
     let mut bytes = kept.filter(|k| k.index == index).map(|k| k.bytes);
@@ -693,6 +714,7 @@ impl<M: Machine> StateMachine<M> {
             digest: StateDigest::default(),
             size: Tally::default(),
             recorded: VecDeque::new(),
+            same_from: 0,
         };
         load(&db, &state, &mut applied)?;
         if let Some((at, _)) = last_snapshot(&db, group)? {
@@ -821,6 +843,9 @@ impl<M: Machine> StateMachine<M> {
         }
         st.machine.committed();
         if !M::IN_MEMORY {
+            if st.digest != digest {
+                st.same_from = last;
+            }
             st.digest = digest;
             st.size = size;
             for at in &recorded {
@@ -991,6 +1016,7 @@ impl<M: Machine> StateMachine<M> {
             file: format!("g{}-{id}.snap", self.group),
             id,
             bytes: self.db.state_bytes(self.group)?,
+            copy: self.state.flags.copy.load(Ordering::Acquire),
         })
     }
 
@@ -1051,25 +1077,36 @@ impl<M: Machine> StateMachine<M> {
         }
     }
 
-    /// A file of the group's state at `index` or later, sealed now unless there is one: its
-    /// index, id and lease.
-    pub(crate) async fn file_through(
-        mut self,
-        index: u64,
-    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+    /// A file of the group's present copy of its state, at `index` or later, sealed now unless there
+    /// is one.
+    pub(crate) async fn file_through(mut self, index: u64) -> eyre::Result<Sealed> {
         let turn = Arc::clone(&self.state.flags.sealing).lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let _turn = turn;
             let there = current_snapshot_file(&self.db, self.group)?;
-            if let Some(there) = there.filter(|(at, ..)| *at >= index) {
-                return Ok(there);
+            let copy = self.state.flags.copy.load(Ordering::Acquire);
+            let covers = |(at, id, _): &(u64, String, _)| {
+                *at >= index && self.state.copy_sealed_as(id) == Some(copy)
+            };
+            if let Some((index, id, file)) = there.filter(covers) {
+                let copy = Some(copy);
+                return Ok(Sealed {
+                    index,
+                    id,
+                    file,
+                    copy,
+                });
             }
             let built = self.build()?;
             let SnapshotData::File(file) = built.snapshot else {
                 eyre::bail!("group {}: a sealed snapshot has no file", self.group);
             };
-            let at = built.meta.last_log_id.map_or(0, |l| l.index);
-            Ok((at, file.id, file.path))
+            Ok(Sealed {
+                index: index_of(&built.meta),
+                copy: self.state.copy_sealed_as(&file.id),
+                id: file.id,
+                file: file.path,
+            })
         })
         .await?
     }
@@ -1098,8 +1135,9 @@ impl<M: Machine> StateMachine<M> {
     /// Record `record` as the snapshot this group serves, and retire the one
     /// it replaces. A record no newer than the one served is not kept: the group
     /// already serves that state or a later one (an install's, for a build that
-    /// ended after it), unless its file is gone and this one has one. Returns the record served
-    /// after and its file. A replica led by another keeps the file only while it is read. The
+    /// ended after it), unless its file is gone, or of another copy of the state at the same entry,
+    /// and this one has one. Returns the record served after and its file. A replica led by another
+    /// keeps the file only while it is read. The
     /// caller holds the snapshot-record lock.
     fn keep_snapshot(
         &self,
@@ -1110,12 +1148,15 @@ impl<M: Machine> StateMachine<M> {
         if let Some(p) = previous.as_ref() {
             if p.file != record.file && p.meta.last_log_id >= record.meta.last_log_id {
                 let kept = self.db.leases.served(self.snapshot_path(&p.file));
-                if kept.is_some() || file.is_none() {
+                let of_another_copy = p.meta.last_log_id == record.meta.last_log_id
+                    && self.state.copy_sealed_as(&p.id) != Some(record.copy);
+                if file.is_none() || (kept.is_some() && !of_another_copy) {
                     return Ok((p.clone(), kept));
                 }
             }
         }
         self.db.put_meta(self.group, "snapshot", &record)?;
+        self.state.note_sealed(&record.id, record.copy);
         if let Some(file) = &file {
             if !self.state.flags.led_elsewhere.load(Ordering::Acquire) {
                 file.serve();
@@ -1170,7 +1211,7 @@ impl<M: Machine> StateMachine<M> {
         self.state.generation.store(next, Ordering::Release);
         st.size = size;
         // A state that came by snapshot, not by the entries recorded before.
-        st.recorded.clear();
+        st.begin_copy(&self.state, at.index);
         if !M::IN_MEMORY {
             st.digest = digest;
             if at.index.is_multiple_of(DIGEST_EVERY) {
@@ -1226,20 +1267,22 @@ impl<M: Machine> StateMachine<M> {
             .unwrap_or_default();
         #[cfg(feature = "testing")]
         drop((self.state.flags.switch.lock()).unwrap_or_else(std::sync::PoisonError::into_inner));
-        {
+        let copy = {
             self.state.begin_install();
             let mut st = self.shared.write().map_err(|e| eyre::eyre!("{e}"))?;
             // A core started again since then has read the state already, and reads it no more.
             self.switch_to(&mut st, next, meta, (digest, bytes))
                 .inspect_err(|_| self.read_back(&mut st))?;
             self.state.end_install();
-        }
+            self.state.flags.copy.load(Ordering::Acquire)
+        };
         db.drop_generation(group, old)?;
         let record = SnapshotRecord {
             meta: meta.clone(),
             id,
             file: name,
             bytes: Some(bytes),
+            copy,
         };
         let _served = self.keep_snapshot(record, Some(path))?;
         self.state
@@ -1582,7 +1625,7 @@ fn replace_state_with<M: Machine>(
         (st.machine.restore(&[])).map_err(|e| e.wrap_err(NotRestored))?;
         // Another state at the same index: what was recorded before no longer holds.
         st.digest = digest;
-        st.recorded.clear();
+        st.begin_copy(state, at.index);
     }
     db.drop_generation(group, old)?;
     if let Some(served) = served {
@@ -1924,7 +1967,7 @@ pub(crate) fn replace_state_rows<M: Machine>(
         st.machine.restore(&[])?;
         // Another state at the same index: what was recorded before no longer holds.
         st.digest = digest;
-        st.recorded.clear();
+        st.begin_copy(state, at.index);
     }
     db.drop_generation(group, old)?;
     if let Some(served) = served {

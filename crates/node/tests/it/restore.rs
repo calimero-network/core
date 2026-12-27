@@ -121,12 +121,12 @@ async fn leader_of(c: &Cluster, app: &str) -> usize {
 }
 
 /// Back `app` up on its leader; answers that node and the backup's file name.
-/// The leader backs up every app it leads, so a backup of `app` may be there
-/// already from backing up another app it leads, and this call writes none.
+/// The leader backs up every group it holds, so a backup of `app` may be there
+/// already from backing up another app, and this call writes none.
 async fn back_up(c: &Cluster, app: &str) -> (usize, String) {
     let at = leader_of(c, app).await;
     let node = &c.nodes[at].as_ref().unwrap().node;
-    let _written = node.backup().await.unwrap();
+    let _written = node.backup_everything().await.unwrap();
     let mut names: Vec<String> = std::fs::read_dir(backup_dir(c, at).join(app))
         .unwrap()
         .filter_map(Result::ok)
@@ -175,7 +175,18 @@ async fn an_app_is_restored_from_its_backup_on_every_replica_and_takes_writes() 
     let _i = set(&alice, &kv, "a", "1").await;
     let _i = set(&alice, &kv, "b", "2").await;
     let (at, name) = back_up(&c, &kv).await;
-    let before = c.nodes[at].as_ref().unwrap().node.hosted(&kv).unwrap().id();
+    let node = &c.nodes[at].as_ref().unwrap().node;
+    let group = node.hosted(&kv).unwrap();
+    let before = group.id();
+    harness::poll::until(EVENTUALLY, "every replica applied the same", || {
+        let replicas = c.nodes.iter().flatten().filter_map(|n| n.node.hosted(&kv));
+        replicas
+            .map(|g| g.applied())
+            .all(|at| at == group.applied())
+    })
+    .await;
+    // The backup counts from this round on.
+    let _compared = node.compare_digests().await;
     // After the backup: lost by the restore.
     let _i = set(&alice, &kv, "a", "changed").await;
     let _i = set(&alice, &kv, "c", "3").await;
@@ -395,7 +406,8 @@ async fn a_backup_makes_no_snapshot_of_a_group_a_restore_fills() {
     let leader = || w.c.app_leader(&w.app);
     let at = poll::found(poll::EVENTUALLY, "the app has a leader", leader).await;
     let node = &w.c.nodes[at].as_ref().unwrap().node;
-    let _report = node.backup().await.unwrap();
+    let _report = node.backup_everything().await.unwrap();
+    let newest = json!({ "backup": crate::common::newest_backup(node, &w.app) });
     let ops = w.c.client(at);
     ops.use_api_key("ops-secret").await;
 
@@ -407,7 +419,7 @@ async fn a_backup_makes_no_snapshot_of_a_group_a_restore_fills() {
         }
     };
     hold(true);
-    let request = Request::new(Method::POST, format!("ops/apps/{}/restore", w.app)).json(json!({}));
+    let request = Request::new(Method::POST, format!("ops/apps/{}/restore", w.app)).json(newest);
     let transport = ops.transport();
     let restore = transport.approved(request, None, Some(&crate::common::operator_sign));
     let backup = async {
@@ -455,7 +467,7 @@ async fn a_restored_app_streams_the_bytes_of_its_files() {
     )
     .await;
     let node = &w.c.nodes[at].as_ref().unwrap().node;
-    let _written = node.backup().await.unwrap();
+    let _written = node.backup_everything().await.unwrap();
     let dir = node.config.backup_dir.clone().unwrap().join(&w.app);
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
@@ -606,7 +618,7 @@ async fn a_restore_sent_to_a_node_without_a_replica_finishes() {
         || w.c.app_leader(&w.app),
     )
     .await;
-    let _written = node(at).backup().await.unwrap();
+    let _written = node(at).backup_everything().await.unwrap();
     // The backup, as the node without a replica would hold it from before the app moved.
     let dir = |i: usize| node(i).config.backup_dir.clone().unwrap().join(&w.app);
     std::fs::create_dir_all(dir(out)).unwrap();
@@ -689,7 +701,7 @@ async fn stopped_restore(nodes: u64) -> (crate::common::egress::World, usize) {
         || w.c.app_leader(&w.app),
     )
     .await;
-    let _written = node(at).backup().await.unwrap();
+    let _written = node(at).backup_everything().await.unwrap();
     let mut names: Vec<String> =
         std::fs::read_dir(node(at).config.backup_dir.clone().unwrap().join(&w.app))
             .unwrap()
@@ -780,6 +792,9 @@ async fn an_unfinished_restore_sent_again_takes_the_same_backup() {
         let index = called.await.unwrap().index;
         crate::common::egress::applied_everywhere(&w.c, &w.app, index).await;
         let _written = node(0).backup_everything().await.unwrap();
+        for i in 0..3 {
+            let _compared = node(i).compare_digests().await; // the leader's round counts the backup
+        }
         newest_backup(own.path(), &w.app)
     };
     let restore = |i: usize, body: Value| {
@@ -1070,12 +1085,14 @@ async fn alice_and_her_app_come_back(
 /// release, another cluster name) cannot found it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_is_founded_again_from_its_backups() {
+    use crate::backup_dropped_groups::{nodes, tenant_leaders_back_up};
     let mut old = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&old, 0, "alice").await;
     let kv = deploy(&alice, "kv").await;
     let _i = set(&alice, &kv, "a", "1").await;
     let _i = set(&alice, &kv, "b", "2").await;
-    // Every node backs up what it leads; together, the system group and every app.
+    tenant_leaders_back_up(&nodes(&old)).await;
+    // Together the nodes back up the system group and every app.
     let store = tempfile::tempdir().unwrap();
     for i in 0..3 {
         let _n = old.nodes[i].as_ref().unwrap().node.backup().await.unwrap();
@@ -1399,6 +1416,8 @@ async fn a_restore_without_a_name_takes_a_backup_of_the_apps_current_group() {
     let _i = set(&alice, &kv, "a", "since").await;
     let (_at, highest) = back_up(&c, &kv).await;
     assert_eq!(highest, first, "the old group's is at the highest index");
+    // The new group's backup counts from this round on.
+    let _compared = c.nodes[0].as_ref().unwrap().node.compare_digests().await;
     let _i = set(&alice, &kv, "a", "after").await;
 
     let out = restore(&c, 0, &kv, json!({})).await.unwrap();
@@ -1575,23 +1594,27 @@ async fn a_survivor_that_was_behind_does_not_pass_for_the_newest_backup() {
 /// from the backup written last, of the group the system backup does not know yet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_founded_from_an_older_system_backup_takes_an_apps_last_backup() {
+    use crate::backup_dropped_groups::{nodes, tenant_leaders_back_up};
     let mut old = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&old, 0, "alice").await;
     let kv = deploy(&alice, "kv").await;
     for n in 0..30 {
         let _i = set(&alice, &kv, "a", &format!("old{n}")).await;
     }
+    tenant_leaders_back_up(&nodes(&old)).await;
     let store = tempfile::tempdir().unwrap();
     let mut at = 0;
     for i in 0..3 {
         let node = &old.nodes[i].as_ref().unwrap().node;
         let _n = node.backup().await.unwrap();
         collect(&backup_dir(&old, i), store.path());
-        if old.app_leader(&kv) == Some(i) {
+        if backup_dir(&old, i).join(&kv).is_dir() {
             at = i;
         }
     }
-    let out = restore(&old, at, &kv, json!({})).await.unwrap();
+    let newest = crate::common::newest_backup(&old.nodes[at].as_ref().unwrap().node, &kv);
+    let named = json!({ "backup": newest });
+    let out = restore(&old, at, &kv, named).await.unwrap();
     restore_finished_on(&old, at, &kv, out["group"].as_u64().unwrap()).await;
     let index = set(&alice, &kv, "a", "1").await;
     let _seen = on_replica(&old, at, &alice, &kv, "a", index).await;
@@ -2004,6 +2027,7 @@ async fn a_restore_names_the_backups_where_the_newest_is_not_clear() {
     let _report = node.backup_everything().await.unwrap();
     let (store, kept) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     collect(&backup_dir(&old, 0), store.path());
+    let _compared = node.compare_digests().await; // the backup counts
     next_second().await;
     let before = restore(&old, 0, &kv, json!({})).await.unwrap();
     for n in 0..30 {
@@ -2220,7 +2244,8 @@ async fn a_restore_through_a_node_that_still_joins_the_app_ends() {
         let _bytes = std::fs::copy(from, to.join(file)).unwrap();
     }
 
-    let _restored = restore(&c, joins, &kv, json!({})).await.unwrap();
+    let named = json!({ "backup": name });
+    let _restored = restore(&c, joins, &kv, named).await.unwrap();
     let app = node.sys(|s| s.apps.records[&kv].clone());
     assert_eq!((app.moving, app.restore), (None, None));
     let index = set(&alice, &kv, "b", "2").await;
@@ -3190,6 +3215,7 @@ async fn a_newer_releases_backup_is_refused_and_no_older_one_taken_for_it() {
     let (_at, newest) = back_up(&c, &kv).await;
     assert_ne!(older, newest);
     let node = &c.nodes[at].as_ref().unwrap().node;
+    let _compared = node.compare_digests().await; // the backup counts
     let file = format!("{newest}.manifest");
     let file = backup_dir(&c, at).join(&kv).join(file);
     let sealed = std::fs::read(&file).unwrap();

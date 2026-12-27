@@ -146,6 +146,9 @@ pub enum Feature {
     /// one logged with no present values kept for it waits, where below it takes the backup's
     /// ([A restore keeps the present values](https://calimero-network.github.io/core/protocol/secrets/#a-restore-keeps-the-present-values)).
     PresentSecrets,
+    /// A follower backs an app up, not its leader; nothing is refused for it
+    /// ([Who backs an app up](https://calimero-network.github.io/core/protocol/operator/#who-backs-an-app-up)).
+    FollowerBackups,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -183,6 +186,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::WaitingMoves,
     Feature::WholeUndos,
     Feature::PresentSecrets,
+    Feature::FollowerBackups,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -226,6 +230,7 @@ impl Feature {
             Self::WaitingMoves => "waitingMoves",
             Self::WholeUndos => "wholeUndos",
             Self::PresentSecrets => "presentSecrets",
+            Self::FollowerBackups => "followerBackups",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -275,6 +280,8 @@ impl Feature {
             Self::WholeUndos => "1.0.11",
             // Above 1.0.11, which builds without `PresentSecrets` advertise.
             Self::PresentSecrets => "1.0.12",
+            // Above 1.0.12, which builds without `FollowerBackups` advertise.
+            Self::FollowerBackups => "1.0.13",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

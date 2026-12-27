@@ -79,8 +79,8 @@ pub enum OpsCmd {
         #[arg(long, value_delimiter = ',')]
         replicas: Vec<u64>,
     },
-    /// Write encrypted snapshots of the instances this node leads, and of the
-    /// system group when it leads it.
+    /// Write encrypted snapshots of the instances this node backs up (`backedUpBy`
+    /// in `ops status`), and of the system group when it leads it.
     Backup {
         /// Every Raft group this node holds, leader or not: what a node of a
         /// cluster that lost its majority still has (disaster recovery).
@@ -95,7 +95,8 @@ pub enum OpsCmd {
     Restore {
         #[arg(value_name = "INSTANCE")]
         context: String,
-        /// The backup's file name; the newest one when left out.
+        /// The backup's file name; the newest one when left out, unless the
+        /// node knows of a newer one on another node or its state is in doubt.
         #[arg(long, conflicts_with = "recovery_key_file")]
         backup: Option<String>,
         /// Restore from the node's recovery disk instead (`--recover-from`,

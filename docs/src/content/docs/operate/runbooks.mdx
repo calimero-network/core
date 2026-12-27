@@ -233,9 +233,10 @@ Never delete the node's data directory for this: it holds the node's copies of o
 
 ## Back up app state
 
-Set `--backup-dir` on every node: a group is backed up by the node that leads it, so one led by
-a node without it is not backed up. Each node then writes, every 60 seconds, a snapshot of
-each app group it leads that has moved since its last one:
+Set `--backup-dir` on every node, each to a directory of its own, never one that nodes share: an organization is backed up by the node that leads its group, and
+an app by a [follower](/protocol/operator/#who-backs-an-app-up) or, while that one writes none, by its
+leader. Each node then writes, every 60 seconds, a snapshot of
+each app group it backs up that has moved since its last one:
 `{backup-dir}/{app-id}/{index:020}.{group}.{snapshot-id}.snap`, with its
 manifest beside it (`….snap.manifest`). Each organization's group is written the same
 way by the node that leads it, under `tenant-{org}/`. The system group's leader writes the
@@ -244,10 +245,18 @@ passkeys, organizations and teams, packages, the app directory, governance,
 the operator key), with the code the directory names (`code/{hash}`, sealed).
 Every node also keeps the cluster key K_c wrapped under its own release's
 storage key, once per release (`cluster-key/{release}`). Force a backup now on
-a node with `meroctl ops backup` (it answers `{ written, filesWaiting }`); `meroctl ops
+a node with `meroctl ops backup` (it backs up what that node backs up, and answers
+`{ written, filesWaiting }`); `meroctl ops
 backup --all` backs up every group the node holds, leader or not.
 Either answers once the states are written. `filesWaiting` is how many pieces of apps'
 files the node's backups still lack: its own pass, once a minute, copies them. Ask again until it is 0.
+
+**Where an app's backups are.** In the directory of the node that `backedUpBy` names, for the app in
+`meroctl ops status` on any node that holds it; `newestBackup` names the node with the newest one, its log index
+and when it was written. That is usually not the app's leader, and it changes: with the first write after another node
+came to lead the app, and when the leader stands in for a follower that writes no backup. So an app's
+backups are spread over its nodes, and **a copy job that takes one node's directory, or only the
+leaders', misses backups**: copy every node's.
 
 - Snapshots are the Raft snapshot files as written, sealed frame by frame under
   the cluster key K_c. The manifest names the app, group, log index, the
@@ -255,9 +264,10 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   release that wrote it, sealed under a key derived from K_c and bound to the
   app and the file name. Only a node holding this cluster's K_c, on any
   release, opens either.
-- Only leaders write, so collect `--backup-dir` from every node into one
+- Each group is written by one node, so collect `--backup-dir` from every node into one
   place. While a cluster is being upgraded to the first release whose organizations are backed
-  up by their own leaders, the system group's leader still backs up those it holds. Never mix in backups from before the cluster was last founded again:
+  up by their own leaders, the system group's leader still backs up those it holds; and until all run
+  one where followers back up apps, each app's leader does. Never mix in backups from before the cluster was last founded again:
   its log indexes start over, and which file is the newest is then not clear
   ([Found a cluster again](#found-a-cluster-again-from-its-backups)).
   Each restore moves an app to a new group, whose log starts over too: the second number in a
@@ -269,11 +279,12 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   says the cluster key's copy for that node's release opens, and
   `backups.good` equals `backups.groups` when the last pass backed up every group
   it covered and those backups open ([what it checks](/protocol/operator/#backups)).
-  `groups: 0` means nothing was checked: the node leads no group. A group that is
+  `groups: 0` means nothing was checked: the node backs no group up. A group that is
   not good says why in its `backup.reason`, in `ops status` for an app and in `ops
   groups` for the rest: `failed` (the disk is full, say), `stopped` or `behind` ask
   for a look at the node's log (`behind` is also a group whose leader did not answer,
-  as on the survivors of a lost majority), `unreadable` for another look after the
+  as on the survivors of a lost majority, and an app this node follows but could not catch up with,
+  which its leader then backs up), `unreadable` for another look after the
   next two passes (the node writes its own last backup again; a file that stays
   damaged is one it does not replace: move it away, unless `ops backup` fails and names
   the group: then its snapshot does not open either, and it needs a newer one, which the
@@ -297,10 +308,17 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   complete one. It reads the node's own directory, not
   where you copied it, and does not read again the file contents in `segments/` or
   the code in `code/` it wrote before. It tells of the last pass only: after `ops backup
-  --all` on a survivor, ask again until it answers `filesWaiting: 0`, and read that command's answer, or the status within a minute, before the
-  next pass, which covers only the groups the node leads, replaces it. A key copy that
+  --all` on a survivor, ask again until it answers `filesWaiting: 0`, and read the status within a minute, before the
+  next pass, which covers only the groups the node backs up, replaces it. A key copy that
   is not good is never overwritten: move `cluster-key/{release}` away and the
   next backup writes a new one.
+- Watch `calimero_apps_without_backup` on every node: above 0, the state of that many apps it leads has
+  been in no good backup for five minutes.
+- Watch `calimero_backups_stood_in` on every node: above 0 for longer than a restart takes, some
+  follower writes no backup and the leader does its work. `backedUpBy` was that follower before;
+  look for a missing `--backup-dir`, a full disk or a `reason` on the app's other nodes.
+  `calimero_app_backup_age_seconds` is the age of an app's newest good backup, on every node that holds the app;
+  it also grows while an app is idle.
 - An app's directory holds the bytes of its files too, sealed, in `segments/`: copy
   it with the backups, and delete from a copy only what the node's own directory no
   longer holds. The node drops a segment once no backup left in its directory may
@@ -312,7 +330,8 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
 - Where an uploader copies the directory and `--backup-upload-state` names its state file, the node
   drops such a segment only once that file says it is uploaded, and deletes old backups by itself:
   those uploaded and written before the newest complete one
-  ([the rule](/protocol/operator/#backups)). So look for an older backup where the uploader
+  ([the rule](/protocol/operator/#backups)), of the groups it backs up now. What a leader wrote in
+  a follower's place stays until it backs that app up again. So look for an older backup where the uploader
   put it, not on the node. When its `parts.at` stands still, `keptBefore` does
   too: what was written since stays, and the directory grows. After 7 days no segment is deleted
   at all, and the log says `counts no file bytes as uploaded` with `kind="tooOld"`. Backups go on, and
@@ -335,13 +354,19 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   founded again. Copy `--backup-dir` off every node at least as often as
   you can afford to lose; keep several generations per app (the files are
   named by index, so a sync that deletes nothing at its target keeps them all) and prune by age.
+  An app whose follower stops writing backups has none newer until its leader
+  stands in: up to two minutes when that node is down, up to four when it runs but writes none.
+  Until the leader does, a quiet app's newest backup may be only on a node that is down: for up to an hour while
+  nothing is written to the app.
 - **RTO** (how long a restore takes) is about the time to read the backup
   once on the seed and stream it once to each other replica: seconds for
   megabytes, minutes for gigabytes. The app answers `409 APP_RESTORING`
   meanwhile; every other app keeps serving.
 - Before an app upgrade you may need to undo (an app's code cannot be
   downgraded, and a bad release is otherwise only fixed forward), take a
-  backup by hand: `meroctl ops backup` on the app's leader.
+  backup by hand: `meroctl ops backup` on the node `backedUpBy` names in `ops status`, or
+  `meroctl ops backup --all` on any node that holds the app; where its answer names the app in
+  `behind`, that may be an old state: take the backup on another node.
 - Test a restore regularly, on a development cluster or on a scratch app.
 - During a release upgrade, before the last node of the old release goes, check
   that `cluster-key/` holds a copy for the new release that opens (a node of it
@@ -355,8 +380,8 @@ the app wrote after the backup is gone, and it runs the bundle the backup's
 state ran (an upgrade made since is undone with it). Use it for an app whose
 state a bad release or a bad write corrupted, or one whose replicas were lost.
 
-A restore waits for every node the app's record names.
-If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end it](#move-an-apps-replicas) first, or move the app onto running nodes while it still has a leader.
+A restore waits for every node in the app's `replicas` in `meroctl ops placement`.
+If a move of the app is unfinished (`moving` there), [end it](#move-an-apps-replicas) first, or move the app onto running nodes while it still has a leader.
 
 <Steps>
 
@@ -364,7 +389,8 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    newest one before the damage. Put both into the `--backup-dir` of a node
    that holds app replicas, under `{backup-dir}/{app}/` (the node that wrote
    it already has them, unless it deleted them as [uploaded](#back-up-app-state): bring them
-   back, and restore soon, as they may go again once they are uploaded again). For an app with files, put the files of `segments/` under
+   back, and restore soon, as they may go again once they are uploaded again; `newestBackup` in `ops status`
+   names the node with the newest). For an app with files, put the files of `segments/` under
    `{backup-dir}/{app}/segments/` too, without those whose names start with a dot: they are
    the notes of the node that wrote them. That node will seed the restore and become the
    app's first replica.
@@ -378,7 +404,46 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    Without `--backup` the node takes its newest backup of the app's present group:
    the one at the highest log index. It refuses (`400 BAD_BACKUP`, with the file)
    where that one has no manifest that opens, or another was written later: name one
-   then. Right after a restore, or an undo that moved the app, the present group has none yet (`404
+   then. It refuses too (`409 NAME_A_BACKUP`) where it knows of one at a later log entry on another node, and where its own newest is not known to
+   [count](/protocol/operator/#who-backs-an-app-up): a new one mostly does within about one to two and a half minutes. One from before the node started again does not count any more, and one written while
+   the replicas differ may never do so ([A replica's state differs](#a-replicas-state-differs)). It refuses as well on a node that holds no replica of the app, on one that heard nothing of the others' backups for three minutes, and while the app has no leader: such an app's backup is always named.
+
+   The refusal names the backups to choose from.
+   **Take the one it lists first, `Known to be right`, if it is from before the damage, and name it**: a majority of the replicas had that state.
+   One written after a bad write holds that write too: then name the newest one from before it.
+   What the app wrote after that backup is not in it, and is lost with the restore.
+   One `At a later log entry but not known to be right` may hold a state that only its node had.
+   A later entry does not mean newer data: elections and moves add entries too.
+   If the refusal begins with `this node heard nothing lately`, see that the app has a leader and ask again after three minutes. If it stays, this node does not reach the others: ask one that does.
+   Look at `differs` in `meroctl ops status` before you take that one:
+
+   - **`differs` is not there:** wait five minutes and ask again. A leader whose state a majority has sees to it that a new write gets into
+     a backup that counts, mostly within two and a half minutes, and writes that backup itself where the follower does not.
+     The one listed first is then mostly the newest there is. If the app may have been written to after it all the same, compare the two first.
+   - **`differs` names the node of the later one:** its state is not the leader's. Take the first one.
+   - **`leaderConfirmed` is `false`, or the later one is the leader's:** `differs` names the nodes that are not like the leader, and does not say which side is wrong.
+     After an election that is so until the new leader's first round, so ask again after two minutes. If it stays, take the first one, or
+     compare the two sides first ([A replica's state differs](#a-replicas-state-differs)).
+
+   Name the later one only if you know both: the app was written to after the first one (`newestBackup.writtenAt` in `ops status`), and since the first one
+   the later one's node was never in `differs`, and the app was not moved off it or onto it, nor the node restarted or its copy filled anew.
+   Otherwise compare the two first.
+
+   For `one on node N` send the restore to that node, with the name its directory has.
+   If that node is down, bring the files of the backup to a running node, as in step 1, from where your uploader put them, and send the restore there with the name.
+   Without an uploader they are only in that node's `--backup-dir`: start the node again, or copy them from its disk.
+   A restore waits for the node that is down too, as long as the app's `replicas` in `meroctl ops placement` name it. So keep this order:
+   note the name of the backup, [move the app](#move-an-apps-replicas) off that node onto running ones, wait until `ops placement` shows it on them without `moving`, and only then restore.
+   In a cluster of three nodes, [add one](#add-a-node) first, then move the app onto it.
+   An app without a leader cannot be moved before the restore: restore it, then move it as described below these steps.
+   If the backup can be had from neither place, the running nodes' own right ones are left: ask each of them, and what was written after the one you take is lost.
+
+   Where it says `Known to be right: none`, ask a node that holds a replica, once the app has a leader. If all say so, compare before you choose.
+
+   A backup at a later entry that was damaged or removed can keep a restore without a name refused until its node writes another,
+   in an idle app until the next write. Naming another good backup gets past this refusal.
+
+   Right after a restore, or an undo that moved the app, the present group has none yet (`404
    BACKUP_NOT_FOUND`): name one of an earlier group.
 
    While an earlier restore of the app is not done, it takes the backup that restore
@@ -1169,16 +1234,39 @@ differs answers reads from its own state.
 1. Find which side is wrong: with three replicas, the two that agree hold the
    group's state (`calimero_group_diverged` names only the peers that differ
    from the leader; if it names both followers, the leader is the odd one out).
-2. Move the app off the replica that differs (`ops move`, [Move an app's
+   With `leaderConfirmed: false` in `ops status` move no replica before you compared the
+   sides: a replica filled from the leader agrees with it, right or wrong.
+2. If the leader is the one that differs, have another node lead first: stop the
+   leader briefly. Within two minutes after it is back, `ops status` names it as the one that differs,
+   with `leaderConfirmed: true`.
+3. Move the app off the replica that differs (`ops move`, [Move an app's
    replicas](#move-an-apps-replicas)) to a healthy node: the new replica starts
    from a snapshot of the leader, and the old one drops the group.
-3. If the leader is the one that differs, transfer leadership away first (stop
-   it briefly, or move its replica), then move it.
 4. Keep the replica's data directory for the bug report before reusing the
    node: `merod inspect` on a stopped copy shows the group's applied index.
 
+The app's backups come from a replica that agrees with the leader, or from the leader
+([who backs an app up](/protocol/operator/#who-backs-an-app-up)). `differs` in `meroctl ops status` names the replicas that
+differ. With `leaderConfirmed: false` no majority has the leader's state. A node keeps the newest backup from when its
+state was a majority's and everything after it, and a restore takes a later one only when you name it. Compare the sides before you do.
+While the leader is the one that is wrong, no new backup of the right state is made.
+
 The series goes away once a comparison agrees again (after the move, the peer
 is no longer a replica and is no longer compared).
+
+## Backups of an app pile up
+
+The log warns `the backup directory keeps many backups` with the app as `subject`. With an uploader a node deletes a
+backup once it is uploaded and older than a complete one that [counts](/protocol/operator/#who-backs-an-app-up).
+While none counts it keeps the newest 24 and about one an hour of the uploaded ones before, so the directory grows slowly; one that is not uploaded stays.
+
+1. Look at the app in `meroctl ops status`. With `differs`, follow
+   [A replica's state differs](#a-replicas-state-differs): the backups go once a majority agrees again.
+2. A replica that is down, or far behind the leader, cannot be compared. Bring it back, or [move it](#move-an-apps-replicas).
+3. Look at the uploader: a backup goes only while its entry in the state file is under 7 days old, and the log
+   says when no upload counts.
+4. While the cluster is being upgraded, finish the upgrade: a leader on an earlier release does not say which backups count.
+5. An app of an earlier group, or that this node backs up no more, is not cleaned up: delete those by hand once another node has a newer one that counts.
 
 ## A group stays stopped
 

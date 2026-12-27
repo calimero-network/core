@@ -13,7 +13,8 @@ use serde::Deserialize;
 
 use super::{
     backup_names, file_key, kept_segments, manifest_path, opens_whole, parse_name, read_at_most,
-    read_manifest, segment_name, stamp, sync_dir, CheckedGroup, Manifest, Opened, MANIFEST_SUFFIX,
+    read_manifest, segment_name, stamp, sync_dir, CheckedGroup, Manifest, Opened, SegmentHash,
+    MANIFEST_SUFFIX,
 };
 use crate::node::restore::holds_app;
 
@@ -25,6 +26,9 @@ const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024;
 const STATE_MAX_AGE_SECS: u64 = 7 * 86_400;
 /// How many backups are looked at for the newest complete one; past them none is deleted.
 const MAX_COMPLETE_TRIED: usize = 3;
+/// Of the backups that do not count: so many of the newest stay, and of older ones one in so long.
+pub(crate) const NEWEST_KEPT: usize = 24;
+const KEPT_EVERY_SECS: u64 = 60 * 60;
 
 /// Of the state file, what a clean-up reads; every other field is passed over.
 #[derive(Deserialize)]
@@ -173,9 +177,11 @@ impl Uploads {
 
 impl CheckedGroup {
     /// Delete the backups of `subject` in `dir` that are uploaded and written before the newest
-    /// complete one: the newest whose segments are all there and that, of an app, holds its state.
-    /// None while it is not clear which is the newest, or one looked at does not read, nor where
-    /// `claim`, asked just before and held until they are gone, is refused. Answers how many went.
+    /// complete one of its group whose name is `right`: the newest whose segments are all there and
+    /// that, of an app, holds its state. Where that lets none go, those [`thinned`] out, once one of the
+    /// newest is complete. None while it is not clear which is the newest, or one looked at does not
+    /// read, nor where `claim`, asked just before and held until they are gone, is refused. Answers how
+    /// many went.
     ///
     /// # Errors
     /// The directory does not list, or a file does not go.
@@ -184,7 +190,7 @@ impl CheckedGroup {
         dir: &Path,
         subject: &str,
         cluster_key: &[u8; 32],
-        uploads: &Uploads,
+        (uploads, right): (&Uploads, &dyn Fn(&str) -> bool),
         claim: impl FnOnce() -> Option<C>,
     ) -> eyre::Result<usize> {
         let (Some(opened), Some((oldest, _))) = (&self.opened, self.written) else {
@@ -199,6 +205,9 @@ impl CheckedGroup {
         };
         let mut names = backup_names(&app_dir)?;
         names.retain(|name| parse_name(name).is_some());
+        if names.len() <= NEWEST_KEPT && !names.iter().any(|name| right(name)) {
+            return Ok(0);
+        }
         let mut uploaded = HashSet::new();
         for name in &names {
             if uploads.has_backup(dir, subject, name)? {
@@ -220,32 +229,96 @@ impl CheckedGroup {
         let Some((newest, _)) = all.iter().find(|(_, name)| is_newest(name)) else {
             return Ok(0);
         };
-        let key = file_key(cluster_key, subject);
-        let kept = kept_segments(dir, subject)?;
-        let tried = (all.iter()).filter(|(m, name)| is_newest(name) || is_before(m, newest));
-        let mut read = Vec::new();
-        for (manifest, name) in tried.take(MAX_COMPLETE_TRIED) {
-            let go: Vec<&String> = (all.iter())
-                .filter(|(m, name)| is_before(m, manifest) && uploaded.contains(name))
+        let group: Vec<_> = (all.iter())
+            .filter(|(m, name)| m.group == self.group && (is_newest(name) || is_before(m, newest)))
+            .collect();
+        let goes_with = |m: &Manifest| -> Vec<&String> {
+            (all.iter())
+                .filter(|(older, name)| is_before(older, m) && uploaded.contains(name))
                 .map(|(_, name)| name)
-                .collect();
-            if go.is_empty() {
-                break;
+                .collect()
+        };
+        let whole = Whole {
+            group: self,
+            cluster_key,
+            subject,
+            app_dir: &app_dir,
+            key: file_key(cluster_key, subject),
+            kept: kept_segments(dir, subject)?,
+            newest: opened,
+        };
+        let mut read = Vec::new();
+        let counting = (group.iter().copied())
+            .filter(|(_, name)| right(name))
+            .take(MAX_COMPLETE_TRIED)
+            .take_while(|(m, _)| !goes_with(m).is_empty());
+        let go = match whole.first_of(counting, &mut read)? {
+            Some((manifest, _)) => goes_with(manifest),
+            None => {
+                let go = thinned(&group, right, |name| uploaded.contains(name));
+                let newest = group.iter().copied().take(MAX_COMPLETE_TRIED);
+                if go.is_empty() || whole.first_of(newest, &mut read)?.is_none() {
+                    self.read_before = read;
+                    return Ok(0);
+                }
+                go
             }
-            let segments = if is_newest(name) {
-                opened.segments.clone()
+        };
+        let claim = claim();
+        if claim.is_none() {
+            self.read_before = read;
+            return Ok(0);
+        }
+        // The manifests last: one alone still says when its backup was written.
+        go.iter().try_for_each(|n| remove(&app_dir.join(n)))?;
+        sync_dir(&app_dir)?;
+        (go.iter()).try_for_each(|n| remove(&manifest_path(&app_dir, n)))?;
+        Ok(go.len())
+    }
+}
+
+/// Which backups of a group are complete: all bytes of their files are there and, of an app, its state.
+struct Whole<'a> {
+    group: &'a CheckedGroup,
+    cluster_key: &'a [u8; 32],
+    subject: &'a str,
+    app_dir: &'a Path,
+    key: [u8; 32],
+    kept: HashSet<String>,
+    /// The newest one, as it opened.
+    newest: &'a Opened,
+}
+
+impl Whole<'_> {
+    /// The first complete one of `tried`; `None` too where one before it does not read. Adds what it
+    /// opened to `read`.
+    fn first_of<'b>(
+        &self,
+        tried: impl Iterator<Item = &'b (Manifest, String)>,
+        read: &mut Vec<Opened>,
+    ) -> eyre::Result<Option<&'b (Manifest, String)>> {
+        for backup in tried {
+            let (manifest, name) = backup;
+            let path = self.app_dir.join(name);
+            let files = [
+                stamp(path.clone()),
+                stamp(manifest_path(self.app_dir, name)),
+            ];
+            let is_newest = (self.newest.files[0].as_ref()).is_some_and(|(p, ..)| *p == path);
+            let segments = if is_newest {
+                self.newest.segments.clone()
             } else {
-                let files = [
-                    stamp(app_dir.join(name)),
-                    stamp(manifest_path(&app_dir, name)),
-                ];
-                let before = self.read_before.iter().find(|o| o.files == files);
+                let before = self.group.read_before.iter().chain(&*read);
+                let before = before.into_iter().find(|o| o.files == files);
                 let segments = match before {
                     Some(before) => before.segments.clone(),
-                    None => match opens_whole(&app_dir, cluster_key, subject, name, true) {
-                        Ok(Some(segments)) => segments,
-                        _ => break,
-                    },
+                    None => {
+                        match opens_whole(self.app_dir, self.cluster_key, self.subject, name, true)
+                        {
+                            Ok(Some(segments)) => segments,
+                            _ => return Ok(None),
+                        }
+                    }
                 };
                 read.push(Opened {
                     files,
@@ -253,27 +326,46 @@ impl CheckedGroup {
                 });
                 segments
             };
-            let is_kept = |hash: String| kept.contains(&segment_name(&key, &hash));
-            if segments.iter().all(|h| is_kept(h.to_string())) {
-                let path = app_dir.join(name);
-                if self.app
-                    && !holds_app(cluster_key, manifest.group, &manifest.snapshot_id, &path)?
-                {
-                    continue;
-                }
-                let Some(_claim) = claim() else {
-                    break;
-                };
-                // The manifests last: one alone still says when its backup was written.
-                go.iter().try_for_each(|n| remove(&app_dir.join(n)))?;
-                sync_dir(&app_dir)?;
-                (go.iter()).try_for_each(|n| remove(&manifest_path(&app_dir, n)))?;
-                return Ok(go.len());
+            let is_kept = |h: &SegmentHash| {
+                let name = segment_name(&self.key, &h.to_string());
+                self.kept.contains(&name)
+            };
+            let holds_all = segments.iter().all(is_kept)
+                && (!self.group.app
+                    || holds_app(
+                        self.cluster_key,
+                        manifest.group,
+                        &manifest.snapshot_id,
+                        &path,
+                    )?);
+            if holds_all {
+                return Ok(Some(backup));
             }
         }
-        self.read_before = read;
-        Ok(0)
+        Ok(None)
     }
+}
+
+/// Which backups of `group`, the newest first, go though none that counts is after them, so that they
+/// do not fill the disk: of those that are not `right`, past the [`NEWEST_KEPT`] newest, each that is
+/// uploaded and written within [`KEPT_EVERY_SECS`] of the one kept before it.
+fn thinned<'a>(
+    group: &[&'a (Manifest, String)],
+    right: &dyn Fn(&str) -> bool,
+    is_uploaded: impl Fn(&String) -> bool,
+) -> Vec<&'a String> {
+    let not_right: Vec<_> = group.iter().filter(|(_, name)| !right(name)).collect();
+    let (mut go, mut kept) = (Vec::new(), None);
+    for (manifest, name) in not_right.into_iter().skip(NEWEST_KEPT).rev() {
+        let at = manifest.written_at;
+        let is_near = kept.is_some_and(|kept| at.saturating_sub(kept) < KEPT_EVERY_SECS);
+        if is_near && is_uploaded(name) {
+            go.push(name);
+        } else {
+            kept = Some(at);
+        }
+    }
+    go
 }
 
 /// Whether `a` is older than `b` by the time it was written, and by its index within one group.
@@ -300,6 +392,8 @@ pub(super) fn lets_go(uploads: Option<&Uploads>, path: &Path) -> std::io::Result
 
 #[cfg(test)]
 mod tests {
+    use std::ops::RangeInclusive;
+
     use super::super::tests::hash_of;
     use super::super::{self as backup, check_newest, file_name, keep_segment, stored_id};
     use super::super::{Covered, FORMAT};
@@ -308,6 +402,7 @@ mod tests {
 
     const KEY: [u8; 32] = [7; 32];
     const NOW: u64 = 2_000_000_000;
+    const ANY: fn(&str) -> bool = |_| true;
     /// An example of the uploader's state file.
     const EXAMPLE: &str = include_str!("upload-state.json");
     /// A minute after the last time in [`EXAMPLE`].
@@ -606,9 +701,9 @@ mod tests {
     /// and the names left there.
     fn drop_with(dir: &Path, uploads: &Uploads) -> (usize, Vec<String>) {
         let mut checked = check(dir);
-        let refused = checked.drop_uploaded(dir, "app", &KEY, uploads, || None::<()>);
+        let refused = checked.drop_uploaded(dir, "app", &KEY, (uploads, &ANY), || None::<()>);
         assert_eq!(refused.unwrap(), 0);
-        let went = checked.drop_uploaded(dir, "app", &KEY, uploads, || Some(()));
+        let went = checked.drop_uploaded(dir, "app", &KEY, (uploads, &ANY), || Some(()));
         let went = went.unwrap();
         let mut left = backup::names(&dir.join("app")).unwrap();
         left.retain(|n| n != backup::SEGMENTS);
@@ -647,6 +742,47 @@ mod tests {
         assert_eq!(drop_with(dir, &all_done(dir)), (0, files(&[&waits])));
     }
 
+    /// Of six backups those at entries 2 to 4 are known to be right.
+    #[test]
+    fn what_is_older_than_the_newest_right_backup_goes_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        keep(dir, "here");
+        let all = [1, 2, 3, 4, 5, 6].map(|i| {
+            let segment = if i == 4 { "late" } else { "here" };
+            add(dir, i, 3, i * 100, &[segment])
+        });
+        let mut checked = check(dir);
+        let mut went = |entries: RangeInclusive<u64>| {
+            let right = |name: &str| parse_name(name).is_some_and(|(i, ..)| entries.contains(&i));
+            let uploads = all_done(dir);
+            let went = checked.drop_uploaded(dir, "app", &KEY, (&uploads, &right), || Some(()));
+            let mut left = backup_names(&dir.join("app")).unwrap();
+            let _segments = left.remove(backup::SEGMENTS);
+            (went.unwrap(), left.into_iter().collect::<Vec<_>>())
+        };
+        assert_eq!(went(7..=9), (0, all.to_vec()));
+        assert_eq!(went(1..=1), (0, all.to_vec()));
+        assert_eq!(went(2..=4), (2, all[2..].to_vec()), "the one at 4 waits");
+        keep(dir, "late");
+        assert_eq!(went(2..=4), (1, all[3..].to_vec()));
+        assert_eq!(went(2..=4), (0, all[3..].to_vec()));
+    }
+
+    #[test]
+    fn a_right_entry_of_another_group_keeps_and_deletes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let _others = [1, 2].map(|i| add(dir, i, 2, i * 100, &[]));
+        let _newest = add(dir, 1, 3, 300, &[]);
+        let mut checked = check(dir);
+        assert_eq!(checked.group(), 3);
+        let right = |name: &str| parse_name(name).is_some_and(|(i, ..)| i == 2);
+        let uploads = all_done(dir);
+        let went = checked.drop_uploaded(dir, "app", &KEY, (&uploads, &right), || Some(()));
+        assert_eq!(went.unwrap(), 0);
+    }
+
     #[test]
     fn a_backup_stays_while_none_of_the_newest_three_is_complete() {
         let dir = tempfile::tempdir().unwrap();
@@ -672,7 +808,7 @@ mod tests {
         let mut checked = check(dir);
         let mut went = || {
             checked
-                .drop_uploaded(dir, "app", &KEY, &all_done(dir), || Some(()))
+                .drop_uploaded(dir, "app", &KEY, (&all_done(dir), &ANY), || Some(()))
                 .unwrap()
         };
         let bare = dir.join("app").join(file_name(3, 3, "3-1-a"));
@@ -741,7 +877,7 @@ mod tests {
         let _newest = add(dir, 3, 3, 300, &["late"]);
         let mut checked = check(dir);
         let pass = |checked: &mut CheckedGroup| {
-            let went = checked.drop_uploaded(dir, "app", &KEY, &all_done(dir), || Some(()));
+            let went = checked.drop_uploaded(dir, "app", &KEY, (&all_done(dir), &ANY), || Some(()));
             assert_eq!(went.unwrap(), 0);
         };
         pass(&mut checked);
@@ -825,7 +961,7 @@ mod tests {
         let app = dir.join("app");
         for unlisted in [app.join(backup::SEGMENTS), app.clone()] {
             mode(&unlisted, 0o300); // proves nothing as root, who reads it all the same
-            let went = checked.drop_uploaded(dir, "app", &KEY, &uploads, || Some(()));
+            let went = checked.drop_uploaded(dir, "app", &KEY, (&uploads, &ANY), || Some(()));
             mode(&unlisted, 0o700);
             assert!(went.is_err(), "{}", unlisted.display());
             assert_eq!(backup_names(&app).unwrap().len(), 3);
@@ -867,5 +1003,85 @@ mod tests {
         let new = add(dir, 2, 3, 200, &[]);
         std::fs::remove_file(dir.join("app").join(old)).unwrap();
         assert_eq!(drop_with(dir, &all_done(dir)), (1, files(&[&new])));
+    }
+
+    /// A backup a minute for four hours, none known to be right but the one after `right` of them.
+    #[test]
+    fn backups_that_do_not_count_are_thinned_out_once_uploaded() {
+        let group: Vec<(Manifest, String)> = (1..=240)
+            .rev()
+            .map(|i| {
+                let id = format!("{i}-1-a");
+                let manifest = Manifest {
+                    format: FORMAT,
+                    merod: String::new(),
+                    release: String::new(),
+                    app: "app".into(),
+                    group: 3,
+                    index: i,
+                    snapshot_id: id.clone(),
+                    sha256: String::new(),
+                    written_at: NOW + i * 60,
+                    node: 1,
+                };
+                (manifest, file_name(i, 3, &id))
+            })
+            .collect();
+        let index = |name: &str| parse_name(name).unwrap().0;
+        let left = |all: &[u64], right: u64, waits: u64| -> Vec<u64> {
+            let group: Vec<_> = group
+                .iter()
+                .filter(|(m, _)| all.contains(&m.index))
+                .collect();
+            let go = thinned(&group, &|name| index(name) == right, |name| {
+                index(name) != waits
+            });
+            let go: HashSet<u64> = go.into_iter().map(|name| index(name)).collect();
+            all.iter().copied().filter(|i| !go.contains(i)).collect()
+        };
+        let all: Vec<u64> = (1..=240).collect();
+        let newest = 217..=240;
+        let want = |older: &[u64]| {
+            older
+                .iter()
+                .copied()
+                .chain(newest.clone())
+                .collect::<Vec<_>>()
+        };
+        let first = left(&all, 0, 0);
+        assert_eq!(first, want(&[1, 61, 121, 181]));
+        assert_eq!(left(&first, 0, 0), first, "what stays, stays");
+        assert_eq!(
+            left(&all, 30, 0),
+            want(&[1, 30, 61, 121, 181]),
+            "one counts"
+        );
+        assert_eq!(left(&all, 0, 30), want(&[1, 30, 90, 150, 210]), "one waits");
+        assert_eq!(left(&all[..24], 0, 0), all[..24]);
+    }
+
+    /// Thirty backups, none known to be right, of which the newest three wait for bytes of a file.
+    #[test]
+    fn nothing_is_thinned_out_while_none_of_the_newest_is_complete() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        for i in 1..=30 {
+            let segments: &[&str] = if i > 27 { &["late"] } else { &[] };
+            let _name = add(dir, i, 3, i * 60, segments);
+        }
+        let mut checked = check(dir);
+        let mut went = |claim: Option<()>| {
+            let none = |_: &str| false;
+            let uploads = all_done(dir);
+            let went = checked.drop_uploaded(dir, "app", &KEY, (&uploads, &none), || claim);
+            went.unwrap()
+        };
+        assert_eq!(went(Some(())), 0);
+        keep(dir, "late");
+        assert_eq!(went(None), 0, "the app is being restored");
+        assert_eq!(went(Some(())), 5);
+        assert_eq!(went(Some(())), 0);
+        let names = backup_names(&dir.join("app")).unwrap();
+        assert_eq!(names.iter().filter(|n| parse_name(n).is_some()).count(), 25);
     }
 }

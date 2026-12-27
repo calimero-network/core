@@ -117,9 +117,12 @@ def sync_detailed(
     backup's without it. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-
     dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that
     waits for its backup; when left out, the one an earlier restore that is not done took, else the
-    newest of the app's present group, or after a founding of the group backed up last) and seeds the
-    restore; answers once every replica holds the restored state: the rows restored, the backup
-    (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app
+    newest of the app's present group, or after a founding of the group backed up last; `409
+    NAME_A_BACKUP` for the present group's while the node knows of a newer one on another node, does not
+    know yet that its own newest is of a state a majority of the replicas had, heard nothing of the
+    others' backups for three minutes or holds no replica of the app, and while the app has no leader)
+    and seeds the restore; answers once every replica holds the restored state: the rows restored, the
+    backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app
     group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's
     directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened
     from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its
@@ -172,9 +175,12 @@ def sync(
     backup's without it. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-
     dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that
     waits for its backup; when left out, the one an earlier restore that is not done took, else the
-    newest of the app's present group, or after a founding of the group backed up last) and seeds the
-    restore; answers once every replica holds the restored state: the rows restored, the backup
-    (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app
+    newest of the app's present group, or after a founding of the group backed up last; `409
+    NAME_A_BACKUP` for the present group's while the node knows of a newer one on another node, does not
+    know yet that its own newest is of a state a majority of the replicas had, heard nothing of the
+    others' backups for three minutes or holds no replica of the app, and while the app has no leader)
+    and seeds the restore; answers once every replica holds the restored state: the rows restored, the
+    backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app
     group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's
     directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened
     from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its
@@ -222,9 +228,12 @@ async def asyncio_detailed(
     backup's without it. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-
     dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that
     waits for its backup; when left out, the one an earlier restore that is not done took, else the
-    newest of the app's present group, or after a founding of the group backed up last) and seeds the
-    restore; answers once every replica holds the restored state: the rows restored, the backup
-    (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app
+    newest of the app's present group, or after a founding of the group backed up last; `409
+    NAME_A_BACKUP` for the present group's while the node knows of a newer one on another node, does not
+    know yet that its own newest is of a state a majority of the replicas had, heard nothing of the
+    others' backups for three minutes or holds no replica of the app, and while the app has no leader)
+    and seeds the restore; answers once every replica holds the restored state: the rows restored, the
+    backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app
     group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's
     directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened
     from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its
@@ -275,9 +284,12 @@ async def asyncio(
     backup's without it. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-
     dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that
     waits for its backup; when left out, the one an earlier restore that is not done took, else the
-    newest of the app's present group, or after a founding of the group backed up last) and seeds the
-    restore; answers once every replica holds the restored state: the rows restored, the backup
-    (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app
+    newest of the app's present group, or after a founding of the group backed up last; `409
+    NAME_A_BACKUP` for the present group's while the node knows of a newer one on another node, does not
+    know yet that its own newest is of a state a majority of the replicas had, heard nothing of the
+    others' backups for three minutes or holds no replica of the app, and while the app has no leader)
+    and seeds the restore; answers once every replica holds the restored state: the rows restored, the
+    backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app
     group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's
     directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened
     from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its

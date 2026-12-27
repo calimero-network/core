@@ -1093,7 +1093,7 @@ export function createRoutes(api: RouteClient) {
       apps: (args: NonNullable<operations['ops_apps']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_apps']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/ops/apps","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_apps']['responses'][200]['content']['application/json']>,
       /**
-       * Snapshot the apps this node leads.
+       * Snapshot the groups this node backs up.
        *
        * `POST /ops/backup` (`ops_backup`). **Who:** the ops token.
        */

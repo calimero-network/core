@@ -996,7 +996,8 @@ async fn a_stream_resumed_after_a_restore_gets_what_happens_next() {
         let _i = t.tell(&format!("kept{n}")).await;
     }
     let node = &t.c.nodes[t.leader].as_ref().unwrap().node;
-    let _written = node.backup().await.unwrap();
+    let _written = node.backup_everything().await.unwrap();
+    let newest = common::newest_backup(node, &t.app);
     let seen = t.tell("lost").await;
     let mut open = Vec::new();
     for i in 0..4 {
@@ -1010,7 +1011,13 @@ async fn a_stream_resumed_after_a_restore_gets_what_happens_next() {
     ops.use_api_key("ops-secret").await;
     let ops = ops.ops();
     let restore = async {
-        let done = ops.restore(&t.app, None, None, None, Some(&common::operator_sign));
+        let done = ops.restore(
+            &t.app,
+            Some(&newest),
+            None,
+            None,
+            Some(&common::operator_sign),
+        );
         let _restored = done.await.unwrap();
     };
     let opened = async {

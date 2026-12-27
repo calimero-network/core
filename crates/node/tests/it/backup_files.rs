@@ -24,7 +24,7 @@ type Pass = tokio::task::JoinHandle<eyre::Result<()>>;
 
 const PAST_IDLE_MS: i64 = 3_700_000; // past the idle time of an unreferenced file
 
-/// The app's leader, which backs it up.
+/// The app's leader, for backups of every group it holds.
 async fn leader(w: &World) -> (usize, Arc<Node>) {
     let at = found(EVENTUALLY, "the app has a leader", || {
         w.c.app_leader(&w.app)
@@ -252,7 +252,7 @@ async fn a_restarted_node_still_copies_what_an_older_backup_waits_for() {
 async fn asked(w: &World, at: usize) -> Value {
     let ops = w.c.client(at);
     ops.use_api_key("ops-secret").await;
-    wire(ops.ops().backup(None).await.unwrap())["filesWaiting"].clone()
+    wire(ops.ops().backup(Some(true)).await.unwrap())["filesWaiting"].clone()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -264,7 +264,7 @@ async fn an_asked_backup_says_how_many_segments_the_next_pass_copies() {
     let backup = status(&w, at).await;
     assert_eq!(backup["reason"], "files", "{backup}");
 
-    let _report = node.backup().await.unwrap();
+    let _report = node.backup_everything().await.unwrap();
     assert_eq!(copied(&w, at), 1);
     let backup = status(&w, at).await;
     assert_eq!(backup["good"], true, "{backup}");
@@ -301,7 +301,7 @@ async fn a_state_is_backed_up_while_a_pass_waits_for_a_replicas_bytes() {
     pass.await.unwrap().unwrap();
     assert_eq!(metric(&w, at, waiting).await, 2);
     slow(0);
-    let _report = node.backup().await.unwrap();
+    let _report = node.backup_everything().await.unwrap();
     assert_eq!(copied(&w, at), 3);
 }
 
@@ -459,6 +459,27 @@ async fn bytes_that_do_not_list_in_the_backup_directory_are_not_lost() {
     let lost = || metric(&w, at, "calimero_backup_segments_lost_total");
     assert_eq!(lost().await, 0);
     std::fs::remove_file(&segments).unwrap();
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(lost().await, 1);
+}
+
+/// While an install holds the app's state nobody knows whether it lists the bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn bytes_waited_for_long_are_not_lost_while_an_install_holds_the_state() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let _name = backed_up_without_its_file(&w, at, &node).await;
+    for r in w.c.nodes.iter().flatten() {
+        let hash = sha256_hex(&file_bytes());
+        r.node.engine.delete_segment(&hash).unwrap();
+    }
+    testing::backups_waited_more(&node.config.data_dir, 8 * 86_400);
+    let lost = || metric(&w, at, "calimero_backup_segments_lost_total");
+    let group = node.hosted(&w.app).unwrap();
+    let installing = group.hold_state();
+    let _failed = node.backup_everything().await;
+    assert_eq!(lost().await, 0);
+    drop(installing);
     let _report = node.backup_everything().await.unwrap();
     assert_eq!(lost().await, 1);
 }
@@ -977,10 +998,30 @@ async fn each_app_gets_its_turn_in_a_pass_and_over_the_passes() {
 
 /// [`open`] with an uploader beside each node.
 async fn open_with_uploaders() -> World {
-    open_with(false, |config| {
+    let w = open_with(false, |config| {
         config.backup_upload_state = Some(config.data_dir.join("upload-state.json"));
     })
-    .await
+    .await;
+    let (_at, node) = leader(&w).await;
+    a_replica_agrees(&w, &node).await;
+    w
+}
+
+/// Waits until `node`, the app's leader, compared its state with a replica that has the same at the
+/// last entry: before that none of its backups there counts, and it deletes none.
+async fn a_replica_agrees(w: &World, node: &Node) {
+    let g = node.hosted(&w.app).unwrap();
+    let group = g.id();
+    for _ in 0..100 {
+        let compared = node.compare_digests().await;
+        let agrees =
+            |o| matches!(o, calimero_log::Comparison::Agree { index } if index == g.applied());
+        if (compared.iter()).any(|c| c.group == group && agrees(c.outcome)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no replica agrees with the leader");
 }
 
 /// The uploader's word that every segment last written before `kept_before` is uploaded, and the
@@ -1086,6 +1127,11 @@ async fn the_backup_directory_loses_nothing_while_what_waits_does_not_read() {
     assert_eq!((copied(&w, at), orphan.exists()), (held, true));
     assert!(backups(&w, at).contains(&old));
     std::fs::remove_dir(&note).unwrap();
+    // The leader tells what a round found in the next one.
+    for _ in 0..2 {
+        let (_at, leader) = leader(&w).await;
+        a_replica_agrees(&w, &leader).await;
+    }
     pass_after_a_change(&w, at, &node).await.unwrap();
     assert_eq!((copied(&w, at), orphan.exists()), (held - 1, false));
     assert!(!backups(&w, at).contains(&old));
@@ -1101,6 +1147,7 @@ async fn the_last_complete_backup_stays_while_the_newest_waits_for_its_bytes() {
     testing::low_disk(&backup_dir(&w, at), true);
     let _new = new_segment(&w, &node, "96").await;
     let _report = node.backup_everything().await.unwrap();
+    a_replica_agrees(&w, &node).await;
     let both = backups(&w, at);
     assert_eq!((both.len(), copied(&w, at)), (2, 1));
 
@@ -1125,6 +1172,7 @@ async fn a_backup_stays_while_a_restore_or_move_of_its_app_has_begun() {
     tokio::time::sleep(Duration::from_millis(1100)).await;
     write(&w, "putUnkept", json!({ "len": "8", "seed": "95" })).await;
     let _report = node.backup_everything().await.unwrap();
+    a_replica_agrees(&w, &node).await;
     let both = backups(&w, at);
     uploaded(&w, at, 1);
     let begun = node.begin_move(&w.app).unwrap();

@@ -328,7 +328,10 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   from the rows when the stored one is not at the applied index (`StateTx::commit` drops it);
   installs and `replace_state*` sum the rows they write. `Group::digests` answers them (none
   for an in-memory machine) and `Digests::compare` finds the latest index two replicas share.
+  `Digests::copy` marks the copy of the state (`GroupState::begin_copy`: another one after each
+  start, install and replacement) and the entry from which its rows are as they are now.
   The node compares them across replicas. Tests: `digest::tests`,
+  `a_replica_marks_its_copy_of_the_state_and_since_when_it_is_the_same`,
   `replicas_that_applied_the_same_entries_hold_the_same_digest`,
   `a_replica_that_applied_differently_is_told_apart`,
   `a_row_changed_under_a_replica_shows_once_an_entry_rewrites_it`.

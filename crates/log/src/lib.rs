@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, RwLock, RwLockReadGuard, TryLockError, Weak};
 use std::time::Duration;
 
 use futures_util::{FutureExt, StreamExt as _};
@@ -50,7 +50,7 @@ pub mod tuning;
 pub mod types;
 
 pub use cut::LogBudget;
-pub use digest::{Comparison, DigestAt, Digests, StateDigest, DIGEST_VERSION};
+pub use digest::{Comparison, CopyMark, DigestAt, Digests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use leases::SnapshotLease;
 pub use machine::replay::{Replay, ReplayError};
@@ -1943,6 +1943,27 @@ impl<M: Machine> Group<M> {
         f(&st.machine, st.applied_index())
     }
 
+    /// [`Self::read_local`], but `None` while an install holds the state, one that begins now too:
+    /// that may take long, an apply does not.
+    pub fn read_unless_installing<R>(&self, f: impl FnOnce(&M, u64) -> R) -> Option<R> {
+        let st = self.applied_unless_installing()?;
+        Some(f(&st.machine, st.applied_index()))
+    }
+
+    #[allow(clippy::disallowed_methods, reason = "off the async workers")]
+    fn applied_unless_installing(&self) -> Option<RwLockReadGuard<'_, machine::Applied<M>>> {
+        while !self.installing() {
+            match self.shared.try_read() {
+                Ok(st) => return Some(st),
+                Err(TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+                Err(TryLockError::WouldBlock) => {
+                    store::wait_off_workers(|| std::thread::sleep(Duration::from_millis(1)));
+                }
+            }
+        }
+        None
+    }
+
     /// Whether this node reads its whole applied state from the disk now, as a snapshot it
     /// received takes that state's place or its core stopped: a read of the state waits until
     /// then. It stays so after a failure to read the disk, until the core starts again.
@@ -1992,14 +2013,35 @@ impl<M: Machine> Group<M> {
         }
         let st =
             machine::read_applied(&self.shared).unwrap_or_else(std::sync::PoisonError::into_inner);
-        Some(Digests {
+        Some(self.digests_of(&st))
+    }
+
+    /// [`Self::digests`]; `None` too while an install holds the state.
+    #[must_use]
+    pub fn digests_unless_installing(&self) -> Option<Digests> {
+        let st = self.applied_unless_installing().filter(|_| !M::IN_MEMORY)?;
+        Some(self.digests_of(&st))
+    }
+
+    fn digests_of(&self, st: &machine::Applied<M>) -> Digests {
+        Digests {
             version: DIGEST_VERSION,
             applied: DigestAt {
                 index: st.applied_index(),
                 digest: st.digest,
             },
             recorded: st.recorded.iter().copied().collect(),
-        })
+            copy: Some(CopyMark {
+                id: self.copy_mark(),
+                same_from: st.same_from,
+            }),
+        }
+    }
+
+    /// The [`CopyMark::id`] of the state this node holds now, without a wait for it.
+    #[must_use]
+    pub fn copy_mark(&self) -> u64 {
+        self.state.flags.copy.load(Ordering::Acquire)
     }
 
     /// The index this node has applied.
@@ -2648,6 +2690,16 @@ impl<M: Machine> Group<M> {
         &self,
         timeout: Duration,
     ) -> eyre::Result<(u64, String, SnapshotLease)> {
+        let (sealed, _copy) = self.sealed_snapshot_and_copy(timeout).await?;
+        Ok(sealed)
+    }
+
+    /// [`Self::sealed_snapshot`], and which copy of the state it is of ([`CopyMark::id`]): `None`
+    /// of one from before this process.
+    pub async fn sealed_snapshot_and_copy(
+        &self,
+        timeout: Duration,
+    ) -> eyre::Result<((u64, String, SnapshotLease), Option<u64>)> {
         let sm = machine::StateMachine::reopened(
             self.id,
             Arc::clone(&self.reopen.db),
@@ -2666,11 +2718,11 @@ impl<M: Machine> Group<M> {
                 )
             })??;
         // openraft takes this file as its snapshot, writing none, and may cut the log up to it.
-        if self.state.flags.reported.load(Ordering::Acquire) < sealed.0 {
+        if self.state.flags.reported.load(Ordering::Acquire) < sealed.index {
             // Its core may have stopped: the file is as good.
             let _told = self.snapshot_now().await;
         }
-        Ok(sealed)
+        Ok(((sealed.index, sealed.id, sealed.file), sealed.copy))
     }
 
     /// Force a snapshot now: a file on the leader, on another replica only its point.
