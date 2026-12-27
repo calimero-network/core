@@ -79,12 +79,15 @@ pub struct Issuer {
     pub at: u64,
 }
 
-/// Work that runs to the end in a task of its own, whoever still waits on it.
+/// Work that runs to the end in a task of its own, whoever still waits on it. `None`: it panicked.
 pub(super) type Detached<T> =
-    futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>;
+    futures_util::future::Shared<futures_util::future::BoxFuture<'static, Option<T>>>;
 
-/// A caller's proven transport key, the node it claims to be, and the address it is attested at.
-type CallerClaim = ([u8; 32], NodeId, String);
+/// A node others claim to be, and the address the cluster has for it, where it is attested.
+type ClaimedNode = (NodeId, String);
+
+/// The transport key a node's address attests, and who holds it.
+type Attested = Result<([u8; 32], PeerIdentity), Unidentified>;
 
 /// The slot a peer's attestor writes the release it verified into.
 pub(super) type ReleaseSlot = Arc<Mutex<Option<String>>>;
@@ -114,7 +117,9 @@ where
     if map.len() >= MAX_DETACHED {
         return None;
     }
-    let w = work().shared();
+    // A panic left in shared work would come out again wherever it is looked at, here under the lock.
+    let work = std::panic::AssertUnwindSafe(work()).catch_unwind();
+    let w = work.map(Result::ok).boxed().shared();
     drop(tokio::spawn(w.clone()));
     let _prev = map.insert(key, w.clone());
     Some(w)
@@ -130,15 +135,13 @@ pub(crate) struct Peers {
     /// Channels to peers being opened, by address: each in a task of its own
     /// ([`super::Node::connected`]).
     opening: Mutex<HashMap<String, Detached<Result<(), String>>>>,
-    /// Peers that called this node identified, by the transport key they
-    /// proved: the node registered at the address that attests that key, and
-    /// the release that attestation named ([`super::Node::identify_peer`]).
+    /// Nodes that callers claimed to be, by the transport key the address the
+    /// cluster has for them attests, with the release that attestation named
+    /// ([`super::Node::identify_peer`]).
     callers: Mutex<HashMap<[u8; 32], PeerIdentity>>,
-    /// One attestation of a caller at a time.
-    identifying: Arc<tokio::sync::Mutex<()>>,
-    /// Attestations of callers under way: each runs in a task of its own, so a caller that
-    /// hangs up does not abort it.
-    identifications: Mutex<HashMap<CallerClaim, Detached<Result<PeerIdentity, Unidentified>>>>,
+    /// Attestations of claimed nodes under way, one for all who claim to be the same: each runs
+    /// in a task of its own, so a caller that hangs up does not abort it.
+    identifications: Mutex<HashMap<ClaimedNode, Detached<Attested>>>,
     /// The issuers of node-signed sessions this node has attested, by node id
     /// ([`super::Node::session_issuer`]), every peer's ahead of time
     /// ([`super::Node::warm_issuers`]).
@@ -210,30 +213,66 @@ impl Peers {
     }
 
     /// Remember `identity` under `key`, forgetting any other key its node had:
-    /// a restarted node has a new key.
-    pub(super) fn remember_caller(&self, key: [u8; 32], identity: PeerIdentity) {
-        if let Ok(mut callers) = self.callers.lock() {
-            callers.retain(|_, p| p.node != identity.node);
-            let _prev = callers.insert(key, identity);
-        }
-    }
-
-    /// The turn every attestation of a caller waits for: one at a time.
-    pub(super) fn identifying_turn(&self) -> Arc<tokio::sync::Mutex<()>> {
-        Arc::clone(&self.identifying)
-    }
-
-    /// The identification of `claim` under way, else `identify`
-    /// started in a task of its own. `None`: too many are under way.
-    pub(super) fn identification(
+    /// a restarted node has a new key. Only if `still` holds, asked while no other is remembered.
+    pub(super) fn remember_caller(
         &self,
-        claim: CallerClaim,
-        identify: impl FnOnce() -> futures_util::future::BoxFuture<
-            'static,
-            Result<PeerIdentity, Unidentified>,
-        >,
-    ) -> Option<Detached<Result<PeerIdentity, Unidentified>>> {
-        detach(&self.identifications, claim, identify)
+        key: [u8; 32],
+        identity: PeerIdentity,
+        still: impl FnOnce() -> bool,
+    ) -> bool {
+        let Ok(mut callers) = self.callers.lock() else {
+            return false;
+        };
+        if !still() {
+            return false;
+        }
+        callers.retain(|_, p| p.node != identity.node);
+        let _prev = callers.insert(key, identity);
+        true
+    }
+
+    /// Who holds `key`, if the node `claimed` attests it: by the attestation of `claimed` under
+    /// way, else by `attest`, started in a task of its own. One that began before this call may
+    /// have asked the process a restart replaced, so it accepts a key but refuses none. The call
+    /// waits [`CALLER_ATTEST_WAIT`]; the attestation goes on without it, up to
+    /// [`CALLER_ATTEST_LIMIT`].
+    pub(super) async fn identification(
+        &self,
+        key: [u8; 32],
+        claimed: ClaimedNode,
+        attest: impl Fn() -> futures_util::future::BoxFuture<'static, Attested>,
+    ) -> Result<PeerIdentity, Unidentified> {
+        use futures_util::FutureExt as _;
+        use Unidentified::{NotNow, Refused};
+        let limited = || {
+            let (node, attesting) = (claimed.0, attest());
+            async move {
+                let attested = tokio::time::timeout(CALLER_ATTEST_LIMIT, attesting).await;
+                attested.unwrap_or_else(|_| {
+                    warn!(node, "a calling peer did not attest in time");
+                    Err(NotNow)
+                })
+            }
+            .boxed()
+        };
+        let identified = async {
+            let mut began = false;
+            for last in [false, true] {
+                let attestation = detach(&self.identifications, claimed.clone(), || {
+                    began = true;
+                    limited()
+                });
+                match attestation.ok_or(NotNow)?.await.ok_or(NotNow)? {
+                    Ok((attested, identity)) if attested == key => return Ok(identity),
+                    Err(NotNow) => return Err(NotNow),
+                    _ if began || last => break,
+                    _ => {}
+                }
+            }
+            Err(Refused)
+        };
+        let waited = tokio::time::timeout(CALLER_ATTEST_WAIT, identified).await;
+        waited.unwrap_or(Err(NotNow))
     }
 
     /// The issuer `id` as this node last attested it.
@@ -329,6 +368,13 @@ pub const ISSUER_RETRY_SECS: u64 = 5;
 /// How long one attestation of a session issuer may take: a frozen issuer
 /// would otherwise hold it for the HTTP client's 30 s.
 pub const ISSUER_ATTEST_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a caller waits to be identified: as long as its request waits for an answer.
+pub const CALLER_ATTEST_WAIT: Duration = FORWARD_TIMEOUT;
+
+/// How long the attestation of a caller may take, whoever still waits on it: its node may wait
+/// [`crate::attest::PEER_QUOTE_WAIT`] to make the quote, and Intel's collateral is fetched for it.
+const CALLER_ATTEST_LIMIT: Duration = Duration::from_secs(30);
 
 /// Whether a peer's receipt-key quote may be the unbound form a release
 /// before [`crate::attest::RECEIPT_KEY_BOUND_SINCE`] makes (it binds no
@@ -488,7 +534,8 @@ impl Node {
                 async move { peer.connect().await.map_err(|e| format!("{e:#}")) }.boxed()
             })
             .ok_or_else(|| eyre::eyre!("too many peer channels are being opened"))?;
-        opening.await.map_err(|e| eyre::eyre!(e))?;
+        let opened = opening.await.unwrap_or_else(|| Err("it panicked".into()));
+        opened.map_err(|e| eyre::eyre!(e))?;
         Ok(peer)
     }
 
@@ -719,62 +766,57 @@ impl Node {
         let url: Url = addr.parse().map_err(|_| Refused)?;
         // What the task needs, and the node only weakly: a stopping node must
         // not be kept alive (its store open) by an attestation under way.
-        let (http, policy, turn) = (
-            self.http.clone(),
-            self.config.peer_policy(),
-            self.peers.identifying_turn(),
-        );
+        let (http, policy) = (self.http.clone(), self.config.peer_policy());
         let (cluster_key, cluster) = (self.cluster_key, self.config.cluster.clone());
         let node = self.this.lock().map_err(|_| NotNow)?.clone();
-        let identifying = self.peers.identification((key, claimed, addr), || {
+        let attest = || {
+            let (node, http, url) = (node.clone(), http.clone(), url.clone());
+            let release = Arc::new(Mutex::new(None));
+            #[cfg(feature = "testing")]
+            let data_dir = self.config.data_dir.clone();
+            let attestor = crate::attest::PeerAttestor {
+                attestor: HttpAttestor {
+                    seen_release: Arc::clone(&release),
+                    policy: policy.clone(),
+                },
+                cluster_key,
+                cluster: cluster.clone(),
+            };
+            let addr = addr.clone();
             async move {
-                let _one = turn.lock().await;
-                if let Some(p) = node.upgrade().ok_or(NotNow)?.peers.cached_caller(&key, claimed) {
-                    return Ok(p);
-                }
-                let release = Arc::new(Mutex::new(None));
-                let attestor = crate::attest::PeerAttestor {
-                    attestor: HttpAttestor {
-                        seen_release: Arc::clone(&release),
-                        policy,
-                    },
-                    cluster_key,
-                    cluster,
-                };
-                let attested =
-                    calimero_sealed::client::Attest::attest_transport_key(&attestor, &http, &url)
-                        .await;
-                let attested = match attested {
-                    Ok(k) => k,
-                    Err(e) => {
-                        warn!(node = claimed, error = %format!("{e:#}"), "could not attest a calling peer");
-                        return Err(unidentified(&e));
-                    }
-                };
-                if attested != key {
-                    warn!(
-                        node = claimed,
-                        "a peer called with a key its node's address does not attest"
-                    );
-                    return Err(Refused);
-                }
+                let attesting =
+                    calimero_sealed::client::Attest::attest_transport_key(&attestor, &http, &url);
+                let attested = attesting.await.map_err(|e| {
+                    warn!(node = claimed, error = %format!("{e:#}"), "could not attest a calling peer");
+                    unidentified(&e)
+                })?;
+                #[cfg(feature = "testing")]
+                crate::testing::park_caller_check(&data_dir).await;
                 let identity = PeerIdentity {
                     node: claimed,
                     release: release.lock().map_err(|_| NotNow)?.clone(),
                 };
-                node.upgrade()
-                    .ok_or(NotNow)?
-                    .peers
-                    .remember_caller(key, identity.clone());
-                Ok(identity)
+                let node = node.upgrade().ok_or(NotNow)?;
+                // Moved meanwhile: this key is the one its old address attests.
+                let there = || node.attested_at(claimed) == Some(addr);
+                let kept = (node.peers).remember_caller(attested, identity.clone(), there);
+                kept.then_some((attested, identity)).ok_or(NotNow)
             }
             .boxed()
-        });
-        let Some(identifying) = identifying else {
-            debug!(node = claimed, "too many callers are being attested");
-            return Err(NotNow);
         };
-        identifying.await.and_then(admitted)
+        let identified = self
+            .peers
+            .identification(key, (claimed, addr.clone()), attest)
+            .await;
+        if identified == Err(Refused) {
+            warn!(
+                node = claimed,
+                "a peer called with a key its node's address does not attest"
+            );
+        }
+        #[cfg(feature = "testing")]
+        crate::testing::park_checked_caller(&self.config.data_dir).await;
+        identified.and_then(admitted)
     }
 
     /// Whether `id` is a node of this cluster: registered as a replica node (or
@@ -981,11 +1023,132 @@ fn refused(e: &eyre::Report) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
     use eyre::WrapErr as _;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    use super::{unidentified, Arc, HttpAttestor, Unidentified};
+    use super::{
+        detach, unidentified, Arc, Duration, HttpAttestor, PeerIdentity, Peers, Unidentified,
+        CALLER_ATTEST_LIMIT, CALLER_ATTEST_WAIT, MAX_DETACHED,
+    };
     use crate::attest::{Policy, VerifierUnavailable};
+
+    #[tokio::test]
+    async fn no_more_than_the_limit_is_under_way_at_once() {
+        use futures_util::FutureExt as _;
+        let map = std::sync::Mutex::default();
+        let (done, wait) = tokio::sync::watch::channel(false);
+        let start = |k: usize| {
+            let mut wait = wait.clone();
+            detach(&map, k, || {
+                async move { wait.wait_for(|done| *done).await.is_ok() }.boxed()
+            })
+        };
+        let under_way: Vec<_> = (0..MAX_DETACHED).filter_map(start).collect();
+        assert_eq!(under_way.len(), MAX_DETACHED);
+        assert!(start(MAX_DETACHED).is_none(), "one too many");
+        assert!(start(0).is_some(), "waits for the one under way");
+        done.send_replace(true);
+        assert!(futures_util::future::join_all(under_way)
+            .await
+            .iter()
+            .all(|ok| *ok == Some(true)));
+        assert!(start(MAX_DETACHED).is_some(), "the finished ones make room");
+    }
+
+    /// Each attestation of node 2 answers the next key: a restart lies between them.
+    #[tokio::test]
+    async fn all_who_claim_to_be_a_node_share_its_attestation() {
+        use futures_util::FutureExt as _;
+        let (peers, asked) = (Peers::default(), AtomicU8::new(0));
+        let claim = |key: u8| {
+            peers.identification([key; 32], (2, "http://peer/".to_owned()), || {
+                let nth = asked.fetch_add(1, Ordering::Relaxed) + 1;
+                let identity = PeerIdentity {
+                    node: 2,
+                    release: None,
+                };
+                async move {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    Ok(([nth; 32], identity))
+                }
+                .boxed()
+            })
+        };
+        let (wrong, one, same) = tokio::join!(claim(9), claim(1), claim(1));
+        assert_eq!(wrong, Err(Unidentified::Refused));
+        assert!(one.is_ok() && same.is_ok(), "a wrong claim keeps none out");
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+        let (wrong, restarted) = tokio::join!(claim(9), claim(3));
+        assert_eq!(wrong, Err(Unidentified::Refused));
+        assert!(
+            restarted.is_ok(),
+            "only one that began after it may refuse it"
+        );
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
+
+        let (_other, wrong) = tokio::join!(claim(4), claim(9));
+        assert_eq!(wrong, Err(Unidentified::Refused), "refused by a later one");
+    }
+
+    /// Node 2, attested by whatever `attest` does.
+    async fn claim<F>(peers: &Peers, attest: impl Fn() -> F) -> Result<PeerIdentity, Unidentified>
+    where
+        F: std::future::Future<Output = super::Attested> + Send + 'static,
+    {
+        use futures_util::FutureExt as _;
+        let claimed = (2, "http://peer/".to_owned());
+        (peers.identification([1; 32], claimed, || attest().boxed())).await
+    }
+
+    fn node_2() -> PeerIdentity {
+        PeerIdentity {
+            node: 2,
+            release: None,
+        }
+    }
+
+    /// A caller waits its own time, and an attestation under way keeps a new one from starting
+    /// only up to its limit.
+    #[tokio::test(start_paused = true)]
+    async fn an_attestation_outlasts_its_callers_up_to_its_limit() {
+        let (peers, asked) = (Peers::default(), AtomicU8::new(0));
+        let start = tokio::time::Instant::now();
+        while asked.load(Ordering::Relaxed) < 2 {
+            let called = tokio::time::Instant::now();
+            let silent = claim(&peers, || {
+                asked.fetch_add(1, Ordering::Relaxed);
+                std::future::pending()
+            });
+            assert_eq!(silent.await, Err(Unidentified::NotNow));
+            assert!(called.elapsed() < CALLER_ATTEST_WAIT + Duration::from_millis(10));
+        }
+        let began = start.elapsed() - CALLER_ATTEST_WAIT;
+        let limit = CALLER_ATTEST_LIMIT..CALLER_ATTEST_LIMIT + CALLER_ATTEST_WAIT;
+        assert!(limit.contains(&began), "the second began after {began:?}");
+    }
+
+    #[tokio::test]
+    async fn an_attestation_that_panics_makes_room_for_the_next() {
+        let peers = Peers::default();
+        let failed = claim(&peers, || async { panic!("on purpose") }).await;
+        assert_eq!(failed, Err(Unidentified::NotNow));
+        let next = claim(&peers, || async { Ok(([1; 32], node_2())) }).await;
+        assert!(next.is_ok(), "{next:?}");
+    }
+
+    /// No other key is remembered between the last look at the cluster's record and this one.
+    #[test]
+    fn a_key_is_remembered_in_one_step_with_its_last_check() {
+        let peers = Peers::default();
+        let alone = || peers.callers.try_lock().is_err();
+        assert!(peers.remember_caller([1; 32], node_2(), alone));
+        assert!(!peers.remember_caller([3; 32], node_2(), || false));
+        assert!(peers.cached_caller(&[1; 32], 2).is_some(), "it stays");
+        assert!(peers.cached_caller(&[3; 32], 2).is_none());
+    }
 
     #[tokio::test]
     async fn only_an_attestation_without_an_answer_may_be_asked_for_again() {

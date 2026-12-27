@@ -587,6 +587,42 @@ pub(crate) async fn park_mirror(data_dir: &std::path::Path, org: &str) {
     park(&CONFIRMED_MIRRORS, &data_dir.join(org)).await;
 }
 
+/// Per node: whether its checks of calling nodes wait once the attestation is judged, and how many.
+static CALLER_CHECKS: PerNode<(bool, u32)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` hold every check of a calling node, the
+/// attestation judged and nothing remembered, until `hold` is `false`.
+pub fn hold_caller_checks(data_dir: &std::path::Path, hold: bool) {
+    CALLER_CHECKS.set(data_dir, (hold, 0));
+}
+
+/// How many checks of the node wait under [`hold_caller_checks`].
+pub fn parked_caller_checks(data_dir: &std::path::Path) -> u32 {
+    CALLER_CHECKS.get(data_dir).map_or(0, |(_, n)| n)
+}
+
+pub(crate) async fn park_caller_check(data_dir: &std::path::Path) {
+    park(&CALLER_CHECKS, data_dir).await;
+}
+
+/// Per node: whether calls of other nodes wait once their check ended, and how many.
+static CHECKED_CALLERS: PerNode<(bool, u32)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` hold every call of a node it just checked, not
+/// yet looked at once more, until `hold` is `false`.
+pub fn hold_checked_callers(data_dir: &std::path::Path, hold: bool) {
+    CHECKED_CALLERS.set(data_dir, (hold, 0));
+}
+
+/// How many calls to the node wait under [`hold_checked_callers`].
+pub fn parked_checked_callers(data_dir: &std::path::Path) -> u32 {
+    CHECKED_CALLERS.get(data_dir).map_or(0, |(_, n)| n)
+}
+
+pub(crate) async fn park_checked_caller(data_dir: &std::path::Path) {
+    park(&CHECKED_CALLERS, data_dir).await;
+}
+
 async fn park(held: &PerNode<(bool, u32)>, data_dir: &std::path::Path) {
     if held.update(data_dir, |(hold, n)| {
         *n += u32::from(*hold);

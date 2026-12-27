@@ -1,7 +1,14 @@
 //! Quotes: the KMS a node verified, the attestation forms, and floods of
 //! attestations that must not stall clients or peers.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use super::*;
+use axum::extract::RawQuery;
+use axum::routing::get;
+use calimero_node::node::{Node, PeerIdentity, Unidentified, CALLER_ATTEST_WAIT};
+use calimero_node::testing;
 
 /// A node that took its keys from mero-kms reports what it verified of that
 /// KMS, but only to a client that asks (`purpose=kms`), and only inside the
@@ -443,4 +450,197 @@ async fn attestation_answers_the_per_request_and_the_interval_form() {
     assert_eq!(bad.status().as_u16(), 400);
     let body: Value = bad.json().await.unwrap();
     assert_eq!(body["error"], "BAD_FORM", "{body}");
+}
+
+/// Stop node `i` and take its port: the kernel takes connections there, and nothing answers.
+async fn freeze(c: &mut Cluster, i: usize) -> std::net::TcpListener {
+    c.stop(i).await;
+    let port = c.urls[i].parse::<reqwest::Url>().unwrap().port().unwrap();
+    harness::poll::found(harness::poll::EVENTUALLY, "its port is free", || {
+        std::net::TcpListener::bind(("127.0.0.1", port)).ok()
+    })
+    .await
+}
+
+/// Callers are attested independently of each other: while one that never answers is asked, a claim
+/// that does not hold is refused, each time. More claims than attestations may be under way take
+/// one place when they name one node. The node that never answers is not refused for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_caller_is_judged_while_another_does_not_attest() {
+    let mut c = Cluster::start(3).await;
+    let _silent = freeze(&mut c, 1).await;
+    let node = std::sync::Arc::clone(&c.nodes[0].as_ref().unwrap().node);
+    let mut silent = std::pin::pin!(node.identify_peer([9; 32], 2));
+    assert!(futures_util::poll!(&mut silent).is_pending());
+    let mut strangers: Vec<_> = (100..200)
+        .map(|k| Box::pin(node.identify_peer([k; 32], 2)))
+        .collect();
+    for claim in &mut strangers {
+        assert!(futures_util::poll!(claim).is_pending());
+    }
+    let unknown = node.identify_peer([9; 32], 77).await;
+    assert_eq!(unknown, Err(Unidentified::Refused), "no such node");
+    for _ in 0..2 {
+        let judged = node.identify_peer([8; 32], 3).await;
+        assert_eq!(judged, Err(Unidentified::Refused));
+        assert!(futures_util::poll!(&mut silent).is_pending());
+    }
+    let late = tokio::time::timeout(CALLER_ATTEST_WAIT * 2, silent).await;
+    assert_eq!(late.expect("it is given up"), Err(Unidentified::NotNow));
+    let strangers = futures_util::future::join_all(strangers).await;
+    assert!(strangers.iter().all(|s| *s == Err(Unidentified::NotNow)));
+}
+
+/// Node 9 of a cluster of one, which never calls anyone: another cluster's node answers for it.
+struct Guest {
+    c: Cluster,
+    node: Arc<Node>,
+    ops: Client,
+    key: [u8; 32],
+    /// Whether its address answers what it is asked from now on.
+    answers: Arc<AtomicBool>,
+    _real: Cluster,
+    _address: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl Guest {
+    async fn start() -> Self {
+        let (c, real) = tokio::join!(Cluster::start(1), Cluster::start(1));
+        let answers = Arc::new(AtomicBool::new(true));
+        let (url, open) = (real.urls[0].clone(), Arc::clone(&answers));
+        let address = axum::Router::new().route(
+            "/attestation",
+            get(move |RawQuery(q): RawQuery| {
+                let url = format!("{url}attestation?{}", q.unwrap_or_default());
+                let open = open.load(Ordering::SeqCst);
+                async move {
+                    if !open {
+                        std::future::pending::<()>().await;
+                    }
+                    let doc: Value = reqwest::get(url).await.unwrap().json().await.unwrap();
+                    axum::Json(doc)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}/", listener.local_addr().unwrap());
+        let _address = tokio::spawn(async move { axum::serve(listener, address).await });
+        let running = |c: &Cluster| Arc::clone(&c.nodes[0].as_ref().unwrap().node);
+        let guest = Self {
+            node: running(&c),
+            ops: ops(&c).await,
+            key: running(&real).transport.static_key().public(),
+            answers,
+            c,
+            _real: real,
+            _address,
+        };
+        guest.register(&addr).await;
+        guest
+    }
+
+    async fn register(&self, addr: &str) {
+        let ops = self.ops.ops();
+        let sign = Some(&harness::operator_sign as _);
+        let added = ops.register_node(9, addr, None, None, None, sign).await;
+        let _ = added.unwrap();
+        assert_eq!(self.node.sys(|s| s.fleet.nodes[&9].addr.clone()), addr);
+    }
+
+    async fn remove(&self) {
+        let sign = Some(&harness::operator_sign as _);
+        let _removed = self.ops.ops().remove_node("9", sign).await.unwrap();
+    }
+
+    fn hold_checks(&self, hold: bool) {
+        testing::hold_caller_checks(
+            &self.c.nodes[0].as_ref().unwrap().node.config.data_dir,
+            hold,
+        );
+    }
+
+    /// Its call, once the check of its attestation waits.
+    async fn held_call(&self) -> tokio::task::JoinHandle<Result<PeerIdentity, Unidentified>> {
+        self.hold_checks(true);
+        let (node, key) = (Arc::clone(&self.node), self.key);
+        let call = tokio::spawn(async move { node.identify_peer(key, 9).await });
+        harness::poll::until(harness::poll::EVENTUALLY, "its check waits", || {
+            testing::parked_caller_checks(&self.node.config.data_dir) == 1
+        })
+        .await;
+        call
+    }
+}
+
+/// A check that takes longer than its callers wait ends all the same, and what it found counts for
+/// the next call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_that_outlasts_its_callers_is_remembered() {
+    let g = Guest::start().await;
+    let call = g.held_call().await;
+    assert_eq!(call.await.unwrap(), Err(Unidentified::NotNow));
+    // Nothing but the check under way can tell its key now.
+    g.answers.store(false, Ordering::SeqCst);
+    g.hold_checks(false);
+    let deadline = tokio::time::Instant::now() + harness::poll::EVENTUALLY;
+    let mut known = g.node.identify_peer(g.key, 9).await;
+    while known.is_err() && tokio::time::Instant::now() < deadline {
+        known = g.node.identify_peer(g.key, 9).await;
+    }
+    assert!(known.is_ok(), "{known:?}");
+}
+
+/// The key an address attests is remembered only if the cluster still has the node there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_moved_during_its_check_is_not_known_by_its_old_address() {
+    let g = Guest::start().await;
+    let call = g.held_call().await;
+    // Nothing listens there.
+    g.register("http://127.0.0.1:1/").await;
+    g.hold_checks(false);
+    assert_eq!(call.await.unwrap(), Err(Unidentified::NotNow));
+    let again = g.node.identify_peer(g.key, 9).await;
+    assert_eq!(again, Err(Unidentified::NotNow));
+}
+
+/// A node removed while it is checked is served nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_removed_during_its_check_is_not_known() {
+    let g = Guest::start().await;
+    let call = g.held_call().await;
+    g.remove().await;
+    g.hold_checks(false);
+    let called = call.await.unwrap();
+    assert!(called.is_err(), "{called:?}");
+    let again = g.node.identify_peer(g.key, 9).await;
+    assert_eq!(again, Err(Unidentified::Refused));
+}
+
+/// ... nor is one removed when its check just ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_removed_right_after_its_check_is_refused() {
+    let g = Guest::start().await;
+    let dir = &g.node.config.data_dir;
+    testing::hold_checked_callers(dir, true);
+    let (node, key) = (Arc::clone(&g.node), g.key);
+    let call = tokio::spawn(async move { node.identify_peer(key, 9).await });
+    harness::poll::until(harness::poll::EVENTUALLY, "its check ended", || {
+        testing::parked_checked_callers(dir) == 1
+    })
+    .await;
+    g.remove().await;
+    testing::hold_checked_callers(dir, false);
+    assert_eq!(call.await.unwrap(), Err(Unidentified::Refused));
+}
+
+/// A wrong claim is refused, and the key its check found counts for the node itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_wrong_claim_had_checked_counts_for_the_node() {
+    let g = Guest::start().await;
+    let wrong = g.node.identify_peer([9; 32], 9).await;
+    assert_eq!(wrong, Err(Unidentified::Refused));
+    // Nothing but that check can tell its key now.
+    g.answers.store(false, Ordering::SeqCst);
+    let known = g.node.identify_peer(g.key, 9).await;
+    assert!(known.is_ok(), "{known:?}");
 }
