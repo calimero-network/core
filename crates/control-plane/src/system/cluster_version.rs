@@ -120,8 +120,9 @@ pub enum Feature {
     /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
     EmbedPages,
     /// The websites that may frame an instance's marked pages: `SetEmbedSites`, a command an
-    /// older node does not know, and a `SetOrgSettings` carrying `allowEmbedding`, a field it
-    /// refuses to decode
+    /// older node does not know, a `SetOrgSettings` carrying `allowEmbedding`, a field it
+    /// refuses to decode, and an `ImportHolder` whose slice carries an instance's websites or
+    /// an organization's switch off, which it drops
     /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
     EmbedSites,
     /// A feature of a later release, for the gate's own tests.
@@ -464,6 +465,9 @@ impl SystemCmd {
                 if frames_pages(slice) {
                     out.push(Feature::EmbedPages);
                 }
+                if names_sites(slice) {
+                    out.push(Feature::EmbedSites);
+                }
                 out
             }
             Self::UpgradeApp {
@@ -562,6 +566,14 @@ fn frames_pages(slice: &super::HolderSlice) -> bool {
             .iter()
             .flat_map(|o| o.pending_upgrades.values())
             .any(|p| added(&p.class.reasons))
+}
+
+/// Whether an imported `slice` carries what [`Feature::EmbedSites`] brings: an app whose
+/// owner named websites that may frame its pages, or an organization that switched
+/// embedding off. An older node drops both.
+fn names_sites(slice: &super::HolderSlice) -> bool {
+    slice.apps.values().any(|a| !a.embed_sites.is_empty())
+        || slice.org.as_ref().is_some_and(|o| !o.allow_embedding)
 }
 
 /// Whether a node advertising `advertised` may join the system group at the

@@ -591,7 +591,7 @@ class VisitorBodies(DeepCase):
 class EmbedSites(DeepCase):
     name = "embed-sites"
     area = "Apps"
-    since = "1.0.3"
+    since = "1.0.13"
     seeds = ("an instance whose owner named two websites that may frame its marked pages (`SetEmbedSites`, logged "
              "once the cluster brings `embedSites`), one whose list was named then emptied, and an organization that "
              "switched embedding off (`allowEmbedding`)")
