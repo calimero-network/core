@@ -86,30 +86,21 @@ async fn a_release_approval_holds_from_its_answer_on() {
 async fn a_live_view_outlasts_its_apps_move() {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
     let entry = Arc::clone(p.node(p.entry));
-    let target = loop {
-        let target = org_of(&p.alice).await;
-        join(&p.alice, &mut p.a, &p.bob, &target).await;
-        until(EVENTUALLY, "the entry node holds the target", || {
-            (entry.org_of(&target)).is_some_and(|o| o.role(&p.bob_id).is_some())
-        })
-        .await;
-        if !entry.leads_org(&target) {
-            break target;
-        }
-    };
+    let target = shared_org(&p.alice, &mut p.a, &p.bob).await;
+    until(EVENTUALLY, "the entry node holds the target", || {
+        (entry.org_of(&target)).is_some_and(|o| o.role(&p.bob_id).is_some())
+    })
+    .await;
     let (mut stream, _sub) = watching(&p).await;
     set(&p.alice, &p.app, "before").await;
     assert_eq!(next(&mut stream).await.unwrap().2["answer"], "before");
 
-    p.hold_mirrors(true);
-    let held = Held::new(&entry, entry.sys(|s| s.tenant_groups[&target]));
-    p.move_to(&target).await;
+    let moving = p.lagging(&target, Lag::LetGo).await;
     p.remove().await;
     // A new organization's entry has the holder judged.
     let _another = org_of(&p.alice).await;
     silent(&mut stream).await;
-    drop(held);
-    p.hold_mirrors(false);
+    moving.ends().await;
     set(&p.alice, &p.app, "after").await;
     assert_eq!(next(&mut stream).await.unwrap().2["answer"], "after");
 }

@@ -299,6 +299,20 @@ pub async fn lagging_behind(w: &mut World, to: &str, lag: Lag, behind: usize) ->
         .await
 }
 
+/// Moves the app to `to` as far as `lag` says, as `by` asks once signed in with `pk`.
+pub async fn moves(
+    nodes: &[Option<calimero_node::Running>],
+    by: Client,
+    pk: &mut SoftAuthenticator,
+    (app, to): (&str, &str),
+    lag: Lag,
+) -> LaggingMove {
+    let _s = by.sign_in(pk).await.unwrap();
+    let nodes = nodes.iter().flatten().map(|n| Arc::clone(&n.node));
+    let pk = pk.split();
+    (lag.reach(nodes.collect(), by, pk, (app, to), 0)).await
+}
+
 /// An app of alice's organization anyone signed in reaches, from a release that declares
 /// `bytes.egress` when `declared`, holding one file.
 pub async fn open(declared: bool) -> World {

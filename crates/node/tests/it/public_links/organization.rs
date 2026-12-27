@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use super::presence::{activate, mpk};
 use super::{as_visitor, s, sign};
 use crate::access_gate::org_of;
+use crate::common::egress::{moves, Lag};
 use crate::harness::{self, signed_up, typed, wire, Cluster};
 use crate::org_standing::streams::{held_runs, set, Frames};
 
@@ -123,19 +124,22 @@ impl Forms {
         }
     }
 
-    /// What each node answers `visitor`'s call, view and presence request.
+    /// What each node answers `visitor`'s call, view and presence request, asked side by side: the
+    /// client repeats what is refused for now.
     async fn asked(&self, visitor: &Visitor) -> Vec<Result<(), Error>> {
-        let mut answers = Vec::new();
-        for i in 0..self.c.urls.len() {
+        let asked = (0..self.c.urls.len()).map(|i| async move {
             let v = as_visitor(&self.c, i, visitor).await;
             let strong = Some(ViewsRequestConsistency::Strong);
-            let args = Some(json!({}));
-            answers.push(sign(&v, &self.app, "here").await.map(drop));
-            let view = v.apps().view(&self.app, "whoamiPublic", args, strong, None);
-            answers.push(view.await.map(drop));
-            answers.push(v.apps().presence_get(&self.app).await.map(drop));
-        }
-        answers
+            let (args, apps) = (Some(json!({})), v.apps());
+            let (call, view, presence) = tokio::join!(
+                sign(&v, &self.app, "here"),
+                apps.view(&self.app, "whoamiPublic", args, strong, None),
+                apps.presence_get(&self.app)
+            );
+            [call.map(drop), view.map(drop), presence.map(drop)]
+        });
+        let answers = futures_util::future::join_all(asked).await;
+        answers.into_iter().flatten().collect()
     }
 
     async fn admitted(&self, visitor: &Visitor) {
@@ -263,12 +267,16 @@ async fn a_moved_instances_link_is_judged_where_the_instance_is() {
     let visitor = f.visitor().await;
     f.admitted(&visitor).await;
 
-    f.hold_mirrors(true);
-    let apps = f.alice.apps();
-    let moved = apps.app_move(&f.app, &target, Some(false), Some(&mut f.pk));
-    let _moved = moved.await.unwrap();
+    let moving = moves(
+        &f.c.nodes,
+        f.c.client(0),
+        &mut f.pk,
+        (&f.app, &target),
+        Lag::LetGo,
+    )
+    .await;
     f.refused(&visitor, true).await;
-    f.hold_mirrors(false);
+    moving.ends().await;
     // Every node knows where the instance is: the target refuses the link, which came along.
     let settled = "the target refuses the visitor on every node";
     harness::poll::eventually(harness::poll::EVENTUALLY, settled, || async {
@@ -375,11 +383,16 @@ async fn a_visitors_live_view_outlasts_what_root_does_not_know_yet() {
         ("view-result", &json!("new link"))
     );
 
-    let apps = f.alice.apps();
-    let moved = apps.app_move(&f.app, &target, Some(false), Some(&mut f.pk));
-    let _moved = moved.await.unwrap();
+    let moving = moves(
+        &f.c.nodes,
+        f.c.client(0),
+        &mut f.pk,
+        (&f.app, &target),
+        Lag::LetGo,
+    )
+    .await;
     let _another = org_of(&f.alice).await;
-    f.hold_mirrors(false);
+    moving.ends().await;
     f.admitted_soon(&visitor).await;
     set(&f.alice, &f.app, "moved").await;
     let (_, kind, data) = next(&mut stream).await.unwrap();

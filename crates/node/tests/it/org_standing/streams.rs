@@ -454,7 +454,7 @@ async fn an_app_that_arrived_where_this_node_is_behind_is_waited_for_there() {
 }
 
 /// A grant taken away counts though root's mirror of the app still shows it, and so it does once
-/// the app has left for an organization this node has not caught up with.
+/// the app's organization let it go.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_grant_taken_away_ends_the_stream_though_roots_mirror_shows_it() {
     for moves in [false, true] {
@@ -470,21 +470,20 @@ async fn a_grant_taken_away_ends_the_stream_though_roots_mirror_shows_it() {
         p.hold_mirrors(true);
         let _ok = p.alice.apps().access(&p.app, vec![]).await.unwrap();
         if moves {
-            let _held_target = Held::new(&node, node.sys(|s| s.tenant_groups[&target]));
             let session = hold_session(&p, group).await;
             publish_on(&node, &p.app, 1);
             let early = tokio::time::timeout(HELD, stream.next()).await;
             assert!(early.is_err(), "the session is waited for: {early:?}");
-            p.move_to(&target).await;
-            tokio::time::sleep(HELD).await;
+            let moving = p.lagging(&target, Lag::LetGo).await;
             drop(session);
             assert_eq!(next(&mut stream).await, None, "moved: {moves}");
+            moving.ends().await;
         } else {
             publish_on(&node, &p.app, 1);
             assert_eq!(next(&mut stream).await, None, "moved: {moves}");
+            assert!(!node.sys(|s| s.apps.records[&p.app].access.0.is_empty()));
+            p.hold_mirrors(false);
         }
-        assert!(!node.sys(|s| s.apps.records[&p.app].access.0.is_empty()));
-        p.hold_mirrors(false);
     }
 }
 
@@ -603,7 +602,7 @@ async fn an_event_stream_stays_open_over_an_election_of_the_organizations_group(
         )
     };
 
-    c.stop(leader).await;
+    c.crash(leader).await;
     let out = runs.call_component(&told).await.unwrap();
     assert!(out.error.is_null(), "{:?}", out.error);
     assert!(!(0..3).any(|i| i != leader && node(&c, i).leads_org(&org)));

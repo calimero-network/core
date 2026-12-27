@@ -5,7 +5,9 @@
 
 use super::*;
 
-use crate::common::egress::{hold_mirrors, join, on_page_of, post, BIG_LEN, BIG_PARTS};
+use crate::common::egress::{
+    self, hold_mirrors, join, on_page_of, post, Lag, LaggingMove, BIG_LEN, BIG_PARTS,
+};
 use crate::component_cluster::{mpk_bound, mpk_bound_for};
 use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use calimero_client::transport::Request;
@@ -2089,13 +2091,18 @@ impl World {
         }
     }
 
-    /// Moves `app` to `org` through a node other than `not`.
-    async fn move_through_another(&self, not: usize, app: &str, org: &str) {
+    /// The message ends undelivered: its two apps are in different organizations now.
+    async fn refused_across_organizations(&self) {
+        let reason = self.dead_reason().await;
+        assert!(reason.contains("not in the same organization"), "{reason}");
+        assert!((0..3).all(|i| !self.holds(i, &self.peer, &self.id)));
+    }
+
+    /// Moves `app` to the other organization as far as `lag` says, through a node other than `not`.
+    async fn moves(&self, not: usize, app: &str, lag: Lag) -> LaggingMove {
         let mut pk = self.alice_pk.lock().await;
         let by = self.c.client((not + 1) % 3);
-        let _s = by.sign_in(&mut *pk).await.unwrap();
-        let moved = (by.apps()).app_move(app, org, Some(false), Some(&mut *pk));
-        let _moved = moved.await.unwrap();
+        egress::moves(&self.c.nodes, by, &mut pk, (app, &self.other), lag).await
     }
 }
 
@@ -2166,15 +2173,10 @@ async fn a_message_waits_while_its_node_cannot_see_where_the_sender_moved() {
     let w = world(true, true).await;
     let leads = w.c.app_leader(&w.sender).unwrap();
     let node = w.node(leads);
-    let target = led_by_another(&w, leads).await;
     w.pause_xcalls(true);
     let ids = std::slice::from_ref(&w.id);
     let _sent = w.send(&w.peer, "takeBytes", ids).await.unwrap();
-    hold_mirrors(&w.c, true);
-    let dir = &w.c.configs[leads].data_dir;
-    let group = node.sys(|s| s.tenant_groups[&target]);
-    calimero_log::testing::hold_apply(dir, group);
-    w.move_through_another(leads, &w.sender, &target).await;
+    let moving = w.moves(leads, &w.sender, Lag::LetGo).await;
     let left = |s: &calimero_node::system::SystemState| !s.apps.records.contains_key(&w.sender);
     until(EVENTUALLY, "the sender's node sees it leave", || {
         node.sys_org(&w.org, left)
@@ -2188,10 +2190,8 @@ async fn a_message_waits_while_its_node_cannot_see_where_the_sender_moved() {
     assert!(dead.is_empty(), "it waits");
     assert!((0..3).all(|i| !w.holds(i, &w.peer, &w.id)));
 
-    calimero_log::testing::release_apply(dir, group);
-    hold_mirrors(&w.c, false);
-    let reason = w.dead_reason().await;
-    assert!(reason.contains("not in the same organization"), "{reason}");
+    moving.ends().await;
+    w.refused_across_organizations().await;
 }
 
 /// A target that moves while its caller's standing is waited for is judged where it is now.
@@ -2217,30 +2217,33 @@ async fn a_target_that_moves_while_its_caller_is_judged_is_judged_again() {
     let ids = std::slice::from_ref(&w.id);
     let _sent = w.send(&w.peer, "takeBytes", ids).await.unwrap();
 
-    // Root goes on naming the organization the target leaves, and so does the sender's node.
-    hold_mirrors(&w.c, true);
+    // The sender's node goes on naming the organization the target leaves, as root does.
     let dir = &w.c.configs[leads].data_dir;
     let group = w.node(leads).sys(|s| s.tenant_groups[&w.org]);
     calimero_log::testing::hold_apply(dir, group);
-    w.move_through_another(leads, &w.peer, &w.other).await;
+    let moving = w.moves(leads, &w.peer, Lag::LetGo).await;
+    w.pause_xcalls(false);
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    moving.ends().await;
     until(EVENTUALLY, "the target is in its new organization", || {
         let there = |s: &calimero_node::system::SystemState| s.apps.records.contains_key(&w.peer);
         w.node(leads).sys_org(&w.other, there)
     })
     .await;
-    w.pause_xcalls(false);
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     calimero_log::testing::release_apply(dir, group);
-    w.until_held(&w.peer, &w.id).await;
-    hold_mirrors(&w.c, false);
+    w.refused_across_organizations().await;
 }
 
 /// A target moves once its caller's grant was read: the message waits, and is judged by the
-/// organization the target is in now. `seen`: the sender's node has that one's change.
-async fn judged_by_the_organization_it_moved_to(seen: bool) {
-    let w = listing_world().await;
+/// organization the target is in now. Its node sees no more of the move than that it left.
+async fn judged_by_the_organization_it_moved_to(lag: Lag) {
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_fuel(cfg);
+        lag.configure(cfg);
+    };
+    let mut w = build(false, false, false, true, configure).await;
     let leads = w.c.app_leader(&w.sender).unwrap();
-    let target = led_by_another(&w, leads).await;
+    w.other = led_by_another(&w, leads).await;
     let node = w.node(leads);
     {
         let mut pk = w.alice_pk.lock().await;
@@ -2254,19 +2257,15 @@ async fn judged_by_the_organization_it_moved_to(seen: bool) {
     let (reached, release) = node.hold_next_caller();
     w.pause_xcalls(false);
     reached.notified().await;
-    // Root goes on naming the organization the target leaves.
-    hold_mirrors(&w.c, true);
     let dir = &w.c.configs[leads].data_dir;
-    let group = node.sys(|s| s.tenant_groups[&target]);
-    if !seen {
-        calimero_log::testing::hold_apply(dir, group);
-    }
-    w.move_through_another(leads, &w.peer, &target).await;
-    let there = |s: &calimero_node::system::SystemState| s.apps.records.contains_key(&w.peer);
+    let group = node.sys(|s| s.tenant_groups[&w.other]);
+    calimero_log::testing::hold_apply(dir, group);
+    let moving = w.moves(leads, &w.peer, lag).await;
+    let left = |s: &calimero_node::system::SystemState| !s.apps.records.contains_key(&w.peer);
     until(
         EVENTUALLY,
         "the sender's node sees the target leave",
-        || !node.sys_org(&w.org, there) && (!seen || node.sys_org(&target, there)),
+        || node.sys_org(&w.org, left),
     )
     .await;
     let (again, release_again) = node.hold_next_caller();
@@ -2274,23 +2273,19 @@ async fn judged_by_the_organization_it_moved_to(seen: bool) {
     let judged = tokio::time::timeout(EVENTUALLY, again.notified()).await;
     judged.expect("it waits, and is judged again");
     calimero_log::testing::release_apply(dir, group);
-    until(EVENTUALLY, "the target is in its new organization", || {
-        node.sys_org(&target, there)
-    })
-    .await;
+    moving.ends().await;
     release_again.notify_one();
-    w.until_held(&w.peer, &w.id).await;
-    hold_mirrors(&w.c, false);
+    w.refused_across_organizations().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_target_that_moved_once_the_grant_was_read_is_judged_again() {
-    judged_by_the_organization_it_moved_to(true).await;
+    judged_by_the_organization_it_moved_to(Lag::Landed).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_message_waits_while_its_node_cannot_see_where_the_target_moved() {
-    judged_by_the_organization_it_moved_to(false).await;
+    judged_by_the_organization_it_moved_to(Lag::LetGo).await;
 }
 
 /// Two companies that share an organization hosted by a third account cannot export each other's

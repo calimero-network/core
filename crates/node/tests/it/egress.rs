@@ -13,6 +13,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use reqwest::Method;
 use serde_json::{json, Value};
 
+use crate::common::egress::{moves, Lag};
 use crate::component_cluster::{eventually, mpk_bound, mpk_declaring};
 use crate::consent_page::{origin, Page};
 use crate::harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster, ORIGIN};
@@ -628,54 +629,32 @@ async fn a_running_action_goes_by_roots_mirror_once_its_node_has_no_copy() {
     hold_mirrors(&c, false);
 }
 
-/// Moves the app of a running action to an organization whose egress is off, which the node that
-/// runs it has caught up with if `seen`; why the action's next request is refused.
-async fn refused_after_a_move(seen: bool) -> String {
+/// Moves the app of a running action to an organization whose egress is off, or only as far as its
+/// own organization letting it go unless it `lands`; why the action's next request is refused.
+async fn refused_after_a_move(lands: bool) -> String {
     let (c, alice, mut pk, _org, app) = approved_app().await;
     let runs = c.app_leader(&app).unwrap();
-    let node = std::sync::Arc::clone(&c.nodes[runs].as_ref().unwrap().node);
-    let mut target = String::new();
-    for i in 0..12 {
-        let made = alice
-            .orgs()
-            .create(&format!("target {i}"), None, None)
-            .await;
-        target = wire(made.unwrap())["orgId"].as_str().unwrap().to_owned();
-        crate::harness::poll::until(
-            crate::harness::poll::EVENTUALLY,
-            "every node holds the target",
-            || (c.nodes.iter().flatten()).all(|n| n.node.org_of(&target).is_some()),
-        )
-        .await;
-        if !node.leads_org(&target) {
-            break;
-        }
-    }
-    assert!(!node.leads_org(&target));
+    let made = alice.orgs().create("target", None, None).await;
+    let target = made.unwrap().org_id;
     let id = sending(&c, &alice, &app).await;
     let off = json!({ "egress": false });
     let off = post(&alice, &format!("orgs/{target}/egress"), off, Some(&mut pk)).await;
     let _off = off.unwrap();
     changed_in_its_group(&c, &target, |o| o.egress_off).await;
-    let group = node.sys(|s| s.tenant_groups[&target]);
-    let dir = &node.config.data_dir;
-    if !seen {
-        calimero_log::testing::hold_apply(dir, group);
-    }
-    let by = c.client((runs + 1) % 3);
-    let _s = by.sign_in(&mut pk).await.unwrap();
-    let moved = (by.apps())
-        .app_move(&app, &target, Some(false), Some(&mut pk))
-        .await;
-    assert!(moved.is_ok(), "{moved:?}");
-    if !seen {
+    let moving = moves(
+        &c.nodes,
+        c.client((runs + 1) % 3),
+        &mut pk,
+        (&app, &target),
+        Lag::LetGo,
+    )
+    .await;
+    if !lands {
         // Two of the action's requests long.
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        calimero_log::testing::release_apply(dir, group);
     }
-    let refused = ended(&alice, &app, "slow", &id).await.unwrap_err();
-    hold_mirrors(&c, false);
-    refused
+    moving.ends().await;
+    ended(&alice, &app, "slow", &id).await.unwrap_err()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
