@@ -221,8 +221,7 @@ impl Node {
                 Some((present, unsure)) => return Ok((present.clone(), as_of, unsure)),
             }
         }
-        let asked = tokio::time::timeout(ASK_WAIT, self.ask_secrets(app, false)).await;
-        let answer = asked.ok().flatten();
+        let answer = self.ask_secrets_in_time(app, false).await?;
         let answer =
             answer.ok_or_else(|| unreachable("no leader of the app's group confirmed them"))?;
         if app.restore.is_some() && !answer.seeded {
@@ -235,6 +234,24 @@ impl Node {
         let under_way = app.restore.as_ref().map(|r| r.secrets_as_of);
         let carried = under_way.unwrap_or(app.secrets_as_of);
         Ok((SeedSecrets::Present(answer.secrets), as_of, carried))
+    }
+
+    /// [`Self::ask_secrets`] for [`ASK_WAIT`] at most. Refused once this node stops, which waits for
+    /// no answer: a restore under way reads them again when it is taken up.
+    async fn ask_secrets_in_time(
+        &self,
+        app: &AppRecord,
+        left: bool,
+    ) -> Result<Option<GroupSecrets>, ApiError> {
+        tokio::select! {
+            biased;
+            () = self.stopping.cancelled() => {
+                Err(ApiError::unavailable("the node is shutting down"))
+            }
+            asked = tokio::time::timeout(ASK_WAIT, self.ask_secrets(app, left)) => {
+                Ok(asked.ok().flatten())
+            }
+        }
     }
 
     /// [`Self::secrets_here`], or the first other replica of `app` that answers it.
@@ -270,6 +287,10 @@ impl Node {
         #[cfg(feature = "testing")]
         if crate::testing::secrets_silent(&self.config.data_dir) {
             return None;
+        }
+        #[cfg(feature = "testing")]
+        if left {
+            crate::testing::left_secrets_held(&self.config.data_dir).await;
         }
         if left && self.left_now(app_id, group, (None, None)).await != Some(true) {
             return None;
@@ -308,8 +329,7 @@ impl Node {
         let mut left = app.clone();
         left.group = before;
         left.replicas.clone_from(&kept.replicas);
-        let asked = tokio::time::timeout(ASK_WAIT, self.ask_secrets(&left, true)).await;
-        let Some(again) = asked.ok().flatten() else {
+        let Some(again) = self.ask_secrets_in_time(&left, true).await? else {
             tracing::warn!(
                 app = %app.app_id,
                 group = app.group,

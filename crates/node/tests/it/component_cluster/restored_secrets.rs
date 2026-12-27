@@ -1368,6 +1368,124 @@ async fn a_group_waiting_for_a_seed_elects_and_takes_no_entry() {
     w.holds("later", &NOW).await;
 }
 
+/// A node that stops asks no voter to lead the group a restored app left: it uses up none of the
+/// time for the groups in use, and the voters elect its leader.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopping_node_does_not_hand_on_a_group_waiting_for_a_seed() {
+    let mut w = world(|_| {}).await;
+    let (leader, old) = (w.at, w.group());
+    w.at = (leader + 1) % 3;
+    w.backup = backed_up(&w.c, w.at, &w.app).await;
+    let data = w.data(w.at);
+    calimero_node::testing::hold_seeds(&data, true);
+    let restore = w.restore_begun(json!({})).await;
+    w.at_its_seed(1).await;
+    waits_on(&w, &[0, 1, 2], old).await;
+    let others = [w.at, (leader + 2) % 3];
+    // A voter asked to lead it would be waited for: they hear nothing of it.
+    let silence = |w: &World, silent: bool| {
+        for i in others {
+            let group = w.node(i).left_group(&w.app).unwrap();
+            group.raft().runtime_config().elect(!silent);
+            calimero_node::testing::silence_raft(&w.node(i).config.public_url, old, silent);
+        }
+    };
+    silence(&w, true);
+    let led = w.node(leader).left_group(&w.app).unwrap();
+    assert!(led.status().is_leader);
+    drop(led);
+    let url = w.node(leader).config.public_url.clone();
+    w.c.stop(leader).await;
+    let took = calimero_node::testing::hand_over_took(&url).unwrap_or_default();
+    // Voters that hear nothing take up the 2 s that the groups beside the system's have.
+    assert!(took < Duration::from_millis(1_800), "{took:?}");
+
+    silence(&w, false);
+    let _last = confirms(&w, &others).await;
+    w.c.restart(leader, |_| {}).await;
+    calimero_node::testing::hold_seeds(&data, false);
+    let _restored = restore.await.unwrap().unwrap();
+    w.holds("later", &NOW).await;
+}
+
+/// A seed that stops while it reads the secret values of the group left once more does not wait for
+/// them and ends nothing. Once it runs again it reads them again, a change since the first read
+/// included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopping_seed_reads_the_group_left_again_once_it_runs() {
+    let (mut w, changed) = seed_stopped_at_its_second_read().await;
+    w.c.restart(w.at, |_| {}).await;
+    let ended = || !w.restoring();
+    crate::harness::poll::until(LONG, "the restore ends", ended).await;
+    let in_time = changed.elapsed() < Duration::from_secs(10); // the group left waited all along
+    let unsure = w.record().await.get("secretsAsOf").is_some();
+    assert!(!(in_time && unsure), "the group left was there to ask");
+    let value = if unsure { "new" } else { "newest" };
+    let expected = [("ADDED", "added"), ("KEPT", "kept"), ("REPLACED", value)];
+    w.holds("later", &expected).await;
+}
+
+/// Where the group left does not answer a seed that runs again, the values are those of the first
+/// read, and the app's record says as of when.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_seed_that_runs_again_says_as_of_when_its_values_are() {
+    let begun = calimero_node::types::now_secs();
+    let (mut w, _changed) = seed_stopped_at_its_second_read().await;
+    let stopped = calimero_node::types::now_secs();
+    let all = [0, 1, 2].map(|i| w.c.configs[i].data_dir.clone());
+    for data in &all {
+        calimero_node::testing::silence_secrets(data, true);
+    }
+    w.c.restart(w.at, |_| {}).await;
+    let ended = || !w.restoring();
+    crate::harness::poll::until(LONG, "the restore ends", ended).await;
+    let as_of = w.record().await["secretsAsOf"].as_u64().unwrap();
+    assert!((begun..=stopped).contains(&as_of), "{as_of}");
+    w.holds("later", &NOW).await;
+}
+
+/// A [`world`] whose restore's seed, `at`, stopped while it read the group left once more, and
+/// since when that group has a change that the first read did not see.
+async fn seed_stopped_at_its_second_read() -> (World, tokio::time::Instant) {
+    let mut w = world(|_| {}).await;
+    let (leader, old) = (w.at, w.group());
+    w.at = (leader + 1) % 3; // the group left keeps its leader
+    w.backup = backed_up(&w.c, w.at, &w.app).await;
+    let (seed, other) = (w.at, leader);
+    let all = [0, 1, 2].map(|i| w.data(i));
+    hold_undos(&all[seed], Some(UndoStep::Write));
+    let restore = w.restore_begun(json!({})).await;
+    w.read_once(seed).await;
+    w.set("REPLACED", "newest").await;
+    let changed = tokio::time::Instant::now();
+    for data in &all {
+        calimero_node::testing::hold_left_secrets(data, true);
+    }
+    hold_undos(&all[seed], None);
+    let asked = || calimero_node::testing::left_secrets_wait(&all[seed]);
+    crate::harness::poll::until(LONG, "the group left is asked", asked).await;
+
+    let began = tokio::time::Instant::now();
+    w.c.stop(seed).await;
+    let took = began.elapsed();
+    // A stop that waits for the read lasts 12 s, one that does not a few milliseconds.
+    assert!(took < Duration::from_secs(9), "{took:?}");
+    let _cut = restore.await.unwrap().unwrap_err();
+    let still = w
+        .node(other)
+        .sys(|s| s.apps.records[&w.app].restore.is_some());
+    assert!(still, "the restore ended without its secrets");
+    let waits = w.node(other).left_group(&w.app).map(|g| g.id());
+    if changed.elapsed() < Duration::from_secs(10) {
+        assert_eq!(waits, Some(old), "the stop let it go");
+    }
+    for data in &all {
+        calimero_node::testing::hold_left_secrets(data, false);
+    }
+    calimero_node::testing::restore_resume_after(&all[seed], Duration::from_millis(500));
+    (w, changed)
+}
+
 /// A leader that has yet to learn of a restore gets no call confirmed by the nodes where its group
 /// waits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

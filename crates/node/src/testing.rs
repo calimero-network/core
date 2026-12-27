@@ -838,6 +838,26 @@ pub(crate) fn secrets_silent(data_dir: &std::path::Path) -> bool {
     SILENT_SECRETS.get(data_dir) == Some(true)
 }
 
+static HELD_SECRETS: PerNode<(bool, bool)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` answer nothing yet of the secret values of a
+/// group its app left, until `hold` is `false`.
+pub fn hold_left_secrets(data_dir: &std::path::Path, hold: bool) {
+    HELD_SECRETS.set(data_dir, (hold, false));
+}
+
+/// Whether a read waits where [`hold_left_secrets`] holds it.
+pub fn left_secrets_wait(data_dir: &std::path::Path) -> bool {
+    HELD_SECRETS.get(data_dir) == Some((true, true))
+}
+
+pub(crate) async fn left_secrets_held(data_dir: &std::path::Path) {
+    while HELD_SECRETS.get(data_dir).is_some_and(|(hold, _)| hold) {
+        HELD_SECRETS.set(data_dir, (true, true));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 static NOT_HELD_SECRETS: PerNode<bool> = PerNode::new();
 
 /// Make the node whose data directory is `data_dir` keep no secret values for the restores and
