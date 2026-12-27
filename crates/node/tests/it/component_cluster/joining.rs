@@ -797,6 +797,9 @@ async fn a_body_goes_past_a_replica_that_does_not_answer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_request_does_not_wait_for_an_install_to_end() {
     let m = Moving::start(4, one_exchanged).await;
+    // The node's first request opens its channels, which takes seconds on a loaded machine; the
+    // bound below is for the request an install holds, so that one is not the first.
+    set(&m.clients[m.new[0]], &m.app, "before").await.unwrap();
     let g = m.node(m.new[0]).hosted_even_empty(&m.app).unwrap();
     let _installing = g.hold_state();
     let written = set(&m.clients[m.new[0]], &m.app, "v");
