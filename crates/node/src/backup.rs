@@ -537,7 +537,8 @@ pub fn check_ours(
     let kept = dir.join(KEYS).join(release);
     let (mut ours, mut unknown, mut unopened) = (false, None, Vec::new());
     if kept.exists() {
-        match crate::cluster_key::unwrap(storage_key, &std::fs::read(&kept)?) {
+        let bytes = read_at_most(&kept, MAX_KEY_FILE_BYTES)?.unwrap_or_default();
+        match crate::cluster_key::unwrap(storage_key, &bytes) {
             Ok(k) if k == *cluster_key => ours = true,
             Ok(_) => eyre::bail!(
                 "{} holds another cluster's backups: {use_empty}",
@@ -637,12 +638,23 @@ pub fn keep_cluster_key(
     Ok(missing)
 }
 
+/// Opens the plain file at `path`: a pipe there would keep whoever reads it waiting.
+fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let mut options = std::fs::File::options();
+    let file = (options.read(true).custom_flags(libc::O_NONBLOCK)).open(path)?;
+    if !file.metadata()?.is_file() {
+        let kind = std::io::ErrorKind::InvalidInput;
+        return Err(std::io::Error::new(kind, "it is not a plain file"));
+    }
+    Ok(file)
+}
+
 /// The bytes of the file at `path`, `None` when it holds more than `max`.
 fn read_at_most(path: &Path, max: u64) -> std::io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
-    let _n = std::fs::File::open(path)?
-        .take(max + 1)
-        .read_to_end(&mut bytes)?;
+    let _n = open_file(path)?.take(max + 1).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= max).then_some(bytes))
 }
 
@@ -1336,7 +1348,7 @@ fn parse_name(name: &str) -> Option<(u64, u64, &str)> {
 /// SHA-256 of a file, hex, read in pieces.
 pub fn file_sha256(path: &Path) -> eyre::Result<String> {
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut file = std::fs::File::open(path)?;
+    let mut file = open_file(path)?;
     let mut buf = vec![0_u8; 1024 * 1024];
     loop {
         let n = file.read(&mut buf)?;
@@ -1682,7 +1694,7 @@ pub(crate) fn listed_segments(
 ) -> eyre::Result<(Arc<[SegmentHash]>, String)> {
     let mut all = HashSet::new();
     let mut file = Hashed {
-        file: std::fs::File::open(path)?,
+        file: open_file(path)?,
         read: ring::digest::Context::new(&ring::digest::SHA256),
     };
     calimero_log::read_snapshot_rows(cluster_key, group, snapshot_id, &mut file, |row| {
@@ -2616,6 +2628,46 @@ pub(crate) mod tests {
         std::fs::write(&path, b"1234").unwrap();
         assert_eq!(read_at_most(&path, 4).unwrap().unwrap(), b"1234");
         assert_eq!(read_at_most(&path, 3).unwrap(), None);
+    }
+
+    #[test]
+    fn only_a_plain_file_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join(KEYS).join("1.0.0");
+        std::fs::create_dir(dir.path().join(KEYS)).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let link = dir.path().join("link");
+        std::fs::write(dir.path().join("f"), b"1234").unwrap();
+        std::os::unix::fs::symlink("f", &link).unwrap();
+        assert_eq!(read_at_most(&link, 4).unwrap().unwrap(), b"1234");
+
+        type Reads = fn(&Path) -> Option<String>;
+        let reads: [(&str, Reads); 4] = [
+            ("a small file", |at| {
+                read_at_most(at, 4).err().map(|e| e.to_string())
+            }),
+            ("a file's hash", |at| {
+                file_sha256(at).err().map(|e| e.to_string())
+            }),
+            ("a backup", |at| {
+                let read = listed_segments(&[7; 32], 1, "1-1-a", at, true);
+                read.err().map(|e| e.to_string())
+            }),
+            ("the kept key", |at| {
+                let dir = at.parent().unwrap().parent().unwrap();
+                let read = check_ours(dir, "1.0.0", &[1; 32], &[7; 32]);
+                read.err().map(|e| e.to_string())
+            }),
+        ];
+        for (what, read) in reads {
+            let (tell, told) = std::sync::mpsc::channel();
+            let at = pipe.clone();
+            let _reader = std::thread::spawn(move || tell.send(read(&at)));
+            let e = told.recv_timeout(Duration::from_secs(5));
+            let e = e.unwrap_or_else(|_| panic!("{what}: still waits for the pipe"));
+            assert_eq!(e.as_deref(), Some("it is not a plain file"), "{what}");
+        }
     }
 
     /// Two backups of each subject, and a check of them made once their directories were settled.
