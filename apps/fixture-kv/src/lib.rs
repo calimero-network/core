@@ -521,7 +521,7 @@ impl Kv {
     /// A timer: records the tick's slot and the previous one. A tick fails while
     /// its slot is within a `failBeats` window, and spins (until the node's deadline)
     /// while its entry time is within a `stallBeats` window.
-    #[app::every("1h")]
+    #[app::every("24h")]
     pub fn beat(&mut self) -> app::Result<()> {
         let Some(tick) = env::timer() else {
             app::bail!(Error::BeatFailed);

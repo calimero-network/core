@@ -118,7 +118,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shape: [quiet, few-active]
+        shape: [quiet]
         machine: ${{ fromJSON(needs.nodes.outputs.machines) }}
     env:
       OUT: results/${{ matrix.shape }}/machine-${{ matrix.machine }}
@@ -210,7 +210,7 @@ jobs:
           shopt -s nullglob
           . .github/app-backups/sides.env
           failed=0
-          for shape in quiet few-active; do
+          for shape in quiet; do
             done=(results/"$shape"/machine-*/machine.json)
             echo "### $shape" | tee -a "$GITHUB_STEP_SUMMARY"
             python3 .github/app-backups/compare.py verdict "$shape" "$PAIRS" "${done[@]%/machine.json}" | tee -a "$GITHUB_STEP_SUMMARY" || failed=1

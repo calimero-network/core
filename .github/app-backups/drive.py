@@ -3,7 +3,7 @@
     drive.py --bin DIR --out DIR --shape SHAPE [--pairs 5] [--secs 600]
 
 DIR holds merod-base, merod-change, meroctl, request_latency and kv.wasm. Writes one report and
-one vmstat for each run, as `compare.py` reads them, and `switch.json` once.
+one vmstat for each run, as `compare.py` reads them.
 """
 
 import argparse
@@ -26,8 +26,8 @@ APPS_PER_OWNER = 90
 QUIET_FOR = 120  # seconds without a new backup, after which a cluster is settled
 SETTLE_LIMIT = 1800
 SAMPLE_EVERY = 10
+WARM_UP = 60  # seconds measured of the pair that does not count
 PASS = 70  # seconds in which every node ends a pass
-WRITER_DOWN = 180
 MIB = 1 << 20
 SNAPSHOT = re.compile(r"^(\d{20})\..*\.snap$")
 REQUESTS = re.compile(r'^http_requests_total\{method="[^"]*",path="([^"]*)",status="[^"]*",group="([^"]*)"\} (\d+)', re.M)
@@ -215,6 +215,7 @@ def main():
     def fill(side):
         """A cluster of `side`, with its cluster version, filled and stopped. Answers its directory."""
         work = root / f"filled-{side}"
+        shutil.rmtree(work, ignore_errors=True)
         c = Cluster(work, cluster="bench", binary=str(a.bin / f"merod-{side}"))
         work.mkdir()
         c.start()
@@ -243,7 +244,7 @@ def main():
         c.start(timeout=300)
         return c, json.loads((work / "apps.json").read_text())
 
-    def one_run(side):
+    def one_run(side, secs):
         by_follower = side == "change"
         c, apps = started(side)
         ids = dict.fromkeys(app["app"] for app in apps)
@@ -252,8 +253,8 @@ def main():
         version, errors, writes = c.version(), [], 0
         (cpu, wrote), (routes, size), start = c.used(), c.asked(), time.monotonic()
         if active := WRITTEN_APPS[a.shape]:
-            writes = write_steadily(c, apps[:active], dict(led), start + a.secs, errors)
-        time.sleep(max(0, start + a.secs - time.monotonic()))
+            writes = write_steadily(c, apps[:active], dict(led), start + secs, errors)
+        time.sleep(max(0, start + secs - time.monotonic()))
         minutes = (time.monotonic() - start) / 60
         (cpu_after, wrote_after), (routes_after, size_after) = c.used(), c.asked()
         routes = less(routes_after, routes)
@@ -279,86 +280,11 @@ def main():
             "elections": sum(now[app] != led[app] for app in ids), "misplaced": len(wrong),
         }
 
-    def at_rest(c, apps):
-        newest, mib = c.newest(), c.backups_mib()
-        return {
-            "backup directories: MiB": mib,
-            "for each app: KiB": mib * 1024 / len(apps),
-            "for each app: nodes with a backup": sum(app in n for n in newest.values() for app in apps) / len(apps),
-            "for each app: backups": len(c.snapshots(apps)) / len(apps),
-        }
-
-    def absence(c, apps, by_follower):
-        """The node away for three minutes that wrote the most of the newest backups. Which apps got
-        new backups by what it was to them, how often each app's leader changed, and at what
-        indexes."""
-        led, newest, had = leaders(c, apps), c.newest(), c.snapshots(apps)
-        wrote = {i: {app for app in apps if newest[i].get(app, -1) == max(n.get(app, -1) for n in newest.values())
-                     and (led[app][0] == i) != by_follower} for i in c.ids}
-        away = max(c.ids, key=lambda i: len(wrote[i]))
-        part = {app: "led by it" if led[app][0] == away else "backed up by it" if app in wrote[away] else "neither"
-                for app in apps}
-
-        def new_since(before, then):
-            now, new, moved = c.snapshots(apps), {}, {}
-            for f in now - before:
-                on = next(i for i in c.ids if f.is_relative_to(c.backups(i)))
-                kind = f"{part[f.parent.name]}, on {'it' if on == away else 'another'}"
-                new[kind] = new.get(kind, 0) + 1
-            leaders_now = leaders(c, apps)
-            for app in apps:
-                if leaders_now[app][1] != then[app][1]:
-                    moved[part[app]] = moved.get(part[app], 0) + 1
-            return now, leaders_now, {"new backups": dict(sorted(new.items())), "apps with a new term": moved}
-
-        out = {"apps": {p: list(part.values()).count(p) for p in sorted(set(part.values()))}}
-        c.kill(away)
-        time.sleep(WRITER_DOWN)
-        had, led, out["while it was away"] = new_since(had, led)
-        c.start_node(away)
-        out |= settle(c, apps, None) | at_rest(c, apps)
-        _, _, out["once it was back"] = new_since(had, led)
-        return out
-
-    def switch():
-        """A cluster of the base that goes over to the change with its backups, and on either side a
-        node away for three minutes. Told, not judged."""
-        out = {}
-
-        def told(name, what):
-            out[name] = what
-            print(f"== {name}: {json.dumps(what)}", flush=True)
-            (a.out / "switch.json").write_text(json.dumps(out, indent=1))
-
-        def ids_of(apps):
-            return dict.fromkeys(app["app"] for app in apps)
-
-        c, apps = started("base")
-        ids = ids_of(apps)
-        told("base", settle(c, ids, False) | at_rest(c, ids))
-        told("base, a node away for 3 minutes", absence(c, ids, False))
-        c.stop()
-        c, _ = started("base")
-        settle(c, ids, False)
-        version = c.version()
-        c.stop()
-        c.binaries = {i: str(a.bin / "merod-change") for i in c.ids}
-        c.start(timeout=300)
-        # The leader's backup of before counts until the app changes.
-        told("switched", settle(c, ids, None) | at_rest(c, ids))
-        told("cluster version", [version, c.version()])
-        c.stop()
-        c, apps = started("change")
-        ids = ids_of(apps)
-        settle(c, ids, True)
-        told("change, a node away for 3 minutes", absence(c, ids, True))
-        c.stop()
-
     def report_of(side, name):
         with open(a.out / f"{side}-{name}.vmstat", "w") as stat:
             watch = subprocess.Popen(["vmstat", "-n", "1"], stdout=stat)
             try:
-                return one_run(side)
+                return one_run(side, a.secs if name else WARM_UP)
             finally:
                 watch.terminate()
                 watch.wait()
@@ -366,10 +292,15 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "exits.txt").touch()
     root = Path(tempfile.mkdtemp(prefix="backups-", dir=os.environ.get("RUNNER_TEMP")))
-    for side in ("base", "change"):
-        fill(side)
-    for i in range(a.pairs + 1 if a.pairs else 0):  # 0: the warm-up
-        for side in ("base", "change") if i % 2 else ("change", "base"):
+    # A timer that fires writes to apps that are to be left alone.
+    timers = set(re.findall(rb'"every":"(\w+)"', (a.bin / "kv.wasm").read_bytes()))
+    print(f"the app's timers: {timers}", flush=True)
+    assert timers == {b"24h"}, timers
+    for i in range(a.pairs + 1):  # 0: the warm-up
+        sides = ("base", "change") if i % 2 else ("change", "base")
+        for side in sides:
+            fill(side)
+        for side in sides:
             report = report_of(side, i)
             if report["elections"] or report["misplaced"]:
                 print(f"== pair {i}, {side}, repeated: {json.dumps(report)}", flush=True)
@@ -377,8 +308,6 @@ def main():
             print(f"== pair {i}, {side}: {json.dumps(report)}", flush=True)
             if i:
                 (a.out / f"{side}-{i}.json").write_text(json.dumps(report, indent=1))
-    if a.shape == "quiet":
-        switch()
     shutil.rmtree(root)
 
 
