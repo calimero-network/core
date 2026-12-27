@@ -759,12 +759,22 @@ async fn change_leader(c: &Cluster, org: &str) {
     let leader = |i: usize| node(i).tenant_status(org).and_then(|s| s.leader);
     harness::poll::until(SETTLED, "a leader", || leader(0).is_some()).await;
     let old = leader(0).unwrap();
-    let new = old % 3 + 1;
     let group = node(usize::try_from(old - 1).unwrap()).tenant_replica(org);
-    let raft = group.unwrap().raft();
-    raft.trigger().transfer_leader(new).await.unwrap();
-    harness::poll::until(SETTLED, "the next leader", || {
-        (0..3).all(|i| leader(i) == Some(new))
+    let group = group.unwrap();
+    let next = || {
+        let now = leader(0);
+        now.is_some_and(|n| n != old) && (1..3).all(|i| leader(i) == now)
+    };
+    // A voter slow to take the lead may lose it to an election, which the old leader can win.
+    harness::poll::eventually(SETTLED, "the next leader", || async {
+        if !next() {
+            let soon = calimero_log::testing::soon();
+            let term = group.transfer_leader(old % 3 + 1, soon).await;
+            let term = term.map_err(|e| e.to_string())?;
+            let led = group.led_by_another(term, soon).await;
+            let _by = led.map_err(|e| e.to_string())?;
+        }
+        next().then_some(()).ok_or_else(|| "not yet".to_owned())
     })
     .await;
 }
