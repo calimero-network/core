@@ -14,24 +14,24 @@ class ConsentPageCreateBodyType24Subject:
     """
     Attributes:
         app (str):
-        on (bool):
+        link (str):
     """
 
     app: str
-    on: bool
+    link: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         app = self.app
 
-        on = self.on
+        link = self.link
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "app": app,
-                "on": on,
+                "link": link,
             }
         )
 
@@ -42,11 +42,11 @@ class ConsentPageCreateBodyType24Subject:
         d = dict(src_dict)
         app = d.pop("app")
 
-        on = d.pop("on")
+        link = d.pop("link")
 
         consent_page_create_body_type_24_subject = cls(
             app=app,
-            on=on,
+            link=link,
         )
 
         consent_page_create_body_type_24_subject.additional_properties = d

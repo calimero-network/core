@@ -1683,9 +1683,21 @@ async fn app_teams_scope(
     Json(body): Json<ScopeAppsBody>,
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
+    scope_apps(&node, &p, org, body.apps, body.shared, body.confirm).await
+}
+
+/// Give `apps` their app teams in `org` as `p`: `POST /orgs/{org}/app-teams`, and the
+/// consent page's `addApps`.
+pub(crate) async fn scope_apps(
+    node: &Node,
+    p: &Principal,
+    org: String,
+    apps: Option<Vec<crate::system::ScopeApp>>,
+    shared: Option<bool>,
+    confirm: Option<ConfirmBody>,
+) -> ApiResult {
     let actor = p.account()?;
-    if body
-        .apps
+    if apps
         .as_ref()
         .is_some_and(|a| a.len() > crate::system::MAX_SCOPE_PACKAGES)
     {
@@ -1697,21 +1709,20 @@ async fn app_teams_scope(
     // Before the passkey, as apply answers it: a package the actor may not use is missing.
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let unusable = node.sys(|s| {
-        body.apps
-            .iter()
+        apps.iter()
             .flatten()
             .any(|a| s.package_used(&a.package, &actor, false).is_none())
     });
     if unusable {
         return Err(crate::node::rejected("no such package"));
     }
-    let args = crate::system::scope_apps_args(body.apps.as_deref(), body.shared);
-    let consent = org_consent(&node, &p, &org, "__scope_apps", &args, body.confirm).await?;
+    let args = crate::system::scope_apps_args(apps.as_deref(), shared);
+    let consent = org_consent(node, p, &org, "__scope_apps", &args, confirm).await?;
     Ok(Json(
         node.sys_write(&SystemCmd::ScopeApps {
             org,
-            apps: body.apps,
-            shared: body.shared,
+            apps,
+            shared,
             nonce: b64url(&random::<16>()),
             actor,
             consent,

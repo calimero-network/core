@@ -117,9 +117,9 @@ mod public_links;
 mod updates;
 
 pub use orgs::{
-    EgressSubject, MemberSubject, OrgSubject, RemoveMemberTeamsSubject, RenameOrgSubject,
-    RevokeInviteSubject, SetAllAppsSubject, SetCapabilitiesSubject, SetMemberRoleSubject,
-    SetMemberTeamsSubject, MAX_SUBJECT_ID_BYTES,
+    AddAppsSubject, EgressSubject, MemberSubject, OrgSubject, RemoveMemberTeamsSubject,
+    RenameOrgSubject, RevokeInviteSubject, SetAllAppsSubject, SetCapabilitiesSubject,
+    SetMemberRoleSubject, SetMemberTeamsSubject, MAX_ADD_APPS, MAX_SUBJECT_ID_BYTES,
 };
 
 pub use diff::{capability_sheet, Side};
@@ -287,6 +287,11 @@ pub enum CreateBody {
         subject: OrgSubject,
         return_to: String,
     },
+    /// Add apps to an organization, the asking app's own or others: each gets its app team.
+    AddApps {
+        subject: AddAppsSubject,
+        return_to: String,
+    },
     /// A member's capabilities, or a default.
     SetCapabilities {
         subject: SetCapabilitiesSubject,
@@ -368,6 +373,7 @@ impl CreateBody {
             Self::RevokeInvite { subject, return_to } => (A::RevokeInvite(subject), return_to),
             Self::RenameOrg { subject, return_to } => (A::Rename(subject), return_to),
             Self::DeleteOrg { subject, return_to } => (A::Delete(subject), return_to),
+            Self::AddApps { subject, return_to } => (A::AddApps(subject), return_to),
             Self::SetCapabilities { subject, return_to } => {
                 (A::SetCapabilities(subject), return_to)
             }
@@ -1306,6 +1312,13 @@ async fn manifest_origins(
         .collect())
 }
 
+/// The name the newest release of `package` open to anyone gives it, as the system state holds it.
+pub(crate) fn public_name(node: &Node, package: &str) -> Option<String> {
+    newest_for(node, None, package)?.metadata["name"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// The newest release of `package` that `reader` reads; with none, the newest open to anyone.
 fn newest_for(node: &Node, reader: Option<&str>, package: &str) -> Option<PackageVersion> {
     node.sys(|s| match reader {
@@ -1510,6 +1523,7 @@ async fn create_here(
         | CreateBody::RevokeInvite { .. }
         | CreateBody::RenameOrg { .. }
         | CreateBody::DeleteOrg { .. }
+        | CreateBody::AddApps { .. }
         | CreateBody::SetCapabilities { .. }
         | CreateBody::SetAllApps { .. }
         | CreateBody::SetEgress { .. } => {
@@ -3448,27 +3462,12 @@ pub async fn result(
     if !is_request_id(&id) {
         return Err(unknown_request());
     }
-    let holder = id
-        .split_once('.')
-        .and_then(|(n, _)| n.parse::<u64>().ok())
-        .ok_or_else(unknown_request)?;
     let ask = json!({ "id": id, "account": account, "package": p.bound_app() });
-    if holder == node.config.node_id {
-        return Ok(Json(local_result(&node, &ask)?));
+    let path = "internal/consent/result";
+    match crate::api::ask_holder(&node, &id, path, &ask, unknown_request).await? {
+        None => Ok(Json(local_result(&node, &ask)?)),
+        Some(v) => Ok(Json(v)),
     }
-    let addr = node
-        .sys(|s| s.fleet.nodes.get(&holder).map(|n| n.addr.clone()))
-        .ok_or_else(unknown_request)?;
-    let v = node
-        .peer_post(&addr, "internal/consent/result", &ask)
-        .await
-        .map_err(|e| match e.downcast::<ApiError>() {
-            Ok(api) => api,
-            Err(e) => ApiError::unavailable(&format!(
-                "the node that holds this request did not answer: {e}"
-            )),
-        })?;
-    Ok(Json(v))
 }
 
 fn local_result(node: &Node, ask: &Value) -> Result<Value, ApiError> {

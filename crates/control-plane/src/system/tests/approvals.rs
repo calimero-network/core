@@ -424,3 +424,65 @@ fn the_operator_manages_a_bounded_number_of_packages() {
     );
     let _ok = m.run_unproven(manage(0)).unwrap();
 }
+
+/// The operator's signed names replace each other whole, and a name that is no plain label,
+/// or as long as a generated host's, is refused with nothing changed.
+#[test]
+fn the_operator_names_apps_with_one_signed_map() {
+    use crate::system::{HOST_LABEL_CHARS, MAX_APP_NAMES};
+    let mut m = SystemMachine::default();
+    let _ok = m
+        .run(SystemCmd::Genesis {
+            governance: all(Authority::Owner),
+            release: Some("2.0.0".into()),
+            operator_key: Some(operator_signer().1),
+            nodes: Vec::new(),
+        })
+        .unwrap();
+    let of = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, package)| ((*name).to_owned(), (*package).to_owned()))
+            .collect()
+    };
+    let set = |names: &BTreeMap<String, String>| SystemCmd::SetAppNames {
+        names: names.clone(),
+        proof: signed("cluster", "__app_names", &json!({ "names": names })),
+    };
+
+    let both = of(&[("chat", "com.a.chat"), ("my-crm2", "com.a.crm")]);
+    let first = set(&both);
+    assert_eq!(m.run(first.clone()).unwrap(), json!({ "names": both }));
+    assert!(m.run(first).is_err(), "a signature applies once");
+    let one = of(&[("chat", "com.b.chat")]);
+    let _ok = m.run(set(&one)).unwrap();
+    assert_eq!(m.state.packages.app_names.clone().into_inner(), one);
+
+    let mut other = set(&both);
+    if let SystemCmd::SetAppNames { names, .. } = &mut other {
+        let _evil = names.insert("sign".into(), "com.evil".into());
+    }
+    assert!(m.run(other).is_err(), "signed for other names");
+    let unsigned = SystemCmd::SetAppNames {
+        names: both,
+        proof: Value::Null,
+    };
+    assert!(m.run(unsigned).is_err());
+
+    let generated = "a".repeat(HOST_LABEL_CHARS);
+    let long = "a".repeat(64);
+    for name in ["", "Chat", "a.b", "-a", "a-", "a_b", &generated, &long] {
+        assert!(m.run(set(&of(&[(name, "com.a")]))).is_err(), "{name:?}");
+    }
+    for package in ["", "com a"] {
+        assert!(m.run(set(&of(&[("a", package)]))).is_err(), "{package:?}");
+    }
+    let names = |n: usize| -> BTreeMap<String, String> {
+        (0..n)
+            .map(|i| (format!("a{i}"), "com.a".to_owned()))
+            .collect()
+    };
+    assert!(m.run(set(&names(MAX_APP_NAMES + 1))).is_err());
+    assert_eq!(m.state.packages.app_names.clone().into_inner(), one);
+    let _ok = m.run(set(&names(MAX_APP_NAMES))).unwrap();
+}

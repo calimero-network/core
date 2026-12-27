@@ -885,6 +885,14 @@ export function createRoutes(api: RouteClient) {
       accountPageCreate: (args: operations['account_page_create']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['account_page_create']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/account/requests","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_page_create']['responses'][200]['content']['application/json']>,
       /**
+       * Open an app from a session that may.
+       *
+       * `POST /account/requests/{request}/open` (`account_page_open_app`). **Who:** anyone.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      accountPageOpenApp: (args: operations['account_page_open_app']['parameters']['path'] & operations['account_page_open_app']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['account_page_open_app']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/account/requests/{request}/open","pathParams":["request"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_page_open_app']['responses'][200]['content']['application/json']>,
+      /**
        * Create a deployment.
        *
        * `POST /deployments` (`deployment_create`). **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -1085,6 +1093,21 @@ export function createRoutes(api: RouteClient) {
         route(api, {"method":"DELETE","path":"/deployments/{id}/apps/{app}","pathParams":["id","app"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployment_withdraw']['responses'][200]['content']['application/json']>,
     },
     ops: {
+      /**
+       * The names packages are served at.
+       *
+       * `GET /ops/app-names` (`ops_app_names_get`). **Who:** the ops token.
+       */
+      appNamesGet: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_app_names_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/app-names","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_app_names_get']['responses'][200]['content']['application/json']>,
+      /**
+       * Set the names packages are served at.
+       *
+       * `PUT /ops/app-names` (`ops_app_names_set`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      appNamesSet: (args: operations['ops_app_names_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_app_names_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/ops/app-names","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_app_names_set']['responses'][200]['content']['application/json']>,
       /**
        * What each app runs.
        *

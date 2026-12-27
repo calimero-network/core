@@ -389,6 +389,35 @@ pub(crate) async fn park_call_answer(data_dir: &std::path::Path) {
     let _left = CALL_ANSWERS.update(data_dir, |(_, n)| *n = n.saturating_sub(1));
 }
 
+/// Per node: whether a visitor's held body waits before the leader judges it, and how many wait.
+pub(crate) static VISITOR_BODIES: PerNode<(bool, u32)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` hold every visitor's body it runs a call
+/// with just before it judges the body again (`visitor_body_refusal`), after the gate stored it,
+/// until `hold` is `false`, so a test can change the link in between.
+pub fn hold_visitor_bodies(data_dir: &std::path::Path, hold: bool) {
+    VISITOR_BODIES.set(data_dir, (hold, 0));
+}
+
+/// How many visitors' bodies of the node wait under [`hold_visitor_bodies`].
+pub fn parked_visitor_bodies(data_dir: &std::path::Path) -> u32 {
+    VISITOR_BODIES.get(data_dir).map_or(0, |(_, n)| n)
+}
+
+pub(crate) async fn park_visitor_body(data_dir: &std::path::Path) {
+    if VISITOR_BODIES.update(data_dir, |(hold, n)| {
+        *n += u32::from(*hold);
+        *hold
+    }) != Some(true)
+    {
+        return;
+    }
+    while VISITOR_BODIES.get(data_dir).is_some_and(|(hold, _)| hold) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _left = VISITOR_BODIES.update(data_dir, |(_, n)| *n = n.saturating_sub(1));
+}
+
 /// Nodes whose `GET /internal/segment/{hash}` answers late, by public URL.
 static SLOW_SEGMENT_READS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
 

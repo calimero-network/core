@@ -22,10 +22,12 @@ class RefreshBody:
     Attributes:
         refresh_token (str):
         holder_proof (Union[Unset, RefreshBodyHolderProof]):
+        opens (Union[Unset, list[str]]):
     """
 
     refresh_token: str
     holder_proof: Union[Unset, "RefreshBodyHolderProof"] = UNSET
+    opens: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -37,6 +39,10 @@ class RefreshBody:
         if not isinstance(self.holder_proof, Unset):
             holder_proof = self.holder_proof.to_dict()
 
+        opens: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.opens, Unset):
+            opens = self.opens
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -46,6 +52,8 @@ class RefreshBody:
         )
         if holder_proof is not UNSET:
             field_dict["holderProof"] = holder_proof
+        if opens is not UNSET:
+            field_dict["opens"] = opens
 
         return field_dict
 
@@ -63,9 +71,12 @@ class RefreshBody:
         else:
             holder_proof = RefreshBodyHolderProof.from_dict(_holder_proof)
 
+        opens = cast(list[str], d.pop("opens", UNSET))
+
         refresh_body = cls(
             refresh_token=refresh_token,
             holder_proof=holder_proof,
+            opens=opens,
         )
 
         refresh_body.additional_properties = d
