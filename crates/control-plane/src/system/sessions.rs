@@ -47,6 +47,18 @@ const REFRESH_EXPIRED: Rejection = Rejection::new(RejectionKind::Rejected, "refr
 /// An exchange in a revoked session.
 const SESSION_REVOKED: Rejection = Rejection::new(RejectionKind::Rejected, "session revoked");
 
+/// A session opening an app its passkey did not approve it to open.
+const APP_NOT_APPROVED: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "this session's passkey did not approve opening that app",
+);
+/// A session opened for another account, passkey or browser session than the one opening it, one
+/// not bound to a holder key, one that opens others in turn, or one that outlives a new token.
+const NOT_AN_OPENED_SESSION: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an opened app's session continues the one that opened it, bound to the app's own device key",
+);
+
 /// How long a revoked session is remembered: past every token it could have
 /// minted (sessions live 15 minutes), with room for clock differences.
 pub const REVOKED_SESSION_KEEP_SECS: u64 = 60 * 60;
@@ -58,6 +70,10 @@ pub const REVOKED_SESSION_KEEP_SECS: u64 = 60 * 60;
 /// one record per exchange for the tokens' 30 days, about 700 for one in steady use, held by every
 /// replica of its group.
 pub const MAX_ROTATED_PER_SESSION: usize = 8;
+
+/// The most live tokens a session holds, its own and the apps' it opened: past it, the opened
+/// one closest to its expiry goes, and that app signs in or is opened again.
+pub const MAX_TOKENS_PER_SESSION: usize = 32;
 
 /// The sessions area's tables. [`SystemState`] holds them flattened (`sessions`), so the
 /// state's rows and its JSON are what they were when these were its own fields: each keeps its
@@ -168,6 +184,7 @@ fn rotated_only(mut record: RefreshRecord) -> RefreshRecord {
     record.registration = String::new();
     record.key = String::new();
     record.opened_at = 0;
+    record.opens = BTreeSet::new();
     record
 }
 
@@ -187,6 +204,13 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             now,
             signature,
         } => authorize_exchange(proofs, old_hash, new_hash, record, *now, signature),
+        SystemCmd::OpenAppSession {
+            from,
+            hash,
+            record,
+            now,
+            signature,
+        } => authorize_opening(proofs, from, hash, record, *now, signature),
         SystemCmd::RefreshReused {
             hash,
             now,
@@ -251,6 +275,8 @@ fn authorize_exchange(
         // (or binds an unbound one) in an exchange.
         || old.holder != record.holder
         || old.registration != record.registration
+        // The passkey approved these; an exchange only gives some up.
+        || !record.opens.is_subset(&old.opens)
     {
         return Err(OTHER_SESSION);
     }
@@ -263,6 +289,49 @@ fn authorize_exchange(
         now,
     );
     crate::proof::verify_refresh_use(&old.key, &message, signature)?;
+    Ok(None)
+}
+
+/// Another app's session, opened by the holder of the live token `from`: an app the session's
+/// passkey approved, in the same session, signed with that token's key.
+fn authorize_opening(
+    proofs: &Proofs<'_>,
+    from: &str,
+    hash: &str,
+    record: &RefreshRecord,
+    now: u64,
+    signature: &str,
+) -> Result<Option<String>, Rejection> {
+    let opener = proofs
+        .s
+        .sessions
+        .refresh
+        .get(from)
+        .ok_or(UNKNOWN_REFRESH_TOKEN)?;
+    if opener.key.is_empty() {
+        return Err(REFRESH_WITHOUT_KEY);
+    }
+    if !record
+        .app
+        .as_ref()
+        .is_some_and(|app| opener.opens.contains(app))
+    {
+        return Err(APP_NOT_APPROVED);
+    }
+    if opener.account != record.account
+        || opener.session != record.session
+        || opener.passkey != record.passkey
+        || opener.opened_at != record.opened_at
+        || opener.holder.is_none()
+        || record.holder.is_none()
+        || record.key.is_empty()
+        || !record.opens.is_empty()
+        || record.expires_at > now.saturating_add(record.ttl())
+    {
+        return Err(NOT_AN_OPENED_SESSION);
+    }
+    let message = crate::proof::open_app_message(from, hash, record, now);
+    crate::proof::verify_refresh_use(&opener.key, &message, signature)?;
     Ok(None)
 }
 
@@ -296,6 +365,13 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             now,
             ..
         } => use_refresh(state, old_hash, new_hash, record, now),
+        SystemCmd::OpenAppSession {
+            from,
+            hash,
+            record,
+            now,
+            ..
+        } => open_app_session(state, &from, hash, record, now),
         SystemCmd::PutSession {
             hash,
             record,
@@ -366,6 +442,42 @@ fn use_refresh(
     state.note_rotated(old_hash, old);
     state.sessions.insert(new_hash, record);
     state.prune_sessions(now);
+    Ok(Value::Null)
+}
+
+/// Keep an opened app's token beside its session's ([`authorize_opening`]), at most
+/// [`MAX_TOKENS_PER_SESSION`] of them.
+fn open_app_session(
+    state: &mut SystemState,
+    from: &str,
+    hash: String,
+    record: RefreshRecord,
+    now: u64,
+) -> Result<Value, Rejection> {
+    let sessions = &mut state.sessions;
+    if sessions.known(&hash) {
+        return Err(REFRESH_ISSUED);
+    }
+    let opener = sessions.refresh.get(from).ok_or(UNKNOWN_REFRESH_TOKEN)?;
+    if opener.expires_at <= now {
+        return Err(REFRESH_EXPIRED);
+    }
+    if sessions.is_revoked(&opener.session) {
+        return Err(SESSION_REVOKED);
+    }
+    let mut opened = sessions.refresh.find(
+        "session",
+        &rows::owned(shard::Family::Sessions, &opener.session),
+        None,
+        None,
+    );
+    let over = (opened.len() + 1).saturating_sub(MAX_TOKENS_PER_SESSION);
+    opened.retain(|(held, _)| held != from);
+    opened.sort_by(|(a, x), (b, y)| (x.expires_at, a).cmp(&(y.expires_at, b)));
+    for (oldest, _) in opened.into_iter().take(over) {
+        let _gone = sessions.remove(&oldest);
+    }
+    sessions.insert(hash, record);
     Ok(Value::Null)
 }
 
