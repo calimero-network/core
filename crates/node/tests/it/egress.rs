@@ -630,8 +630,9 @@ async fn a_running_action_goes_by_roots_mirror_once_its_node_has_no_copy() {
 }
 
 /// Moves the app of a running action to an organization whose egress is off, or only as far as its
-/// own organization letting it go unless it `lands`; why the action's next request is refused.
-async fn refused_after_a_move(lands: bool) -> String {
+/// own organization letting it go unless it `lands`; why the action's next request is refused, and
+/// why one of an action started after the move.
+async fn refused_after_a_move(lands: bool) -> [String; 2] {
     let (c, alice, mut pk, _org, app) = approved_app().await;
     let runs = c.app_leader(&app).unwrap();
     let made = alice.orgs().create("target", None, None).await;
@@ -654,18 +655,24 @@ async fn refused_after_a_move(lands: bool) -> String {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
     moving.ends().await;
-    ended(&alice, &app, "slow", &id).await.unwrap_err()
+    let running = ended(&alice, &app, "slow", &id).await.unwrap_err();
+    [running, enrich(&alice, &app, "next").await.unwrap_err()]
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_running_action_follows_its_apps_move_to_another_organization() {
-    let refused = refused_after_a_move(true).await;
-    assert_plain_reason(&refused, "EgressOff: its organization turned egress off");
+    let off = "EgressOff: its organization turned egress off";
+    let [running, next] = refused_after_a_move(true).await;
+    // Its request may come before the app has landed.
+    let unplaced = calimero_outbound::APP_UNPLACED;
+    let early = running.contains(unplaced);
+    assert_plain_reason(&running, if early { unplaced } else { off });
+    assert_plain_reason(&next, off);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_running_action_sends_nothing_while_its_node_cannot_see_where_its_app_moved() {
-    let refused = refused_after_a_move(false).await;
+    let [refused, _] = refused_after_a_move(false).await;
     assert_plain_reason(&refused, calimero_outbound::APP_UNPLACED);
     assert!(!refused.contains("EgressOff"), "{refused}");
 }

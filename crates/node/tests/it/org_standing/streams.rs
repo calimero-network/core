@@ -453,38 +453,42 @@ async fn an_app_that_arrived_where_this_node_is_behind_is_waited_for_there() {
     a_moved_app_is_judged_where_it_is(true).await;
 }
 
-/// A grant taken away counts though root's mirror of the app still shows it, and so it does once
-/// the app's organization let it go.
+/// A grant taken away counts though root's mirror of the app still shows it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_grant_taken_away_ends_the_stream_though_roots_mirror_shows_it() {
-    for moves in [false, true] {
-        let mut p = placed(0).await;
-        let target = another_org(&mut p).await;
-        let features = p
-            .node(p.entry)
-            .require_features(&[Feature::CarriedStandings]);
-        features.await.unwrap();
-        let group = session_led_elsewhere(&mut p).await;
-        let mut stream = presence(&p.bob, &p.app).await;
-        let node = Arc::clone(p.node(p.entry));
-        p.hold_mirrors(true);
-        let _ok = p.alice.apps().access(&p.app, vec![]).await.unwrap();
-        if moves {
-            let session = hold_session(&p, group).await;
-            publish_on(&node, &p.app, 1);
-            let early = tokio::time::timeout(HELD, stream.next()).await;
-            assert!(early.is_err(), "the session is waited for: {early:?}");
-            let moving = p.lagging(&target, Lag::LetGo).await;
-            drop(session);
-            assert_eq!(next(&mut stream).await, None, "moved: {moves}");
-            moving.ends().await;
-        } else {
-            publish_on(&node, &p.app, 1);
-            assert_eq!(next(&mut stream).await, None, "moved: {moves}");
-            assert!(!node.sys(|s| s.apps.records[&p.app].access.0.is_empty()));
-            p.hold_mirrors(false);
-        }
-    }
+    let p = placed(0).await;
+    let mut stream = presence(&p.bob, &p.app).await;
+    let node = Arc::clone(p.node(p.entry));
+    p.hold_mirrors(true);
+    let _ok = p.alice.apps().access(&p.app, vec![]).await.unwrap();
+    publish_on(&node, &p.app, 1);
+    assert_eq!(next(&mut stream).await, None);
+    assert!(!node.sys(|s| s.apps.records[&p.app].access.0.is_empty()));
+    p.hold_mirrors(false);
+}
+
+/// Once the app's organization let it go, its stream ends where the node cannot see where it went,
+/// though root's record still shows the grant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stream_ends_while_its_node_cannot_see_where_its_app_moved() {
+    let mut p = placed(0).await;
+    let target = another_org(&mut p).await;
+    let features = p
+        .node(p.entry)
+        .require_features(&[Feature::CarriedStandings]);
+    features.await.unwrap();
+    let group = session_led_elsewhere(&mut p).await;
+    let mut stream = presence(&p.bob, &p.app).await;
+    let node = Arc::clone(p.node(p.entry));
+    let session = hold_session(&p, group).await;
+    publish_on(&node, &p.app, 1);
+    let early = tokio::time::timeout(HELD, stream.next()).await;
+    assert!(early.is_err(), "the session is waited for: {early:?}");
+    let moving = p.lagging(&target, Lag::LetGo).await;
+    drop(session);
+    assert_eq!(next(&mut stream).await, None);
+    assert!(!node.sys(|s| s.apps.records[&p.app].access.0.is_empty()));
+    moving.ends().await;
 }
 
 /// The stream of an app whose organization is deleted ends at its next change.

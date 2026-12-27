@@ -2194,6 +2194,27 @@ async fn a_message_waits_while_its_node_cannot_see_where_the_sender_moved() {
     w.refused_across_organizations().await;
 }
 
+/// A message whose sender and target both moved to one organization is delivered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_message_whose_apps_both_moved_is_delivered() {
+    let w = world(true, true).await;
+    w.pause_xcalls(true);
+    let ids = std::slice::from_ref(&w.id);
+    let _sent = w.send(&w.peer, "takeBytes", ids).await.unwrap();
+    for app in [&w.sender, &w.peer] {
+        w.moves(0, app, Lag::LetGo).await.ends().await;
+    }
+    w.pause_xcalls(false);
+    w.until_held(&w.peer, &w.id).await;
+    let node = w.node(w.c.app_leader(&w.sender).unwrap());
+    let g = node.hosted(&w.sender).unwrap();
+    until(EVENTUALLY, "nothing is left to send", || {
+        g.read_local(|m, _| m.xcalls_report()["pending"] == 0)
+    })
+    .await;
+    assert!(g.read_local(|m, _| m.dead_letters()).is_empty());
+}
+
 /// A target that moves while its caller's standing is waited for is judged where it is now.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_target_that_moves_while_its_caller_is_judged_is_judged_again() {
