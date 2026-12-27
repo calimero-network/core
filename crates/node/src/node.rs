@@ -1362,6 +1362,13 @@ pub(crate) fn file_too_large() -> ApiError {
     )
 }
 
+/// `401 UNAUTHENTICATED` for a visitor whose public link no longer admits visitors (revoked,
+/// expired or turned off), judged on fresh state after its credential was taken
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+pub(crate) fn link_no_longer_admits() -> ApiError {
+    ApiError::unauthenticated("this public link no longer admits visitors")
+}
+
 pub(crate) fn part_too_large() -> ApiError {
     ApiError::new(
         413,
