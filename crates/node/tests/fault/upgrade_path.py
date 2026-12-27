@@ -167,9 +167,8 @@ class Account(suite.Account):
     def cli(self, *args, node=None):
         target = node or self.order(about=args)[0]
         self._carry_session(self.c.url(target))
-        out = self.c.cli(target, *args, home=self.home)
-        self.session_url = self.c.url(target)
-        return out
+        self.session_url = self.c.url(target)  # also when the command fails: it may have refreshed
+        return self.c.cli(target, *args, home=self.home)
 
     def _carry_session(self, url):
         path = self.home / "meroctl" / "sessions.json"
@@ -177,7 +176,8 @@ class Account(suite.Account):
             return
         sessions = json.loads(path.read_text())
         if self.session_url in sessions:
-            sessions[url] = sessions[self.session_url]
+            # Moved, not copied: a refresh may spend the token, and a spent copy ends the session.
+            sessions[url] = sessions.pop(self.session_url)
             path.write_text(json.dumps(sessions, indent=2))
 
     def order(self, node=None, about=None):
