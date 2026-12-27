@@ -537,7 +537,9 @@ pub fn check_ours(
     let kept = dir.join(KEYS).join(release);
     let (mut ours, mut unknown, mut unopened) = (false, None, Vec::new());
     if kept.exists() {
-        let bytes = read_at_most(&kept, MAX_KEY_FILE_BYTES)?.unwrap_or_default();
+        let bytes = read_at_most(&kept, MAX_KEY_FILE_BYTES)
+            .map_err(|e| naming(&kept, &e))?
+            .unwrap_or_default();
         match crate::cluster_key::unwrap(storage_key, &bytes) {
             Ok(k) if k == *cluster_key => ours = true,
             Ok(_) => eyre::bail!(
@@ -626,7 +628,8 @@ pub fn keep_cluster_key(
             &crate::cluster_key::wrap(storage_key, cluster_key)?,
         )?;
     }
-    let kept = read_at_most(&file, MAX_KEY_FILE_BYTES)?
+    let kept = read_at_most(&file, MAX_KEY_FILE_BYTES)
+        .map_err(|e| naming(&file, &e))?
         .and_then(|bytes| crate::cluster_key::unwrap(storage_key, &bytes).ok());
     if kept != Some(*cluster_key) {
         eyre::bail!(
@@ -658,6 +661,11 @@ fn read_at_most(path: &Path, max: u64) -> std::io::Result<Option<Vec<u8>>> {
     Ok((bytes.len() as u64 <= max).then_some(bytes))
 }
 
+/// `e`, met at `path`, with the path in its text.
+fn naming(path: &Path, e: &std::io::Error) -> std::io::Error {
+    std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
 /// When `dir`'s copy of K_c for `release` was written, Unix seconds.
 #[must_use]
 pub fn key_copy_written_at(dir: &Path, release: &str) -> Option<u64> {
@@ -685,7 +693,9 @@ pub fn cluster_key_from(dir: &Path, storage_key: &[u8; 32]) -> eyre::Result<[u8;
         if !plain_name(&name) {
             continue;
         }
-        let Some(bytes) = read_at_most(&entry.path(), MAX_KEY_FILE_BYTES)? else {
+        let Some(bytes) = read_at_most(&entry.path(), MAX_KEY_FILE_BYTES)
+            .map_err(|e| naming(&entry.path(), &e))?
+        else {
             continue;
         };
         if let Ok(key) = crate::cluster_key::unwrap(storage_key, &bytes) {
@@ -803,10 +813,7 @@ fn read_note(at: &Path, name: &str) -> std::io::Result<Option<Option<Vec<u8>>>> 
     let path = at.join(name);
     match read_at_most(&path, MAX_NOTE_BYTES) {
         Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
-        Err(e) => Err(std::io::Error::new(
-            e.kind(),
-            format!("{}: {e}", path.display()),
-        )),
+        Err(e) => Err(naming(&path, &e)),
         Ok(noted) => Ok(Some(noted)),
     }
 }
@@ -1096,7 +1103,8 @@ pub fn code(dir: &Path, cluster_key: &[u8; 32]) -> eyre::Result<Vec<(String, Vec
         if !plain_name(&hash) {
             continue;
         }
-        let bytes = read_at_most(&entry.path(), MAX_CODE_FILE_BYTES)?
+        let bytes = read_at_most(&entry.path(), MAX_CODE_FILE_BYTES)
+            .map_err(|e| naming(&entry.path(), &e))?
             .and_then(|sealed| sealer.open(hash.as_bytes(), &sealed).ok())
             .filter(|b| hex::encode(ring::digest::digest(&ring::digest::SHA256, b)) == hash);
         match bytes {
@@ -2642,32 +2650,77 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink("f", &link).unwrap();
         assert_eq!(read_at_most(&link, 4).unwrap().unwrap(), b"1234");
 
+        let refused = "it is not a plain file";
+        let named = format!("{}: {refused}", pipe.display());
         type Reads = fn(&Path) -> Option<String>;
-        let reads: [(&str, Reads); 4] = [
-            ("a small file", |at| {
-                read_at_most(at, 4).err().map(|e| e.to_string())
-            }),
-            ("a file's hash", |at| {
-                file_sha256(at).err().map(|e| e.to_string())
-            }),
-            ("a backup", |at| {
-                let read = listed_segments(&[7; 32], 1, "1-1-a", at, true);
-                read.err().map(|e| e.to_string())
-            }),
-            ("the kept key", |at| {
-                let dir = at.parent().unwrap().parent().unwrap();
-                let read = check_ours(dir, "1.0.0", &[1; 32], &[7; 32]);
-                read.err().map(|e| e.to_string())
-            }),
+        let reads: [(&str, Reads, &str); 7] = [
+            (
+                "a small file",
+                |at| read_at_most(at, 4).err().map(|e| e.to_string()),
+                refused,
+            ),
+            (
+                "a file's hash",
+                |at| file_sha256(at).err().map(|e| e.to_string()),
+                refused,
+            ),
+            (
+                "a backup",
+                |at| {
+                    let read = listed_segments(&[7; 32], 1, "1-1-a", at, true);
+                    read.err().map(|e| e.to_string())
+                },
+                refused,
+            ),
+            (
+                "the kept key",
+                |at| {
+                    let dir = at.parent().unwrap().parent().unwrap();
+                    let read = check_ours(dir, "1.0.0", &[1; 32], &[7; 32]);
+                    read.err().map(|e| e.to_string())
+                },
+                &named,
+            ),
+            (
+                "the key to keep",
+                |at| {
+                    let dir = at.parent().unwrap().parent().unwrap();
+                    let kept = keep_cluster_key(dir, "1.0.0", &[1; 32], &[7; 32]);
+                    kept.err().map(|e| e.to_string())
+                },
+                &named,
+            ),
+            (
+                "any kept key",
+                |at| {
+                    let dir = at.parent().unwrap().parent().unwrap();
+                    let key = cluster_key_from(dir, &[1; 32]);
+                    key.err().map(|e| e.to_string())
+                },
+                &named,
+            ),
+            (
+                "a note",
+                |at| {
+                    let name = at.file_name().unwrap().to_str().unwrap();
+                    let note = read_note(at.parent().unwrap(), name);
+                    note.err().map(|e| e.to_string())
+                },
+                &named,
+            ),
         ];
-        for (what, read) in reads {
+        for (what, read, refused) in reads {
             let (tell, told) = std::sync::mpsc::channel();
             let at = pipe.clone();
             let _reader = std::thread::spawn(move || tell.send(read(&at)));
             let e = told.recv_timeout(Duration::from_secs(5));
             let e = e.unwrap_or_else(|_| panic!("{what}: still waits for the pipe"));
-            assert_eq!(e.as_deref(), Some("it is not a plain file"), "{what}");
+            assert_eq!(e.as_deref(), Some(refused), "{what}");
         }
+        std::os::unix::fs::symlink(KEYS, dir.path().join(CODE)).unwrap();
+        let e = code(dir.path(), &[7; 32]).unwrap_err().to_string();
+        let kept = dir.path().join(CODE).join("1.0.0");
+        assert_eq!(e, format!("{}: {refused}", kept.display()));
     }
 
     /// Two backups of each subject, and a check of them made once their directories were settled.
