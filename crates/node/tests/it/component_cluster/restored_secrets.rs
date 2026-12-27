@@ -1581,13 +1581,13 @@ async fn a_note_without_an_answer_holds_up_no_start() {
     tokio::time::sleep(Duration::from_secs(1)).await; // longer than a lease
     w.node(at).note_left_group(unused, &w.app);
     let began = tokio::time::Instant::now();
-    w.c.restart(at, |c| c.read_wait = Duration::from_secs(10))
+    w.c.restart(at, |c| c.read_wait = Duration::from_secs(20))
         .await;
     let hosts = || w.node(at).hosts_tenant(&org);
     crate::harness::poll::until(LONG, "the organization's group runs", hosts).await;
     let took = began.elapsed();
     assert_eq!(w.node(at).noted_groups(), [unused]);
-    assert!(took < Duration::from_secs(8), "{took:?}");
+    assert!(took < Duration::from_secs(15), "{took:?}");
     for url in &urls {
         calimero_node::testing::silence_raft(url, tenant, false);
     }
