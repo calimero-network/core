@@ -57,7 +57,9 @@ with mode `0600`: it may hold the ops token or a development storage key.
 merod [--node NAME] run [NODE FLAGS] [--accept-rollback]
 ```
 
-Starts the node and serves until `Ctrl-C`. The configuration is the node's file
+Starts the node and serves until SIGINT (`Ctrl-C`) or SIGTERM (systemd, Docker),
+which let open requests finish and close the store; a second signal ends the
+process at once. The configuration is the node's file
 (if `--node` is given and the file exists) with every flag and `MEROD_*`
 variable given here overriding it for this run. A container can therefore run
 with flags or environment variables only, no `init` and no `--node`, as long as
@@ -200,7 +202,7 @@ storage key for cluster `local`, raw WASM uploads allowed, frontends served
 under `--apps-domain` (default `localhost`), backups under `{dir}/backups`.
 Node 1 bootstraps the system group; each app gets `min(N, 3)` replicas. It
 prints the node URLs, the state directory, the ops token and the two
-`meroctl` commands that connect to it, then runs until `Ctrl-C`.
+`meroctl` commands that connect to it, then runs until SIGINT (`Ctrl-C`) or SIGTERM.
 `meroctl local up` runs it in the background and saves it as the node `local`
 ([meroctl](/operate/meroctl/)).
 

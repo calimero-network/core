@@ -1132,8 +1132,8 @@ from root's copy). Each is founded with the voters root's first `FoundGroup`
 for it records, preferably by the voter at `group % voters`, which becomes its
 first leader, so the session load spreads from the start (by any of them once
 it has waited `founding_grace` unformed; "Membership of the system-family
-groups" below); `calimero_log::Group::transfer_leader` is a stub, so leadership
-is not moved back after an election puts it elsewhere; a group the founding
+groups" below); leadership is not moved back after an election or a stopping
+node puts it elsewhere; a group the founding
 voter could not initialize yet (voters not all known at start) is initialized on a
 later reconcile. Refresh tokens of a sharded session are `rt_s<shard>.<random>`
 (`shard::refresh_prefix`, opaque to clients); `UseRefresh`, `CreateRefresh`,

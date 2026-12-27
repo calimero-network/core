@@ -379,9 +379,8 @@ rest, deleting their data from that node.
   first app a cluster creates is unchanged (its lowest-id replica still leads);
   each later app moves one node along. It is ordered on the leader, before the
   entry, so every node applies the same order and apply never recomputes it; the
-  order spreads the initial leadership only, since core moves leadership no
-  further (`Group::transfer_leader` is not implemented; a leader voted out of its
-  group hands leadership on, as [Removing nodes](#removing-nodes) says), and ongoing balance is the
+  order spreads the initial leadership only, since core does not even out the
+  apps' leaders later ([Handing leadership on](#handing-leadership-on)), and ongoing balance is the
   cluster manager's. The first replica stays one that holds the group: a
   move keeps the current replicas first in every list it records, and the
   nodes it adds after them, so a node that has not joined yet never forms a
@@ -559,6 +558,34 @@ have one replica; a replica move (`ops placement`, then `ops move`) spreads them
 [Growing a cluster](/operate/deployment/#growing-a-cluster) draws the whole
 sequence.
 
+## Handing leadership on
+
+A leader can ask another voter to take its place (`Group::transfer_leader`), so the group has a new
+leader at once instead of after an election timeout.
+It asks only a voter that answers now and holds the leader's log, while the group's members are
+settled.
+From the moment it asks, it refuses writes and strong reads, naming the voter as the leader.
+If that voter does not take over, the group elects a leader as after a failure.
+
+The voters elect the new leader without waiting for the old leader's
+[read lease](/protocol/reads/#strong-views-use-a-lease) to end.
+So a leader drops its lease before it asks and takes none in that term again, and a leader voted out
+of its group takes none.
+
+A node that stops uses it (`Node::hand_leads_on`): it hands on every group it leads, the system group
+last, within 3 seconds for all of them together, and takes no lead from then on.
+It asks for the groups in use first and for the quiet ones after them, 16 at a time.
+Of the voters that answer it asks the one furthest along first, and each leaves the ones after it
+their share of the time.
+A group with no majority that answers is left alone, so a cluster of one node stops at once.
+A voter that was asked is given a second to take over; the node does not need to hear of it, since
+the proxy in front of it may have stopped first, and asks no second voter.
+Left to an election, as after a crash, are a group whose members are changing, one of which no voter
+holds the leader's log in time, one whose voter does not take the lead it was asked to take, and one
+whose turn did not come within the time for all of them.
+The log says how many groups were handed on, asked without hearing of the new leader, and left, and
+then how long each step of the stop took (`the node stopped`).
+
 ## Upgrading the on-disk format
 
 The store names its format (`calimero_log::STORE_FORMAT`, 1) in the sealed node
@@ -600,9 +627,8 @@ across the sorted set by how many apps already exist, so the initial leader roun
 nodes; the first app a cluster creates is unchanged (its lowest-id replica still leads) and each
 later app moves one along. The leader orders the set before it records it in the entry, so apply
 never recomputes it and no node disagrees across a mixed-version rollout. It changes the order only,
-never the set, and never a group that already exists: core does not move a live group's leadership
-(`Group::transfer_leader` is not implemented; only a leader voted out of its group hands it on), so evening out leadership after failovers, or as the fleet
-grows, is the cluster manager's through replica moves.
+never the set, and never a group that already exists: core does not even out the apps' leaders, so
+doing that after failovers, or as the fleet grows, is the cluster manager's through replica moves.
 
 ### Joining nodes
 
@@ -716,9 +742,11 @@ Metrics: `calimero_group_stopped`, `calimero_group_restarts_total`.
 
 Code: `Running::stop`.
 
-Cancel the tasks, drain the server (2 s), stop the groups, then wait (up to `STOP_WAIT`, 10 s) until
-the store is closed (`Engine::store_watch`): a task still running holds the RocksDB lock that
-`inspect` or a restart in the same process needs.
+[Hand on the groups it leads](#handing-leadership-on) (up to 3 s, while it serves on), cancel the
+tasks, drain the server (2 s), stop the groups, end the messages still on their way to a peer
+(`PeerTransport`), then wait (up to `STOP_WAIT`, 10 s) until the store is closed
+(`Engine::store_watch`): a task still running holds the RocksDB lock that `inspect` or a restart in
+the same process needs.
 
 ### State digests
 

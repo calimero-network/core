@@ -1624,8 +1624,8 @@ async fn a_cluster_that_lost_its_system_majority_is_founded_again_from_a_survivo
             .await
     );
     let name = old.name.clone();
-    old.stop(1).await;
-    old.stop(2).await;
+    old.crash(1).await;
+    old.crash(2).await;
     // Without a majority, the survivor leads nothing; it still backs up all it holds.
     let out = ops_at(&old, 0)
         .await

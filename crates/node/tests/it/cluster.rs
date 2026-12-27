@@ -25,6 +25,7 @@ mod cluster_version;
 mod founding;
 mod frontends;
 mod governance;
+mod leads;
 mod membership;
 mod metrics;
 mod ops;
@@ -149,6 +150,12 @@ impl Cluster {
             joined.push(self.nodes.len() - 1);
         }
         joined
+    }
+
+    /// Stop node `i` as a crash does: its groups first, so it hands no lead on.
+    pub async fn crash(&mut self, i: usize) {
+        self.nodes[i].as_ref().unwrap().node.engine.shutdown().await;
+        self.stop(i).await;
     }
 
     /// Stop node `i` and start it again on its data directory, as a restart

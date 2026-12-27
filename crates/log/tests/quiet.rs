@@ -56,9 +56,18 @@ struct Net {
     late_alive_ms: AtomicU64,
     /// Told when this group's next heartbeat leaves.
     first_heartbeat: Mutex<Option<(GroupId, oneshot::Sender<()>)>>,
+    /// The next heartbeat of each of these groups to each of these nodes is lost on the way.
+    lose_heartbeats: Mutex<Vec<(GroupId, NodeId)>>,
 }
 
 impl Net {
+    fn loses_heartbeat(&self, group: GroupId, target: NodeId, request: &RpcRequest) -> bool {
+        let empty = matches!(request, RpcRequest::Append(r) if r.entries.is_empty());
+        let mut lose = self.lose_heartbeats.lock().unwrap();
+        let at = lose.iter().position(|l| empty && *l == (group, target));
+        at.map(|at| lose.remove(at)).is_some()
+    }
+
     fn loses_alive(&self) -> bool {
         let one_less = |n: u64| n.checked_sub(1);
         self.lose_alive
@@ -144,6 +153,12 @@ impl Transport for Wire {
             for (g, r) in &items {
                 self.count(*g, r);
             }
+        }
+        if items
+            .iter()
+            .any(|(g, r)| self.net.loses_heartbeat(*g, target, r))
+        {
+            return Box::pin(std::future::pending());
         }
         Box::pin(async move {
             let answers = engine?.handle_rpc_batch(items).await;
@@ -658,5 +673,134 @@ async fn a_wait_ends_when_the_group_goes_quiet_and_none_begins_in_a_quiet_group(
     }
     let after = led_again_after(&c, 1, lid).await;
     assert!(after < Duration::from_secs(8), "{after:?}");
+    c.shutdown().await;
+}
+
+/// A quiet group that wakes on a node about to stop turns its elections on no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_that_wakes_on_a_node_about_to_stop_stands_for_no_election() {
+    let c = cluster().await;
+    let g = 1;
+    c.stays_quiet(&[1, 2, 3]).await;
+    let (leader, term) = c.leaders(&[1, 2, 3])[&g];
+    let others = [leader % 3 + 1, (leader + 1) % 3 + 1];
+    for n in others {
+        c.engines[&n].take_no_lead();
+    }
+    let soon = calimero_log::testing::soon();
+    let group = &c.replicas[&(leader, g)];
+    let _written = group.write(b"x".to_vec(), soon).await.unwrap();
+    c.until("the group wakes", |c| {
+        others.iter().all(|n| !c.engines[n].is_quiet(g))
+    })
+    .await;
+    let _new = c.net.down.lock().unwrap().insert(leader);
+    tokio::time::sleep(Duration::from_millis(3 * ELECTION_MAX_MS)).await;
+    let now = others.map(|n| c.replicas[&(n, g)].status().term);
+    assert_eq!(now, [term; 2], "one of them stood");
+    c.shutdown().await;
+}
+
+/// A leader check whose heartbeats are lost asks again after one heartbeat, in a quiet group as in
+/// one in use; one whose heartbeats arrive asks each follower once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_check_asks_again_after_one_heartbeat() {
+    let c = cluster().await;
+    let g = 1;
+    c.stays_quiet(&[1, 2, 3]).await;
+    let (leader, _) = c.leaders(&[1, 2, 3])[&g];
+    let group = &c.replicas[&(leader, g)];
+    let (sent, rounds) = (c.heartbeats(), group.confirmations());
+    let _read = group.read_strong(|_, i| i).await.unwrap();
+    let rounds = group.confirmations() - rounds;
+    assert!((1..=2 * rounds).contains(&(c.heartbeats() - sent)));
+
+    let mut late = Vec::new();
+    for (in_use, down) in [(false, false), (false, true), (true, false), (true, true)] {
+        c.stays_quiet(&[1, 2, 3]).await;
+        let (leader, _) = c.leaders(&[1, 2, 3])[&g];
+        let group = &c.replicas[&(leader, g)];
+        let (near, far) = (leader % 3 + 1, (leader + 1) % 3 + 1);
+        if in_use {
+            let soon = calimero_log::testing::soon();
+            let _written = group.write(b"x".to_vec(), soon).await.unwrap();
+            c.until("the group wakes", |c| !c.engines[&leader].is_quiet(g))
+                .await;
+        }
+        if down {
+            let _new = c.net.down.lock().unwrap().insert(far);
+        }
+        let mut lost = vec![(g, near)];
+        lost.extend((!down).then_some((g, far)));
+        *c.net.lose_heartbeats.lock().unwrap() = lost;
+        let asked = std::time::Instant::now();
+        let read = group.read_strong(|_, i| i).await;
+        let took = asked.elapsed();
+        assert!(c.net.lose_heartbeats.lock().unwrap().is_empty());
+        if read.is_err() || took > Duration::from_millis(ELECTION_MAX_MS / 2) {
+            late.push(format!(
+                "in use {in_use}, a node down {down}: {read:?} {took:?}"
+            ));
+        }
+        c.net.down.lock().unwrap().clear();
+    }
+    assert!(late.is_empty(), "{late:#?}");
+    c.shutdown().await;
+}
+
+/// A leader the others do not answer refuses a strong read within the longest election timeout,
+/// also when they answered it right before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_without_a_majority_refuses_a_strong_read_in_time() {
+    let c = cluster().await;
+    let g = 1;
+    let (leader, _) = c.leaders(&[1, 2, 3])[&g];
+    let group = &c.replicas[&(leader, g)];
+    for in_use in [true, false] {
+        if in_use {
+            let soon = calimero_log::testing::soon();
+            let _written = group.write(b"x".to_vec(), soon).await.unwrap();
+            let _read = group.read_strong(|_, i| i).await.unwrap();
+        } else {
+            c.until("every group goes quiet", Cluster::all_quiet).await;
+        }
+        let others = (1..=3).filter(|id| *id != leader);
+        c.net.down.lock().unwrap().extend(others);
+        let asked = std::time::Instant::now();
+        let read = group.read_strong(|_, i| i).await;
+        let took = asked.elapsed();
+        assert!(
+            matches!(read, Err(calimero_log::WriteError::Unavailable(_))),
+            "in use {in_use}: {read:?}"
+        );
+        let limit = Duration::from_millis(ELECTION_MAX_MS + 200);
+        assert!(took < limit, "in use {in_use}: {took:?}");
+        c.net.down.lock().unwrap().clear();
+        c.until("every group is led", |c| {
+            c.leaders(&[1, 2, 3]).get(&g).is_some_and(|l| l.0 == leader)
+        })
+        .await;
+    }
+    c.shutdown().await;
+}
+
+/// A quiet group's leader sends no heartbeat by itself: the one that asks the voter to be handed
+/// the lead is sent again when it is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_heartbeat_keeps_no_quiet_group_from_being_handed_on() {
+    let c = cluster().await;
+    for e in c.engines.values() {
+        e.set_transfer_leader(true);
+    }
+    c.stays_quiet(&[1, 2, 3]).await;
+    let g = 1;
+    let (old, _) = c.leaders(&[1, 2, 3])[&g];
+    let to = old % 3 + 1;
+    c.net.lose_heartbeats.lock().unwrap().push((g, to));
+    let soon = calimero_log::testing::soon();
+    let term = c.replicas[&(old, g)].transfer_leader(to, soon).await;
+    assert!(c.net.lose_heartbeats.lock().unwrap().is_empty());
+    let next = c.replicas[&(old, g)].led_by_another(term.unwrap(), soon);
+    assert_eq!(next.await.unwrap(), to);
     c.shutdown().await;
 }

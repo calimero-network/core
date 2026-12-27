@@ -26,8 +26,9 @@ use std::time::Duration;
 use futures_util::{FutureExt, StreamExt as _};
 use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::impls::leader_id_adv::LeaderId;
+use openraft::raft::linearizable_read::LinearizerOption;
 use openraft::raft::WriteOption;
-use openraft::{BasicNode, Instant as _, Precondition, ReadPolicy, ServerState};
+use openraft::{BasicNode, Instant as _, Precondition, ServerState};
 use tokio::sync::{watch, Mutex, Semaphore};
 
 mod cut;
@@ -176,6 +177,7 @@ pub struct HeldProposals {
 }
 
 // What a write was waiting for when its deadline passed ([`WriteError::TimedOut`]).
+const TRANSFER: &str = "waiting for the target of a leader transfer to lead";
 const LOCK: &str = "waiting for the group's earlier proposal";
 const DRAIN: &str = "waiting for the entries in flight to commit";
 const ROOM: &str = "waiting for room in the pipeline";
@@ -187,6 +189,8 @@ const MEMBERSHIP: &str = "waiting for the membership change to commit";
 const CATCH_UP_LEARNER: &str = "waiting for the learner to catch up";
 /// How often [`Group::wait_following`] looks whether a follower got further.
 const FOLLOWING_LOOK: Duration = Duration::from_millis(500);
+
+const TARGET_ROUNDS: u32 = 3; // How often a leader asks the voter it hands its lead to for an answer
 
 /// What became of the entry of a write that answered [`WriteError::TimedOut`], learned after
 /// the caller stopped waiting: [`Late::settled`].
@@ -747,7 +751,7 @@ struct Elections {
 
 #[derive(Clone, Copy, PartialEq)]
 enum ElectionsOff {
-    Quiet,
+    Quiet, // or for good, on a node about to stop
     AwaitsLeader,
 }
 
@@ -968,11 +972,20 @@ impl<M: Machine> Group<M> {
             let _stopped = raft.shutdown().await;
             return Ok(false);
         }
+        self.no_elections_while_stopping();
         // A new core holds no lease.
         self.lease_slot().lease = None;
         // A new core is a new leadership: catch up again before proposing.
         self.caught_up.store(0, Ordering::Release);
         Ok(true)
+    }
+
+    /// A new Raft core stands for elections. Called once it is in its place, where
+    /// [`Engine::take_no_lead`] finds it too, so one of the two turns them off.
+    fn no_elections_while_stopping(&self) {
+        if self.reopen.batcher.stopping.load(Ordering::Relaxed) {
+            self.set_elect(false);
+        }
     }
 
     /// The group's durable state on this node.
@@ -1031,10 +1044,12 @@ impl<M: Machine> Group<M> {
         let heartbeat = Duration::from_millis(config.heartbeat_interval);
         let deadline =
             tokio::time::Instant::now() + Duration::from_millis(config.election_timeout_max);
+        // Once and in this order: an answer to any message sent since `began` may confirm a round.
+        let lease_from = lease_clock();
+        let before = self.leadership_now().await;
+        let began = tokio::time::Instant::now();
         loop {
             let round = tokio::time::Instant::now();
-            let lease_from = lease_clock();
-            let before = self.leadership_now().await;
             // Not `ensure_linearizable`: on openraft 0.10 it then waits for this node to apply
             // the read index with no time limit, so a leader whose applies stall (a disk that
             // holds its commit) held every strong read, and the request behind it, forever.
@@ -1042,10 +1057,14 @@ impl<M: Machine> Group<M> {
             // apply has not reached by then is `Unavailable`. Regression:
             // `a_strong_read_on_a_leader_whose_applies_stall_answers_unavailable_in_time`.
             let raft = self.raft();
+            // A round is short, as a quiet group sends no other heartbeat. openraft counts the age
+            // back from when it takes the request, after `round`: never to before `began`.
+            let one_round = LinearizerOption::new(Some(round - began), true)
+                .with_wait_timeout(heartbeat.min(deadline.saturating_duration_since(round)));
             let asked = async {
                 #[cfg(feature = "testing")]
                 self.reopen.db.lose(self.id, testing::Asked::Read).await;
-                raft.get_read_linearizer(ReadPolicy::ReadIndex).await
+                raft.get_read_linearizer(one_round).await
             };
             let confirmed = from_core(&raft, asked).await?;
             let forwards = matches!(
@@ -2029,8 +2048,8 @@ impl<M: Machine> Group<M> {
     }
 
     /// Ask voter `to` to take the lead from this leader now. Asked, not done: a voter that is
-    /// down or behind does not take it, and this node can win again. From
-    /// here on this node holds no read lease in this term.
+    /// down or behind does not take it, and this node can win again ([`Self::transfer_leader`]
+    /// asks one that can). From here on this node holds no read lease in this term.
     pub async fn hand_lead_to(&self, to: NodeId) -> Result<(), WriteError> {
         {
             let mut slot = self.lease_slot();
@@ -2446,23 +2465,77 @@ impl<M: Machine> Group<M> {
         })
     }
 
-    /// Hand leadership to `target` if it is a caught-up voter.
-    pub async fn transfer_leader(&self, target: NodeId) -> Result<(), WriteError> {
-        let status = self.status();
-        if !status.voters.contains(&target) {
-            return Err(WriteError::Unavailable("target is not a voter".into()));
+    /// Ask voter `target` to take the lead now, and answer the term this node led in
+    /// ([`Self::led_by_another`] waits for the new leader). Refused, with this node leading on,
+    /// unless the group's members are settled and `target` answers now and holds this leader's log.
+    /// Writes and strong reads are refused from the moment it is asked until it leads: for a voter
+    /// that then does not take the lead, up to an election.
+    /// ([Handing leadership on](https://calimero-network.github.io/core/protocol/replication/#handing-leadership-on))
+    pub async fn transfer_leader(
+        &self,
+        target: NodeId,
+        deadline: Deadline,
+    ) -> Result<u64, WriteError> {
+        use openraft::Instant as _;
+        let refused = |why: &str| Err(WriteError::Unavailable(why.into()));
+        if !self.reopen.batcher.transfer.load(Ordering::Relaxed) {
+            return refused("leader transfer is off until every node carries it");
         }
-        // Not implemented: the transport carries openraft's transfer (a leader voted out
-        // hands leadership on, `Engine::set_transfer_leader`), but triggering one on demand
-        // would make the node's session-group spread (`Node::tend_session_group`) move
-        // leaders on every reconcile, which wants its own change. We trigger nothing and
-        // report the current leader; callers retry.
-        if status.leader == Some(target) {
-            return Ok(());
+        let asked = tokio::time::Instant::now();
+        // A round of its own: an idle leader has not heard its voters for a while.
+        let _index = by(deadline, LEAD, self.confirm_leader()).await??;
+        let m = self.metrics();
+        let voters = m.membership_config.membership().get_joint_config();
+        if m.membership_config != m.committed_membership_config || voters.len() > 1 {
+            return refused("the group's members are changing");
         }
-        Err(WriteError::Unavailable(
-            "leader transfer is not supported yet".into(),
-        ))
+        if target == self.node || !voters.iter().any(|v| v.contains(&target)) {
+            return refused("the target is not another voter");
+        }
+        let answers = |m: &types::Metrics| {
+            let heard = m.heartbeat.as_ref().and_then(|h| h.get(&target));
+            heard.is_some_and(|at| {
+                at.as_ref()
+                    .is_some_and(|at| at.elapsed() <= asked.elapsed())
+            })
+        };
+        let raft = self.raft();
+        // A quiet group's leader sends no heartbeat by itself: a lost one is sent again.
+        let round = Duration::from_millis(raft.config().heartbeat_interval);
+        let mut rounds = 1;
+        while raft
+            .wait(Some(round.min(
+                deadline.saturating_duration_since(tokio::time::Instant::now()),
+            )))
+            .metrics(answers, TRANSFER)
+            .await
+            .is_err()
+        {
+            if rounds == TARGET_ROUNDS {
+                return refused("the target does not answer");
+            }
+            rounds += 1;
+            let _index = by(deadline, LEAD, self.confirm_leader()).await??;
+        }
+        self.wait_caught_up(target, m.last_log_index, deadline)
+            .await?;
+        self.hand_lead_to(target).await?;
+        Ok(m.current_term)
+    }
+
+    /// Wait until this node hears of a leader after its own `term`, and answer it.
+    pub async fn led_by_another(&self, term: u64, until: Deadline) -> Result<NodeId, WriteError> {
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        let next = |m: &types::Metrics| m.current_leader.filter(|_| m.current_term > term);
+        let led = self.raft().wait(Some(left));
+        match led.metrics(|m| next(m).is_some(), TRANSFER).await {
+            Ok(m) => next(&m).ok_or_else(|| WriteError::Unavailable(TRANSFER.into())),
+            Err(openraft::metrics::WaitError::Timeout(..)) => Err(WriteError::TimedOut {
+                waiting: TRANSFER,
+                late: Late::unknown(),
+            }),
+            Err(e) => Err(WriteError::Unavailable(e.to_string())),
+        }
     }
 
     /// A sealed file of the state this node has applied, of another reader's seal when that
@@ -2641,7 +2714,8 @@ impl<M: Machine> Group<M> {
 impl<M: Machine> RpcTarget for Group<M> {
     fn handle(&self, request: RpcRequest) -> BoxFuture<RpcResponse> {
         let raft = self.raft();
-        let (db, group) = (Arc::clone(&self.reopen.db), self.id);
+        let (db, group, node) = (Arc::clone(&self.reopen.db), self.id, self.node);
+        let stopping = self.reopen.batcher.stopping.load(Ordering::Relaxed);
         let receiving = Arc::clone(&self.receiving);
         let left = self.left;
         Box::pin(async move {
@@ -2671,6 +2745,9 @@ impl<M: Machine> RpcTarget for Group<M> {
                     receive_snapshot(&raft, &db, group, &receiving, chunk)
                         .await
                         .unwrap_or_else(|e| RpcResponse::Error(e.to_string()))
+                }
+                RpcRequest::TransferLeader(r) if stopping && *r.to_node_id() == node => {
+                    RpcResponse::Error("this node is stopping".to_owned())
                 }
                 RpcRequest::TransferLeader(r) => {
                     match from_core(&raft, raft.handle_transfer_leader(r)).await {
@@ -2727,6 +2804,7 @@ impl<M: Machine> RpcTarget for Group<M> {
 
     fn set_elect(&self, on: bool) {
         let mut e = lock_elections(&self.elections);
+        let on = on && !self.reopen.batcher.stopping.load(Ordering::Relaxed);
         e.off = (!on).then_some(ElectionsOff::Quiet);
         self.raft().runtime_config().elect(on);
     }
@@ -3444,6 +3522,7 @@ impl Engine {
             group.shutdown().await;
             eyre::bail!("group {id} is being removed from this node");
         }
+        group.no_elections_while_stopping();
         group.state.flags.recount.notify_one();
         drop(tokio::spawn(supervise(Arc::downgrade(&group))));
         Ok(group)
@@ -3670,6 +3749,21 @@ impl Engine {
     pub fn limit_snapshot_answers(&self, limit: Duration) {
         *(self.batcher.answer_limit.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(limit);
+    }
+
+    /// This node is about to stop: from here on it stands for no election and takes no lead. Two
+    /// exceptions: a group it is founding ([`Group::initialize`]), and one whose core starts again
+    /// while its stored vote names this node leader.
+    pub fn take_no_lead(&self) {
+        let stopping = &self.batcher.stopping;
+        stopping.store(true, std::sync::atomic::Ordering::Relaxed);
+        let groups = self
+            .groups
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for group in groups.values() {
+            group.set_elect(false);
+        }
     }
 
     /// The groups quiet here: as their leader, and as a follower.

@@ -286,6 +286,12 @@ impl Cluster {
         }
     }
 
+    /// Stop node `i` as a crash does: its groups first, so it hands no lead on.
+    pub async fn crash(&mut self, i: usize) {
+        self.nodes[i].as_ref().unwrap().node.engine.shutdown().await;
+        self.stop(i).await;
+    }
+
     /// Start node `i` again from its data directory, its configuration changed by `configure`.
     pub async fn restart(&mut self, i: usize, configure: impl Fn(&mut Config)) {
         let node = self.nodes[i]

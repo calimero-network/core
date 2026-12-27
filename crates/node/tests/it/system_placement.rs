@@ -1530,7 +1530,7 @@ async fn an_app_moves_into_an_organization_whose_group_is_electing_its_leader() 
     let on_replica = c.client(via);
     on_replica.use_session(alice.session().await.unwrap()).await;
 
-    c.stop(leader).await;
+    c.crash(leader).await;
     let led = c
         .nodes
         .iter()

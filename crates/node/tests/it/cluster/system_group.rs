@@ -20,8 +20,8 @@ async fn a_system_write_waits_for_a_leader_until_its_deadline() {
         .expect("a system leader");
     let survivor = (leader + 1) % 3;
     let other = (leader + 2) % 3;
-    c.stop(leader).await;
-    c.stop(other).await;
+    c.crash(leader).await;
+    c.crash(other).await;
     let node = std::sync::Arc::clone(&c.nodes[survivor].as_ref().unwrap().node);
     let started = std::time::Instant::now();
     // A second genesis: refused when it applies, which proves it reached a leader.
@@ -131,7 +131,9 @@ async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying
     for g in &held {
         calimero_log::testing::hold_apply(&dir, *g);
     }
-    c.restart(0).await;
+    // A new leader's first entry, had the node handed its leads on, would wait at the hold.
+    c.crash(0).await;
+    c.start_again(0).await;
     let node = &c.nodes[0].as_ref().unwrap().node;
     // The session groups open once the node is up.
     let mut states = node.system_family_states();

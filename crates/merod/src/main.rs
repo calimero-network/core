@@ -16,6 +16,7 @@ use calimero_node::system::{Authority, Governance};
 use calimero_node::{kms, run, run_job, Config};
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
+use tokio::signal::unix::{signal, Signal, SignalKind};
 
 mod node_config;
 
@@ -147,6 +148,37 @@ fn release_claim(
     })
 }
 
+/// The signals that ask this process to stop: SIGINT (a terminal) and SIGTERM (systemd, Docker).
+struct StopSignals {
+    int: Signal,
+    term: Signal,
+}
+
+impl StopSignals {
+    fn new() -> std::io::Result<Self> {
+        Ok(Self {
+            int: signal(SignalKind::interrupt())?,
+            term: signal(SignalKind::terminate())?,
+        })
+    }
+
+    /// The number of the next signal.
+    async fn next(&mut self) -> i32 {
+        tokio::select! {
+            _ = self.int.recv() => SignalKind::interrupt().as_raw_value(),
+            _ = self.term.recv() => SignalKind::terminate().as_raw_value(),
+        }
+    }
+
+    /// Waits for the first signal; from then on another one ends the process at once.
+    async fn first(mut self) {
+        let _first = self.next().await;
+        drop(tokio::spawn(async move {
+            std::process::exit(128 + self.next().await)
+        }));
+    }
+}
+
 async fn attest(home: Option<&PathBuf>, args: AttestArgs) -> eyre::Result<()> {
     let config = effective(home, NodeArgs::default())?;
     let mode = if args.dev.or(config.dev).unwrap_or(false) {
@@ -156,20 +188,7 @@ async fn attest(home: Option<&PathBuf>, args: AttestArgs) -> eyre::Result<()> {
     };
     let claim = release_claim(&args, &config)?;
     if let Some(listen) = args.serve {
-        let stop = async {
-            let mut term =
-                match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                    Ok(term) => term,
-                    Err(_) => {
-                        let _ = tokio::signal::ctrl_c().await;
-                        return;
-                    }
-                };
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
-        };
+        let stop = StopSignals::new()?.first();
         eprintln!("serving GET /attestation/release on {listen}");
         return calimero_node::attest::serve_release(listen, mode, claim, stop).await;
     }
@@ -385,7 +404,7 @@ async fn local(args: LocalArgs) -> eyre::Result<()> {
     println!();
     println!("  meroctl node add local {} --allow-mock", cluster.urls[0]);
     println!("  meroctl --node local login --dev-passkey ./dev-passkey.json");
-    tokio::signal::ctrl_c().await?;
+    StopSignals::new()?.first().await;
     cluster.stop().await;
     Ok(())
 }
@@ -648,7 +667,7 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
         seal_scratch: true,
     };
     let running = run_job(config).await?;
-    tokio::signal::ctrl_c().await?;
+    StopSignals::new()?.first().await;
     running.stop().await;
     Ok(())
 }
@@ -797,7 +816,7 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         accept_rollback,
     };
     let running = run(config).await?;
-    tokio::signal::ctrl_c().await?;
+    StopSignals::new()?.first().await;
     running.stop().await;
     Ok(())
 }
