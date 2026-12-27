@@ -3531,35 +3531,33 @@ async fn a_stuck_organizations_actions_hold_up_no_other_customers() {
     );
     let _offered = offered.await.unwrap();
     let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
-    let root = (0..3).find(|i| node(*i).system.status().is_leader).unwrap();
+    let (stuck, well) = (org(&carol, "Stuck").await, org(&carol, "Well").await);
+    let made = |org| instance(&carol, &d, "com.test.notes", None, Some(org));
+    let (stuck_app, well_app) = (made(&stuck).await.unwrap(), made(&well).await.unwrap());
     // One node leads both instances and neither root nor the stuck organization's group.
-    let mut led: std::collections::HashMap<(String, usize), String> = Default::default();
-    let mut placed = None;
-    for _ in 0..12 {
-        let stuck = org(&carol, "Stuck").await;
-        let well = org(&carol, "Well").await;
-        for org in [&stuck, &well] {
-            let app = instance(&carol, &d, "com.test.notes", None, Some(org));
-            let app = app.await.unwrap();
-            let at = crate::harness::poll::found(
-                crate::harness::poll::EVENTUALLY,
-                "the instance has a leader",
-                || c.app_leader(&app),
-            )
-            .await;
-            let _was = led.insert((org.clone(), at), app);
-        }
-        let leads = |i: &usize| node(*i).leads_org(&stuck);
-        placed = (0..3).filter(|i| *i != root && !leads(i)).find_map(|i| {
-            let stuck_app = led.get(&(stuck.clone(), i))?.clone();
-            let well_app = led.iter().find(|((o, at), _)| *o != stuck && *at == i);
-            Some((i, stuck.clone(), stuck_app, well_app?.1.clone()))
-        });
-        if placed.is_some() {
-            break;
-        }
+    let at = harness::poll::found(harness::poll::EVENTUALLY, "both groups are led", || {
+        let leads = |of: &dyn Fn(usize) -> bool| (0..3).find(|i| of(*i));
+        let root = leads(&|i| node(i).system.status().is_leader)?;
+        let org = leads(&|i| node(i).leads_org(&stuck))?;
+        (0..3).find(|i| ![root, org].contains(i))
+    })
+    .await;
+    for app in [&stuck_app, &well_app] {
+        harness::poll::eventually(
+            harness::poll::EVENTUALLY,
+            "it leads the instance",
+            || async {
+                let now = c.app_leader(app).ok_or("no leader")?;
+                if now == at {
+                    return Ok(());
+                }
+                let group = node(now).hosted(app).ok_or("not hosted")?;
+                let asked = group.hand_lead_to(node(at).config.node_id).await;
+                Err(asked.map_or("not asked", |()| "asked"))
+            },
+        )
+        .await;
     }
-    let (at, stuck, stuck_app, well_app) = placed.expect("a node leading both");
     let leader = node(at);
     let start = |app: &str, org: &str, key: String| CallRequest {
         sys_index: Some(0),
@@ -3587,14 +3585,23 @@ async fn a_stuck_organizations_actions_hold_up_no_other_customers() {
     let group = leader.sys(|s| s.tenant_groups[&stuck]);
     let dir = leader.config.data_dir.clone();
     calimero_log::testing::hold_apply(&dir, group);
-    let _ok = (carol.orgs()).metadata(&stuck, json!({ "after": 1 })).await;
+    let held_at = leader.tenant_replica(&stuck).unwrap().applied();
+    let others = (0..3).filter(|i| *i != at);
+    let copies: Vec<_> = others
+        .filter_map(|i| node(i).tenant_replica(&stuck))
+        .collect();
+    let ahead = || copies.iter().any(|g| g.applied() > held_at);
+    // Its answer waits for the replica held here, so only its commit is waited for.
+    tokio::select! {
+        _ = carol.orgs().metadata(&stuck, json!({ "after": 1 })) => {}
+        () = harness::poll::until(harness::poll::EVENTUALLY, "the write commits", ahead) => {}
+    }
     for n in 0..8 {
         let req = start(&stuck_app, &stuck, format!("s{n}"));
         let out = leader.call_component(&req).await.unwrap();
         assert!(out.error.is_null(), "{:?}", out.error);
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let well = leader.sys(|s| s.apps.records[&well_app].org.clone());
     let began = std::time::Instant::now();
     for n in 0..10 {
         let key = format!("w{n}");

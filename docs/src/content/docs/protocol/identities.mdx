@@ -460,7 +460,10 @@ A restore carries no origin registration or deployment, so a passkey whose site 
 
 **Removal** ends it: from the next request every session opened on the
 origin, and its refresh token, is refused `401`, judged on fresh system
-state. An uninstalled package takes its origins with it.
+state. A node that has not applied the removal yet may still answer such a
+session for the length of its read-index lease, 50 ms by default
+([Access is judged fresh](/protocol/reads/#access-is-judged-fresh)).
+An uninstalled package takes its origins with it.
 
 **Limits and rules.** `https://host[:port]` exactly as a browser writes it
 (lowercase, no path, no default port); `http://` only for a `localhost` name

@@ -181,6 +181,11 @@ struct Cluster {
 
 /// Three nodes hosting `GROUPS` groups, a third led by each node, quieting on.
 async fn cluster() -> Cluster {
+    cluster_losing(0).await
+}
+
+/// [`cluster`], whose first `alive` alive notices lose their answer.
+async fn cluster_losing(alive: u64) -> Cluster {
     let config = Config {
         heartbeat_ms: HEARTBEAT_MS,
         election_min_ms: 300,
@@ -190,7 +195,10 @@ async fn cluster() -> Cluster {
         log_budget: Default::default(),
         memory: Default::default(),
     };
-    let net = Arc::new(Net::default());
+    let net = Arc::new(Net {
+        lose_alive: AtomicU64::new(alive),
+        ..Net::default()
+    });
     let (mut dirs, mut engines, mut replicas) = (BTreeMap::new(), BTreeMap::new(), HashMap::new());
     for id in 1..=3 {
         let dir = tempfile::tempdir().unwrap();
@@ -281,6 +289,27 @@ impl Cluster {
         panic!("{what}: not within 10 s");
     }
 
+    /// Turn quieting on or off on `nodes`. A follower it is off on keeps a group that woke awake.
+    fn quieting(&self, nodes: &[NodeId], on: bool) {
+        for id in nodes {
+            self.engines[id].set_quiet(on);
+        }
+    }
+
+    /// Wake group `g` with a write every replica holds, and keep it awake until
+    /// [`Self::quieting`] is on again.
+    async fn keep_awake(&self, g: GroupId, leader: NodeId) {
+        self.quieting(&[1, 2, 3], false);
+        let soon = calimero_log::testing::soon();
+        let write = self.replicas[&(leader, g)].write(b"x".to_vec(), soon);
+        let (index, _) = write.await.unwrap();
+        self.until("every replica holds the write and is awake", |c| {
+            let holds = |n| c.replicas[&(n, g)].status().applied >= index;
+            (1..=3).all(|n| holds(n) && !c.engines[&n].is_quiet(g))
+        })
+        .await;
+    }
+
     /// Stop node `id` and start it again on its data, quieting on.
     async fn restart(&mut self, id: NodeId) {
         let old = self.engines.remove(&id).unwrap();
@@ -367,6 +396,8 @@ async fn idle_groups_go_quiet_keep_their_leaders_and_wake_on_a_write() {
 
     let g = 1;
     let (leader, term) = before[&g];
+    let followers = [leader % 3 + 1, (leader + 1) % 3 + 1];
+    c.quieting(&followers, false);
     let _written = c.replicas[&(leader, g)]
         .write(b"x".to_vec(), calimero_log::testing::soon())
         .await
@@ -381,6 +412,7 @@ async fn idle_groups_go_quiet_keep_their_leaders_and_wake_on_a_write() {
     })
     .await;
     assert_eq!(c.leaders(&[1, 2, 3])[&g], (leader, term));
+    c.quieting(&followers, true);
     c.until("the group goes quiet again", Cluster::all_quiet)
         .await;
     assert_eq!(c.leaders(&[1, 2, 3]), before);
@@ -462,8 +494,7 @@ async fn a_restarted_follower_does_not_start_elections_in_quiet_groups() {
 /// and once they arrive all go quiet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_group_goes_quiet_once_its_followers_starts_are_known() {
-    let c = cluster().await;
-    c.net.lose_alive.store(u64::MAX, Ordering::Relaxed);
+    let c = cluster_losing(u64::MAX).await;
     // Three leaders with two followers each: more than once per pair.
     c.until("the leaders ask", |c| {
         c.net.alive.load(Ordering::Relaxed) >= 12
@@ -508,8 +539,7 @@ async fn a_shut_down_leaders_quiet_groups_elect_new_leaders() {
 /// groups: each time the groups go quiet, and stay quiet once every pair of nodes has met.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn groups_stay_quiet_after_lost_alive_answers_and_after_a_leader_change() {
-    let mut c = cluster().await;
-    c.net.lose_alive.store(12, Ordering::Relaxed);
+    let mut c = cluster_losing(12).await;
     c.stays_quiet(&[1, 2, 3]).await;
     assert_eq!(c.net.lose_alive.load(Ordering::Relaxed), 0);
 
@@ -581,15 +611,14 @@ async fn a_quiet_groups_first_read_and_write_wait_for_no_batch() {
 }
 
 /// Take `out` off group `g`'s voters and bring them back as `leader` does in a move, each asked
-/// to wait for the leader before.
+/// to wait for the leader before. The group is awake: a copy taken off a quiet one waits for none.
 async fn off_and_back(c: &Cluster, g: GroupId, leader: NodeId, out: &[NodeId], within: Duration) {
     let by = calimero_log::testing::soon;
+    c.keep_awake(g, leader).await;
     let lead = &c.replicas[&(leader, g)];
     let all: BTreeSet<NodeId> = (1..=3).collect();
     let rest = all.iter().copied().filter(|id| !out.contains(id)).collect();
     lead.change_voters(rest, by()).await.unwrap();
-    // Long enough that they hold the leader's vote, not that they stand.
-    tokio::time::sleep(Duration::from_millis(100)).await;
     for id in out {
         let copy = &c.replicas[&(*id, g)];
         assert_eq!(copy.status().term, lead.status().term);
@@ -598,6 +627,7 @@ async fn off_and_back(c: &Cluster, g: GroupId, leader: NodeId, out: &[NodeId], w
         lead.add_learner(*id, addr, by()).await.unwrap();
     }
     lead.change_voters(all, by()).await.unwrap();
+    c.quieting(&[1, 2, 3], true);
 }
 
 /// How long after `leader` is cut off another node leads group `g`.
@@ -639,7 +669,11 @@ async fn copies_back_under_the_leader_they_knew_elect_another_when_it_goes_silen
     let (lid, _) = c.leaders(&[1, 2, 3])[&1];
     let out: Vec<NodeId> = (1..=3).filter(|id| *id != lid).collect();
     off_and_back(&c, 1, lid, &out, Duration::from_secs(15)).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    c.until("the copies hold the leader's log", |c| {
+        let last = |id: &NodeId| c.replicas[&(*id, 1)].status().last_log;
+        out.iter().all(|id| last(id) == last(&lid))
+    })
+    .await;
     let after = led_again_after(&c, 1, lid).await;
     assert!(after < Duration::from_secs(8), "{after:?}");
     c.shutdown().await;
@@ -655,15 +689,11 @@ async fn a_wait_ends_when_the_group_goes_quiet_and_none_begins_in_a_quiet_group(
     let copies: Vec<_> = followers
         .map(|id| Arc::clone(&c.replicas[&(id, 1)]))
         .collect();
-    let by = calimero_log::testing::soon();
-    let (index, _) = c.replicas[&(lid, 1)]
-        .write(b"x".to_vec(), by)
-        .await
-        .unwrap();
+    c.keep_awake(1, lid).await;
     for copy in &copies {
-        assert!(copy.wait_applied(index, Duration::from_secs(5)).await);
         assert!(copy.wait_for_leader(Duration::from_secs(15)).await.unwrap());
     }
+    c.quieting(&[1, 2, 3], true);
     c.until("the group goes quiet", |c| {
         c.engines.values().all(|e| e.is_quiet(1))
     })
@@ -687,6 +717,7 @@ async fn a_group_that_wakes_on_a_node_about_to_stop_stands_for_no_election() {
     for n in others {
         c.engines[&n].take_no_lead();
     }
+    c.quieting(&others, false);
     let soon = calimero_log::testing::soon();
     let group = &c.replicas[&(leader, g)];
     let _written = group.write(b"x".to_vec(), soon).await.unwrap();
@@ -721,6 +752,7 @@ async fn a_leader_check_asks_again_after_one_heartbeat() {
         let (leader, _) = c.leaders(&[1, 2, 3])[&g];
         let group = &c.replicas[&(leader, g)];
         let (near, far) = (leader % 3 + 1, (leader + 1) % 3 + 1);
+        c.quieting(&[near, far], !in_use);
         if in_use {
             let soon = calimero_log::testing::soon();
             let _written = group.write(b"x".to_vec(), soon).await.unwrap();
@@ -743,6 +775,7 @@ async fn a_leader_check_asks_again_after_one_heartbeat() {
             ));
         }
         c.net.down.lock().unwrap().clear();
+        c.quieting(&[near, far], true);
     }
     assert!(late.is_empty(), "{late:#?}");
     c.shutdown().await;
@@ -754,15 +787,16 @@ async fn a_leader_check_asks_again_after_one_heartbeat() {
 async fn a_leader_without_a_majority_refuses_a_strong_read_in_time() {
     let c = cluster().await;
     let g = 1;
-    let (leader, _) = c.leaders(&[1, 2, 3])[&g];
-    let group = &c.replicas[&(leader, g)];
     for in_use in [true, false] {
+        if !in_use {
+            c.until("every group goes quiet", Cluster::all_quiet).await;
+        }
+        let (leader, _) = c.leaders(&[1, 2, 3])[&g];
+        let group = &c.replicas[&(leader, g)];
         if in_use {
             let soon = calimero_log::testing::soon();
             let _written = group.write(b"x".to_vec(), soon).await.unwrap();
             let _read = group.read_strong(|_, i| i).await.unwrap();
-        } else {
-            c.until("every group goes quiet", Cluster::all_quiet).await;
         }
         let others = (1..=3).filter(|id| *id != leader);
         c.net.down.lock().unwrap().extend(others);
@@ -776,8 +810,8 @@ async fn a_leader_without_a_majority_refuses_a_strong_read_in_time() {
         let limit = Duration::from_millis(ELECTION_MAX_MS + 200);
         assert!(took < limit, "in use {in_use}: {took:?}");
         c.net.down.lock().unwrap().clear();
-        c.until("every group is led", |c| {
-            c.leaders(&[1, 2, 3]).get(&g).is_some_and(|l| l.0 == leader)
+        c.until("the group is led", |c| {
+            c.leaders(&[1, 2, 3]).contains_key(&g)
         })
         .await;
     }

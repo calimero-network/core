@@ -668,9 +668,7 @@ mod tests {
 
     #[test]
     fn lost_writes_are_unknown_when_no_replica_answers_never_none() {
-        let holder = json!({
-            "hosted": false, "entriesSince": null, "lastWriteMs": null, "takenAt": 100,
-        });
+        let holder = json!({ "takenAt": 100 });
         // The holder alone would read as no writes: never answered so.
         let unknown = lost_writes(&holder, 3, None);
         assert_eq!(
@@ -757,8 +755,8 @@ mod tests {
                 json!({ "entriesSince": applied - 3, "lastWriteAt": 50, "any": any })
             );
         }
-        // The holder hosting the app but behind its group: its own count is never read; the
-        // majority's furthest is.
+        // A holder on the release before says its own counts, and may be behind its group: they
+        // are never read; the majority's furthest is.
         let hosted = json!({
             "hosted": true, "entriesSince": 0, "lastWriteMs": null, "takenAt": 100,
         });
