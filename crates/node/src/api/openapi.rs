@@ -769,7 +769,7 @@ fn components() -> Vec<Component> {
         component(
             "OrgSettingsBody",
             "The request body of `POST /orgs/{org}/settings`.",
-            "{ allowGuests?: bool, allowPublicLinks?: bool, confirm?: #Confirm }",
+            "{ allowGuests?: bool, allowPublicLinks?: bool, allowEmbedding?: bool, confirm?: #Confirm }",
         )
         .closed_body(),
         component(
@@ -1206,6 +1206,12 @@ fn components() -> Vec<Component> {
             "{ version?: uint, fuelPerVcpuSecond?: uint, vcpuSecond?: uint, gibSecond?: uint, connectorGib?: uint, storageGibMonth?: uint, egressGib?: uint }",
         )
         .of::<super::ops::PriceTableView>(),
+        component(
+            "EmbedSites",
+            "`GET` and `PUT /apps/{app}/embed-sites`: the websites the instance's managers named that may frame its marked pages, and whether its organization allows embedding.",
+            "{ sites: string[], allowEmbedding: bool }",
+        )
+        .of::<super::embed_sites::EmbedSites>(),
         component(
             "PublicLinkMade",
             "`POST /apps/{app}/public-links`: the link's key and, this once, its token.",
@@ -1772,7 +1778,7 @@ fn components() -> Vec<Component> {
         component(
             "OrgSettingsSet",
             "What `SetOrgSettings` answers: the settings after the change.",
-            "{ org: string, allowGuests: bool, allowPublicLinks: bool }",
+            "{ org: string, allowGuests: bool, allowPublicLinks: bool, allowEmbedding: bool }",
         )
         .of::<crate::system::OrgSettingsSet>(),
         component(
@@ -2326,8 +2332,8 @@ fn components() -> Vec<Component> {
         .of::<super::upgrades::UpgradeRunPage>(),
         component(
             "App",
-            "An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.",
-            r#"{ appId: string, name: string, group: uint, bundle: string, owner: string, org: string | null, grants: #Grant[], confirmMethods: string[], executor?: "component" | "wasmer", replicas: uint[], createdAt: uint, initArgs?: any, computeBundle?: string, components?: "computeOnly", metadata: any, lastUpgrade?: #Upgrade, ownerSeenAt?: uint, deployment?: string, release?: #PackageRef, restore?: { seed?: uint, source?: { name: string, sha256: string, index: uint } }, links?: { [string]: string }, attached?: { [string]: string }, restorePoint?: #RestorePoint, egressEpoch?: uint, egressOff?: bool, lineage?: { package: string, signerId: string, floor: string } }"#,
+            "An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`; `embedSites`: the websites its owner or an admin named that may frame the pages its release marks (`PUT /apps/{app}/embed-sites`), absent while none.",
+            r#"{ appId: string, name: string, group: uint, bundle: string, owner: string, org: string | null, grants: #Grant[], confirmMethods: string[], executor?: "component" | "wasmer", replicas: uint[], createdAt: uint, initArgs?: any, computeBundle?: string, components?: "computeOnly", metadata: any, lastUpgrade?: #Upgrade, ownerSeenAt?: uint, deployment?: string, release?: #PackageRef, restore?: { seed?: uint, source?: { name: string, sha256: string, index: uint } }, links?: { [string]: string }, attached?: { [string]: string }, restorePoint?: #RestorePoint, egressEpoch?: uint, egressOff?: bool, lineage?: { package: string, signerId: string, floor: string }, embedSites?: string[] }"#,
         )
         .of::<crate::types::AppRecord>(),
         component(
@@ -2374,8 +2380,8 @@ fn components() -> Vec<Component> {
         .of::<crate::types::ApiKeyRecord>(),
         component(
             "Org",
-            "An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).",
-            r#"{ orgId: string, name: string, members: { [string]: #OrgRole }, teams: { [string]: #Team }, defaultCapabilities: uint, capabilities: { [string]: uint }, approvedReleases: string[], outboundApprovals: { [string]: #OutboundApproval }, metadata: any, memberMetadata: { [string]: any }, upgradeRuns: { [string]: #UpgradeRun }, recovery?: { publicKey: string, setAt: uint, pending: { account: string, startedAt: uint, readyAt: uint } | null }, allApps?: string[], personal?: bool, allowGuests?: bool, allowPublicLinks?: bool, egressOff?: bool, upgradePolicy?: #UpgradePolicy, appUpgradePolicies?: { [string]: #UpgradePolicy }, pendingUpgrades?: { [string]: { package: string, version: string, targets?: { [string]: { package: string, version: string } }, by: string, at: uint, class: { class: "green" | "red", reasons?: #UpdateReason[] } } }, mode?: "legacy" | "standalone" | "shared", releaseApprovers?: string[], publishes?: string[], newWorkStopped?: { release: string, after: string } | null, next?: string | null }"#,
+            "An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests, `allowPublicLinks` whether their public links admit visitors and `allowEmbedding` whether other websites may frame their marked pages (its owner or an admin sets them, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).",
+            r#"{ orgId: string, name: string, members: { [string]: #OrgRole }, teams: { [string]: #Team }, defaultCapabilities: uint, capabilities: { [string]: uint }, approvedReleases: string[], outboundApprovals: { [string]: #OutboundApproval }, metadata: any, memberMetadata: { [string]: any }, upgradeRuns: { [string]: #UpgradeRun }, recovery?: { publicKey: string, setAt: uint, pending: { account: string, startedAt: uint, readyAt: uint } | null }, allApps?: string[], personal?: bool, allowGuests?: bool, allowPublicLinks?: bool, allowEmbedding?: bool, egressOff?: bool, upgradePolicy?: #UpgradePolicy, appUpgradePolicies?: { [string]: #UpgradePolicy }, pendingUpgrades?: { [string]: { package: string, version: string, targets?: { [string]: { package: string, version: string } }, by: string, at: uint, class: { class: "green" | "red", reasons?: #UpdateReason[] } } }, mode?: "legacy" | "standalone" | "shared", releaseApprovers?: string[], publishes?: string[], newWorkStopped?: { release: string, after: string } | null, next?: string | null }"#,
         )
         .of::<OrgAnswer>(),
         component(
@@ -2510,6 +2516,9 @@ struct OrgAnswer {
     /// As `allow_guests`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     allow_public_links: Option<bool>,
+    /// As `allow_guests`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allow_embedding: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mode: Option<crate::types::OrgMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3028,6 +3037,16 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .step_up()
             .errors(&[(400, "BAD_REQUEST"), (400, "WRONG_CHALLENGE"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
+        get("/apps/{app}/embed-sites", "embed_sites_get", AccountHolder, "The websites that may frame an instance's pages")
+            .about("For whoever manages the instance (its owner or an admin of its organization): the websites they named (`sites`, in the order given) and whether its organization allows embedding (`allowEmbedding`). A page is framed by one of them only where the release the instance runs marks it (`frontend.embed`) and only on the instance's route, `/app/{app}/{path}` of the package's frontend host.")
+            .ok("#EmbedSites")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
+        put("/apps/{app}/embed-sites", "embed_sites_set", AccountHolder, "Name the websites that may frame an instance's pages")
+            .about("The whole list, replacing the one before; empty: no website frames the instance. Each is an origin as `frontend.connect` writes one: `https://` and a lowercase DNS name of two labels or more, its leftmost label optionally `*` (every subdomain), with no port or path; at most 16 (a wildcard counts as one), none twice (`400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`, before the step-up). The pages the instance's release marks (`frontend.embed`) are then served on its route, `/app/{app}/{path}` of the package's frontend host, with `frame-ancestors 'self'` and these websites, while its organization allows embedding (`allowEmbedding`). Whoever manages the instance (its owner or an admin of its organization); needs a cluster version that brings `embedSites`. `412` first.")
+            .json::<super::embed_sites::EmbedSitesBody>("{ sites: string[], confirm?: #Confirm }")
+            .ok("#EmbedSites")
+            .step_up()
+            .errors(&[(400, "BAD_EMBED_SITE"), (400, "TOO_MANY_EMBED_SITES"), (400, "WRONG_CHALLENGE"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/apps/{app}/transfer", "app_transfer", AccountHolder, "Hand an app to another account")
             .about("The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then). A joint account takes an app only in an organization it owns. Answers `null`.")
             .json::<super::TransferBody>("{ to: string, confirm?: #Confirm, jointAccount?: string }")
@@ -3393,7 +3412,7 @@ fn operations() -> Vec<Op> {
             .ok("#OrgUpdates")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/orgs/{org}/settings", "org_settings", Session, "Change the organization's settings")
-            .about("`allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first.")
+            .about("`allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. `allowEmbedding` (default on): whether other websites may frame its instances' pages, where the instance's release marks them and its owner named the websites (`PUT /apps/{app}/embed-sites`); off, every page is served with `frame-ancestors 'self'` from the next request; it needs a cluster version that brings `embedSites` (`409 FEATURE_NOT_ACTIVE`, before the step-up). A setting left out is kept; none is `400`. The owner or an admin; `412` first.")
             .json::<super::OrgSettingsBody>("#OrgSettingsBody")
             .ok("#OrgSettingsSet")
             .step_up()

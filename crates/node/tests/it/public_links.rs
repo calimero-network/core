@@ -257,7 +257,7 @@ async fn a_link_is_revoked_expired_switched_off_and_rate_limited() {
     // The organization turns public links off: refused at once, and no new link; on again.
     let _off = alice
         .orgs()
-        .settings(&org, None, Some(false), Some(&mut a))
+        .settings(&org, None, Some(false), None, Some(&mut a))
         .await
         .unwrap();
     let e = sign(&other, &app, "off").await.unwrap_err();
@@ -270,7 +270,7 @@ async fn a_link_is_revoked_expired_switched_off_and_rate_limited() {
     assert!(code(&e).contains("PUBLIC_LINKS_OFF"), "{e}");
     let _on = alice
         .orgs()
-        .settings(&org, None, Some(true), Some(&mut a))
+        .settings(&org, None, Some(true), None, Some(&mut a))
         .await
         .unwrap();
     sign(&other, &app, "on").await.unwrap();

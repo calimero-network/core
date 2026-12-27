@@ -42,7 +42,8 @@ class App:
     declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST
     /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned`
     pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to
-    releases of that package, never one older than `floor`.
+    releases of that package, never one older than `floor`; `embedSites`: the websites its owner or an admin named that
+    may frame the pages its release marks (`PUT /apps/{app}/embed-sites`), absent while none.
 
         Attributes:
             app_id (str):
@@ -82,6 +83,7 @@ class App:
             egress_epoch (Union[Unset, int]):
             egress_off (Union[Unset, bool]):
             lineage (Union[Unset, AppLineage]):
+            embed_sites (Union[Unset, list[str]]):
     """
 
     app_id: str
@@ -119,6 +121,7 @@ class App:
     egress_epoch: Union[Unset, int] = UNSET
     egress_off: Union[Unset, bool] = UNSET
     lineage: Union[Unset, "AppLineage"] = UNSET
+    embed_sites: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -223,6 +226,10 @@ class App:
         if not isinstance(self.lineage, Unset):
             lineage = self.lineage.to_dict()
 
+        embed_sites: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.embed_sites, Unset):
+            embed_sites = self.embed_sites
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -270,6 +277,8 @@ class App:
             field_dict["egressOff"] = egress_off
         if lineage is not UNSET:
             field_dict["lineage"] = lineage
+        if embed_sites is not UNSET:
+            field_dict["embedSites"] = embed_sites
 
         return field_dict
 
@@ -454,6 +463,8 @@ class App:
         else:
             lineage = AppLineage.from_dict(_lineage)
 
+        embed_sites = cast(list[str], d.pop("embedSites", UNSET))
+
         app = cls(
             app_id=app_id,
             name=name,
@@ -481,6 +492,7 @@ class App:
             egress_epoch=egress_epoch,
             egress_off=egress_off,
             lineage=lineage,
+            embed_sites=embed_sites,
         )
 
         app.additional_properties = d

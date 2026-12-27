@@ -109,7 +109,7 @@ That holds for `call` (a confirm method), `instance update`, `instance transfer`
 `team members add`, `team members remove`, `team settings`, `team leave`,
 `team upgrade trigger`, `team upgrade retry`, `package origins add`,
 `package origins remove`, `instance origins add`, `instance origins remove`,
-`instance public-link create`, `instance public-link revoke` and `raw`. `package watch`, `dev start` and `dev watch`
+`instance public-link create`, `instance public-link revoke`, `instance embed-sites` (setting) and `raw`. `package watch`, `dev start` and `dev watch`
 require it; `local dev` signs up a deployer of its own. `account device add` takes `--approve-with FILE`, a passkey file
 the account already has.
 
@@ -259,6 +259,7 @@ App instances (v1's contexts).
 | `instance public-link create INSTANCE [--label L] [--expires-at UNIX_SECS] [--rate-per-minute N] [--dev-passkey FILE]` | `POST /apps/{app}/public-links` | Make a [public link](/protocol/organizations/#public-links): its token lets anonymous visitors call the instance's `#[app::public]` methods. Whoever may change the instance's access, with a passkey, where its organization allows public links (`409 PUBLIC_LINKS_OFF` otherwise: `allowPublicLinks` in `POST /orgs/{org}/settings`). Answers `{ link, token }`; the token is shown this once (also on stderr, with a note to keep it) and no command shows it again. `--rate-per-minute` is 1 to 600 (default 60); no `--expires-at`: until revoked. |
 | `instance public-link list INSTANCE` (`ls`) | `GET /apps/{app}/public-links` | The instance's links (`link`, `label`, `expiresAt`, `expired`, `ratePerMinute`, `createdBy`, `createdAt`), never a token. |
 | `instance public-link revoke INSTANCE LINK [--dev-passkey FILE]` (`rm`) | `DELETE /apps/{app}/public-links/{link}` | Revoke a link, with a passkey: its visitors are refused from their next call. |
+| `instance embed-sites INSTANCE [--site ORIGIN]... [--none] [--dev-passkey FILE]` | `GET`, `PUT /apps/{app}/embed-sites` | The websites that may frame the pages the instance's release marks ([Pages other websites may frame](/build/guides/frontends/#pages-other-websites-may-frame)), and whether its organization allows embedding. With `--site` (each `https://` and a DNS name, its leftmost label optionally `*`; at most 16), replace the list with those, with a passkey; `--none` empties it. Its owner or an admin of its organization. |
 | `instance presence list INSTANCE` (`ls`) | `GET /apps/{app}/presence` | Who is present now (ephemeral, never stored). |
 | `instance presence publish INSTANCE --seq N [--state HEX]` | `POST /apps/{app}/presence` | Publish this device's presence; no `--state` retracts it. |
 | `instance presence stream INSTANCE [--limit N]` | `GET /apps/{app}/presence/stream` | The snapshot, then each change, as JSON lines. |

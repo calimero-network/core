@@ -33,10 +33,11 @@ class Org:
     """An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and
     `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id;
     `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later.
-    `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`).
-    `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST
-    /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own
-    and the first approvals of red updates waiting for a second (absent when none).
+    `allowGuests`: whether its instances take guests, `allowPublicLinks` whether their public links admit visitors and
+    `allowEmbedding` whether other websites may frame their marked pages (its owner or an admin sets them, `POST
+    /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster
+    (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its
+    apps' own and the first approvals of red updates waiting for a second (absent when none).
 
         Attributes:
             org_id (str):
@@ -55,6 +56,7 @@ class Org:
             personal (Union[Unset, bool]):
             allow_guests (Union[Unset, bool]):
             allow_public_links (Union[Unset, bool]):
+            allow_embedding (Union[Unset, bool]):
             egress_off (Union[Unset, bool]):
             upgrade_policy (Union[Unset, UpgradePolicy]): How an organization's owner and admins let an app's updates apply
                 (`POST /orgs/{org}/upgrade-policy`, `POST /apps/{app}/upgrade-policy`); every field is answered; a request may
@@ -88,6 +90,7 @@ class Org:
     personal: Union[Unset, bool] = UNSET
     allow_guests: Union[Unset, bool] = UNSET
     allow_public_links: Union[Unset, bool] = UNSET
+    allow_embedding: Union[Unset, bool] = UNSET
     egress_off: Union[Unset, bool] = UNSET
     upgrade_policy: Union[Unset, "UpgradePolicy"] = UNSET
     app_upgrade_policies: Union[Unset, "OrgAppUpgradePolicies"] = UNSET
@@ -147,6 +150,8 @@ class Org:
         allow_guests = self.allow_guests
 
         allow_public_links = self.allow_public_links
+
+        allow_embedding = self.allow_embedding
 
         egress_off = self.egress_off
 
@@ -215,6 +220,8 @@ class Org:
             field_dict["allowGuests"] = allow_guests
         if allow_public_links is not UNSET:
             field_dict["allowPublicLinks"] = allow_public_links
+        if allow_embedding is not UNSET:
+            field_dict["allowEmbedding"] = allow_embedding
         if egress_off is not UNSET:
             field_dict["egressOff"] = egress_off
         if upgrade_policy is not UNSET:
@@ -287,6 +294,8 @@ class Org:
         allow_guests = d.pop("allowGuests", UNSET)
 
         allow_public_links = d.pop("allowPublicLinks", UNSET)
+
+        allow_embedding = d.pop("allowEmbedding", UNSET)
 
         egress_off = d.pop("egressOff", UNSET)
 
@@ -369,6 +378,7 @@ class Org:
             personal=personal,
             allow_guests=allow_guests,
             allow_public_links=allow_public_links,
+            allow_embedding=allow_embedding,
             egress_off=egress_off,
             upgrade_policy=upgrade_policy,
             app_upgrade_policies=app_upgrade_policies,

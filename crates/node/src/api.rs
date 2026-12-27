@@ -102,6 +102,7 @@ mod deployments;
 mod deprecation;
 #[cfg(test)]
 mod e7_oracles;
+mod embed_sites;
 mod exports;
 mod files;
 #[cfg(test)]
@@ -210,6 +211,7 @@ pub(crate) const AREA_SOURCES: &[(&str, &str)] = &[
     ("auth", include_str!("api/auth.rs")),
     ("calls", include_str!("api/calls.rs")),
     ("deployments", include_str!("api/deployments.rs")),
+    ("embed_sites", include_str!("api/embed_sites.rs")),
     ("internal", include_str!("api/internal.rs")),
     ("joint", include_str!("api/joint.rs")),
     ("ops", include_str!("api/ops.rs")),
@@ -3544,6 +3546,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .route("/ops/recovery-files", get(restore::ops_recovery_files))
         .merge(auth::routes())
         .merge(public_links::routes())
+        .merge(embed_sites::routes())
         .merge(recovery::routes())
         .merge(backup_keys::routes())
         .merge(joint::routes())

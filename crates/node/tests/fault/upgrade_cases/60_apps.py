@@ -587,6 +587,54 @@ class VisitorBodies(DeepCase):
             self._send(w, s, Visitor(token, seed + 10), f"again from {seed}".encode() * 16)
 
 
+@case
+class EmbedSites(DeepCase):
+    name = "embed-sites"
+    area = "Apps"
+    since = "1.0.13"
+    seeds = ("an instance whose owner named two websites that may frame its marked pages (`SetEmbedSites`, logged "
+             "once the cluster brings `embedSites`), one whose list was named then emptied, and an organization that "
+             "switched embedding off (`allowEmbedding`)")
+    verifies = ("each instance's `embedSites` as `GET /apps/{app}/embed-sites` and its record answer them, with "
+                "its organization's `allowEmbedding`; on the new release the owner names another list and the "
+                "organization switches embedding back on")
+
+    SITES = ["https://shop.example.com", "https://*.example.org"]
+
+    def populate(self, w):
+        ella = person(w, "ella")
+        on, off = new_org(ella, "Embedding Org"), new_org(ella, "No Embedding Org")
+        framed = ella.deploy(kv_wasm(w), "framed", org=on)
+        emptied = ella.deploy(kv_wasm(w), "emptied", org=off)
+        # The rolled cluster logs the version that brings `embedSites` within seconds.
+        until("an instance's websites are named",
+              lambda: ella.raw("put", f"apps/{framed}/embed-sites", {"sites": self.SITES}), 60)
+        ella.raw("put", f"apps/{emptied}/embed-sites", {"sites": self.SITES[:1]})
+        ella.raw("put", f"apps/{emptied}/embed-sites", {"sites": []})
+        ella.raw("post", f"orgs/{off}/settings", {"allowEmbedding": False})
+        return {"apps": {framed: {"sites": self.SITES, "allowEmbedding": True},
+                         emptied: {"sites": [], "allowEmbedding": False}},
+                "orgs": {on: True, off: False}}
+
+    def check(self, w, s):
+        ella = person(w, "ella")
+        for app, want in s["apps"].items():
+            eq(ella.get(f"apps/{app}/embed-sites"), want, f"{app}'s embed sites")
+            eq(ella.get(f"apps/{app}").get("embedSites", []), want["sites"], f"{app}'s record")
+        for org, allowed in s["orgs"].items():
+            eq(ella.get(f"orgs/{org}").get("allowEmbedding"), allowed, f"{org}'s allowEmbedding")
+
+    def exercise(self, w, s):
+        ella = person(w, "ella")
+        framed, emptied = list(s["apps"])
+        ella.raw("put", f"apps/{framed}/embed-sites", {"sites": ["https://new.example.com"]})
+        s["apps"][framed]["sites"] = ["https://new.example.com"]
+        off = next(org for org, allowed in s["orgs"].items() if not allowed)
+        ella.raw("post", f"orgs/{off}/settings", {"allowEmbedding": True})
+        s["orgs"][off] = True
+        s["apps"][emptied]["allowEmbedding"] = True
+
+
 def _xcalls(w, s, node=None):
     """`GET /apps/{a}/xcalls`, from a node that holds the app (only one answers it)."""
     return scrub(person(w, "xan").get(f"apps/{s['a']}/xcalls", node=node or host(w, s["a"])))

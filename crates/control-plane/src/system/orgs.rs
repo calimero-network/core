@@ -250,6 +250,7 @@ pub struct OrgSettingsSet {
     pub org: OrgId,
     pub allow_guests: bool,
     pub allow_public_links: bool,
+    pub allow_embedding: bool,
 }
 
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
@@ -2138,9 +2139,13 @@ fn set_org_settings(
     if let Some(allow) = settings.allow_public_links {
         organization.allow_public_links = allow;
     }
+    if let Some(allow) = settings.allow_embedding {
+        organization.allow_embedding = allow;
+    }
     Ok(json!(OrgSettingsSet {
         allow_guests: organization.allow_guests,
         allow_public_links: organization.allow_public_links,
+        allow_embedding: organization.allow_embedding,
         org: org.to_owned(),
     }))
 }
@@ -2188,6 +2193,7 @@ pub(super) fn new_org(
         personal: false,
         allow_guests: true,
         allow_public_links: true,
+        allow_embedding: true,
         egress_off: false,
         upgrade_policy: None,
         app_upgrade_policies: BTreeMap::new(),

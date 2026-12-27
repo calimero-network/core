@@ -131,6 +131,12 @@ pub enum Feature {
     /// organization's pending approval)
     /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
     EmbedPages,
+    /// The websites that may frame an instance's marked pages: `SetEmbedSites`, a command an
+    /// older node does not know, a `SetOrgSettings` carrying `allowEmbedding`, a field it
+    /// refuses to decode, and an `ImportHolder` whose slice carries an instance's websites or
+    /// an organization's switch off, which it drops
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    EmbedSites,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -163,6 +169,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::OpenApps,
     Feature::SecretLimitsPerOrg,
     Feature::EmbedPages,
+    Feature::EmbedSites,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -201,6 +208,7 @@ impl Feature {
             Self::OpenApps => "openApps",
             Self::SecretLimitsPerOrg => "secretLimitsPerOrg",
             Self::EmbedPages => "embedPages",
+            Self::EmbedSites => "embedSites",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -237,9 +245,9 @@ impl Feature {
             | Self::AppNames
             | Self::OpenApps
             | Self::SecretLimitsPerOrg => "1.0.3",
-            // Above 1.0.12, the newest version a feature built beside it already takes, so
+            // Above 1.0.12, the newest version a feature built beside them already takes, so
             // no two features share a version that some builds advertise with one alone.
-            Self::EmbedPages => "1.0.13",
+            Self::EmbedPages | Self::EmbedSites => "1.0.13",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -481,6 +489,9 @@ impl SystemCmd {
                 if frames_pages(slice) {
                     out.push(Feature::EmbedPages);
                 }
+                if names_sites(slice) {
+                    out.push(Feature::EmbedSites);
+                }
                 out
             }
             Self::UpgradeApp {
@@ -557,6 +568,10 @@ impl SystemCmd {
                 vec![Feature::VisitorBodies]
             }
             Self::SetPublicLinkBodies { .. } => vec![Feature::VisitorBodies],
+            Self::SetEmbedSites { .. } => vec![Feature::EmbedSites],
+            Self::SetOrgSettings { settings, .. } if settings.allow_embedding.is_some() => {
+                vec![Feature::EmbedSites]
+            }
             Self::CreateJointAccount { .. }
             | Self::AcceptJointAccount { .. }
             | Self::ApproveJointAction { .. }
@@ -595,6 +610,14 @@ fn frames_pages(slice: &super::HolderSlice) -> bool {
             .iter()
             .flat_map(|o| o.pending_upgrades.values())
             .any(|p| added(&p.class.reasons))
+}
+
+/// Whether an imported `slice` carries what [`Feature::EmbedSites`] brings: an app whose
+/// owner named websites that may frame its pages, or an organization that switched
+/// embedding off. An older node drops both.
+fn names_sites(slice: &super::HolderSlice) -> bool {
+    slice.apps.values().any(|a| !a.embed_sites.is_empty())
+        || slice.org.as_ref().is_some_and(|o| !o.allow_embedding)
 }
 
 /// Whether a node advertising `advertised` may join the system group at the
@@ -768,6 +791,36 @@ mod tests {
         assert!(install(json!([])).features().is_empty());
         let pinned = json!([{ "code": "pinsLineage", "member": null, "package": "p" }]);
         assert!(approval(pinned).features().is_empty());
+    }
+
+    /// An instance's embed sites (`SetEmbedSites`, a command an older node does not know)
+    /// and an organization's `allowEmbedding` (a field its `OrgSettings` refuses to decode)
+    /// are refused below the version that brings `embedSites`; the organization's other
+    /// settings need nothing.
+    #[test]
+    fn embed_sites_and_the_organizations_switch_need_embed_sites() {
+        let settings = |embedding: Option<bool>| SystemCmd::SetOrgSettings {
+            org: "o".into(),
+            settings: crate::system::OrgSettings {
+                allow_guests: Some(false),
+                allow_public_links: None,
+                allow_embedding: embedding,
+            },
+            actor: "alice".into(),
+            consent: Value::Null,
+        };
+        let sites = SystemCmd::SetEmbedSites {
+            app_id: "kv".into(),
+            sites: vec!["https://shop.example.com".into()],
+            actor: "alice".into(),
+            consent: Value::Null,
+        };
+        for cmd in [sites, settings(Some(true)), settings(Some(false))] {
+            assert_gated(&cmd, Feature::EmbedSites);
+            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["needs"], "1.0.13");
+        }
+        assert!(settings(None).features().is_empty());
     }
 
     /// A deployment's instance cap and the place an install holds under it are refused
