@@ -2797,6 +2797,48 @@ async fn a_move_that_failed_is_made_again_whole() {
     assert!(f.refreshes(&opened).await);
 }
 
+/// A node whose move came second and that has not seen the first one yet calls no token unknown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_behind_on_the_move_before_its_own_calls_no_token_unknown() {
+    use calimero_node::error::ApiError;
+    use calimero_node::system::shard::{session_group, session_shard};
+    use calimero_node::system::SystemCmd;
+
+    let (f, opened) = founded_with_an_opened_app(3, KEEP).await;
+    f.settles().await;
+    let k = session_shard(&f.session);
+    let node = |i: usize| &f.c.nodes[i].as_ref().unwrap().node;
+    let leads = |i: &usize| node(*i).session_status(k).is_some_and(|s| s.is_leader);
+    let leader = (0..3).find(leads).unwrap();
+    let late = (leader + 1) % 3;
+    let (url, dir) = (&f.c.urls[leader], &node(late).config.data_dir);
+    testing::limit_refresh_writes(&f.c.urls[late], Duration::from_secs(5));
+    // Its move waits here, once the node judged that the group holds nothing.
+    let refused: testing::WriteFilter =
+        |cmd| matches!(cmd, SystemCmd::MoveSession { .. }).then(|| ApiError::unavailable("a test"));
+    testing::refuse_writes(url, Some(refused));
+    let on = f.c.client(late);
+    on.use_session(opened.clone()).await;
+    let first = async {
+        crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "it asks", || {
+            !testing::refused_writes(url).is_empty()
+        })
+        .await;
+        calimero_log::testing::hold_apply(dir, session_group(k));
+        let moves = SystemCmd::MoveSession {
+            session: f.session.clone(),
+            tokens: f.copies(),
+        };
+        let _moved = node(leader).sys_write(&moves).await.unwrap();
+        testing::refuse_writes(url, None);
+    };
+    let (second, ()) = tokio::join!(on.refresh(), first);
+    calimero_log::testing::release_apply(dir, session_group(k));
+    let e = second.unwrap_err().to_string();
+    assert!(e.starts_with("503"), "{e}");
+    assert!(f.refreshes_on(late, &opened).await);
+}
+
 /// Founded from an older release's backups, the first refresh raises the cluster version a move
 /// needs by itself. While one node is on that release, or does not answer, a refresh is to be
 /// tried again, and the session is as it was.

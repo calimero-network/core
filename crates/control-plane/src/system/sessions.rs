@@ -64,6 +64,12 @@ const NOT_AN_OPENED_SESSION: Rejection = Rejection::new(
     "an opened app's session continues the one that opened it, bound to the app's own device key",
 );
 
+/// A move that carries a token of another session or account than the one it moves.
+const NOT_ONE_SESSION: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a move carries the tokens of one session of one account",
+);
+
 /// How long a revoked session is remembered: past every token it could have
 /// minted (sessions live 15 minutes), with room for clock differences.
 pub const REVOKED_SESSION_KEEP_SECS: u64 = 60 * 60;
@@ -392,7 +398,8 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             exchanged,
         } => put_session(state, hash, record, exchanged),
         SystemCmd::MoveSession { session, tokens } => {
-            Ok(json!({ "moved": move_session(&mut state.sessions, &session, tokens) }))
+            let moved = move_session(&mut state.sessions, &session, tokens)?;
+            Ok(json!({ "moved": moved }))
         }
         SystemCmd::RefreshReused { hash, now, .. } => {
             refresh_reused(&mut state.sessions, &hash, now)
@@ -523,12 +530,17 @@ fn move_session(
     sessions: &mut Sessions,
     session: &str,
     tokens: Vec<(String, RefreshRecord)>,
-) -> bool {
+) -> Result<bool, Rejection> {
+    let one =
+        |(_, r): &(String, RefreshRecord)| r.session == session && r.account == tokens[0].1.account;
+    if !tokens.iter().all(one) {
+        return Err(NOT_ONE_SESSION);
+    }
     if sessions.holds(session) {
-        return false;
+        return Ok(false);
     }
     let Some((hash, record)) = moved_mark(session, tokens.iter().map(|(_, r)| r)) else {
-        return false;
+        return Ok(false);
     };
     let mark = Rotated {
         seq: MARK_SEQ,
@@ -538,7 +550,7 @@ fn move_session(
     for (hash, record) in tokens {
         sessions.insert(hash, record);
     }
-    true
+    Ok(true)
 }
 
 /// An exchanged token, no real one's hash (which has no colon), by which a group remembers

@@ -1917,6 +1917,29 @@ fn a_session_moves_into_its_group_whole_and_once() {
     assert_eq!(g.live(), ["long1", "short1"]);
 }
 
+/// One entry moves one session of one account, and otherwise nothing at all.
+#[test]
+fn a_move_names_one_session_of_one_account() {
+    let mut other_account = full_record("s1", 9_000);
+    other_account.account = "bob".into();
+    for (what, second) in [
+        ("another session", full_record("s2", 9_000)),
+        ("another account", other_account),
+    ] {
+        let mut g = SessionGroup(SystemMachine::default());
+        let refused = g.0.run_authorized(SystemCmd::MoveSession {
+            session: "s1".into(),
+            tokens: vec![
+                ("first".into(), full_record("s1", 9_000)),
+                ("second".into(), second),
+            ],
+        });
+        assert!(refused.is_err(), "{what}");
+        assert!(!g.0.state.sessions.holds("s1"), "{what}");
+        assert!(!g.0.state.sessions.known("second"), "{what}");
+    }
+}
+
 /// ... also once the group forgot a token that is still valid in root's copy, which it exchanged
 /// too long ago, and exchanged ones that expired made room for more.
 #[test]
