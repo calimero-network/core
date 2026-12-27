@@ -1060,8 +1060,14 @@ async fn move_replicas(
     if too_few(&node, &target) && !few_may_stay(Some(&voters), &target, app.restore.is_some()) {
         return Err(too_few_err());
     }
-    let on_target = voters == target && st.learners.iter().all(|id| target.contains(id));
+    // The learners the app is not moved onto: voters a move dropped, or nodes one cut short added.
+    let take_out_others = || {
+        let others = (g.status().learners.into_iter()).filter(|id| !target.contains(id));
+        g.remove_learners(others.collect(), crate::node::take_out_deadline())
+    };
+    let on_target = voters == target;
     if on_target && recorded(&app, &target) {
+        take_out_others().await.map_err(|e| membership_err(&e))?;
         return answer(true);
     }
     // Already the target (the move only adds nodes): without steps this write spends the
@@ -1081,13 +1087,7 @@ async fn move_replicas(
         }
     };
     tokio::time::sleep(Duration::from_millis(500)).await;
-    // Learners a move cut short left: a member of the group keeps its copy for good.
-    let left = (g.status().learners.into_iter())
-        .filter(|id| !target.contains(id))
-        .collect();
-    (g.remove_learners(left, crate::node::app_write_deadline())
-        .await)
-        .map_err(|e| membership_err(&e))?;
+    take_out_others().await.map_err(|e| membership_err(&e))?;
     let addrs: Vec<(u64, String)> = node.sys(|s| {
         target
             .iter()
@@ -1180,6 +1180,12 @@ async fn move_replicas(
             return Err(ended
                 .err()
                 .unwrap_or_else(|| crate::node::rejected(crate::system::MOVE_REPLACED)));
+        }
+    }
+    // The group's leader takes them out later otherwise (`Node::take_out_dropped`).
+    if target.contains(&node.config.node_id) {
+        if let Err(e) = take_out_others().await {
+            tracing::debug!(app = %app_id, error = %e, "the nodes the app left stay learners for now");
         }
     }
     answer(false)
