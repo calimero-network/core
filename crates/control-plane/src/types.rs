@@ -611,6 +611,10 @@ pub struct AppRecord {
     /// record its writer read. Left out at zero.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub replicas_epoch: u64,
+    /// The first restore or undo that could not confirm the app's secret values once it was logged
+    /// took them as of then (Unix seconds): one changed since may have its older value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<u64>,
 }
 
 impl AppRecord {
@@ -696,6 +700,23 @@ pub struct PendingRestore {
     pub seed: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<RestoreSource>,
+    /// The seed uses the backup's secret values, not the ones the app had.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_backup_secrets: bool,
+    /// [`LeftGroup::secrets_as_of`], for [`AppRecord::secrets_as_of`] unless the seed confirms them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<u64>,
+}
+
+/// The group a restore or an undo takes an app out of, as its seed read it before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LeftGroup {
+    pub group: u64,
+    /// When the app's present secret values were read there (Unix seconds); absent where the
+    /// backup's are used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<u64>,
 }
 
 impl PendingRestore {
@@ -703,6 +724,8 @@ impl PendingRestore {
     pub const AWAITING_BACKUP: Self = Self {
         seed: None,
         source: None,
+        use_backup_secrets: false,
+        secrets_as_of: None,
     };
 
     /// Whether the app waits for a backup: no node hosts it meanwhile.
@@ -779,6 +802,9 @@ pub struct UpgradeRecord {
     /// release undone, `to_release` the one restored. Left out when `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undo: bool,
+    /// That undo took the restore point's secret values, as its actor chose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_backup_secrets: bool,
     /// On a failed upgrade, the undo the app's record named before it. Only from
     /// `Feature::WholeUndos` on.
     #[serde(default, skip_serializing_if = "Option::is_none")]

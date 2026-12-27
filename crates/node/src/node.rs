@@ -43,9 +43,12 @@ pub(crate) mod disk;
 mod engines;
 mod job;
 mod leads;
+mod left_groups;
 pub(crate) mod org_moves;
 pub(crate) mod org_read;
 pub(crate) mod peers;
+pub(crate) mod present_secrets;
+pub(crate) use present_secrets::KEPT_SECRETS_FOR;
 pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
 pub(crate) mod restore;
@@ -719,6 +722,12 @@ pub struct MoveGuard {
     app: String,
 }
 
+impl MoveGuard {
+    pub(crate) fn app(&self) -> &str {
+        &self.app
+    }
+}
+
 /// An upgrade of one app in progress on this node ([`Node::begin_upgrade`]).
 pub(crate) struct UpgradeGuard {
     node: Arc<Node>,
@@ -891,6 +900,10 @@ pub struct Node {
     check_turns: tokio::sync::Semaphore,
     /// What the last segment sweep held for an undo.
     state_segments: restore_points::StateSegments,
+    /// Held while the secret values kept for restores (`present_secrets`) are changed.
+    kept_secrets: Mutex<()>,
+    /// The requests whose kept secret values the last sweep found unneeded.
+    unneeded_secrets: Mutex<HashSet<String>>,
     /// The body sessions this node holds as an app leader.
     uploads: component::Uploads,
     /// Pins on blobs an entry stored but did not commit, and deletions in flight.
@@ -996,6 +1009,8 @@ pub struct Node {
     /// The app groups kept here though the app's record names other nodes, each with when this
     /// node may ask its leader again ([`Node::out_of`]).
     copies_kept: Mutex<HashMap<GroupId, tokio::time::Instant>>,
+    /// The group each app under restore left, for its seed to read ([`left_groups`]).
+    left_groups: left_groups::LeftGroups,
     /// The groups found on disk at the start and not running yet ([`Node::start_stored_groups`]).
     stored_groups: Mutex<BTreeSet<GroupId>>,
     /// Apps whose replicas this node is moving or restoring now ([`Node::begin_move`]).
@@ -1762,6 +1777,7 @@ const KNOWN_LEADER_WAIT: Duration = Duration::from_secs(1);
 
 /// Why a replica that lags refuses to judge a request.
 const BEHIND: &str = "this node could not catch up with the cluster; try again";
+const ANOTHER_GROUP: &str = "an undo or a restore moves the app to a new group; try again";
 
 /// [`require_caught_up`] for a request another node may have forwarded here: under a code the
 /// node that forwarded it answers at once, where it would try `UNAVAILABLE` again.
@@ -2057,6 +2073,8 @@ impl Node {
             files_checks: Mutex::default(),
             check_turns: tokio::sync::Semaphore::new(restore_points::CHECKS_AT_ONCE),
             state_segments: Mutex::default(),
+            kept_secrets: Mutex::default(),
+            unneeded_secrets: Mutex::default(),
             uploads: component::Uploads::default(),
             blob_guards: Arc::default(),
             api_limits: crate::api::ApiLimits::new(sign_up_limit),
@@ -2098,6 +2116,7 @@ impl Node {
             joining: Mutex::default(),
             sign_ups_settling: Mutex::default(),
             copies_kept: Mutex::default(),
+            left_groups: Mutex::default(),
             stored_groups: Mutex::new(engine.stored_groups()?),
             moving: Mutex::default(),
             moves_seen: Mutex::default(),
@@ -2937,6 +2956,16 @@ impl Node {
             group: g.id(),
             index: g.applied(),
         })
+    }
+
+    /// `req` on `app`, which this node caught up for just now: its leader waits to be as far, with
+    /// no round of its own.
+    pub(crate) fn as_far_as_here(&self, app: &AppRecord, req: CallRequest) -> CallRequest {
+        CallRequest {
+            sys_index: Some(self.system.applied()),
+            org_index: self.org_index(&app.org),
+            ..req
+        }
     }
 
     /// [`Node::org_index`] of the organization app `app_id` is in.
@@ -5034,6 +5063,30 @@ impl Node {
             .or_else(|| self.sys(|s| s.apps.records.get(app_id).cloned()))
     }
 
+    /// Whether `app_id`'s record as this node holds it names another group than `group`: a restore
+    /// or an undo gave it that one.
+    fn left_for(&self, app_id: &str, group: GroupId) -> bool {
+        self.app_here(app_id).is_some_and(|a| a.group != group)
+    }
+
+    /// [`Self::left_for`] once this node is as far as `sys_index` and `org_index`, or a round of
+    /// its own; asked of its organization's leader where this node holds no copy. `None`: unknown.
+    async fn left_now(
+        &self,
+        app_id: &str,
+        group: GroupId,
+        (sys_index, org_index): (Option<u64>, Option<OrgIndex>),
+    ) -> Option<bool> {
+        if (self.app_here(app_id)).is_some_and(|a| self.reads_org_remotely(&a.org)) {
+            let now = Box::pin(self.app_now(app_id, &[]));
+            let now = tokio::time::timeout(self.config.read_wait, now).await;
+            let (now, _org) = now.ok()?.ok()?;
+            return Some(now.group != group);
+        }
+        let caught_up = self.caught_up_for(app_id, sys_index, org_index).await;
+        caught_up.then(|| self.left_for(app_id, group))
+    }
+
     async fn start_app_group_if_replica(&self, group: GroupId) -> bool {
         let app = self.sys(|s| s.apps.records.values().find(|a| a.group == group).cloned());
         match app {
@@ -6472,6 +6525,22 @@ impl Node {
         Ok(())
     }
 
+    /// Stop app group `group`, which no lookup finds any more, and drop its data.
+    async fn stop_app_group(&self, group: GroupId, stopped: Option<Arc<Group<AppMachine>>>) {
+        // A deleted app's files go with it; an app restored into a new
+        // group keeps them, as the restored state names them.
+        let app_id = stopped
+            .as_ref()
+            .map(|g| g.read_local(|m, _| m.app_id.clone()));
+        let deleted = app_id.is_some_and(|id| self.sys(|s| !s.apps.records.contains_key(&id)));
+        if let Some(g) = stopped.filter(|_| deleted) {
+            self.drop_deleted_files(&g);
+        }
+        let _held = self.move_step("removing").await;
+        let _r = self.engine.remove_group(group).await;
+        info!(group, "stopped hosting app group");
+    }
+
     /// Bring hosted groups in line with the system state.
     pub async fn reconcile(&self) {
         // Idle groups go quiet (calimero_log's `quiet` module).
@@ -6544,6 +6613,7 @@ impl Node {
             self.take_out_dropped(&app, &g);
         }
         self.start_stored_groups().await;
+        self.stop_read_groups().await;
         // Stop groups this node no longer replicates.
         let left = self.app_groups_left(None).await;
         let until = tokio::time::Instant::now() + REMOVE_COPIES_FOR;
@@ -6566,19 +6636,11 @@ impl Node {
                     continue;
                 }
             }
-            let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
-            // A deleted app's files go with it; an app restored into a new
-            // group keeps them, as the restored state names them.
-            let app_id = stopped
-                .as_ref()
-                .map(|g| g.read_local(|m, _| m.app_id.clone()));
-            let deleted = app_id.is_some_and(|id| self.sys(|s| !s.apps.records.contains_key(&id)));
-            if let Some(g) = stopped.filter(|_| deleted) {
-                self.drop_deleted_files(&g);
+            if self.leave_to_its_seed(group).await {
+                continue;
             }
-            let _held = self.move_step("removing").await;
-            let _r = self.engine.remove_group(group).await;
-            info!(group, "stopped hosting app group");
+            let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
+            self.stop_app_group(group, stopped).await;
         }
         self.engines
             .keep_cuts_of(|app| self.hosted_even_empty(app).is_some());
@@ -8934,12 +8996,13 @@ impl Node {
         g: &Group<AppMachine>,
         req: &CallRequest,
     ) -> Result<Applied, WriteError> {
-        // The caller's standing (org role, teams, read-only rows) is read from
-        // the system state below; for a client's call it must include every
-        // change committed before the call, wherever it was committed: the
-        // round the API made for the request covers it (`sys_fresh_from`).
-        if !self.sys_fresh_from(req.sys_index).await && req.sys_index.is_some() {
-            return Err(WriteError::Unavailable(BEHIND.into()));
+        // The caller's standing (org role, teams, read-only rows) and the app's group are read
+        // below: they must include every change committed before the call, wherever it was.
+        let of = (req.sys_index, req.org_index);
+        match self.left_now(&req.app_id, g.id(), of).await {
+            Some(false) => {}
+            Some(true) => return Err(WriteError::Unavailable(ANOTHER_GROUP.into())),
+            None => return Err(WriteError::Unavailable(BEHIND.into())),
         }
         if req.host && req.method == "__upgrade" {
             return self.upgrade_local(g, req).await;
@@ -8995,9 +9058,7 @@ impl Node {
         let takes_code = |a: &AppRecord| a.group == g.id() && a.restore.is_none();
         let present = self.sys(|s| s.apps.records.get(&req.app_id).is_some_and(takes_code));
         if !present || named.is_some_and(|group| group != g.id()) {
-            return Err(WriteError::Unavailable(
-                "an undo or a restore moves the app to a new group; try again".into(),
-            ));
+            return Err(WriteError::Unavailable(ANOTHER_GROUP.into()));
         }
         let bundle = req
             .args
@@ -9090,7 +9151,7 @@ impl Node {
             keyed = r;
             &keyed
         };
-        let app = self.app(&req.app_id).await?;
+        let mut app = self.app(&req.app_id).await?;
         if app.executor == Kind::Wasmer {
             return Err(ApiError::unsupported_engine());
         }
@@ -9118,6 +9179,9 @@ impl Node {
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
                 break;
+            }
+            if self.left_for(&req.app_id, app.group) {
+                app = self.app(&req.app_id).await?;
             }
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
@@ -9424,6 +9488,9 @@ impl Node {
     ) -> Result<ViewAnswer, ApiError> {
         if req.own_round && !self.caught_up_for(&req.app_id, None, None).await {
             return Err(not_caught_up());
+        }
+        if req.own_round && self.left_for(&req.app_id, g.id()) {
+            return Err(ApiError::unavailable(ANOTHER_GROUP));
         }
         // An install may have begun while the view waited for its index.
         if g.installing() {

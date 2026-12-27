@@ -8,7 +8,8 @@
 //! 1. forms the new group alone (`ensure_app_group` names only the seed as a
 //!    voter while the restore is under way) and leads it;
 //! 2. replaces the group's empty state with the backup's rows, sealed again
-//!    for the new group (`calimero_log::Group::replace_state`);
+//!    for the new group, and with the app's present secret values
+//!    (`calimero_log::Group::replace_state_rows`, `super::present_secrets`);
 //! 3. appends `componentRestored`, so the new group's run ids continue past
 //!    every term the restored state carries (`ComponentHead::id_term_base`);
 //! 4. builds a snapshot through that entry and purges its log through it, so
@@ -60,6 +61,7 @@ use serde_json::Value;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
+use super::present_secrets::{stage_with, SeedSecrets};
 use super::{MoveGuard, Node, SYSTEM_GROUP};
 use crate::api::ops::hold_with_files_on;
 use crate::app::AppMachine;
@@ -201,18 +203,33 @@ pub(crate) fn fill_from_file(
     opened: &crate::recovery_disk::Opened,
     key: &[u8; 32],
     budget: Option<u64>,
+    secrets: &SeedSecrets,
+) -> eyre::Result<u64> {
+    fill_rows(g, budget, secrets, |stage| {
+        opened.app(key, stage).map(|_meta| ())
+    })
+}
+
+/// Replaces `g`'s state with the backup's `rows` as a restored app starts with them, its secret
+/// values those of `secrets`.
+fn fill_rows(
+    g: &Group<AppMachine>,
+    budget: Option<u64>,
+    secrets: &SeedSecrets,
+    rows: impl FnOnce(&mut dyn FnMut(PortableRow) -> eyre::Result<()>) -> eyre::Result<()>,
 ) -> eyre::Result<u64> {
     g.replace_state_rows(|stage| {
-        let _meta = opened.app(key, |row| match row {
-            PortableRow::Plain { key, value } => {
-                match crate::app::restored_row(&key, value, budget)? {
-                    Some(value) => stage(PortableRow::Plain { key, value }),
-                    None => Ok(()),
+        stage_with(secrets, stage, |stage| {
+            rows(&mut |row| match row {
+                PortableRow::Plain { key, value } => {
+                    match crate::app::restored_row(&key, value, budget)? {
+                        Some(value) => stage(PortableRow::Plain { key, value }),
+                        None => Ok(()),
+                    }
                 }
-            }
-            hidden @ PortableRow::Hidden { .. } => stage(hidden),
-        })?;
-        Ok(())
+                hidden @ PortableRow::Hidden { .. } => stage(hidden),
+            })
+        })
     })
 }
 
@@ -880,13 +897,15 @@ impl Node {
     }
 
     /// On the seed, once `RestoreApp` put `app_id` in `group`: seed the group
-    /// from `found` and grow it to the app's replicas (see the module docs), under `moving`.
+    /// from `found`, with `secrets` ([`Self::seed_with`]), and grow it to the app's replicas
+    /// (see the module docs), under `moving`.
     pub(crate) async fn seed_restore(
         &self,
         app_id: &str,
         group: GroupId,
         found: &Found,
         moving: &MoveGuard,
+        secrets: Option<SeedSecrets>,
     ) -> Result<AppRestored, ApiError> {
         self.require_app_state(found)?;
         let backup = RestoredFrom {
@@ -896,30 +915,38 @@ impl Node {
             merod: found.manifest.as_ref().map(|m| m.merod.clone()),
             release: found.manifest.as_ref().map(|m| m.release.clone()),
         };
-        let budget = self.seeded_event_budget();
-        self.seed_with(app_id, group, found.index, backup, moving, |g| {
-            g.replace_state(
-                found.group,
-                &found.snapshot_id,
-                &found.path,
-                |key, value| crate::app::restored_row(key, value, budget),
-            )
-        })
+        let (key, budget) = (self.cluster_key, self.seeded_event_budget());
+        self.seed_with(
+            (app_id, group),
+            found.index,
+            backup,
+            moving,
+            secrets,
+            |g, secrets| {
+                fill_rows(g, budget, secrets, |stage| {
+                    let (id, rows) = (&found.snapshot_id, std::fs::File::open(&found.path)?);
+                    calimero_log::read_snapshot_rows(&key, found.group, id, rows, stage)
+                })
+            },
+        )
         .await
     }
 
     /// [`Self::seed_restore`] from what `fill` writes into the new group
     /// (answering how many rows), its state at `from_index` of the group it
-    /// came from; `backup` names it in the answer.
+    /// came from, with the secret values `secrets`, or those kept for the restore; `backup`
+    /// names it in the answer. A group that an earlier try filled is not filled again, and a
+    /// restore that one ended is answered as restored, with no rows.
     pub(crate) async fn seed_with(
         &self,
-        app_id: &str,
-        group: GroupId,
+        (app_id, group): (&str, GroupId),
         from_index: u64,
         backup: RestoredFrom,
         moving: &MoveGuard,
-        fill: impl FnOnce(&Group<AppMachine>) -> eyre::Result<u64>,
+        secrets: Option<SeedSecrets>,
+        fill: impl FnOnce(&Group<AppMachine>, &SeedSecrets) -> eyre::Result<u64>,
     ) -> Result<AppRestored, ApiError> {
+        debug_assert_eq!(moving.app(), app_id, "the guard is another app's");
         let _seeding = self.seeding.begin(app_id);
         let _caught_up = self.sys_fresh().await;
         let app = self
@@ -932,6 +959,22 @@ impl Node {
             })
             .await
             .ok_or_else(|| ApiError::unavailable("the restore is not in the directory yet"))?;
+        let restored = |g: &Group<AppMachine>, rows, secrets_as_of| AppRestored {
+            app: app_id.to_owned(),
+            group,
+            rows,
+            backup,
+            status: g.status(),
+            use_backup_secrets: false,
+            secrets_as_of,
+        };
+        if app.restore.is_none() {
+            let g = self.app_group(group).ok_or_else(|| {
+                ApiError::unavailable("the restore ended, and the app's replicas moved since")
+            })?;
+            return Ok(restored(&g, 0, app.secrets_as_of));
+        }
+        self.read_secrets_again(&app).await?;
         let g = self
             .ensure_app_group(&app)
             .await
@@ -945,31 +988,48 @@ impl Node {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let rows = super::off_workers(|| fill(&g))
-            .map_err(|e| ApiError::internal(&format!("cannot seed the new group: {e:#}")))?;
+        let rows = if g.read_local(|m, _| m.state.bundle.is_some()) {
+            let (now, _org) = Box::pin(self.app_now(app_id, &[])).await?;
+            if now.group != group || now.restore.is_none() {
+                return Ok(restored(&g, 0, now.secrets_as_of));
+            }
+            0
+        } else {
+            #[cfg(feature = "testing")]
+            tokio::select! {
+                biased;
+                () = crate::testing::seed_held(&self.config.data_dir) => {}
+                () = self.stopping.cancelled() => {
+                    return Err(ApiError::unavailable("the node is shutting down"));
+                }
+            }
+            let secrets = secrets.map_or_else(|| self.kept_secrets(&app), Ok)?;
+            super::off_workers(|| fill(&g, &secrets))
+                .map_err(|e| ApiError::internal(&format!("cannot seed the new group: {e:#}")))?
+        };
+        let unsure = self.unsure_since(&app);
         let index = self.end_seeding(&app, &g, from_index, moving).await?;
         info!(app = %app_id, group, index, rows, from_index, "restored an app from its backup");
-        Ok(AppRestored {
-            app: app_id.to_owned(),
-            group,
-            rows,
-            backup,
-            status: g.status(),
-        })
+        Ok(restored(&g, rows, unsure))
     }
 
     /// Steps 3 to 6 of a restore (see the module docs), on the seed leading `g`, which holds
     /// the backup's state at `from_index`: mark the restore, snapshot and purge through the
     /// mark, add the other replicas and record the end. Taken again from the start, each step
-    /// keeps what an earlier try did. Answers the mark's index. `_moving` is the app's guard:
+    /// keeps what an earlier try did. Answers the mark's index. `moving` is the app's guard:
     /// no move changes the voters or the record meanwhile.
     async fn end_seeding(
         &self,
         app: &AppRecord,
         g: &Group<AppMachine>,
         from_index: u64,
-        _moving: &MoveGuard,
+        moving: &MoveGuard,
     ) -> Result<u64, ApiError> {
+        debug_assert_eq!(moving.app(), app.app_id, "the guard is another app's");
+        #[cfg(feature = "testing")]
+        if crate::testing::seed_end_cut(&self.config.data_dir) {
+            return Err(ApiError::unavailable("the restore was cut before its end"));
+        }
         let marker = crate::component::encode_entry(&ComponentCmd::Restored { from_index });
         // Bounded: on a resumed restore whose group already has more voters, the mark waits on
         // them, and a try that hung kept the restore marked as trying, never taken up again.
@@ -992,9 +1052,25 @@ impl Node {
             .sys_write(&SystemCmd::FinishRestore {
                 app_id: app.app_id.clone(),
                 group: app.group,
+                secrets_confirmed: (app.restore.as_ref())
+                    .is_some_and(|r| r.secrets_as_of.is_some())
+                    && self.unsure_since(app).is_none(),
             })
             .await?;
+        // Else the sweep drops them: the app is restored.
+        let _dropped = self.forget_ended_secrets(app);
         Ok(index)
+    }
+
+    /// Whether `app_id` is still under its restore into `group`, by a confirmed read of its record:
+    /// root's copy may show a restore that has ended. `503` where nothing confirms it.
+    pub(crate) async fn still_restoring(
+        &self,
+        app_id: &str,
+        group: GroupId,
+    ) -> Result<bool, ApiError> {
+        let (now, _org) = Box::pin(self.app_now(app_id, &[])).await?;
+        Ok(now.group == group && now.restore.is_some())
     }
 
     /// From `Node::reconcile`, for `app`, under restore, whose new group `g` this node hosts:
@@ -1029,7 +1105,9 @@ impl Node {
                     group = g.id(),
                     status = e.status,
                     code = %e.code,
-                    "a restore that had stopped did not end; it is taken up again later"
+                    "a restore that had stopped did not end; it is taken up again later. Where this \
+                     node does not hold the app's present secret values, restore the app with \
+                     useBackupSecrets"
                 ),
             }
         });
@@ -1065,6 +1143,9 @@ impl Node {
         let source = app.restore.as_ref().and_then(|r| r.source.clone());
         if g.read_local(|m, _| m.state.bundle.is_some()) {
             let _seeding = self.seeding.begin(&app.app_id);
+            if !self.still_restoring(&app.app_id, app.group).await? {
+                return Ok(()); // another try ended it
+            }
             let from_index = source.map_or(0, |s| s.index);
             return self
                 .end_seeding(&app, g, from_index, moving)
@@ -1098,7 +1179,7 @@ impl Node {
         })?;
         let _seeding = self.seeding.begin(&app.app_id);
         self.fetch_backup_segments(&app.app_id, &found).await?;
-        self.seed_restore(&app.app_id, app.group, &found, moving)
+        self.seed_restore(&app.app_id, app.group, &found, moving, None)
             .await
             .map(|_restored| ())
     }
@@ -1320,6 +1401,29 @@ impl Node {
         }
     }
 
+    /// Seed `group` of `app_id` from the backup `name` in this node's `--backup-dir`, with that
+    /// backup's secret values, as one more try after the restore's own. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn seed_again(
+        self: &Arc<Self>,
+        app_id: &str,
+        group: GroupId,
+        name: &str,
+    ) -> Result<AppRestored, ApiError> {
+        let dir = (self.config.backup_dir.as_ref())
+            .ok_or_else(|| ApiError::internal("this node has no backup directory"))?;
+        let found = crate::backup::find(dir, &self.cluster_key, app_id, name)
+            .map_err(|e| ApiError::internal(&e.to_string()))?;
+        let moving = loop {
+            if let Some(moving) = self.begin_move(app_id) {
+                break moving;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let own = Some(SeedSecrets::Backup { gone: false });
+        self.seed_restore(app_id, group, &found, &moving, own).await
+    }
+
     /// While the seed votes alone in the restored app's new group, add the app's other replicas
     /// from its snapshot and make every replica a voter. A group with more voters keeps them,
     /// and a change of them that stopped half way is completed.
@@ -1394,11 +1498,25 @@ pub struct SystemRecovered {
 /// backup it came from and the group's status once every replica holds it.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AppRestored {
-    app: String,
-    group: u64,
-    rows: u64,
-    backup: RestoredFrom,
-    status: calimero_log::Status,
+    pub(crate) app: String,
+    pub(crate) group: u64,
+    pub(crate) rows: u64,
+    pub(crate) backup: RestoredFrom,
+    pub(crate) status: calimero_log::Status,
+    /// The caller chose the backup's secret values.
+    #[serde(
+        rename = "useBackupSecrets",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(crate) use_backup_secrets: bool,
+    /// [`AppRecord::secrets_as_of`].
+    #[serde(
+        rename = "secretsAsOf",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) secrets_as_of: Option<u64>,
 }
 
 /// The backup an app was restored from: its file name, the app log's index it holds, its

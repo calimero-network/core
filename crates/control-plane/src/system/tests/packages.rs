@@ -1663,6 +1663,8 @@ fn an_undo_or_restore_into_another_package_forgets_the_instances_origins() {
     let _ok = m.run_unproven(add_app_origin()).unwrap();
     let _ok = m
         .run_unproven(SystemCmd::UndoUpgrade {
+            left: std::collections::BTreeMap::new(),
+            use_backup_secrets: false,
             app_id: "a".into(),
             apps: serde_json::from_value(json!({ "a": [] })).unwrap(),
             actor: "alice".into(),
@@ -1682,6 +1684,8 @@ fn an_undo_or_restore_into_another_package_forgets_the_instances_origins() {
     );
     let _ok = m
         .run_unproven(SystemCmd::RestoreApp {
+            left: None,
+            use_backup_secrets: false,
             app_id: "a".into(),
             replicas: vec![1],
             bundle: "b-other".into(),

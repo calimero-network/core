@@ -1218,6 +1218,24 @@ async fn a_call_waits_for_the_next_leader() {
     assert!(called.is_ok(), "{called:?}");
 }
 
+/// A command of the node for an app whose organization is held elsewhere is refused after one wait
+/// where nobody answers for the organization.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_command_waits_once_for_an_organization_held_elsewhere() {
+    let p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
+    let leader = p.node(p.behind);
+    leader.read_org_remotely(&p.org, true);
+    leader.hold_confirmed(true);
+    let off = json!({ "on": false, "by": "account:a", "epoch": 0 });
+    let switch = CallRequest::host(p.app.clone(), "__bytes_egress", off, p.caller());
+    let wait = leader.config.read_wait * 2;
+    let answer = tokio::time::timeout(wait, leader.call_here(&switch)).await;
+    assert!(leader.holds_confirmed(), "it asked");
+    leader.hold_confirmed(false);
+    let e = answer.expect("one wait").unwrap_err();
+    assert!(e.message.contains("could not catch up"), "{e}");
+}
+
 /// A gate whose rounds no leader answers says so within one wait, however many it takes: to a call,
 /// and to a member's and a visitor's presence request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

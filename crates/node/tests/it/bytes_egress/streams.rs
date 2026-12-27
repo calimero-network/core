@@ -446,3 +446,50 @@ async fn a_guest_the_grants_do_not_reach_needs_the_switch() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].by, format!("account:{gus_id}"));
 }
+
+/// Logging a stream or an export sent through another replica costs the app's leader no read
+/// round: it waits to be as far as the replica that judged it. A stream has it judge the switch
+/// twice, each on a round of root and one of the organization.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_logged_stream_or_export_costs_the_leader_no_read_round() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    let node = |i: usize| Arc::clone(&w.c.nodes[i].as_ref().unwrap().node);
+    // A leader of root or of the organization confirms the other nodes' rounds as its own.
+    let leads = (0..3)
+        .find(|i| !node(*i).system.status().is_leader && !node(*i).leads_org(&w.org))
+        .unwrap();
+    let leader = node(leads);
+    let now = w.c.app_leader(&w.app).unwrap();
+    if now != leads {
+        let group = node(now).hosted(&w.app).unwrap();
+        group.hand_lead_to(leader.config.node_id).await.unwrap();
+        while w.c.app_leader(&w.app) != Some(leads) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    let rounds = || {
+        let root = leader.sys_checks.load(std::sync::atomic::Ordering::Relaxed);
+        (root, leader.tenant_rounds(&w.org))
+    };
+    let member = if leads == 0 { &w.bob } else { &w.alice };
+    let outside = &w.carol[(leads + 1) % 3];
+    // The fewest of several: a round of a background task may fall into one.
+    let mut fewest = [(u64::MAX, u64::MAX); 2];
+    for _ in 0..5 {
+        for (export, least) in fewest.iter_mut().enumerate() {
+            let before = rounds();
+            let mut got = Vec::new();
+            if export == 1 {
+                let _file = member.export_ref(&w.app, &w.file, &mut got).await.unwrap();
+            } else {
+                got = stream(&w, outside).await.unwrap();
+            }
+            assert_eq!(got, file_bytes());
+            let after = rounds();
+            least.0 = least.0.min(after.0 - before.0);
+            least.1 = least.1.min(after.1 - before.1);
+        }
+    }
+    assert_eq!(fewest, [(2, 2), (0, 0)], "a stream, an export");
+}

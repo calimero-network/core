@@ -519,6 +519,11 @@ pub const UPGRADED_GROUP_GONE: Rejection = Rejection::new(
 /// restore points name (the instance and the members its unit's upgrade moved).
 pub const UNDO_NOT_AS_NAMED: Rejection =
     Rejection::new(RejectionKind::UndoNotAsNamed, "UNDO_NOT_AS_NAMED: an undo reverts the instance and the members its upgrade moved, each seeded by the node that holds its restore point");
+/// The apply error for a restore or an undo whose app is in another group than its seed read.
+pub const APP_GROUP_CHANGED: Rejection = Rejection::new(
+    RejectionKind::AppGroupChanged,
+    "APP_GROUP_CHANGED: the app was restored or undone meanwhile, so nothing was changed; try again",
+);
 /// The apply error for an undo to a release that is no longer installed (a bundle another
 /// release ships may remain, but the release itself and its frontend are gone).
 pub const UNDO_RELEASE_GONE: Rejection = Rejection::new(
@@ -5098,17 +5103,18 @@ impl SystemState {
             .or_else(|| self.lineage_shipping(lineage, &app.bundle, app.compute_bundle.as_deref()))
     }
 
-    /// What the operator signs for a restore of `app_id`: the backup, and for a pinned instance
-    /// the bundle and compute part it will run too, judged where it applies.
+    /// What the operator signs for a restore of `app_id`: the backup, for a pinned instance
+    /// the bundle and compute part it will run too, judged where it applies, and that the
+    /// backup's secret values are used, only where they are.
     #[must_use]
     pub fn restore_args(
         &self,
         app_id: &str,
         source: &crate::types::RestoreSource,
-        bundle: &str,
-        compute: Option<&str>,
+        (bundle, compute): (&str, Option<&str>),
+        use_backup_secrets: bool,
     ) -> Value {
-        if self
+        let mut args = if self
             .apps
             .records
             .get(app_id)
@@ -5118,7 +5124,11 @@ impl SystemState {
                 "computeBundle": compute })
         } else {
             json!({ "backup": source.name, "sha256": source.sha256 })
+        };
+        if use_backup_secrets {
+            args["useBackupSecrets"] = json!(true);
         }
+        args
     }
 
     /// Whether `lineage`'s package is installed here, signed by its signer.
@@ -7668,6 +7678,14 @@ pub enum SystemCmd {
         actor: AccountId,
         /// When (Unix seconds), from the proposing node's clock.
         at: u64,
+        /// The actor chose the restore points' secret values over the apps' present ones
+        /// ([`SystemState::undo_args`] says so).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        use_backup_secrets: bool,
+        /// The group each app leaves, refused where it is in another one by then. Only from
+        /// `Feature::PresentSecrets` on.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        left: BTreeMap<AppId, crate::types::LeftGroup>,
         #[serde(default)]
         consent: Value,
         /// The actor's standing in the organization (`Org::standing_of`),
@@ -7841,6 +7859,14 @@ pub enum SystemCmd {
         #[serde(default)]
         compute_bundle: Option<String>,
         source: crate::types::RestoreSource,
+        /// The operator chose the backup's secret values over the app's present ones
+        /// ([`SystemState::restore_args`] says so).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        use_backup_secrets: bool,
+        /// The group the app leaves, refused where it is in another one by then. Only from
+        /// `Feature::PresentSecrets` on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<crate::types::LeftGroup>,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
@@ -7850,6 +7876,9 @@ pub enum SystemCmd {
     FinishRestore {
         app_id: AppId,
         group: u64,
+        /// The seed read the app's secret values again once the restore was logged.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        secrets_confirmed: bool,
     },
     /// Replace an app's grants ([`Access`], as `grants`).
     SetAccess {

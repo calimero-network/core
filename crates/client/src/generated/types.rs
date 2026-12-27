@@ -676,7 +676,7 @@ pub struct AppRestoredBackup {
     pub extra: Map<String, Value>,
 }
 
-/// An app restored from a backup or a recovery file: its new group, the rows seeded, the backup it came from and the group's status once every replica holds it.
+/// An app restored from a backup or a recovery file: its new group, the rows seeded, the backup it came from and the group's status once every replica holds it. `useBackupSecrets`: the caller chose the backup's secret values. `secretsAsOf`: the app's present ones could not be read again once the restore was logged, so one changed since then (Unix seconds) may have its older value: set it again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppRestored {
     pub app: String,
@@ -684,6 +684,12 @@ pub struct AppRestored {
     pub rows: u64,
     pub backup: AppRestoredBackup,
     pub status: GroupStatus,
+    #[serde(rename = "useBackupSecrets")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_backup_secrets: Option<bool>,
+    #[serde(rename = "secretsAsOf")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1851,7 +1857,7 @@ pub struct UndoDoneKeptItem {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, each app reverted, `overtaken: true` where a later undo or restore gave an app another group since, and the newest state each had (`kept`): for a week an operator can restore it by its name `backup` on node `node`.
+/// What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, each app reverted, `overtaken: true` where a later undo or restore gave an app another group since, and the newest state each had (`kept`): for a week an operator can restore it by its name `backup` on node `node`. `useBackupSecrets`: the caller chose the restore points' secret values. `secretsAsOf`: the apps restored whose record has that field, each with its value.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UndoDone {
     pub app: String,
@@ -1861,6 +1867,12 @@ pub struct UndoDone {
     pub overtaken: Option<bool>,
     pub apps: Vec<UndoPart>,
     pub kept: Vec<UndoDoneKeptItem>,
+    #[serde(rename = "useBackupSecrets")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_backup_secrets: Option<bool>,
+    #[serde(rename = "secretsAsOf")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<BTreeMap<String, u64>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6427,6 +6439,12 @@ pub struct AppRestore {
     pub seed: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<AppRestoreSource>,
+    #[serde(rename = "useBackupSecrets")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_backup_secrets: Option<bool>,
+    #[serde(rename = "secretsAsOf")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6508,6 +6526,9 @@ pub struct App {
     #[serde(rename = "replicasEpoch")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replicas_epoch: Option<u64>,
+    #[serde(rename = "secretsAsOf")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_as_of: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6592,7 +6613,7 @@ pub struct UpgradeAfterUndo {
     pub extra: Map<String, Value>,
 }
 
-/// The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone). `afterUndo`: on an upgrade that failed after an undo, when that was and the release undone.
+/// The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone), with `useBackupSecrets` where the restore point's secret values were chosen. `afterUndo`: on an upgrade that failed after an undo, when that was and the release undone.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Upgrade {
     pub from: String,
@@ -6629,6 +6650,9 @@ pub struct Upgrade {
     pub auto: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<bool>,
+    #[serde(rename = "useBackupSecrets")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_backup_secrets: Option<bool>,
     #[serde(rename = "afterUndo")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_undo: Option<UpgradeAfterUndo>,

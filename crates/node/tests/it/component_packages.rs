@@ -975,7 +975,7 @@ fn restore_points(c: &Cluster, app: &str) -> std::collections::BTreeSet<std::pat
 /// Undoes the upgrade of `app` to a release that changed only its compute component: the app's
 /// record and its group are back on `was`.
 async fn undone_to(c: &Cluster, owner: &Client, pk: &mut SoftAuthenticator, app: &str, was: &[u8]) {
-    let undone = owner.apps().undo(app, None, Some(pk)).await;
+    let undone = owner.apps().undo(app, None, None, Some(pk)).await;
     let undone = undone.map(wire).unwrap();
     assert_eq!(undone["restored"], true, "{undone}");
     let was = Some(sha256_hex(was));
@@ -1052,7 +1052,7 @@ async fn an_upgrade_of_the_compute_component_without_a_restore_point_file_has_no
     for id in [&app, &create_compute_only(&owner, "1.0.0").await] {
         let to = typed(json!({ "version": "1.0.1" }));
         let _up = (owner.apps().upgrade(id, to, Some(&mut pk)).await).unwrap();
-        let undone = owner.apps().undo(id, None, Some(&mut pk)).await;
+        let undone = owner.apps().undo(id, None, None, Some(&mut pk)).await;
         assert_eq!(undone.map(wire).unwrap()["restored"], true, "{id}");
         let compute = node.app(id).await.unwrap().compute_bundle;
         assert_eq!(compute, Some(sha256_hex(&job)), "{id}");
@@ -1064,7 +1064,7 @@ async fn an_upgrade_of_the_compute_component_without_a_restore_point_file_has_no
     assert_eq!(view["available"], false, "{view}");
     let code = "RESTORE_POINT_UNAVAILABLE";
     assert_eq!(view["reason"]["code"], code, "{view}");
-    let e = owner.apps().undo(&app, None, Some(&mut pk)).await;
+    let e = owner.apps().undo(&app, None, None, Some(&mut pk)).await;
     let e = e.unwrap_err();
     assert_eq!(e.code(), Some(code), "{e}");
     assert!(e.to_string().contains("upgraded to another release"), "{e}");

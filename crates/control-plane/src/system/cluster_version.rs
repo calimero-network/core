@@ -142,6 +142,10 @@ pub enum Feature {
     /// takes back the members in its instance's organization that a later run moved to the
     /// instance's release. An upgrade's record names the group it ran on (`UpgradeApp`'s `group`).
     WholeUndos,
+    /// A restore and an undo may choose the backup's secret values (`use_backup_secrets`), and
+    /// one logged with no present values kept for it waits, where below it takes the backup's
+    /// ([A restore keeps the present values](https://calimero-network.github.io/core/protocol/secrets/#a-restore-keeps-the-present-values)).
+    PresentSecrets,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -178,6 +182,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::CarriedStandings,
     Feature::WaitingMoves,
     Feature::WholeUndos,
+    Feature::PresentSecrets,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -220,6 +225,7 @@ impl Feature {
             Self::CarriedStandings => "carriedStandings",
             Self::WaitingMoves => "waitingMoves",
             Self::WholeUndos => "wholeUndos",
+            Self::PresentSecrets => "presentSecrets",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -267,6 +273,8 @@ impl Feature {
             Self::WaitingMoves => "1.0.10",
             // Above 1.0.10, which builds without `WholeUndos` advertise.
             Self::WholeUndos => "1.0.11",
+            // Above 1.0.11, which builds without `PresentSecrets` advertise.
+            Self::PresentSecrets => "1.0.12",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -590,6 +598,20 @@ impl SystemCmd {
             | Self::RemoveAppOrigin {
                 standing: Some(_), ..
             } => vec![Feature::CarriedStandings],
+            Self::RestoreApp {
+                use_backup_secrets,
+                left,
+                ..
+            } if *use_backup_secrets || left.is_some() => vec![Feature::PresentSecrets],
+            Self::UndoUpgrade {
+                use_backup_secrets,
+                left,
+                ..
+            } if *use_backup_secrets || !left.is_empty() => vec![Feature::PresentSecrets],
+            Self::FinishRestore {
+                secrets_confirmed: true,
+                ..
+            } => vec![Feature::PresentSecrets],
             Self::RemoveNode {
                 fleet_version: Some(_),
                 ..
@@ -640,6 +662,7 @@ mod tests {
     const NEWEST_SHIPPED: &str = "1.0.2";
     const KNOWN_TO_IT: usize = 16;
     const BEFORE_1_0_2: &str = "1.0.1"; // refuses the features 1.0.2 brings
+    const BEFORE_PRESENT_SECRETS: &str = Feature::WholeUndos.since();
 
     /// `cmd` uses exactly `feature`: refused `409 FEATURE_NOT_ACTIVE` naming it at the
     /// cluster version before 1.0.2, and let through at the one this build supports.
@@ -997,6 +1020,41 @@ mod tests {
             assert_gated(&moved(Some(step)), Feature::ReplicaMoveSteps);
         }
         assert!(moved(None).features().is_empty());
+    }
+
+    /// A restore and an undo that choose the backup's secret values are refused just below the
+    /// version that brings the choice and admitted at it; without the choice they need nothing.
+    #[test]
+    fn choosing_the_backups_secrets_needs_present_secrets() {
+        let source = json!({ "name": "n", "sha256": "ab", "index": 1 });
+        let restore = json!({ "app_id": "a", "replicas": [1], "bundle": "b", "source": source });
+        let undo = json!({ "app_id": "a", "apps": { "a": [1] }, "actor": "alice", "at": 1 });
+        let (left, yes) = (json!({ "group": 3 }), json!(true));
+        for (op, args, field, value) in [
+            ("restoreApp", &restore, "use_backup_secrets", yes.clone()),
+            ("restoreApp", &restore, "left", left.clone()),
+            ("undoUpgrade", &undo, "use_backup_secrets", yes.clone()),
+            ("undoUpgrade", &undo, "left", json!({ "a": left })),
+            (
+                "finishRestore",
+                &json!({ "app_id": "a", "group": 3 }),
+                "secrets_confirmed",
+                yes,
+            ),
+        ] {
+            let mut entry = json!({ "op": op, "args": args });
+            let plain: SystemCmd = serde_json::from_value(entry.clone()).unwrap();
+            assert!(plain.features().is_empty(), "{op}");
+            entry["args"][field] = value;
+            let chosen: SystemCmd = serde_json::from_value(entry).unwrap();
+            let at = |version| admit(Some(version), Some(version), &chosen.features());
+            let Admission::Refused(refused) = at(BEFORE_PRESENT_SECRETS) else {
+                panic!("{op} is let through below its version");
+            };
+            assert_eq!(refused.feature, Feature::PresentSecrets, "{op}");
+            let since = Feature::PresentSecrets.since();
+            assert_eq!(at(since), Admission::Admitted, "{op}");
+        }
     }
 
     /// A later feature's entry is proposed only after the version that brings it

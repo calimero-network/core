@@ -1596,7 +1596,8 @@ async fn an_app_without_a_majority_is_restored_though_a_dropped_node_is_left() {
     let _restored: Value = ops
         .transport()
         .approved(
-            Request::new(Method::POST, format!("ops/apps/{}/restore", f.app)).json(json!({})),
+            Request::new(Method::POST, format!("ops/apps/{}/restore", f.app))
+                .json(json!({ "useBackupSecrets": true })),
             None,
             Some(&common::operator_sign),
         )
@@ -1977,18 +1978,20 @@ async fn a_move_a_restore_replaced_is_refused(step: &'static str, version: Optio
         let (bundle, compute_bundle, args, cluster) = f.node(on[0]).sys(|s| {
             let a = &s.apps.records[&f.app];
             let (bundle, compute) = (a.bundle.clone(), a.compute_bundle.clone());
-            let args = s.restore_args(&f.app, &source, &bundle, compute.as_deref());
+            let args = s.restore_args(&f.app, &source, (&bundle, compute.as_deref()), false);
             let cluster = s.fleet.operator_key.as_ref().unwrap().cluster.clone();
             (bundle, compute, args, cluster)
         });
         let statement = Statement::new(&f.app, "__restore_app", &args);
         let signature = hex::encode(common::operator_sign(&statement.operator_message(&cluster)));
         let cmd = SystemCmd::RestoreApp {
+            left: None,
             app_id: f.app.clone(),
             replicas: ids(&target).into_iter().collect(),
             bundle,
             compute_bundle,
             source,
+            use_backup_secrets: false,
             proof: json!(OperatorProof {
                 statement,
                 signature
@@ -2230,7 +2233,7 @@ async fn written_while_a_restore_adds_the_replicas(taken: bool) {
         f.node(leader).stop_move_at(None, false);
         id
     };
-    let restored = (ops.ops()).restore(&f.app, None, None, Some(&common::operator_sign));
+    let restored = (ops.ops()).restore(&f.app, None, None, None, Some(&common::operator_sign));
     let (restored, id) = tokio::join!(restored, written);
     if taken {
         let _restored = restored.unwrap();

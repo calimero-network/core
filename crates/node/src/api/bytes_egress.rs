@@ -577,14 +577,9 @@ impl Node {
         bytes: u64,
         whole: bool,
     ) -> Result<(), ApiError> {
-        let a = self
-            .call(&CallRequest::host(
-                app.app_id.clone(),
-                "__exported",
-                exported_args(refs, account, bytes, whole),
-                Caller::System,
-            ))
-            .await?;
+        let args = exported_args(refs, account, bytes, whole);
+        let req = CallRequest::host(app.app_id.clone(), "__exported", args, Caller::System);
+        let a = self.call(&self.as_far_as_here(app, req)).await?;
         if a.status != Status::Ok {
             return Err(ApiError::unavailable("the export could not be logged"));
         }
@@ -818,14 +813,9 @@ impl Node {
         {
             return Err(ApiError::unavailable("the stream could not be logged"));
         }
-        let a = self
-            .call(&CallRequest::host(
-                app.app_id.clone(),
-                "__egressed",
-                json!({ "refs": refs, "by": by, "bytes": bytes }),
-                Caller::System,
-            ))
-            .await?;
+        let args = json!({ "refs": refs, "by": by, "bytes": bytes });
+        let req = CallRequest::host(app.app_id.clone(), "__egressed", args, Caller::System);
+        let a = self.call(&self.as_far_as_here(app, req)).await?;
         if a.status != Status::Ok {
             return Err(ApiError::unavailable("the stream could not be logged"));
         }

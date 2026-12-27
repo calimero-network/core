@@ -36,7 +36,7 @@ use tokio::sync::oneshot;
 
 use super::{Node, FORWARD_TIMEOUT};
 use crate::error::ApiError;
-use crate::system::SystemMachine;
+use crate::system::{SystemCmd, SystemMachine};
 
 /// The most groups one `internal/read-index` names; a longer queue goes as several requests,
 /// one after another. Root, the session groups and one tenant group per organization a request
@@ -272,7 +272,8 @@ impl Node {
         }
     }
 
-    /// Lose the answer of the next app upgrade or undo this node writes, once it committed. Tests only.
+    /// Lose the answer of the next app upgrade, restore or undo this node writes, once it
+    /// committed. Tests only.
     #[cfg(feature = "testing")]
     pub fn lose_next_upgrade_answer(&self) {
         self.probes
@@ -286,8 +287,18 @@ impl Node {
         self.probes.routed_writes.load(Ordering::SeqCst)
     }
 
-    /// Send the next app upgrade this node writes again once it committed, as after a leader
-    /// change that lost its answer, and take the second answer. Tests only.
+    /// [`Node::sys_write`] of a restore or an undo.
+    pub(crate) async fn sys_write_restore(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
+        let out = Box::pin(self.sys_write(cmd)).await;
+        #[cfg(feature = "testing")]
+        if out.is_ok() && self.sends_upgrade_twice() {
+            return Box::pin(self.sys_write(cmd)).await;
+        }
+        out
+    }
+
+    /// Send the next app upgrade, restore or undo this node writes again once it committed, as after
+    /// a leader change that lost its answer, and take the second answer. Tests only.
     #[cfg(feature = "testing")]
     pub fn send_next_upgrade_twice(&self) {
         self.probes.upgrade_sent_twice.store(true, Ordering::SeqCst);

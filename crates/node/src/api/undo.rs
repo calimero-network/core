@@ -9,7 +9,8 @@ use super::*;
 use futures_util::future::{join_all, try_join_all};
 
 use crate::node::FilesState;
-use crate::types::{AppId, AppRecord, RestorePoint, UNDO_WINDOW_SECS};
+use crate::system::cluster_version::Feature;
+use crate::types::{AppId, AppRecord, LeftGroup, RestorePoint, UNDO_WINDOW_SECS};
 
 /// How long `POST /apps/{app}/undo` waits for the restored groups to take calls before it
 /// answers `restored: false` (the restore goes on; `GET /apps/{app}/undo` follows it).
@@ -25,6 +26,9 @@ pub(super) struct UndoBody {
     /// Undo even where the newest state cannot be kept first: it is lost for good then.
     #[serde(default)]
     without_kept_state: bool,
+    /// Undo with the restore points' secret values, not the apps' present ones.
+    #[serde(default)]
+    use_backup_secrets: bool,
 }
 
 /// One app an undo reverts, as the routes answer it: the release it leaves and the one
@@ -157,6 +161,20 @@ pub(super) struct UndoDone {
     overtaken: bool,
     apps: Vec<UndoPart>,
     kept: Vec<KeptState>,
+    /// The caller chose the restore points' secret values.
+    #[serde(
+        rename = "useBackupSecrets",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    use_backup_secrets: bool,
+    /// Each app restored whose record has [`AppRecord::secrets_as_of`].
+    #[serde(
+        rename = "secretsAsOf",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    secrets_as_of: BTreeMap<AppId, u64>,
 }
 
 /// The newest state of an app its undo took back: the node that keeps it for a week
@@ -328,6 +346,10 @@ async fn app_undo(
     if !node.sys_with_org(&app.org, |s, o| s.approves_upgrades_at(o, &actor)) {
         return Err(ApiError::forbidden(crate::system::NOT_AN_UPGRADE_APPROVER));
     }
+    let use_backup_secrets = body.use_backup_secrets;
+    if use_backup_secrets {
+        node.require_features(&[Feature::PresentSecrets]).await?;
+    }
     let now = super::command_time(&node);
     let parts = plan(&node, &app, now).await?;
     // Each restore point is on its node and whole, and every node that will hold the
@@ -371,7 +393,7 @@ async fn app_undo(
         let _prev = apps.insert(a.app_id.clone(), replicas);
     }
     node.require_current_release("undoing an upgrade").await?;
-    let args = node.sys(|s| s.undo_args(apps.keys()));
+    let args = node.sys(|s| s.undo_args(apps.keys(), use_backup_secrets));
     let consent = consent(
         &node,
         &p,
@@ -386,9 +408,18 @@ async fn app_undo(
     } else {
         keep_states(&node, &parts).await?
     };
+    let standing = node.standing(&app.org, &[&actor]).await?;
+    let request = calimero_identity::b64url(&calimero_identity::random::<16>());
+    let left = match hold_secrets(&node, &parts, &request, Some(use_backup_secrets)).await {
+        Ok(left) if node.feature_logged(Feature::PresentSecrets) => left,
+        Ok(_) => BTreeMap::new(),
+        Err(e) => {
+            let _dropped = hold_secrets(&node, &parts, &request, None).await;
+            return Err(e);
+        }
+    };
     #[cfg(feature = "testing")]
     crate::testing::undo_held(&node.config.data_dir, crate::testing::UndoStep::Write).await;
-    let standing = node.standing(&app.org, &[&actor]).await?;
     // Taken again: a run may have begun during the passkey check and the copies, and the undo wins.
     let now = super::command_time(&node);
     let undo = SystemCmd::UndoUpgrade {
@@ -396,16 +427,24 @@ async fn app_undo(
         apps: apps.clone(),
         actor: actor.clone(),
         at: now,
+        use_backup_secrets,
+        left,
         consent,
         standing,
     };
-    let groups = match node.sys_write(&undo).await {
+    let groups = match node.sys_write_restore(&undo).await {
         Ok(out) => out["groups"].as_object().cloned().unwrap_or_default(),
         // Its answer lost, as where the organization's group got another leader, the undo is sent
         // there again and refused though it is logged.
-        Err(e) => match logged_undo(&node, &parts, &actor, now).await {
+        Err(e) => match logged_undo(&node, &parts, (&actor, now, use_backup_secrets)).await {
             Some(groups) => groups,
-            None => return Err(e),
+            None => {
+                // One that was not decided may be logged still: the sweep judges it.
+                if e.status < 500 {
+                    let _dropped = hold_secrets(&node, &parts, &request, None).await;
+                }
+                return Err(e);
+            }
         },
     };
     #[cfg(feature = "testing")]
@@ -453,6 +492,15 @@ async fn app_undo(
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     };
+    let secrets_as_of = if ended == Some(true) {
+        let as_of = |s: &crate::system::SystemState, id: &AppId| {
+            let app = s.apps.records.get(id).filter(|_| made(id).is_some())?;
+            Some((id.clone(), app.secrets_as_of?))
+        };
+        node.sys(|s| apps.keys().filter_map(|id| as_of(s, id)).collect())
+    } else {
+        BTreeMap::new()
+    };
     Ok(Json(json!(UndoDone {
         app: app.app_id,
         groups,
@@ -460,6 +508,8 @@ async fn app_undo(
         overtaken: ended == Some(false),
         apps: shown,
         kept,
+        use_backup_secrets,
+        secrets_as_of,
     })))
 }
 
@@ -478,23 +528,46 @@ async fn overtaken_now(
     left.await.contains(&Some(true))
 }
 
-/// The new group of each app of `parts` where the undo `actor` made at `at` is the last move of
-/// every one, as its organization's own group has it now.
+/// The new group of each app of `parts` where the undo `actor` made at `at`, with that choice of
+/// secret values, is the last move of every one, as its organization's own group has it now.
 async fn logged_undo(
     node: &Node,
     parts: &[(AppRecord, RestorePoint)],
-    actor: &str,
-    at: u64,
+    (actor, at, use_backup_secrets): (&str, u64, bool),
 ) -> Option<serde_json::Map<String, Value>> {
     let logged = join_all(parts.iter().map(|(a, p)| async move {
         let now = node.app_now(&a.app_id, &[]).await.ok()?.0;
         let last = now.last_upgrade?;
-        let ours = last.undo && last.by == actor && last.at == at;
+        let chosen = now
+            .restore
+            .is_none_or(|r| r.use_backup_secrets == use_backup_secrets);
+        let ours = last.undo && last.by == actor && last.at == at && chosen;
         let group = p.file.as_ref().map(|_| now.group);
         let moved = group.is_none_or(|group| group != a.group);
         (ours && moved).then(|| (a.app_id.clone(), json!(group)))
     }));
     logged.await.into_iter().collect()
+}
+
+/// Has the node that seeds each app of `parts` keep the secret values it seeds it with for the
+/// undo `request`, or with no `use_backup` drop them again ([`Node::undo_secrets_on`]). Answers the
+/// group each leaves. Every one
+/// is answered or has failed when this answers. One whose connection broke may still run on its
+/// node, and keep values after they were to be dropped: the sweep takes those.
+async fn hold_secrets(
+    node: &Node,
+    parts: &[(AppRecord, RestorePoint)],
+    request: &str,
+    use_backup: Option<bool>,
+) -> Result<BTreeMap<AppId, LeftGroup>, ApiError> {
+    let seeded = (parts.iter()).filter_map(|(a, p)| Some((a, p.file.as_ref()?)));
+    let held = seeded.map(|(a, f)| async move {
+        let hold = use_backup.map(|chosen| (f.source.sha256.as_str(), chosen));
+        let asked = node.undo_secrets_on(f.node, (&a.app_id, request), hold);
+        Ok(asked.await?.map(|left| (a.app_id.clone(), left)))
+    });
+    let held: Result<Vec<_>, ApiError> = join_all(held).await.into_iter().collect();
+    Ok(held?.into_iter().flatten().collect())
 }
 
 /// Keep the newest state of each app of `parts` whose group an undo replaces; none of an undo

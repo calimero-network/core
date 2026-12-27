@@ -90,6 +90,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             app_id,
             apps,
             actor,
+            use_backup_secrets,
             consent,
             ..
         } => passkey_consent(
@@ -98,7 +99,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             consent,
             app_id,
             "__undo_upgrade",
-            &proofs.s.undo_args(apps.keys()),
+            &proofs.s.undo_args(apps.keys(), *use_backup_secrets),
         ),
         _ => Ok(None),
     }
@@ -141,9 +142,15 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             apps,
             actor,
             at,
+            use_backup_secrets,
+            left,
             standing,
             ..
-        } => undo_upgrade(state, &app_id, apps, (&actor, standing.as_deref()), at),
+        } => {
+            let by = (actor.as_str(), standing.as_deref());
+            let secrets = (use_backup_secrets, &left);
+            undo_upgrade(state, &app_id, apps, by, (at, secrets))
+        }
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached updates::apply"),
@@ -323,6 +330,9 @@ fn check_unit_targets(
     Ok(())
 }
 
+/// Whether an undo takes the restore points' secret values, and the groups its apps leave.
+type UndoSecrets<'a> = (bool, &'a BTreeMap<AppId, crate::types::LeftGroup>);
+
 /// Undo an upgrade of an app and the members its unit's run moved: an
 /// upgrade approver's, naming exactly that set. Every part is judged before
 /// any moves: all or nothing.
@@ -331,7 +341,7 @@ fn undo_upgrade(
     app_id: &str,
     apps: BTreeMap<AppId, Vec<u64>>,
     (actor, standing): (&str, Option<&Org>),
-    at: u64,
+    (at, secrets): (u64, UndoSecrets<'_>),
 ) -> Result<Value, Rejection> {
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     if !state.approves_upgrades_at(state.org_judged(&app.org, standing), actor) {
@@ -344,10 +354,11 @@ fn undo_upgrade(
     }
     for (id, replicas) in &apps {
         check_undo_part(state, id, replicas, at)?;
+        state.leaves(id, secrets.1.get(id).copied())?;
     }
     let mut groups = serde_json::Map::new();
     for (id, replicas) in apps {
-        let group = undo_one(state, &id, replicas, actor, at)?;
+        let group = undo_one(state, &id, replicas, actor, (at, secrets))?;
         state.forget_moved_app_origins(&id);
         let _prev = groups.insert(id, group.map_or(Value::Null, |group| json!(group)));
     }
@@ -399,7 +410,7 @@ fn undo_one(
     app_id: &str,
     replicas: Vec<u64>,
     actor: &str,
-    at: u64,
+    (at, (use_backup_secrets, left)): (u64, UndoSecrets<'_>),
 ) -> Result<Option<u64>, Rejection> {
     let group = state.apps.next_group.max(1) + 1;
     let counts = state.cluster_brings(super::cluster_version::Feature::ReplicaMoveSteps);
@@ -424,6 +435,7 @@ fn undo_one(
         approved_by: None,
         auto: false,
         undo: true,
+        use_backup_secrets,
         after_undo: None,
     });
     app.bundle = point.from_bundle.clone();
@@ -440,6 +452,8 @@ fn undo_one(
     app.restore = Some(crate::types::PendingRestore {
         seed: Some(file.node),
         source: Some(file.source.clone()),
+        use_backup_secrets,
+        secrets_as_of: left.get(app_id).and_then(|l| l.secrets_as_of),
     });
     point.undone_at = Some(point.undone_at.unwrap_or(at));
     app.set_restore_point(Some(point), unit);
@@ -459,6 +473,19 @@ fn says_at_least(claimed: &Reason, derived: &Reason) -> bool {
 }
 
 impl SystemState {
+    /// Refused where a restore or an undo of `app_id` says that it leaves another group than the
+    /// app is in: what its seed read there is not the app's now.
+    pub(super) fn leaves(
+        &self,
+        app_id: &str,
+        left: Option<crate::types::LeftGroup>,
+    ) -> Result<(), Rejection> {
+        let app = self.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
+        (left.is_none_or(|l| l.group == app.group))
+            .then_some(())
+            .ok_or(APP_GROUP_CHANGED)
+    }
+
     /// The apps an undo of `app_id` reverts: the app, and each direct member whose
     /// restore point is of the same unit's run as the app's, or was moved for the release the
     /// app's upgrade went to by a later run of the unit (one that moved a member the first left
@@ -498,9 +525,14 @@ impl SystemState {
     /// What an owner or admin consents to when undoing (`<app> / __undo_upgrade`): each
     /// app reverted, with the release it goes back to (`null`: a raw bundle, named in
     /// `bundle`), the one it leaves and the restore point's file (`null` when the upgrade
-    /// ran nothing on its group).
+    /// ran nothing on its group); and that the restore points' secret values are used, only
+    /// where they are.
     #[must_use]
-    pub fn undo_args<'a>(&self, apps: impl IntoIterator<Item = &'a AppId>) -> Value {
+    pub fn undo_args<'a>(
+        &self,
+        apps: impl IntoIterator<Item = &'a AppId>,
+        use_backup_secrets: bool,
+    ) -> Value {
         let parts: serde_json::Map<String, Value> = apps
             .into_iter()
             .map(|id| {
@@ -522,7 +554,11 @@ impl SystemState {
                 )
             })
             .collect();
-        json!({ "apps": parts })
+        let mut args = json!({ "apps": parts });
+        if use_backup_secrets {
+            args["useBackupSecrets"] = json!(true);
+        }
+        args
     }
 
     /// Whether `app`'s restore point `p` may be undone at `at`: first within the window

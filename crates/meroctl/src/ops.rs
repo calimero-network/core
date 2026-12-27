@@ -90,6 +90,8 @@ pub enum OpsCmd {
     /// Restore an instance from a sealed backup in this node's `--backup-dir`
     /// (`{backup-dir}/{app}/{name}`); this node seeds it and becomes its
     /// first replica. Everything the instance wrote after the backup is lost.
+    /// A secret changed while it runs may be lost too, and one answered `503`
+    /// may still apply later: check the instance's secrets afterwards.
     Restore {
         #[arg(value_name = "INSTANCE")]
         context: String,
@@ -105,6 +107,10 @@ pub enum OpsCmd {
         /// The recovery file's name; the instance's newest when left out.
         #[arg(long, requires = "recovery_key_file")]
         recovery_file: Option<String>,
+        /// Restore with the backup's secret values: without it the instance
+        /// keeps its present ones, and is not restored where they cannot be read.
+        #[arg(long)]
+        use_backup_secrets: bool,
     },
     /// The operator's backup key, or set it (`--public-key`, 64 hex): the
     /// X25519 key every instance's recovery-disk backups are sealed to where
@@ -307,8 +313,10 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             context,
             recovery_key_file: Some(key_file),
             recovery_file,
+            use_backup_secrets,
             ..
         } => {
+            let backups = use_backup_secrets.then_some(true);
             let secret = read_secret(&key_file)?;
             let files = recovery_files(env, client).await?;
             let (name, header) = app_file(files, &context, recovery_file.as_deref())
@@ -318,14 +326,23 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
                 file: name,
                 key: hex::encode(*key),
             };
-            decided(ops.restore(&context, None, Some(recovery), operator).await)?
+            decided(
+                ops.restore(&context, None, Some(recovery), backups, operator)
+                    .await,
+            )?
         }
         OpsCmd::Restore {
-            context, backup, ..
-        } => decided(
-            ops.restore(&context, backup.as_deref(), None, operator)
-                .await,
-        )?,
+            context,
+            backup,
+            use_backup_secrets,
+            ..
+        } => {
+            let backups = use_backup_secrets.then_some(true);
+            decided(
+                ops.restore(&context, backup.as_deref(), None, backups, operator)
+                    .await,
+            )?
+        }
         OpsCmd::BackupKey { public_key: None } => to_json(&ops.backup_key().await?)?,
         OpsCmd::BackupKey {
             public_key: Some(key),

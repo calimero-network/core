@@ -137,7 +137,7 @@ async fn run_over_an_app_undone_before_its_turn(version: &str, moves: bool) {
     let _undo = p
         .alice
         .apps()
-        .undo(&undone, None, Some(&mut p.a))
+        .undo(&undone, None, None, Some(&mut p.a))
         .await
         .unwrap();
     until(EVENTUALLY, "the app is back on its old code", || {
@@ -794,7 +794,7 @@ async fn a_run_moves_an_app_once_though_the_answer_was_lost() {
     let _undo = p
         .alice
         .apps()
-        .undo(&app, None, Some(&mut p.a))
+        .undo(&app, None, None, Some(&mut p.a))
         .await
         .unwrap();
     until(EVENTUALLY, "the app runs its old code", || {
@@ -985,7 +985,7 @@ async fn a_persons_change_between_passes_stays(does: Meanwhile, publisher: bool,
         let _undo = p
             .alice
             .apps()
-            .undo(&app, None, Some(&mut p.a))
+            .undo(&app, None, None, Some(&mut p.a))
             .await
             .unwrap();
     }

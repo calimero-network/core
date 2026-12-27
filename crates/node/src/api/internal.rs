@@ -488,6 +488,10 @@ fn admit_raft(
                     app.replicas.contains(&caller.node),
                 ))
             })
+            .or_else(|| {
+                let of = (caller.node, caller.release.as_deref());
+                node.left_group_admits(group, of, rpc)
+            })
             .ok_or_else(|| ApiError::forbidden("no such group"))?;
         if !approved {
             return Err(ApiError::forbidden(NOT_APPROVED));
@@ -1079,7 +1083,27 @@ async fn internal_restore_point(
             json!({ "node": node.config.node_id, "group": 0, "source": source }),
         ));
     }
+    if let Some(request) = &body.request {
+        let left = match (body.op.as_str(), &body.source) {
+            ("holdSecrets", Some(source)) => {
+                let of = (source.as_str(), request.as_str());
+                let held = node.hold_secrets(&body.app, of, body.use_backup_secrets);
+                Some(held.await?)
+            }
+            ("forgetSecrets", None) => {
+                node.forget_secrets_of(&body.app, request).await;
+                None
+            }
+            _ => return Err(ApiError::bad_request("BAD_REQUEST", "no such op")),
+        };
+        return Ok(Json(json!(left)));
+    }
     match (body.op.as_str(), body.file, body.group) {
+        ("secrets", None, Some(group)) => {
+            let here = node.secrets_here(&body.app, group, body.left).await;
+            let here = here.ok_or_else(|| ApiError::unavailable("this replica cannot say"))?;
+            Ok(Json(json!(here)))
+        }
         ("take", None, None) => {
             let wait = crate::node::RESTORE_POINT_WAIT;
             let taken = node.take_restore_point_here(&body.app, wait, body.at_least);
@@ -1106,7 +1130,8 @@ async fn internal_restore_point(
         }
         _ => Err(ApiError::bad_request(
             "BAD_REQUEST",
-            "op is take, keep, check or look with file, or seed with group",
+            "op is take, keep, check or look with file, secrets or seed with group, or holdSecrets or \
+             forgetSecrets with request",
         )),
     }
 }
@@ -1124,6 +1149,17 @@ struct RestorePointBody {
     file: Option<crate::types::RestorePointFile>,
     #[serde(default)]
     group: Option<u64>,
+    /// The undo's request, for `holdSecrets` and `forgetSecrets`.
+    #[serde(default)]
+    request: Option<String>,
+    /// The restore point's SHA-256, for `holdSecrets`.
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    use_backup_secrets: bool,
+    /// With `secrets`: a restore gave the app another group than `group`.
+    #[serde(default)]
+    left: bool,
 }
 
 /// `internal/last-write`'s and `internal/xcalls`' body: the app.

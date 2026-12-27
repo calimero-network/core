@@ -1914,6 +1914,8 @@ fn a_move_another_took_the_place_of_never_ends() {
     };
     let _ok = m
         .run_unproven(SystemCmd::RestoreApp {
+            left: None,
+            use_backup_secrets: false,
             app_id: "app".into(),
             replicas: vec![4],
             bundle: "b1".into(),
@@ -1957,6 +1959,7 @@ fn a_move_begins_only_on_the_record_it_read() {
     let read = begins(&m);
     let _ok = m
         .run_unproven(SystemCmd::RestoreApp {
+            left: None,
             app_id: "app".into(),
             replicas: vec![3, 1, 4],
             bundle: "b1".into(),
@@ -1966,6 +1969,7 @@ fn a_move_begins_only_on_the_record_it_read() {
                 sha256: String::new(),
                 index: 1,
             },
+            use_backup_secrets: false,
             proof: Value::Null,
         })
         .unwrap();
@@ -2108,6 +2112,8 @@ fn a_restore_is_signed_over_its_backup_and_ends_in_its_own_group() {
     };
     let restore =
         |bundle: &str, replicas: &[u64], proof: &serde_json::Value| SystemCmd::RestoreApp {
+            left: None,
+            use_backup_secrets: false,
             app_id: "app".into(),
             replicas: replicas.to_vec(),
             bundle: bundle.into(),
@@ -2159,8 +2165,10 @@ fn a_restore_is_signed_over_its_backup_and_ends_in_its_own_group() {
     assert_eq!(
         app.restore,
         Some(crate::types::PendingRestore {
+            secrets_as_of: None,
             seed: Some(2),
-            source: Some(source("7.2.x.snap"))
+            source: Some(source("7.2.x.snap")),
+            use_backup_secrets: false,
         })
     );
     assert_eq!(
@@ -2168,6 +2176,7 @@ fn a_restore_is_signed_over_its_backup_and_ends_in_its_own_group() {
         "that consent was used already"
     );
     let finish = |group: u64| SystemCmd::FinishRestore {
+        secrets_confirmed: false,
         app_id: "app".into(),
         group,
     };
@@ -2175,6 +2184,156 @@ fn a_restore_is_signed_over_its_backup_and_ends_in_its_own_group() {
     let _ok = m.run(finish(app.group)).unwrap();
     assert_eq!(m.state.apps.records["app"].restore, None);
     assert!(m.run(finish(app.group)).is_err(), "nothing under way");
+}
+
+/// A restore that says which group its app leaves is refused once the app is in another one, and what
+/// its seed did not read again stays in the app's record until the backup's values take its place.
+#[test]
+fn a_restore_leaves_the_group_its_seed_read() {
+    use crate::types::LeftGroup;
+    let (mut m, ..) = proven_cluster();
+    *m.state.apps.next_group = m.state.apps.records["app"].group;
+    let bundle = json!({ "hash": "b0", "size": 1, "uploadedBy": "alice" });
+    let bundles = &mut m.state.packages.bundles;
+    let _prev = bundles.insert("b0".into(), serde_json::from_value(bundle).unwrap());
+    let source: crate::types::RestoreSource =
+        serde_json::from_value(json!({ "name": "n", "sha256": "ab", "index": 7 })).unwrap();
+    let restore = |group: u64, as_of: Option<u64>| SystemCmd::RestoreApp {
+        app_id: "app".into(),
+        replicas: vec![2, 1, 3],
+        bundle: "b0".into(),
+        compute_bundle: None,
+        source: source.clone(),
+        use_backup_secrets: as_of.is_none(),
+        left: Some(LeftGroup {
+            group,
+            secrets_as_of: as_of,
+        }),
+        proof: serde_json::Value::Null,
+    };
+    let before = m.state.apps.records["app"].group;
+    let refused = m.run_unproven(restore(before + 1, Some(5)));
+    assert_eq!(refused.unwrap_err(), crate::system::APP_GROUP_CHANGED);
+    assert_eq!(m.state.apps.records["app"].group, before);
+    // What it says, whether the seed read them again, and what the record says then.
+    for (as_of, secrets_confirmed, says) in [
+        (Some(5), true, None),
+        (Some(6), false, Some(6)),
+        (Some(7), true, Some(6)),
+        (Some(8), false, Some(8)),
+        (None, false, None),
+    ] {
+        let group = m.state.apps.records["app"].group;
+        let _ok = m.run_unproven(restore(group, as_of)).unwrap();
+        let _ok = m
+            .run_unproven(SystemCmd::FinishRestore {
+                app_id: "app".into(),
+                group: m.state.apps.records["app"].group,
+                secrets_confirmed,
+            })
+            .unwrap();
+        assert_eq!(m.state.apps.records["app"].secrets_as_of, says, "{as_of:?}");
+    }
+}
+
+/// What is signed for a restore and an undo, byte for byte: only one that uses the backup's secret
+/// values says so.
+#[test]
+fn a_restore_and_an_undo_state_the_backups_secret_values_only_where_used() {
+    let mut m = SystemMachine::default();
+    let mut put = |id: &str, more: serde_json::Value| {
+        let mut app = json!({ "appId": id, "name": id, "group": 2, "bundle": "b2", "owner": "o",
+            "org": "g", "replicas": [1], "createdAt": 0 });
+        app.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let _prev = (m.state.apps.records).insert(id.into(), serde_json::from_value(app).unwrap());
+    };
+    put(
+        "free",
+        json!({ "restorePoint": { "fromBundle": "b1", "toBundle": "b2", "at": 1, "by": "o",
+        "file": { "node": 1, "group": 2, "source": { "name": "p", "sha256": "cd", "index": 3 } } } }),
+    );
+    put(
+        "pinned",
+        json!({ "lineage": { "package": "p", "signerId": "s", "floor": "1.0.0" } }),
+    );
+    let source = crate::types::RestoreSource {
+        name: "7.snap".into(),
+        sha256: "ab".into(),
+        index: 7,
+    };
+    let text = |subject: &str, method: &str, args: &serde_json::Value| {
+        crate::proof::Statement::new(subject, method, args).args
+    };
+    let restore = |app: &str, chosen| {
+        let args = m.state.restore_args(app, &source, ("b1", None), chosen);
+        text(app, "__restore_app", &args)
+    };
+    assert_eq!(
+        restore("free", false),
+        r#"{"backup":"7.snap","sha256":"ab"}"#
+    );
+    assert_eq!(
+        restore("free", true),
+        r#"{"backup":"7.snap","sha256":"ab","useBackupSecrets":true}"#
+    );
+    assert_eq!(
+        restore("pinned", false),
+        r#"{"backup":"7.snap","sha256":"ab","bundle":"b1","computeBundle":null}"#
+    );
+    assert_eq!(
+        restore("pinned", true),
+        r#"{"backup":"7.snap","sha256":"ab","bundle":"b1","computeBundle":null,"useBackupSecrets":true}"#
+    );
+    let undo = |chosen| {
+        let args = m.state.undo_args([&"free".to_owned()], chosen);
+        text("free", "__undo_upgrade", &args)
+    };
+    let apps = r#"{"apps":{"free":{"to":null,"bundle":"b1","from":null,"restorePoint":"cd"}}"#;
+    assert_eq!(undo(false), format!("{apps}}}"));
+    assert_eq!(undo(true), format!(r#"{apps},"useBackupSecrets":true}}"#));
+}
+
+/// The command and the statement agree on whose secret values are used, or it is refused.
+#[test]
+fn a_restore_is_refused_where_its_statement_says_other_secret_values() {
+    let args = json!({ "backup": "7.2.x.snap", "sha256": "ab" });
+    let mut chosen = args.clone();
+    chosen["useBackupSecrets"] = json!(true);
+    for (command, stated, taken) in [
+        (false, &args, true),
+        (true, &chosen, true),
+        (true, &args, false),
+        (false, &chosen, false),
+    ] {
+        let (mut m, ..) = proven_cluster();
+        *m.state.apps.next_group = m.state.apps.records["app"].group;
+        let bundle = json!({ "hash": "b0", "size": 1, "uploadedBy": "alice" });
+        let bundle = serde_json::from_value(bundle).unwrap();
+        let _prev = m.state.packages.bundles.insert("b0".into(), bundle);
+        let restore = SystemCmd::RestoreApp {
+            left: None,
+            use_backup_secrets: command,
+            app_id: "app".into(),
+            replicas: vec![2, 1, 3],
+            bundle: "b0".into(),
+            compute_bundle: None,
+            source: crate::types::RestoreSource {
+                name: "7.2.x.snap".into(),
+                sha256: "ab".into(),
+                index: 7,
+            },
+            proof: signed("app", "__restore_app", stated),
+        };
+        assert_eq!(restore.features().is_empty(), !command);
+        assert_eq!(m.run(restore).is_ok(), taken, "{command}: {stated}");
+        let under_way = m.state.apps.records["app"].restore.as_ref();
+        assert_eq!(
+            under_way.map(|r| r.use_backup_secrets),
+            taken.then_some(command)
+        );
+    }
 }
 
 /// A release that ships the WASM of an earlier one of its package is an
@@ -2670,6 +2829,8 @@ fn a_restore_keeps_a_pinned_instance_on_its_lineage() {
 /// The operator's restore of `kv` onto `bundle`, unproven.
 fn restore_kv(bundle: &str) -> SystemCmd {
     SystemCmd::RestoreApp {
+        left: None,
+        use_backup_secrets: false,
         app_id: "kv".into(),
         replicas: vec![1],
         bundle: bundle.into(),
@@ -2751,6 +2912,8 @@ fn a_compute_only_pinned_instance_is_restored_forward() {
     m.state.apps.records.get_mut("job").unwrap().release = None;
     let _ok = m
         .run_unproven(SystemCmd::RestoreApp {
+            left: None,
+            use_backup_secrets: false,
             app_id: "job".into(),
             replicas: vec![1],
             bundle: "c-1.1.0".into(),
@@ -2818,6 +2981,8 @@ fn pinned_proven() -> SystemMachine {
 /// The operator's restore of `app` onto `bundle` and `compute`, signed over `args`.
 fn signed_restore(bundle: &str, compute: Option<&str>, args: &Value) -> SystemCmd {
     SystemCmd::RestoreApp {
+        left: None,
+        use_backup_secrets: false,
         app_id: "app".into(),
         replicas: vec![2, 1, 3],
         bundle: bundle.into(),

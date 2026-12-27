@@ -742,6 +742,7 @@ from .trap_kind import TrapKind
 from .undo_done import UndoDone
 from .undo_done_groups import UndoDoneGroups
 from .undo_done_kept_item import UndoDoneKeptItem
+from .undo_done_secrets_as_of import UndoDoneSecretsAsOf
 from .undo_part import UndoPart
 from .undo_part_files import UndoPartFiles
 from .undo_part_files_state import UndoPartFilesState
@@ -1519,6 +1520,7 @@ __all__ = (
     "UndoDone",
     "UndoDoneGroups",
     "UndoDoneKeptItem",
+    "UndoDoneSecretsAsOf",
     "UndoPart",
     "UndoPartFiles",
     "UndoPartFilesState",

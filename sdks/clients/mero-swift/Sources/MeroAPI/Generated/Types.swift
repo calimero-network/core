@@ -503,7 +503,7 @@ public protocol APIProtocol: Sendable {
     func appUndoView(_ input: Operations.AppUndoView.Input) async throws -> Operations.AppUndoView.Output
     /// Undo an app's last upgrade
     ///
-    /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
+    /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Each app keeps the secret values it had when the undo started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is undone, unless `useBackupSecrets` (in the step-up's arguments too, as `useBackupSecrets: true`, only then) takes the restore point's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2747,7 +2747,7 @@ extension APIProtocol {
     }
     /// Undo an app's last upgrade
     ///
-    /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
+    /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Each app keeps the secret values it had when the undo started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is undone, unless `useBackupSecrets` (in the step-up's arguments too, as `useBackupSecrets: true`, only then) takes the restore point's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -7283,7 +7283,7 @@ public enum Components {
                 try encoder.encodeAdditionalProperties(additionalProperties)
             }
         }
-        /// An app restored from a backup or a recovery file: its new group, the rows seeded, the backup it came from and the group's status once every replica holds it.
+        /// An app restored from a backup or a recovery file: its new group, the rows seeded, the backup it came from and the group's status once every replica holds it. `useBackupSecrets`: the caller chose the backup's secret values. `secretsAsOf`: the app's present ones could not be read again once the restore was logged, so one changed since then (Unix seconds) may have its older value: set it again.
         ///
         /// - Remark: Generated from `#/components/schemas/AppRestored`.
         public struct AppRestored: Codable, Hashable, Sendable {
@@ -7338,6 +7338,10 @@ public enum Components {
             public var backup: Components.Schemas.AppRestored.BackupPayload
             /// - Remark: Generated from `#/components/schemas/AppRestored/status`.
             public var status: Components.Schemas.GroupStatus
+            /// - Remark: Generated from `#/components/schemas/AppRestored/useBackupSecrets`.
+            public var useBackupSecrets: Swift.Bool?
+            /// - Remark: Generated from `#/components/schemas/AppRestored/secretsAsOf`.
+            public var secretsAsOf: Swift.Int64?
             /// Creates a new `AppRestored`.
             ///
             /// - Parameters:
@@ -7346,18 +7350,24 @@ public enum Components {
             ///   - rows:
             ///   - backup:
             ///   - status:
+            ///   - useBackupSecrets:
+            ///   - secretsAsOf:
             public init(
                 app: Swift.String,
                 group: Swift.Int64,
                 rows: Swift.Int64,
                 backup: Components.Schemas.AppRestored.BackupPayload,
-                status: Components.Schemas.GroupStatus
+                status: Components.Schemas.GroupStatus,
+                useBackupSecrets: Swift.Bool? = nil,
+                secretsAsOf: Swift.Int64? = nil
             ) {
                 self.app = app
                 self.group = group
                 self.rows = rows
                 self.backup = backup
                 self.status = status
+                self.useBackupSecrets = useBackupSecrets
+                self.secretsAsOf = secretsAsOf
             }
             public enum CodingKeys: String, CodingKey {
                 case app
@@ -7365,6 +7375,8 @@ public enum Components {
                 case rows
                 case backup
                 case status
+                case useBackupSecrets
+                case secretsAsOf
             }
         }
         /// `GET /apps/{app}/secrets`: each secret the release declares, by name.
@@ -8533,7 +8545,7 @@ public enum Components {
                 case signature
             }
         }
-        /// What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, each app reverted, `overtaken: true` where a later undo or restore gave an app another group since, and the newest state each had (`kept`): for a week an operator can restore it by its name `backup` on node `node`.
+        /// What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, each app reverted, `overtaken: true` where a later undo or restore gave an app another group since, and the newest state each had (`kept`): for a week an operator can restore it by its name `backup` on node `node`. `useBackupSecrets`: the caller chose the restore points' secret values. `secretsAsOf`: the apps restored whose record has that field, each with its value.
         ///
         /// - Remark: Generated from `#/components/schemas/UndoDone`.
         public struct UndoDone: Codable, Hashable, Sendable {
@@ -8604,6 +8616,28 @@ public enum Components {
             public typealias KeptPayload = [Components.Schemas.UndoDone.KeptPayloadPayload]
             /// - Remark: Generated from `#/components/schemas/UndoDone/kept`.
             public var kept: Components.Schemas.UndoDone.KeptPayload
+            /// - Remark: Generated from `#/components/schemas/UndoDone/useBackupSecrets`.
+            public var useBackupSecrets: Swift.Bool?
+            /// - Remark: Generated from `#/components/schemas/UndoDone/secretsAsOf`.
+            public struct SecretsAsOfPayload: Codable, Hashable, Sendable {
+                /// A container of undocumented properties.
+                public var additionalProperties: [String: Swift.Int64]
+                /// Creates a new `SecretsAsOfPayload`.
+                ///
+                /// - Parameters:
+                ///   - additionalProperties: A container of undocumented properties.
+                public init(additionalProperties: [String: Swift.Int64] = .init()) {
+                    self.additionalProperties = additionalProperties
+                }
+                public init(from decoder: any Decoder) throws {
+                    additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                }
+                public func encode(to encoder: any Encoder) throws {
+                    try encoder.encodeAdditionalProperties(additionalProperties)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/UndoDone/secretsAsOf`.
+            public var secretsAsOf: Components.Schemas.UndoDone.SecretsAsOfPayload?
             /// Creates a new `UndoDone`.
             ///
             /// - Parameters:
@@ -8613,13 +8647,17 @@ public enum Components {
             ///   - overtaken:
             ///   - apps:
             ///   - kept:
+            ///   - useBackupSecrets:
+            ///   - secretsAsOf:
             public init(
                 app: Swift.String,
                 groups: Components.Schemas.UndoDone.GroupsPayload,
                 restored: Swift.Bool,
                 overtaken: Swift.Bool? = nil,
                 apps: [Components.Schemas.UndoPart],
-                kept: Components.Schemas.UndoDone.KeptPayload
+                kept: Components.Schemas.UndoDone.KeptPayload,
+                useBackupSecrets: Swift.Bool? = nil,
+                secretsAsOf: Components.Schemas.UndoDone.SecretsAsOfPayload? = nil
             ) {
                 self.app = app
                 self.groups = groups
@@ -8627,6 +8665,8 @@ public enum Components {
                 self.overtaken = overtaken
                 self.apps = apps
                 self.kept = kept
+                self.useBackupSecrets = useBackupSecrets
+                self.secretsAsOf = secretsAsOf
             }
             public enum CodingKeys: String, CodingKey {
                 case app
@@ -8635,6 +8675,8 @@ public enum Components {
                 case overtaken
                 case apps
                 case kept
+                case useBackupSecrets
+                case secretsAsOf
             }
         }
         /// `GET /apps/{app}/undo`: whether the app's last upgrade may be undone now (else the refusal's `reason`), until when, and each app it reverts.
@@ -16429,21 +16471,33 @@ public enum Components {
                 }
                 /// - Remark: Generated from `#/components/schemas/App/restore/source`.
                 public var source: Components.Schemas.App.RestorePayload.SourcePayload?
+                /// - Remark: Generated from `#/components/schemas/App/restore/useBackupSecrets`.
+                public var useBackupSecrets: Swift.Bool?
+                /// - Remark: Generated from `#/components/schemas/App/restore/secretsAsOf`.
+                public var secretsAsOf: Swift.Int64?
                 /// Creates a new `RestorePayload`.
                 ///
                 /// - Parameters:
                 ///   - seed:
                 ///   - source:
+                ///   - useBackupSecrets:
+                ///   - secretsAsOf:
                 public init(
                     seed: Swift.Int64? = nil,
-                    source: Components.Schemas.App.RestorePayload.SourcePayload? = nil
+                    source: Components.Schemas.App.RestorePayload.SourcePayload? = nil,
+                    useBackupSecrets: Swift.Bool? = nil,
+                    secretsAsOf: Swift.Int64? = nil
                 ) {
                     self.seed = seed
                     self.source = source
+                    self.useBackupSecrets = useBackupSecrets
+                    self.secretsAsOf = secretsAsOf
                 }
                 public enum CodingKeys: String, CodingKey {
                     case seed
                     case source
+                    case useBackupSecrets
+                    case secretsAsOf
                 }
             }
             /// - Remark: Generated from `#/components/schemas/App/restore`.
@@ -16529,6 +16583,8 @@ public enum Components {
             public var moving: Swift.String?
             /// - Remark: Generated from `#/components/schemas/App/replicasEpoch`.
             public var replicasEpoch: Swift.Int64?
+            /// - Remark: Generated from `#/components/schemas/App/secretsAsOf`.
+            public var secretsAsOf: Swift.Int64?
             /// Creates a new `App`.
             ///
             /// - Parameters:
@@ -16560,6 +16616,7 @@ public enum Components {
             ///   - lineage:
             ///   - moving:
             ///   - replicasEpoch:
+            ///   - secretsAsOf:
             public init(
                 appId: Swift.String,
                 name: Swift.String,
@@ -16588,7 +16645,8 @@ public enum Components {
                 egressOff: Swift.Bool? = nil,
                 lineage: Components.Schemas.App.LineagePayload? = nil,
                 moving: Swift.String? = nil,
-                replicasEpoch: Swift.Int64? = nil
+                replicasEpoch: Swift.Int64? = nil,
+                secretsAsOf: Swift.Int64? = nil
             ) {
                 self.appId = appId
                 self.name = name
@@ -16618,6 +16676,7 @@ public enum Components {
                 self.lineage = lineage
                 self.moving = moving
                 self.replicasEpoch = replicasEpoch
+                self.secretsAsOf = secretsAsOf
             }
             public enum CodingKeys: String, CodingKey {
                 case appId
@@ -16648,6 +16707,7 @@ public enum Components {
                 case lineage
                 case moving
                 case replicasEpoch
+                case secretsAsOf
             }
         }
         /// An app as `GET /apps` lists it: `package` and `version` name the release it runs where the caller may read it (`null` otherwise, and for a raw upload); `?package=` keeps the instances whose row names that package, `deployment` the deployment it was created from (`null` for none).
@@ -16748,7 +16808,7 @@ public enum Components {
                 case compute
             }
         }
-        /// The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone). `afterUndo`: on an upgrade that failed after an undo, when that was and the release undone.
+        /// The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone), with `useBackupSecrets` where the restore point's secret values were chosen. `afterUndo`: on an upgrade that failed after an undo, when that was and the release undone.
         ///
         /// - Remark: Generated from `#/components/schemas/Upgrade`.
         public struct Upgrade: Codable, Hashable, Sendable {
@@ -16789,6 +16849,8 @@ public enum Components {
             public var auto: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/Upgrade/undo`.
             public var undo: Swift.Bool?
+            /// - Remark: Generated from `#/components/schemas/Upgrade/useBackupSecrets`.
+            public var useBackupSecrets: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/Upgrade/afterUndo`.
             public struct AfterUndoPayload: Codable, Hashable, Sendable {
                 /// - Remark: Generated from `#/components/schemas/Upgrade/afterUndo/at`.
@@ -16832,6 +16894,7 @@ public enum Components {
             ///   - approvedBy:
             ///   - auto:
             ///   - undo:
+            ///   - useBackupSecrets:
             ///   - afterUndo:
             public init(
                 from: Swift.String,
@@ -16849,6 +16912,7 @@ public enum Components {
                 approvedBy: Swift.String? = nil,
                 auto: Swift.Bool? = nil,
                 undo: Swift.Bool? = nil,
+                useBackupSecrets: Swift.Bool? = nil,
                 afterUndo: Components.Schemas.Upgrade.AfterUndoPayload? = nil
             ) {
                 self.from = from
@@ -16866,6 +16930,7 @@ public enum Components {
                 self.approvedBy = approvedBy
                 self.auto = auto
                 self.undo = undo
+                self.useBackupSecrets = useBackupSecrets
                 self.afterUndo = afterUndo
             }
             public enum CodingKeys: String, CodingKey {
@@ -16884,6 +16949,7 @@ public enum Components {
                 case approvedBy
                 case auto
                 case undo
+                case useBackupSecrets
                 case afterUndo
             }
         }
@@ -30534,7 +30600,7 @@ public enum Operations {
     }
     /// Undo an app's last upgrade
     ///
-    /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
+    /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Each app keeps the secret values it had when the undo started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is undone, unless `useBackupSecrets` (in the step-up's arguments too, as `useBackupSecrets: true`, only then) takes the restore point's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -30574,22 +30640,28 @@ public enum Operations {
                 public struct JsonPayload: Codable, Hashable, Sendable {
                     /// - Remark: Generated from `#/paths/apps/{app}/undo/POST/requestBody/json/withoutKeptState`.
                     public var withoutKeptState: Swift.Bool?
+                    /// - Remark: Generated from `#/paths/apps/{app}/undo/POST/requestBody/json/useBackupSecrets`.
+                    public var useBackupSecrets: Swift.Bool?
                     /// - Remark: Generated from `#/paths/apps/{app}/undo/POST/requestBody/json/confirm`.
                     public var confirm: Components.Schemas.Confirm?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - withoutKeptState:
+                    ///   - useBackupSecrets:
                     ///   - confirm:
                     public init(
                         withoutKeptState: Swift.Bool? = nil,
+                        useBackupSecrets: Swift.Bool? = nil,
                         confirm: Components.Schemas.Confirm? = nil
                     ) {
                         self.withoutKeptState = withoutKeptState
+                        self.useBackupSecrets = useBackupSecrets
                         self.confirm = confirm
                     }
                     public enum CodingKeys: String, CodingKey {
                         case withoutKeptState
+                        case useBackupSecrets
                         case confirm
                     }
                     public init(from decoder: any Decoder) throws {
@@ -30598,12 +30670,17 @@ public enum Operations {
                             Swift.Bool.self,
                             forKey: .withoutKeptState
                         )
+                        self.useBackupSecrets = try container.decodeIfPresent(
+                            Swift.Bool.self,
+                            forKey: .useBackupSecrets
+                        )
                         self.confirm = try container.decodeIfPresent(
                             Components.Schemas.Confirm.self,
                             forKey: .confirm
                         )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
                             "withoutKeptState",
+                            "useBackupSecrets",
                             "confirm"
                         ])
                     }
