@@ -240,6 +240,8 @@ def test_aliases_org_deletion_and_signing_out_everywhere(cluster, wasm):
     laptop = cluster.client(1)
     laptop.sign_in(pk)
     alice.json.auth.logout_all()
+    # Another node may serve it for the access lease (50 ms).
+    time.sleep(0.3)
     with pytest.raises(CloudError):
         laptop.get("auth/me")
 
@@ -275,6 +277,8 @@ def test_passkey_times_and_sessions_listed_and_ended_one_at_a_time(cluster):
 
     # The laptop ends the phone's session: the phone must sign in again.
     laptop.json.auth.session_revoke(session=other["session"])
+    # Another node may serve it for the access lease (50 ms).
+    time.sleep(0.3)
     with pytest.raises(LoginRequired):
         phone.json.auth.me()
     assert [s["session"] for s in laptop.json.auth.sessions_list()["items"]] == [
@@ -711,6 +715,8 @@ def test_a_packages_manager_registers_and_removes_its_web_origin(
         package=NOTES, origin=SITE, confirm=alice_pk
     )
     assert removed["removed"] is True, removed
+    # Another node may serve them for the access lease (50 ms).
+    time.sleep(0.3)
     for session in (carol, elsewhere):
         with pytest.raises(LoginRequired):
             session.json.auth.me()

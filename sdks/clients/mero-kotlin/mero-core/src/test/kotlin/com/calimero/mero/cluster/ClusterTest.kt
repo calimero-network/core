@@ -271,6 +271,8 @@ class ClusterTest {
             val laptop = client(1)
             laptop.signIn(pk)
             alice.signOutEverywhere()
+            // Another node may serve it for the access lease (50 ms).
+            delay(300)
             assertEquals(401, refused<CalimeroError> { laptop.auth.me() }.status)
         }
 
@@ -285,6 +287,8 @@ class ClusterTest {
             assertEquals(2, sessions.size)
             val other = sessions.first { !it.current }
             laptop.auth.sessionRevoke(session = other.session)
+            // Another node may serve it for the access lease (50 ms).
+            delay(300)
             refused<LoginRequired> { phone.auth.me() }
             refused<NotFound> { laptop.auth.sessionRevoke(session = other.session) }
             assertEquals(me.accountId, laptop.auth.me().accountId)
