@@ -2135,7 +2135,7 @@ fn init_state(state: &crate::app::AppState) -> Option<Result<(), Value>> {
 
 /// Whether `account` holds a read-only row in the team `app` belongs to, as this node
 /// applied it: the caller made it fresh. The record is read again from that state
-/// ([`own_record`]): the one in hand can predate a change of its access or owner. One that is
+/// (`own_record`): the one in hand can predate a change of its access or owner. One that is
 /// gone or in another organization is written by nobody.
 pub fn read_only_in(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
     let Some(a) = account else {
