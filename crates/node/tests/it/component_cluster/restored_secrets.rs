@@ -1854,7 +1854,8 @@ async fn an_undo_says_as_of_when_where_the_new_leader_has_an_unconfirmed_call() 
         } })
     };
     let _taken = w.asks(leader, next, old, append).await.unwrap();
-    assert_eq!(has.status().last_log, Some(group.applied() + 1));
+    let there = || has.status().last_log == Some(group.applied() + 1);
+    crate::harness::poll::until(LONG, "the call is in its log", there).await;
 
     hold_undos(&data, Some(UndoStep::Seed));
     w.read_once(0).await; // it is logged, and its seed is not asked yet
