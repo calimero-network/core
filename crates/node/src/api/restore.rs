@@ -654,9 +654,16 @@ pub(super) async fn ops_restore(
         })
         .map_err(|e| match e {
             BackupError::NotFound(of) if present && wanted.is_none() => {
+                let newest = (node.hosted_even_empty(&app_id))
+                    .and_then(|g| node.app_backup(&g).1)
+                    .filter(|b| b.node != me);
+                let elsewhere = newest.map_or_else(
+                    || "another node may hold the app's newest, which `newestBackup` in `ops status` names".into(),
+                    |b| format!("the newest known to be right is {}", b.elsewhere(app.group)),
+                );
                 BackupError::NotFound(format!(
-                    "{of} in its present group {}; a backup of an earlier group is taken when \
-                     named",
+                    "{of} in its present group {}; {elsewhere}; a backup of an earlier group is \
+                     taken when named",
                     app.group
                 ))
             }

@@ -59,6 +59,14 @@ pub struct BackupAt {
     pub written_at: u64,
 }
 
+impl BackupAt {
+    /// Where to restore it, of `group`, for one who asked another node.
+    pub(crate) fn elsewhere(&self, group: GroupId) -> String {
+        let (node, index, at) = (self.node, self.index, self.written_at);
+        format!("one on node {node}, written at {at}, whose name begins with {index:020}.{group}.; it has to be restored there")
+    }
+}
+
 /// A backup in a node's own directory, as it names it to the leader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Named {
@@ -766,10 +774,6 @@ pub(crate) fn backup_choice(
     right: Option<BackupAt>,
     in_doubt: Option<BackupAt>,
 ) -> String {
-    let there = |b: BackupAt| {
-        let (node, index, at) = (b.node, b.index, b.written_at);
-        format!("one on node {node}, written at {at}, whose name begins with {index:020}.{group}.; it has to be restored there")
-    };
     // Two may be of one entry. The names begin with the index, in as many digits each.
     let right_own = (right_own.get(own).or(right_own.last())).map(String::as_str);
     let own_index = right_own
@@ -777,13 +781,13 @@ pub(crate) fn backup_choice(
         .map(|(index, ..)| index);
     let right = right.filter(|b| own_index.is_none_or(|index| b.index > index));
     let first = match (right, right_own) {
-        (Some(right), _) => there(right),
+        (Some(right), _) => right.elsewhere(group),
         (None, Some(name)) => format!("{name} on this node"),
         (None, None) => "none".into(),
     };
     let mut said = format!("name the backup to restore. Known to be right: {first}.");
     if let Some(b) = in_doubt {
-        let there = there(b);
+        let there = b.elsewhere(group);
         said.push_str(&format!(" At a later log entry but not known to be right: {there}. An election adds log entries too, so a later entry does not mean newer data."));
     }
     if right_own != Some(own) {

@@ -1413,6 +1413,7 @@ async fn a_restore_without_a_name_takes_a_backup_of_the_apps_current_group() {
     let e = restore(&c, 0, &kv, json!({})).await.unwrap_err();
     assert_eq!(e.code(), Some("BACKUP_NOT_FOUND"), "{e}");
     assert!(e.to_string().contains("earlier group"), "{e}");
+    assert!(e.to_string().contains("another node may hold"), "{e}");
     let _i = set(&alice, &kv, "a", "since").await;
     let (_at, highest) = back_up(&c, &kv).await;
     assert_eq!(highest, first, "the old group's is at the highest index");

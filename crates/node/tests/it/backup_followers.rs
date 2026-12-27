@@ -336,6 +336,18 @@ async fn a_follower_backs_an_app_up_and_its_leader_does_not() {
     let leader = app.nodes[app.leader].config.node_id;
     assert_eq!(told(leader)[group.to_string()]["node"], writer);
 
+    // The leader has none to restore, and says where the newest is.
+    let ops = ops(&app.nodes[app.leader]).await;
+    let none = ops.ops().restore(&app.id, None, None, None, None).await;
+    let none = none.unwrap_err();
+    assert_eq!(none.code(), Some("BACKUP_NOT_FOUND"), "{none}");
+    let index = backup["index"].as_u64().unwrap();
+    let there = format!(
+        "one on node {writer}, written at {}, whose name begins with {index:020}.{group}.",
+        backup["writtenAt"]
+    );
+    assert!(none.to_string().contains(&there), "{none}");
+
     // Asked for every group it holds, the leader backs the app up too.
     let all = app.nodes[app.leader].backup_everything().await.unwrap();
     assert!(all.backed_up.contains(&app.id), "{all:?}");
