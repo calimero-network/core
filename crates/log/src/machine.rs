@@ -1862,75 +1862,15 @@ pub(crate) fn replace_state_rows<M: Machine>(
     rows: impl FnOnce(&mut dyn FnMut(PortableRow) -> eyre::Result<()>) -> eyre::Result<()>,
 ) -> eyre::Result<u64> {
     use crate::store::{hide, wrap_hidden};
-    if M::IN_MEMORY {
-        eyre::bail!("an in-memory machine's state changes only through its log");
-    }
-    let db = &state.db;
-    let group = state.group;
-    let old = state.generation.load(Ordering::Acquire);
-    let next = old.wrapping_add(1);
-    db.drop_generation(group, next)?;
-    let mut batch = Transaction::default();
-    let mut pending = 0_usize;
-    let mut count = 0_u64;
-    let (mut digest, mut bytes) = (StateDigest::default(), 0);
-    let mut stage = |row: PortableRow| -> eyre::Result<()> {
-        let (key, value) = match row {
-            PortableRow::Plain { key, value } => (key, value),
+    let (hider, group) = (&state.db.hider, state.group);
+    replace_state_with(state, shared, |put| {
+        rows(&mut |row| match row {
+            PortableRow::Plain { key, value } => put(&key, value),
             PortableRow::Hidden { tag, key, value } => {
-                (hide(&db.hider, group, tag, &key), wrap_hidden(&key, &value))
+                put(&hide(hider, group, tag, &key), wrap_hidden(&key, &value))
             }
-        };
-        digest = digest.plus(StateDigest::of_row(&key, &value));
-        bytes += row_bytes(&key, &value);
-        db.stage_state(&mut batch, group, next, &key, Some(&value))?;
-        pending += key.len() + value.len();
-        count += 1;
-        if pending >= INSTALL_BATCH_BYTES {
-            db.commit(&batch, false)?;
-            batch = Transaction::default();
-            pending = 0;
-        }
-        Ok(())
-    };
-    let staged = rows(&mut stage)
-        .and_then(|()| holds_rows(count))
-        .and_then(|()| db.commit(&batch, false));
-    if let Err(e) = staged {
-        let _ = db.drop_generation(group, next);
-        return Err(e);
-    }
-    // A build that read the old generation sees the switch when it comes to
-    // record its file, and never brings back the snapshot dropped here.
-    let _held = state.lock_snapshot_record();
-    let served = db.get_meta::<SnapshotRecord>(group, "snapshot")?;
-    {
-        let mut st = shared.write().map_err(|e| eyre::eyre!("{e}"))?;
-        let mut switch = Transaction::default();
-        db.stage_meta(&mut switch, group, "generation", &next)?;
-        db.stage_meta(&mut switch, group, REPLACED_META, &true)?;
-        // So a snapshot served from here on holds the replaced state.
-        db.stage_drop_meta(&mut switch, group, "snapshot");
-        let at = DigestAt {
-            index: st.applied_index(),
-            digest,
-        };
-        db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
-        let size = st.size.reset(bytes);
-        stage_state_bytes(db, &mut switch, group, at.index, size)?;
-        db.commit(&switch, true)?;
-        state.generation.store(next, Ordering::Release);
-        st.size = size;
-        st.machine.restore(&[])?;
-        // Another state at the same index: what was recorded before no longer holds.
-        st.digest = digest;
-        st.recorded.clear();
-    }
-    db.drop_generation(group, old)?;
-    if let Some(served) = served {
-        db.leases.retire(&db.snapshot_dir.join(&served.file));
-    }
-    Ok(count)
+        })
+    })
 }
 
 pub mod replay;

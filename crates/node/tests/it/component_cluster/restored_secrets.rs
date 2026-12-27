@@ -2129,6 +2129,23 @@ async fn a_group_waiting_for_a_seed_hears_no_node_on_a_release_not_approved() {
     assert_eq!(w.left()[1], Some(old));
 }
 
+/// A restore puts no app on a node whose release its organization approves no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn no_state_is_restored_to_a_node_on_a_release_not_approved() {
+    let mut w = world(|cfg| cfg.tee_release = Some("1.0.0".into())).await;
+    let org = w.record().await["org"].as_str().unwrap().to_owned();
+    for (release, approve) in [("2.0.0", true), ("1.0.0", false)] {
+        let orgs = w.alice.orgs();
+        let sent = orgs.release_approval(&org, release, Some(approve), Some(&mut w.pk));
+        let _done = sent.await.unwrap();
+    }
+    let group = w.group();
+    let refused = "runs release 1.0.0, which is not approved for this app";
+    let e = w.restore(json!({})).await.unwrap_err();
+    assert!(e.to_string().contains(refused), "{e}");
+    assert_eq!(w.group(), group);
+}
+
 /// A node that was removed from the cluster is not heard, though the group left names it a voter.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_group_waiting_for_a_seed_hears_no_removed_node() {

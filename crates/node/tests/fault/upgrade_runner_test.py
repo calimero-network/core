@@ -9,11 +9,14 @@ import ast
 import contextlib
 import io
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -319,6 +322,33 @@ class ThisTree(unittest.TestCase):
 
     def test_a_tree_built_already_needs_no_wait(self):
         upgrade_path.World(None, None, {}, upgrade_path.say).this_tree()
+
+
+class KvOfThisTree(unittest.TestCase):
+    def test_a_case_reads_the_component_whole_while_another_unpacks_it(self):
+        wasm = b"component"
+        with tempfile.TemporaryDirectory() as d:
+            mpk = Path(d) / "kv.mpk"
+            with tarfile.open(mpk, "w") as tar:
+                info = tarfile.TarInfo("app.wasm")
+                info.size = len(wasm)
+                tar.addfile(info, io.BytesIO(wasm))
+            w = SimpleNamespace(fleet=SimpleNamespace(workdir=d), fixtures={"from_version": "1.0.0", "kv_next": mpk})
+            opened = threading.Event()
+
+            def slowly(path, data):
+                with open(path, "wb") as f:
+                    opened.set()
+                    time.sleep(0.3)
+                    f.write(data)
+
+            def read():
+                return upgrade_deep.kv_wasm(w, "1.0.1").read_bytes()
+
+            with mock.patch.object(Path, "write_bytes", slowly), ThreadPoolExecutor(1) as pool:
+                first = pool.submit(read)
+                self.assertTrue(opened.wait(5))
+                self.assertEqual([read(), first.result()], [wasm, wasm])
 
 
 class WaitForBuild(unittest.TestCase):
