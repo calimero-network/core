@@ -1742,10 +1742,18 @@ async fn made_a_voter_as_it_drops_its_copy(then: Then) {
     let dir = learner.config.data_dir.clone();
     // Its newest log would win it an election the other voters begin.
     copy.raft().runtime_config().elect(false);
-    let voted_out = calimero_log::testing::voters_after(&copy, voters.clone()).await;
     if then == Then::VotedOut {
-        let _answer = learner.engine.handle_rpc(group, voted_out).await;
-        assert!(!copy.status().voters.contains(&id));
+        // Its leader's last entry may still have been on the way and take this one's place, and the
+        // status follows a moment after the answer.
+        let shows = "its copy shows it voted out";
+        harness::poll::eventually(harness::poll::EVENTUALLY, shows, || async {
+            if !copy.status().voters.contains(&id) {
+                return Ok(());
+            }
+            let voted_out = calimero_log::testing::voters_after(&copy, voters.clone()).await;
+            Err(learner.engine.handle_rpc(group, voted_out).await)
+        })
+        .await;
     }
     if then == Then::DiskFails {
         calimero_log::testing::fail_syncs(&dir);

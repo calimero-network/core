@@ -755,13 +755,10 @@ impl Node {
 
     /// On the node that holds `file`: whether it is there, its files too where `check`
     /// ([`Self::require_files`]), else how far their check is (`files`, and `missing`: why it found
-    /// one lost), with what `app_id`'s group applied since (`entriesSince`), its last write (`lastWriteMs`)
-    /// and when the restore point was taken (`takenAt`, Unix seconds, this node's clock
-    /// as the write's is its leader's), for the undo's answer. `hosted: false` (and
-    /// both counts `null`) when this node no longer hosts the app (a replica move took
-    /// it off). This release's undo takes only `takenAt` from here and reads the rest
-    /// from a majority of the app's replicas, as this node may be behind its group
-    /// (`api::undo::lost_writes`); the counts stay for a node on the release before.
+    /// one lost), and when the restore point was taken (`takenAt`, Unix seconds, this node's clock
+    /// as a write's is its leader's), for the undo's answer. What the app wrote since the undo reads
+    /// from a majority of its replicas, as this node may be behind its group
+    /// (`api::undo::lost_writes`).
     pub(crate) async fn restore_point_here(
         &self,
         app_id: &str,
@@ -777,16 +774,7 @@ impl Node {
             self.require_files(app_id, file).await?;
         }
         let (files, missing) = self.files_state(&file.source.sha256);
-        let (applied, last_write) = self.hosted(app_id).map_or((None, None), |g| {
-            (
-                Some(g.read_local(|m, _| m.state.last_index)),
-                g.read_local(|m, _| m.last_write_ms()),
-            )
-        });
         Ok(json!({
-            "hosted": applied.is_some(),
-            "entriesSince": applied.map(|i| i.saturating_sub(file.source.index)),
-            "lastWriteMs": last_write,
             "takenAt": found.manifest.as_ref().map(|m| m.written_at),
             "files": files,
             "missing": missing,

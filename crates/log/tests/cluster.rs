@@ -2819,14 +2819,18 @@ async fn held_proposals_wait_and_the_ones_before_are_applied() {
             g.propose(entry, calimero_log::testing::soon()).await
         })
     };
-    // The entry reaches the log and its caller gives up before it commits.
-    let others: Vec<NodeId> = c.groups.keys().copied().filter(|id| *id != lid).collect();
-    c.net.down.lock().unwrap().extend(&others);
+    // Its caller gives up once the entry is in the log. The others take no entry meanwhile, and
+    // hear the leader, so the lead stays here.
+    let before = put(&c, "z", "1").await;
+    let others = c.groups.keys().copied().filter(|id| *id != lid);
+    c.net.behind.lock().unwrap().extend(others);
     let entry = |_: &Kv, _: u64| Proposal::Append(b"a=1".to_vec());
-    let soon = tokio::time::Instant::now() + Duration::from_millis(100);
-    let gave_up = g.propose(entry, soon).await;
-    assert!(matches!(gave_up, Err(WriteError::TimedOut { .. })));
-    c.net.down.lock().unwrap().clear();
+    tokio::select! {
+        done = g.propose(entry, calimero_log::testing::soon()) => panic!("{done:?}"),
+        () = wait_for("the entry is in the log", || g.status().last_log > Some(before)) => {}
+    }
+    assert_eq!(get(&g, "a"), None, "not committed yet");
+    c.net.behind.lock().unwrap().clear();
 
     let held = g
         .hold_proposals(calimero_log::testing::soon())
@@ -4560,8 +4564,14 @@ async fn a_leader_hands_its_lead_to_the_voter_named() {
         let soon = calimero_log::testing::soon();
         let term = g.transfer_leader(to, soon).await.unwrap();
         assert_eq!(g.led_by_another(term, soon).await.unwrap(), to);
-        let now = c.groups[&to].status();
-        assert!(now.is_leader, "{now:?}");
+        // The others may hear of the new leader before its own status names it.
+        let mut now = c.groups[&to].status();
+        wait_for("the voter named leads", || {
+            now = c.groups[&to].status();
+            now.is_leader
+        })
+        .await;
+        assert_eq!(now.term, c.groups[&from].status().term, "{now:?}");
         let read = c.groups[&to].read_strong(|m, _| m.map.get("k").cloned());
         assert_eq!(read.await.unwrap(), Some(from.to_string()));
     }

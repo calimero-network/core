@@ -711,6 +711,7 @@ def test_a_packages_manager_registers_and_removes_its_web_origin(
         package=NOTES, origin=SITE, confirm=alice_pk
     )
     assert removed["removed"] is True, removed
+    time.sleep(0.3)  # longer than the access check's lease (50 ms by default)
     for session in (carol, elsewhere):
         with pytest.raises(LoginRequired):
             session.json.auth.me()
