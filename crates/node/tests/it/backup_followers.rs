@@ -238,14 +238,23 @@ impl App {
         let group = self.nodes[at].hosted(&self.id).unwrap().id();
         let mut config = self.nodes[at].config.clone();
         config.bootstrap = false;
+        // Dropped first: the node waits until nothing holds its store.
+        drop(self.nodes.remove(at));
         self.c.stop(at).await;
-        let last = self.nodes.remove(at);
-        drop(last);
         if let Some(put) = row {
             put_a_row_of_no_entry(&config.data_dir, config.node_id, group, put).await;
         }
         self.c.nodes[at] = Some(calimero_node::run(config).await.unwrap());
         self.nodes = nodes(&self.c);
+    }
+
+    /// Stops the node at place `at`, which those after it move up to.
+    async fn stop(&mut self, at: usize) {
+        drop(self.nodes.remove(at));
+        self.c.stop(at).await;
+        for place in [&mut self.leader, &mut self.writer] {
+            *place -= usize::from(*place > at);
+        }
     }
 
     /// States are compared at an entry both nodes applied.
@@ -373,7 +382,7 @@ async fn the_leader_stands_in_for_a_silent_writer_at_once_and_only_for_an_app_wi
     app.rounds(1).await;
     assert!(!app.backs_up(app.leader).await);
     // The other two keep the majority, and with it the leader.
-    app.c.stop(app.writer).await;
+    app.stop(app.writer).await;
     app.rounds(3).await;
     assert!(!app.backs_up(app.leader).await);
     assert_eq!(app.backups(app.leader), 0);
@@ -1127,8 +1136,7 @@ async fn a_node_that_differs_takes_the_lead(gone: bool) {
     let want = json!({ "nodes": [2, 3], "leaderConfirmed": false });
     assert_eq!(app.differs(1).await, want);
     if gone {
-        app.c.stop(0).await;
-        drop(app.nodes.remove(0));
+        app.stop(0).await;
     }
     let at = usize::from(!gone);
     lead(&app.nodes, &app.id, at).await;
@@ -1158,8 +1166,7 @@ async fn a_node_that_differs_and_leads_is_not_confirmed_by_the_leader_before_it(
 async fn what_a_leader_that_is_gone_compared_does_not_confirm_the_next() {
     let (mut app, before) = backed_up_before_they_differ(&[2]).await;
     app.write("while they differ").await;
-    app.c.stop(0).await;
-    drop(app.nodes.remove(0));
+    app.stop(0).await;
     lead(&app.nodes, &app.id, 0).await;
     app.leader = 0;
     // Its newest is from when all agreed; those it writes from now on no other agrees with.
@@ -1325,6 +1332,7 @@ async fn a_node_that_differs_keeps_its_backups_while_an_install_holds_its_state(
     assert!(node.hosted(&app.id).is_none());
     uploaded(&node, &app.id);
     let backups = app.backups(1);
+    node.set_request_wait(Duration::from_millis(500));
     let _e = node.backup_everything().await.unwrap_err();
     assert!(app.dir(1).join(&before).exists());
     assert!(app.backups(1) >= backups);
@@ -1399,7 +1407,8 @@ async fn a_backup_from_before_a_node_had_the_right_state_does_not_count() {
 /// is unchanged since then, and spares it no new one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_backup_from_before_a_node_lost_its_replica_does_not_count_by_the_next() {
-    let mut app = App::on(4, with_an_uploader, |_| true).await;
+    // The first node, which is to lead, is one of the three of four that hold a replica.
+    let mut app = App::on(4, with_an_uploader, |writer| writer == 0).await;
     lead(&app.nodes, &app.id, 0).await;
     app.leader = 0;
     let holds = |at: &usize| app.nodes[*at].hosted(&app.id).is_some();
@@ -1470,7 +1479,7 @@ async fn a_restore_without_a_name_is_refused_while_the_app_has_no_leader() {
     for node in &app.nodes {
         testing::hold_raft(&node.config.public_url, group.id(), true);
     }
-    app.c.stop(app.leader).await;
+    app.stop(app.leader).await;
     until(EVENTUALLY, "the writer knows no leader", || {
         group.status().leader.is_none()
     })
@@ -1620,7 +1629,8 @@ async fn a_restore_without_a_name_is_refused_after_the_leader_started_again() {
     for node in &app.nodes {
         testing::hold_raft(&node.config.public_url, group.id(), true);
     }
-    app.c.stop(app.leader).await;
+    let third = third - usize::from(third > app.leader);
+    app.stop(app.leader).await;
     until(EVENTUALLY, "the third node knows no leader", || {
         group.status().leader.is_none()
     })
@@ -1637,7 +1647,7 @@ async fn a_silent_peer_costs_a_round_one_wait() {
     lead(&app.nodes, &app.id, 0).await;
     (app.leader, app.writer) = roles(&app.nodes, &app.id).await;
     let address = app.nodes[app.writer].config.listen;
-    app.c.stop(app.writer).await;
+    app.stop(app.writer).await;
     let silent = found(EVENTUALLY, "the stopped node's port is free", || {
         std::net::TcpListener::bind(address).ok()
     })

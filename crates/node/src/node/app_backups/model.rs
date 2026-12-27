@@ -704,10 +704,46 @@ fn every_order_of(depth: usize, steps: &[Step], c: &Cluster, taken: &mut Vec<Ste
     count
 }
 
+/// Every short order of events, a quarter of them by their first event: all in one test take too long.
+fn only_right_backups_in_every_short_order(quarter: usize) {
+    let (all, first) = (steps(), Cluster::new());
+    let mut count = 0;
+    for step in all.iter().skip(quarter).step_by(4) {
+        if !first.can(*step) {
+            continue;
+        }
+        let mut taken = vec![*step];
+        let mut next = first.clone();
+        {
+            let _says = Says(&taken);
+            let _taken = next.take(*step);
+        }
+        count += 1;
+        if !next.is_lost() {
+            count += every_order_of(3, &all, &next, &mut taken);
+        }
+    }
+    assert!(count > 25_000, "{count}");
+}
+
 #[test]
-fn a_node_keeps_and_restores_only_right_backups_in_every_short_order_of_events() {
-    let count = every_order_of(4, &steps(), &Cluster::new(), &mut Vec::new());
-    assert!(count > 100_000, "{count}");
+fn a_node_keeps_and_restores_only_right_backups_in_every_short_order_of_events_1_of_4() {
+    only_right_backups_in_every_short_order(0);
+}
+
+#[test]
+fn a_node_keeps_and_restores_only_right_backups_in_every_short_order_of_events_2_of_4() {
+    only_right_backups_in_every_short_order(1);
+}
+
+#[test]
+fn a_node_keeps_and_restores_only_right_backups_in_every_short_order_of_events_3_of_4() {
+    only_right_backups_in_every_short_order(2);
+}
+
+#[test]
+fn a_node_keeps_and_restores_only_right_backups_in_every_short_order_of_events_4_of_4() {
+    only_right_backups_in_every_short_order(3);
 }
 
 /// Node 3 is wrong at one entry, which a round shows, and right again before the next recorded one.

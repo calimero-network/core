@@ -477,6 +477,7 @@ async fn bytes_waited_for_long_are_not_lost_while_an_install_holds_the_state() {
     let lost = || metric(&w, at, "calimero_backup_segments_lost_total");
     let group = node.hosted(&w.app).unwrap();
     let installing = group.hold_state();
+    node.set_request_wait(Duration::from_millis(500));
     let _failed = node.backup_everything().await;
     assert_eq!(lost().await, 0);
     drop(installing);

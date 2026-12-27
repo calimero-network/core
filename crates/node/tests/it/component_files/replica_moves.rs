@@ -1047,6 +1047,10 @@ async fn a_voter_the_record_does_not_name_keeps_its_copy() {
     let (cut, voter) = (on[1], on[2]);
     let target = [on[0], cut, off[0]];
     let _report = f.node(voter).backup_everything().await.unwrap();
+    // It counts once a round of the leader found its state right.
+    for _ in 0..2 {
+        let _compared = f.node(on[0]).compare_digests().await;
+    }
     let item = status_item(&f, voter).await.unwrap();
     assert_eq!(item["newestBackup"]["node"], voter as u64 + 1, "{item}");
     let proof = move_proof(&f, &target);
@@ -1580,7 +1584,9 @@ async fn an_app_without_a_majority_is_restored_though_a_dropped_node_is_left() {
     let (_, off) = nodes_of(&f);
     let leader = f.leader();
     let node = Arc::clone(&f.c.nodes[leader].as_ref().unwrap().node);
-    let _written = node.backup().await.unwrap();
+    let _written = node.backup_everything().await.unwrap();
+    // Without a leader the app's backup is always named.
+    let named = common::newest_backup(&node, &f.app);
     let group = node.hosted(&f.app).unwrap().id();
     node.stop_move_at(Some("taking out"), false);
     add_learner(&f, off[0]).await;
@@ -1609,7 +1615,7 @@ async fn an_app_without_a_majority_is_restored_though_a_dropped_node_is_left() {
         .transport()
         .approved(
             Request::new(Method::POST, format!("ops/apps/{}/restore", f.app))
-                .json(json!({ "useBackupSecrets": true })),
+                .json(json!({ "backup": named, "useBackupSecrets": true })),
             None,
             Some(&common::operator_sign),
         )
