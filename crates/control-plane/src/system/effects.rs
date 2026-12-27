@@ -154,6 +154,9 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::CreatePublicLink { .. }
         // What a link's visitors may send: read by the body route alone, never a view.
         | C::SetPublicLinkBodies { .. }
+        // The websites that may frame an instance's pages: read by the frontend host alone,
+        // never a view.
+        | C::SetEmbedSites { .. }
         | C::SetAccountRecoveryKey { .. }
         | C::RemoveAccountRecoveryKey { .. }
         | C::StartAccountRecovery { .. }

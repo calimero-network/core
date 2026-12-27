@@ -1740,13 +1740,20 @@ pub struct OrgSettings {
     /// ([`crate::types::Org::allow_public_links`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_public_links: Option<bool>,
+    /// Whether other websites may frame its instances' marked pages
+    /// ([`crate::types::Org::allow_embedding`]); an older node cannot decode it, so it is
+    /// [`Feature::EmbedSites`](cluster_version::Feature::EmbedSites).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_embedding: Option<bool>,
 }
 
 impl OrgSettings {
     /// Whether it changes nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.allow_guests.is_none() && self.allow_public_links.is_none()
+        self.allow_guests.is_none()
+            && self.allow_public_links.is_none()
+            && self.allow_embedding.is_none()
     }
 }
 
@@ -6653,6 +6660,7 @@ impl SystemCmd {
             Self::ReleaseApp { .. } => Area::Apps,
             Self::SetDelegation { .. } => Area::Apps,
             Self::LinkApp { .. } => Area::Apps,
+            Self::SetEmbedSites { .. } => Area::Apps,
             Self::DeleteApp { .. } => Area::Apps,
             Self::ChargeFileBytes { .. } => Area::Compute,
             Self::AcquireRun { .. } => Area::Compute,
@@ -6967,6 +6975,7 @@ impl SystemCmd {
             | Self::FinishRestore { app_id, .. }
             | Self::SetAccess { app_id, .. }
             | Self::LinkApp { app_id, .. }
+            | Self::SetEmbedSites { app_id, .. }
             | Self::SetAppMetadata { app_id, .. }
             | Self::UpgradeFailed { app_id, .. }
             | Self::RevokeAppInvite { app_id, .. }
@@ -7295,6 +7304,66 @@ pub fn delegation_args(target: &str, methods: &[String]) -> Value {
 #[must_use]
 pub fn link_app_args(name: &str, target: Option<&str>) -> Value {
     json!({ "name": name, "target": target })
+}
+
+/// What the consent of an instance's new embed sites states (`<app> / __set_embed_sites`):
+/// the whole list, in the order given.
+#[must_use]
+pub fn embed_sites_args(sites: &[String]) -> Value {
+    json!({ "sites": sites })
+}
+
+/// The most websites an instance's owner may name to frame its marked pages; a wildcard
+/// site (`https://*.example.com`) counts as one
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+pub const MAX_EMBED_SITES: usize = 16;
+
+/// Why `sites` cannot be an instance's embed sites, or `None` when they can: more than
+/// [`MAX_EMBED_SITES`], one that is not an origin as `frontend.connect` writes one
+/// (`https://` and a DNS name of two labels or more, the leftmost optionally `*`, no port,
+/// path or upper case: [`calimero_bundle::is_connect_origin`], so `*` alone is refused), or
+/// one listed twice. The API answers the refusal's code; apply refuses the same.
+#[must_use]
+pub fn embed_sites_refusal(sites: &[String]) -> Option<EmbedSitesRefusal> {
+    if sites.len() > MAX_EMBED_SITES {
+        return Some(EmbedSitesRefusal::TooMany);
+    }
+    let mut seen = BTreeSet::new();
+    sites
+        .iter()
+        .find(|site| !calimero_bundle::is_connect_origin(site) || !seen.insert(site.as_str()))
+        .map(|site| EmbedSitesRefusal::Bad(site.clone()))
+}
+
+/// What [`embed_sites_refusal`] refuses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EmbedSitesRefusal {
+    /// More than [`MAX_EMBED_SITES`].
+    TooMany,
+    /// This site is not an origin `https://` and a DNS name, or is listed twice.
+    Bad(String),
+}
+
+impl EmbedSitesRefusal {
+    /// The API's code for it.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::TooMany => "TOO_MANY_EMBED_SITES",
+            Self::Bad(_) => "BAD_EMBED_SITE",
+        }
+    }
+
+    /// What it tells the person.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::TooMany => format!("an instance names at most {MAX_EMBED_SITES} websites that may frame its pages"),
+            Self::Bad(site) => format!(
+                "{site} is not a website that may frame a page: name each once, as https:// and a DNS name (its leftmost label may be *), with no port or path"
+            ),
+        }
+    }
 }
 
 /// The most apps one instance has attached (as a release names at most this many references).
@@ -8900,6 +8969,21 @@ pub enum SystemCmd {
         app_id: AppId,
         name: String,
         target: Option<AppId>,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+    },
+    /// Name the websites that may frame the pages the instance's release marks, replacing
+    /// the ones named before (`AppRecord::embed_sites`; empty: none, nothing frames it): its
+    /// owner or an admin of its organization, with passkey consent
+    /// (`<app> / __set_embed_sites / { sites }`, [`embed_sites_args`]). At most
+    /// [`MAX_EMBED_SITES`], each an origin as `frontend.connect` writes one, none twice
+    /// ([`embed_sites_refusal`]). An older node cannot decode it:
+    /// [`Feature::EmbedSites`](cluster_version::Feature::EmbedSites)
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    SetEmbedSites {
+        app_id: AppId,
+        sites: Vec<String>,
         actor: AccountId,
         #[serde(default)]
         consent: Value,

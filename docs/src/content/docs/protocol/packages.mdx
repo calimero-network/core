@@ -283,8 +283,11 @@ uses `localhost`.
   manifest may mark pages under `frontend.embed` (path patterns relative to the
   frontend root, at most `MAX_FRONTEND_EMBED`), recorded at install as
   `PackageVersion::frontend_embed` and listed by release in the well-known
-  file; only the instance route `/app/{app}/{path}` would add the websites the
-  instance's owner names, and no owner's list exists yet, so every page keeps
+  file. Only on the instance route `/app/{app}/{path}`, which then serves a
+  marked page itself instead of redirecting, does a page add the websites the
+  instance's owner or an admin named (`AppRecord::embed_sites`, at most
+  `MAX_EMBED_SITES`), while its organization allows embedding
+  (`Org::allow_embedding`); every other page and route keeps
   `frame-ancestors 'self'`. An update that marks a new page is red
   ([Pages other websites may frame](/build/guides/frontends/#pages-other-websites-may-frame)).
 

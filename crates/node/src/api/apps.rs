@@ -789,6 +789,7 @@ async fn create_instance(
                 restore_point: None,
                 egress_off: false,
                 lineage: None,
+                embed_sites: Vec::new(),
             }),
             org: baked_org,
             unit_offer: body.unit_offer,
@@ -1104,6 +1105,8 @@ fn candidate_record(
         restore: None,
         restore_point: None,
         lineage: None,
+        // The instance's owner named websites for its own pages, not for a member's.
+        embed_sites: Vec::new(),
         ..instance.clone()
     })
 }

@@ -17,11 +17,13 @@ class OrgSettingsSet:
         org (str):
         allow_guests (bool):
         allow_public_links (bool):
+        allow_embedding (bool):
     """
 
     org: str
     allow_guests: bool
     allow_public_links: bool
+    allow_embedding: bool
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -31,6 +33,8 @@ class OrgSettingsSet:
 
         allow_public_links = self.allow_public_links
 
+        allow_embedding = self.allow_embedding
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -38,6 +42,7 @@ class OrgSettingsSet:
                 "org": org,
                 "allowGuests": allow_guests,
                 "allowPublicLinks": allow_public_links,
+                "allowEmbedding": allow_embedding,
             }
         )
 
@@ -52,10 +57,13 @@ class OrgSettingsSet:
 
         allow_public_links = d.pop("allowPublicLinks")
 
+        allow_embedding = d.pop("allowEmbedding")
+
         org_settings_set = cls(
             org=org,
             allow_guests=allow_guests,
             allow_public_links=allow_public_links,
+            allow_embedding=allow_embedding,
         )
 
         org_settings_set.additional_properties = d

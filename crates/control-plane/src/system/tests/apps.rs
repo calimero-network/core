@@ -376,6 +376,7 @@ fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
         settings: OrgSettings {
             allow_guests: Some(allow),
             allow_public_links: None,
+            allow_embedding: None,
         },
         actor: actor.into(),
         consent,
@@ -623,6 +624,7 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
         settings: OrgSettings {
             allow_guests: None,
             allow_public_links: Some(allow),
+            allow_embedding: None,
         },
         actor: "alice".into(),
         consent: Value::Null,
@@ -3124,6 +3126,102 @@ fn an_app_is_attached_with_its_managers_consent_and_detached_with_it() {
         m.state.apps.records["oa"].links["kv"], "ob",
         "a member's link stays"
     );
+}
+
+fn set_embed_sites(app: &str, actor: &str, sites: &[String], consent: Value) -> SystemCmd {
+    SystemCmd::SetEmbedSites {
+        app_id: app.into(),
+        sites: sites.to_vec(),
+        actor: actor.into(),
+        consent,
+    }
+}
+
+/// The websites that may frame an instance's marked pages are named by its owner or an admin
+/// of its organization, with their passkey over the whole list, and by nobody else; a list the
+/// API refuses (too long, not an origin, `*` alone, a port, `http`, one twice) is refused at
+/// apply too, and an emptied list leaves the record as one from before
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+#[test]
+fn an_instances_embed_sites_are_named_by_its_managers_with_their_consent() {
+    let (mut m, mut alice, mut bob) = moving();
+    let sites = vec![
+        "https://shop.example.com".to_owned(),
+        "https://*.example.org".to_owned(),
+    ];
+    // alice is an admin of `oa`'s organization; bob owns it.
+    needs_consent(
+        &mut m,
+        &mut alice,
+        ("oa", "__set_embed_sites"),
+        &crate::system::embed_sites_args(&sites),
+        &crate::system::embed_sites_args(&sites[..1]),
+        |c| set_embed_sites("oa", "alice", &sites, c),
+    );
+    assert_eq!(m.state.apps.records["oa"].embed_sites, sites);
+    let c = consent(
+        &mut bob,
+        "oa",
+        "__set_embed_sites",
+        &crate::system::embed_sites_args(&[]),
+    );
+    m.run(set_embed_sites("oa", "bob", &[], c)).unwrap();
+    let record = serde_json::to_value(&m.state.apps.records["oa"]).unwrap();
+    assert!(record.get("embedSites").is_none(), "{record}");
+
+    // bob manages no instance of `new`, which he is not a member of.
+    let _prev = m.state.apps.records.insert(
+        "nc".into(),
+        serde_json::from_value(json!({
+            "appId": "nc", "name": "nc", "group": 6, "bundle": "b1", "owner": "alice",
+            "org": "new", "grants": [{ "kind": "org" }], "replicas": [1, 2, 3], "createdAt": 0
+        }))
+        .unwrap(),
+    );
+    let c = consent(
+        &mut bob,
+        "nc",
+        "__set_embed_sites",
+        &crate::system::embed_sites_args(&sites),
+    );
+    assert!(m.run(set_embed_sites("nc", "bob", &sites, c)).is_err());
+    assert!(m.state.apps.records["nc"].embed_sites.is_empty());
+
+    let too_many: Vec<String> = (0..=crate::system::MAX_EMBED_SITES)
+        .map(|i| format!("https://s{i}.example.com"))
+        .collect();
+    let refused = [
+        (too_many.clone(), "TOO_MANY_EMBED_SITES"),
+        (vec!["*".to_owned()], "BAD_EMBED_SITE"),
+        (vec!["https://*".to_owned()], "BAD_EMBED_SITE"),
+        (vec!["http://shop.example.com".to_owned()], "BAD_EMBED_SITE"),
+        (
+            vec!["https://shop.example.com:8443".to_owned()],
+            "BAD_EMBED_SITE",
+        ),
+        (
+            vec!["https://shop.example.com/page".to_owned()],
+            "BAD_EMBED_SITE",
+        ),
+        (vec![sites[0].clone(), sites[0].clone()], "BAD_EMBED_SITE"),
+    ];
+    for (list, code) in refused {
+        let why = crate::system::embed_sites_refusal(&list).map(|r| r.code());
+        assert_eq!(why, Some(code), "{list:?}");
+        let c = consent(
+            &mut alice,
+            "oa",
+            "__set_embed_sites",
+            &crate::system::embed_sites_args(&list),
+        );
+        assert!(
+            m.run(set_embed_sites("oa", "alice", &list, c)).is_err(),
+            "{list:?}"
+        );
+    }
+    assert!(m.state.apps.records["oa"].embed_sites.is_empty());
+    let most = &too_many[..crate::system::MAX_EMBED_SITES];
+    assert_eq!(crate::system::embed_sites_refusal(most), None);
 }
 
 /// A member an upgrade adds joins its instance in the entry that creates it: same org and owner,

@@ -117,6 +117,11 @@ pub enum Feature {
     /// and an upgrade carrying `Reason::EmbedAdded`, which it cannot decode
     /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
     EmbedPages,
+    /// The websites that may frame an instance's marked pages: `SetEmbedSites`, a command an
+    /// older node does not know, and a `SetOrgSettings` carrying `allowEmbedding`, a field it
+    /// refuses to decode
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    EmbedSites,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -146,6 +151,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::VisitorEvents,
     Feature::VisitorBodies,
     Feature::EmbedPages,
+    Feature::EmbedSites,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -181,6 +187,7 @@ impl Feature {
             Self::VisitorEvents => "visitorEvents",
             Self::VisitorBodies => "visitorBodies",
             Self::EmbedPages => "embedPages",
+            Self::EmbedSites => "embedSites",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -214,7 +221,8 @@ impl Feature {
             | Self::VisitorPresence
             | Self::VisitorEvents
             | Self::VisitorBodies
-            | Self::EmbedPages => "1.0.3",
+            | Self::EmbedPages
+            | Self::EmbedSites => "1.0.3",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -504,6 +512,10 @@ impl SystemCmd {
                 vec![Feature::VisitorBodies]
             }
             Self::SetPublicLinkBodies { .. } => vec![Feature::VisitorBodies],
+            Self::SetEmbedSites { .. } => vec![Feature::EmbedSites],
+            Self::SetOrgSettings { settings, .. } if settings.allow_embedding.is_some() => {
+                vec![Feature::EmbedSites]
+            }
             Self::CreateJointAccount { .. }
             | Self::AcceptJointAccount { .. }
             | Self::ApproveJointAction { .. }
@@ -686,6 +698,36 @@ mod tests {
         assert!(install(json!([])).features().is_empty());
         let pinned = json!([{ "code": "pinsLineage", "member": null, "package": "p" }]);
         assert!(approval(pinned).features().is_empty());
+    }
+
+    /// An instance's embed sites (`SetEmbedSites`, a command an older node does not know)
+    /// and an organization's `allowEmbedding` (a field its `OrgSettings` refuses to decode)
+    /// are refused below the version that brings `embedSites`; the organization's other
+    /// settings need nothing.
+    #[test]
+    fn embed_sites_and_the_organizations_switch_need_embed_sites() {
+        let settings = |embedding: Option<bool>| SystemCmd::SetOrgSettings {
+            org: "o".into(),
+            settings: crate::system::OrgSettings {
+                allow_guests: Some(false),
+                allow_public_links: None,
+                allow_embedding: embedding,
+            },
+            actor: "alice".into(),
+            consent: Value::Null,
+        };
+        let sites = SystemCmd::SetEmbedSites {
+            app_id: "kv".into(),
+            sites: vec!["https://shop.example.com".into()],
+            actor: "alice".into(),
+            consent: Value::Null,
+        };
+        for cmd in [sites, settings(Some(true)), settings(Some(false))] {
+            assert_gated(&cmd, Feature::EmbedSites);
+            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["needs"], "1.0.3");
+        }
+        assert!(settings(None).features().is_empty());
     }
 
     /// A deployment's instance cap and the place an install holds under it are refused

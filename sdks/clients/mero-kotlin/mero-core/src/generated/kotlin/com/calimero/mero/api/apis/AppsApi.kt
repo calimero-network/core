@@ -67,6 +67,8 @@ import com.calimero.mero.api.models.DelegationMade
 import com.calimero.mero.api.models.Delegations
 import com.calimero.mero.api.models.EgressSet
 import com.calimero.mero.api.models.EgressView
+import com.calimero.mero.api.models.EmbedSites
+import com.calimero.mero.api.models.EmbedSitesSetRequest
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.IntentResult
 import com.calimero.mero.api.models.IntentsRequest
@@ -3816,6 +3818,156 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/apps/{app}/egress/bytes".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /apps/{app}/embed-sites
+     * The websites that may frame an instance&#39;s pages
+     * For whoever manages the instance (its owner or an admin of its organization): the websites they named (&#x60;sites&#x60;, in the order given) and whether its organization allows embedding (&#x60;allowEmbedding&#x60;). A page is framed by one of them only where the release the instance runs marks it (&#x60;frontend.embed&#x60;) and only on the instance&#39;s route, &#x60;/app/{app}/{path}&#x60; of the package&#39;s frontend host.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return EmbedSites
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun embedSitesGet(app: kotlin.String) : EmbedSites = withContext(Dispatchers.IO) {
+        val localVarResponse = embedSitesGetWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as EmbedSites
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/embed-sites
+     * The websites that may frame an instance&#39;s pages
+     * For whoever manages the instance (its owner or an admin of its organization): the websites they named (&#x60;sites&#x60;, in the order given) and whether its organization allows embedding (&#x60;allowEmbedding&#x60;). A page is framed by one of them only where the release the instance runs marks it (&#x60;frontend.embed&#x60;) and only on the instance&#39;s route, &#x60;/app/{app}/{path}&#x60; of the package&#39;s frontend host.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param app 
+     * @return ApiResponse<EmbedSites?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun embedSitesGetWithHttpInfo(app: kotlin.String) : ApiResponse<EmbedSites?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = embedSitesGetRequestConfig(app = app)
+
+        return@withContext request<Unit, EmbedSites>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation embedSitesGet
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun embedSitesGetRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/embed-sites".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * PUT /apps/{app}/embed-sites
+     * Name the websites that may frame an instance&#39;s pages
+     * The whole list, replacing the one before; empty: no website frames the instance. Each is an origin as &#x60;frontend.connect&#x60; writes one: &#x60;https://&#x60; and a lowercase DNS name of two labels or more, its leftmost label optionally &#x60;*&#x60; (every subdomain), with no port or path; at most 16 (a wildcard counts as one), none twice (&#x60;400 BAD_EMBED_SITE&#x60;, &#x60;400 TOO_MANY_EMBED_SITES&#x60;, before the step-up). The pages the instance&#39;s release marks (&#x60;frontend.embed&#x60;) are then served on its route, &#x60;/app/{app}/{path}&#x60; of the package&#39;s frontend host, with &#x60;frame-ancestors &#39;self&#39;&#x60; and these websites, while its organization allows embedding (&#x60;allowEmbedding&#x60;). Whoever manages the instance (its owner or an admin of its organization); needs a cluster version that brings &#x60;embedSites&#x60;. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param embedSitesSetRequest 
+     * @return EmbedSites
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun embedSitesSet(app: kotlin.String, embedSitesSetRequest: EmbedSitesSetRequest) : EmbedSites = withContext(Dispatchers.IO) {
+        val localVarResponse = embedSitesSetWithHttpInfo(app = app, embedSitesSetRequest = embedSitesSetRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as EmbedSites
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /apps/{app}/embed-sites
+     * Name the websites that may frame an instance&#39;s pages
+     * The whole list, replacing the one before; empty: no website frames the instance. Each is an origin as &#x60;frontend.connect&#x60; writes one: &#x60;https://&#x60; and a lowercase DNS name of two labels or more, its leftmost label optionally &#x60;*&#x60; (every subdomain), with no port or path; at most 16 (a wildcard counts as one), none twice (&#x60;400 BAD_EMBED_SITE&#x60;, &#x60;400 TOO_MANY_EMBED_SITES&#x60;, before the step-up). The pages the instance&#39;s release marks (&#x60;frontend.embed&#x60;) are then served on its route, &#x60;/app/{app}/{path}&#x60; of the package&#39;s frontend host, with &#x60;frame-ancestors &#39;self&#39;&#x60; and these websites, while its organization allows embedding (&#x60;allowEmbedding&#x60;). Whoever manages the instance (its owner or an admin of its organization); needs a cluster version that brings &#x60;embedSites&#x60;. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param app 
+     * @param embedSitesSetRequest 
+     * @return ApiResponse<EmbedSites?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun embedSitesSetWithHttpInfo(app: kotlin.String, embedSitesSetRequest: EmbedSitesSetRequest) : ApiResponse<EmbedSites?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = embedSitesSetRequestConfig(app = app, embedSitesSetRequest = embedSitesSetRequest)
+
+        return@withContext request<EmbedSitesSetRequest, EmbedSites>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation embedSitesSet
+     *
+     * @param app 
+     * @param embedSitesSetRequest 
+     * @return RequestConfig
+     */
+    fun embedSitesSetRequestConfig(app: kotlin.String, embedSitesSetRequest: EmbedSitesSetRequest) : RequestConfig<EmbedSitesSetRequest> {
+        val localVariableBody = embedSitesSetRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/apps/{app}/embed-sites".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

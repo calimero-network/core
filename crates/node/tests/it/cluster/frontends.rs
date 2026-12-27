@@ -250,13 +250,19 @@ async fn a_page_on_staging_may_reach_stagings_attestation_mirror() {
     );
 }
 
-/// A release whose signed manifest marks pages other websites may frame records them at
-/// install and lists them by release in the well-known file, while every page it serves,
-/// a marked one included, keeps `frame-ancestors 'self'`: no owner can name a website yet
-/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+/// A page is framed by another website only when three parties agree
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)):
+/// a release that marks `widget/*` lists it in the well-known file, and its instance's route
+/// redirects as before until the owner names a website; then the marked page is served at the
+/// instance's URL with the same bytes and headers as on the release's route, the website added
+/// to `frame-ancestors` and `no-cache`, and the instance's well-known file names the website,
+/// while an unmarked page, the release's own route, an organization that switched embedding off
+/// and an emptied list frame nothing. A list the API refuses is refused before the passkey, and
+/// someone outside the organization learns nothing of the instance.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_release_lists_the_pages_it_marks_for_framing_and_frames_none_yet() {
+async fn a_marked_page_is_framed_on_its_instance_route_by_the_owners_sites_while_its_org_allows() {
     const DOMAIN: &str = "apps.test";
+    const SHOP: &str = "https://shop.example.com";
     let registry = FakeRegistry::default();
     let url = registry.serve().await;
     let c = Cluster::start_with(1, |cfg| {
@@ -264,10 +270,18 @@ async fn a_release_lists_the_pages_it_marks_for_framing_and_frames_none_yet() {
         cfg.registry = Some(url.clone());
     })
     .await;
-    let (alice, _apk) = signed_up(&c, 0, "alice").await;
-    let _org = alice.orgs().create("Alice org", None, None).await.unwrap();
+    let (alice, mut apk) = signed_up(&c, 0, "alice").await;
+    let (bob, _bpk) = signed_up(&c, 0, "bob").await;
+    let org = alice
+        .orgs()
+        .create("Alice org", None, None)
+        .await
+        .unwrap()
+        .org_id;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
-    let html: &[u8] = b"<!doctype html><html><body></body></html>";
+    let index: &[u8] = b"<!doctype html><html><body>index</body></html>";
+    let widget: &[u8] =
+        b"<!doctype html><html><body><script src=\"app.js\"></script></body></html>";
     registry.publish(
         "com.test.embed",
         "0.1.0",
@@ -278,8 +292,10 @@ async fn a_release_lists_the_pages_it_marks_for_framing_and_frames_none_yet() {
             &publisher,
             &[],
             &[
-                ("frontend/index.html", html),
-                ("frontend/widget/index.html", html),
+                ("frontend/index.html", index),
+                ("frontend/widget/index.html", widget),
+                ("frontend/widget/app.js", b"console.log('w')"),
+                ("frontend/assets/app.js", b"console.log('a')"),
             ],
             |m| {
                 if let Some(f) = m.frontend.as_mut() {
@@ -293,6 +309,17 @@ async fn a_release_lists_the_pages_it_marks_for_framing_and_frames_none_yet() {
         .install("com.test.embed", "0.1.0", None)
         .await
         .unwrap();
+    let app = alice
+        .apps()
+        .create(AppCreateRequest {
+            name: Some("shop".to_owned()),
+            package: Some("com.test.embed".to_owned()),
+            org: Some(org.clone()),
+            ..AppCreateRequest::default()
+        })
+        .await
+        .unwrap()
+        .app_id;
 
     let label = calimero_node::app_host::label("com.test.embed");
     let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
@@ -302,27 +329,214 @@ async fn a_release_lists_the_pages_it_marks_for_framing_and_frames_none_yet() {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
-    let known: Value = web
-        .get(format!("http://{host}:{port}/.well-known/calimero.json"))
-        .send()
+    let get = |path: String| {
+        let web = &web;
+        let at = format!("http://{host}:{port}{path}");
+        async move {
+            web.get(at)
+                .header("accept", "text/html")
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let ancestors = |r: &reqwest::Response| {
+        let csp = r.headers()["content-security-policy"].to_str().unwrap();
+        csp.split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("frame-ancestors"))
+            .unwrap()
+            .to_owned()
+    };
+    let known = |path: String| {
+        let get = &get;
+        async move { get(path).await.json::<Value>().await.unwrap() }
+    };
+    let instance = format!("/app/{app}");
+    let well_known = format!("{instance}/.well-known/calimero.json");
+
+    let listed = known("/.well-known/calimero.json".to_owned()).await;
+    assert_eq!(
+        listed["embed"],
+        json!({ "0.1.0": ["widget/*"] }),
+        "{listed}"
+    );
+    // No website named: the instance's route redirects, as it always did.
+    assert_eq!(get(format!("{instance}/widget/")).await.status(), 302);
+    let own = known(well_known.clone()).await;
+    assert_eq!(own["app"], json!(app), "{own}");
+    assert!(own.get("embedSites").is_none(), "{own}");
+
+    // Refused before the passkey is asked for; someone outside the organization sees nothing.
+    let refused = |e: calimero_client::Error| match e {
+        calimero_client::Error::Api { status, code, .. } => (status, code),
+        other => panic!("{other:?}"),
+    };
+    for (sites, code) in [
+        (vec!["*".to_owned()], "BAD_EMBED_SITE"),
+        (
+            vec!["https://shop.example.com:8443".to_owned()],
+            "BAD_EMBED_SITE",
+        ),
+        (vec![SHOP.to_owned(), SHOP.to_owned()], "BAD_EMBED_SITE"),
+        (
+            (0..17)
+                .map(|i| format!("https://s{i}.example.com"))
+                .collect(),
+            "TOO_MANY_EMBED_SITES",
+        ),
+    ] {
+        let e = alice
+            .apps()
+            .embed_sites_set(&app, sites, None)
+            .await
+            .unwrap_err();
+        assert_eq!(refused(e), (400, code.to_owned()));
+    }
+    let e = bob
+        .apps()
+        .embed_sites_set(&app, vec![SHOP.to_owned()], None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused(e).0, 404);
+
+    let set = alice
+        .apps()
+        .embed_sites_set(&app, vec![SHOP.to_owned()], Some(&mut apk))
+        .await
+        .unwrap();
+    assert_eq!(
+        (set.sites.clone(), set.allow_embedding),
+        (vec![SHOP.to_owned()], true)
+    );
+    assert_eq!(
+        alice.apps().embed_sites_get(&app).await.unwrap().sites,
+        set.sites
+    );
+
+    // The marked page at the instance's URL: the release's bytes and headers, framed by the shop.
+    let framed = get(format!("{instance}/widget/")).await;
+    let released = get("/0.1.0/widget/".to_owned()).await;
+    assert_eq!(
+        (framed.status().as_u16(), released.status().as_u16()),
+        (200, 200)
+    );
+    assert_eq!(ancestors(&framed), format!("frame-ancestors 'self' {SHOP}"));
+    assert_eq!(
+        ancestors(&released),
+        "frame-ancestors 'self'",
+        "the release's route"
+    );
+    assert_eq!(framed.headers()["cache-control"], "no-cache");
+    for h in ["content-type", "x-content-type-options", "referrer-policy"] {
+        assert_eq!(framed.headers()[h], released.headers()[h], "{h}");
+    }
+    let csp = |r: &reqwest::Response| {
+        r.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(
+        csp(&framed),
+        csp(&released).replace(
+            "frame-ancestors 'self';",
+            &format!("frame-ancestors 'self' {SHOP};")
+        )
+    );
+    assert_eq!(
+        framed.bytes().await.unwrap(),
+        released.bytes().await.unwrap()
+    );
+    // Its marked script is served beside it; an unmarked file or page redirects to the release.
+    let script = get(format!("{instance}/widget/app.js")).await;
+    assert_eq!(script.status(), 200);
+    assert_eq!(get(format!("{instance}/assets/app.js")).await.status(), 302);
+    assert_eq!(get(format!("{instance}/")).await.status(), 302);
+    let own = known(well_known.clone()).await;
+    assert_eq!(own["embedSites"], json!([SHOP]), "{own}");
+
+    // The organization switches embedding off: nothing is framed, the list stays.
+    let _ = alice
+        .orgs()
+        .settings(&org, None, None, Some(false), Some(&mut apk))
+        .await
+        .unwrap();
+    assert_eq!(get(format!("{instance}/widget/")).await.status(), 302);
+    assert!(known(well_known.clone()).await.get("embedSites").is_none());
+    let read = alice.apps().embed_sites_get(&app).await.unwrap();
+    assert_eq!(
+        (read.sites, read.allow_embedding),
+        (vec![SHOP.to_owned()], false)
+    );
+    let _ = alice
+        .orgs()
+        .settings(&org, None, None, Some(true), Some(&mut apk))
+        .await
+        .unwrap();
+    assert_eq!(get(format!("{instance}/widget/")).await.status(), 200);
+
+    // An emptied list frames nothing again.
+    let _ = alice
+        .apps()
+        .embed_sites_set(&app, Vec::new(), Some(&mut apk))
+        .await
+        .unwrap();
+    assert_eq!(get(format!("{instance}/widget/")).await.status(), 302);
+}
+
+/// Below the cluster version that brings `embedSites`, naming an instance's websites and the
+/// organization's `allowEmbedding` are refused `409 FEATURE_NOT_ACTIVE` before the passkey is
+/// asked for, while its other settings change as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn embed_sites_wait_for_their_cluster_version() {
+    let c = Cluster::start_with(1, |cfg| {
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.2"));
+    })
+    .await;
+    let (alice, mut apk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Alice org", None, None)
         .await
         .unwrap()
-        .json()
+        .org_id;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let _ = alice
+        .packages()
+        .upload(mpk("com.test.gate", "0.1.0", &kv_wasm(), &publisher), None)
         .await
         .unwrap();
-    assert_eq!(known["embed"], json!({ "0.1.0": ["widget/*"] }), "{known}");
-    let page = web
-        .get(format!("http://{host}:{port}/0.1.0/widget/"))
-        .header("accept", "text/html")
-        .send()
+    let app = alice
+        .apps()
+        .create(AppCreateRequest {
+            name: Some("gate".to_owned()),
+            package: Some("com.test.gate".to_owned()),
+            org: Some(org.clone()),
+            ..AppCreateRequest::default()
+        })
+        .await
+        .unwrap()
+        .app_id;
+    let code = |e: calimero_client::Error| e.code().map(str::to_owned);
+    let e = alice
+        .apps()
+        .embed_sites_set(&app, vec!["https://shop.example.com".to_owned()], None)
+        .await
+        .unwrap_err();
+    assert_eq!(code(e).as_deref(), Some("FEATURE_NOT_ACTIVE"));
+    let e = alice
+        .orgs()
+        .settings(&org, None, None, Some(false), None)
+        .await
+        .unwrap_err();
+    assert_eq!(code(e).as_deref(), Some("FEATURE_NOT_ACTIVE"));
+    let set = alice
+        .orgs()
+        .settings(&org, Some(false), None, None, Some(&mut apk))
         .await
         .unwrap();
-    assert_eq!(page.status(), 200);
-    let csp = page.headers()["content-security-policy"].to_str().unwrap();
-    assert!(
-        csp.contains("; frame-ancestors 'self'; connect-src "),
-        "no website frames it yet: {csp}"
-    );
+    assert!(!set.allow_guests);
 }
 
 /// App frontends: each package's frontend on its own origin (and on its
