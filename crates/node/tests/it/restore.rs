@@ -2624,6 +2624,47 @@ async fn a_session_signed_out_after_a_founding_stays_signed_out() {
     f.stays_over(&kept).await;
 }
 
+/// A session that opened another app holds a token for each: both go on after a founding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_app_a_session_opened_goes_on_after_a_founding() {
+    use calimero_node::system::shard::{refresh_prefix, session_shard};
+
+    let mut old = Cluster::start(1).await;
+    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let first = alice.session().await.unwrap();
+    let node = Arc::clone(&old.nodes[0].as_ref().unwrap().node);
+    let hash =
+        |token: &str| calimero_identity::b64url(&calimero_identity::sha256(token.as_bytes()));
+    let record = node
+        .refresh_sys(&first.refresh_token, |s| {
+            s.sessions.refresh.get(&hash(&first.refresh_token))
+        })
+        .unwrap();
+    let token = format!("{}opened", refresh_prefix(session_shard(&record.session)));
+    let opened = calimero_node::system::SystemCmd::PutSession {
+        hash: hash(&token),
+        record: calimero_node::types::RefreshRecord {
+            key: calimero_node::proof::refresh_key(&token),
+            ..record
+        },
+        exchanged: false,
+    };
+    let _put = node.sys_write(&opened).await.unwrap();
+    drop(node);
+    let (name, store) = backed_up_and_stopped(&mut old).await;
+    let c = founded(&name, store.path(), 1, KEEP).await;
+    let opened = calimero_client::Session {
+        refresh_token: token,
+        ..first.clone()
+    };
+    for (app, session) in [("opened", opened), ("first", first)] {
+        let cl = c.client(0);
+        cl.use_session(session).await;
+        let refreshed = refresh_caught_up(&cl).await;
+        assert!(refreshed.is_ok(), "the {app} app: {:?}", refreshed.err());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_token_exchanged_long_ago_after_a_founding_is_refused() {
     let f = founded_with_alice(Duration::ZERO).await;

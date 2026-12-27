@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from ..models.update_reason_type_1 import UpdateReasonType1
     from ..models.update_reason_type_10 import UpdateReasonType10
     from ..models.update_reason_type_6 import UpdateReasonType6
+    from ..models.update_reason_type_11 import UpdateReasonType11
     from ..models.update_reason_type_0 import UpdateReasonType0
     from ..models.update_reason_type_5 import UpdateReasonType5
     from ..models.update_reason_type_2 import UpdateReasonType2
@@ -36,8 +37,8 @@ class OrgPendingUpgradesAdditionalPropertyClass:
     Attributes:
         class_ (OrgPendingUpgradesAdditionalPropertyClassClass):
         reasons (Union[Unset, list[Union['UpdateReasonType0', 'UpdateReasonType1', 'UpdateReasonType10',
-            'UpdateReasonType2', 'UpdateReasonType3', 'UpdateReasonType4', 'UpdateReasonType5', 'UpdateReasonType6',
-            'UpdateReasonType7', 'UpdateReasonType8', 'UpdateReasonType9']]]):
+            'UpdateReasonType11', 'UpdateReasonType2', 'UpdateReasonType3', 'UpdateReasonType4', 'UpdateReasonType5',
+            'UpdateReasonType6', 'UpdateReasonType7', 'UpdateReasonType8', 'UpdateReasonType9']]]):
     """
 
     class_: OrgPendingUpgradesAdditionalPropertyClassClass
@@ -48,6 +49,7 @@ class OrgPendingUpgradesAdditionalPropertyClass:
                 "UpdateReasonType0",
                 "UpdateReasonType1",
                 "UpdateReasonType10",
+                "UpdateReasonType11",
                 "UpdateReasonType2",
                 "UpdateReasonType3",
                 "UpdateReasonType4",
@@ -69,6 +71,7 @@ class OrgPendingUpgradesAdditionalPropertyClass:
         from ..models.update_reason_type_1 import UpdateReasonType1
         from ..models.update_reason_type_10 import UpdateReasonType10
         from ..models.update_reason_type_6 import UpdateReasonType6
+        from ..models.update_reason_type_11 import UpdateReasonType11
         from ..models.update_reason_type_0 import UpdateReasonType0
         from ..models.update_reason_type_5 import UpdateReasonType5
         from ..models.update_reason_type_2 import UpdateReasonType2
@@ -101,6 +104,8 @@ class OrgPendingUpgradesAdditionalPropertyClass:
                     reasons_item = reasons_item_data.to_dict()
                 elif isinstance(reasons_item_data, UpdateReasonType9):
                     reasons_item = reasons_item_data.to_dict()
+                elif isinstance(reasons_item_data, UpdateReasonType10):
+                    reasons_item = reasons_item_data.to_dict()
                 else:
                     reasons_item = reasons_item_data.to_dict()
 
@@ -127,6 +132,7 @@ class OrgPendingUpgradesAdditionalPropertyClass:
         from ..models.update_reason_type_1 import UpdateReasonType1
         from ..models.update_reason_type_10 import UpdateReasonType10
         from ..models.update_reason_type_6 import UpdateReasonType6
+        from ..models.update_reason_type_11 import UpdateReasonType11
         from ..models.update_reason_type_0 import UpdateReasonType0
         from ..models.update_reason_type_5 import UpdateReasonType5
         from ..models.update_reason_type_2 import UpdateReasonType2
@@ -145,6 +151,7 @@ class OrgPendingUpgradesAdditionalPropertyClass:
                 "UpdateReasonType0",
                 "UpdateReasonType1",
                 "UpdateReasonType10",
+                "UpdateReasonType11",
                 "UpdateReasonType2",
                 "UpdateReasonType3",
                 "UpdateReasonType4",
@@ -254,13 +261,23 @@ class OrgPendingUpgradesAdditionalPropertyClass:
                     return componentsschemas_update_reason_type_9
                 except:  # noqa: E722
                     pass
+                try:
+                    if not isinstance(data, dict):
+                        raise TypeError()
+                    componentsschemas_update_reason_type_10 = (
+                        UpdateReasonType10.from_dict(data)
+                    )
+
+                    return componentsschemas_update_reason_type_10
+                except:  # noqa: E722
+                    pass
                 if not isinstance(data, dict):
                     raise TypeError()
-                componentsschemas_update_reason_type_10 = UpdateReasonType10.from_dict(
+                componentsschemas_update_reason_type_11 = UpdateReasonType11.from_dict(
                     data
                 )
 
-                return componentsschemas_update_reason_type_10
+                return componentsschemas_update_reason_type_11
 
             reasons_item = _parse_reasons_item(reasons_item_data)
 

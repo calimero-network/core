@@ -2599,6 +2599,10 @@ impl Node {
         if self.left_for(&req.app_id, g.id()) {
             return Err(WriteError::Unavailable(crate::node::ANOTHER_GROUP.into()).into());
         }
+        #[cfg(feature = "testing")]
+        if matches!(req.caller, Caller::Visitor { .. }) && req.body.is_some() {
+            crate::testing::park_visitor_body(&self.config.data_dir).await;
+        }
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
         let visitor_out = match &req.caller {
@@ -2618,6 +2622,10 @@ impl Node {
             // Left its organization since the wait above: not judged yet, so not refused for good.
             if (app.as_ref()).is_some_and(|a| crate::api::own_record(self, a).is_none()) {
                 return Err(behind());
+            }
+            // Its body was stored for a link that admitted it: refused as the gate refuses one.
+            if visitor_out && app.is_some() && req.body.is_some() {
+                return Err(LocalError::Refused(crate::node::link_no_longer_admits()));
             }
             let unreached = Applied::unlogged(
                 g.applied(),
@@ -3690,8 +3698,9 @@ impl Node {
 
     /// Why the leader refuses a visitor's body, judged again on its own state: the logged
     /// cluster version does not bring `visitorBodies` (`409`), the method takes no visitor's body
-    /// in the release it runs (`403`), or the body is larger than the method or the link allows
-    /// (`413`) ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    /// in the release it runs (`403`), the link no longer admits visitors (revoked or expired
+    /// since the gate stored the body, `401`), or the body is larger than the method or the link
+    /// allows (`413`) ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
     fn visitor_body_refusal(
         &self,
         prepared: &Prepared,
@@ -3707,7 +3716,9 @@ impl Node {
         };
         let app = self.authoritative_app(&req.app_id);
         let admitting = app.and_then(|a| self.admitting_link(&a, link));
-        let link_max = admitting.map_or(0, |l| l.max_body_bytes);
+        let link_max = admitting
+            .map(|l| l.max_body_bytes)
+            .ok_or_else(crate::node::link_no_longer_admits)?;
         if body.mark.size > max.min(link_max) {
             return Err(crate::node::part_too_large());
         }

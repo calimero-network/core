@@ -34,6 +34,7 @@ import kotlinx.serialization.Contextual
  *
  * @param refreshToken 
  * @param holderProof 
+ * @param opens 
  */
 @Serializable
 
@@ -43,7 +44,10 @@ data class RefreshRequest (
     val refreshToken: kotlin.String,
 
     @SerialName(value = "holderProof")
-    val holderProof: RefreshRequestHolderProof? = null
+    val holderProof: RefreshRequestHolderProof? = null,
+
+    @SerialName(value = "opens")
+    val opens: kotlin.collections.List<kotlin.String>? = null
 
 ) {
 

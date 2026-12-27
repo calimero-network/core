@@ -304,7 +304,7 @@ fn admitting_link(
         if node.sys(of_another) {
             return ApiError::not_found("no such app");
         }
-        ApiError::unauthenticated("this public link no longer admits visitors")
+        crate::node::link_no_longer_admits()
     })
 }
 

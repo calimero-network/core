@@ -52,6 +52,14 @@ fn org() -> Grantee {
     Grantee::Org("O".into())
 }
 
+/// Reached through `grantees`, with no organization of its own to count.
+fn through(grantees: Vec<Grantee>) -> Reach {
+    Reach {
+        grantees,
+        org: None,
+    }
+}
+
 /// Ceilings over `held`, at the seconds `clock` holds.
 fn ceilings(held: &Arc<Held>, clock: &Arc<AtomicU64>) -> Arc<Ceilings> {
     let clock = Arc::clone(clock);
@@ -65,7 +73,7 @@ fn limits(requests: u64, units: &[(&str, u64)]) -> SecretLimits {
     SecretLimits {
         requests: Some(requests),
         units: units.iter().map(|(p, n)| ((*p).to_owned(), *n)).collect(),
-        total: crate::system::SecretCap::default(),
+        ..SecretLimits::default()
     }
 }
 
@@ -76,7 +84,7 @@ fn the_node_counts_every_request_sent_even_when_the_app_reports_nothing() {
     let held = Arc::new(Held::default());
     *held.limits.lock().unwrap() = limits(2, &[("tokens_in:*", 1_000)]);
     let c = ceilings(&held, &Arc::new(AtomicU64::new(DEC)));
-    let mine = RunSpend::new(c.clone()).meter("KEY", vec![app(), org()]);
+    let mine = RunSpend::new(c.clone()).meter("KEY", through(vec![app(), org()]));
     for _ in 0..2 {
         mine.admit().unwrap();
         mine.sent();
@@ -85,9 +93,9 @@ fn the_node_counts_every_request_sent_even_when_the_app_reports_nothing() {
         mine.admit().unwrap_err(),
         "2 requests a month for the instance"
     );
-    let other = RunSpend::new(c.clone()).meter("KEY", vec![Grantee::App("B".into())]);
+    let other = RunSpend::new(c.clone()).meter("KEY", through(vec![Grantee::App("B".into())]));
     other.admit().unwrap();
-    let same_org = RunSpend::new(c).meter("KEY", vec![Grantee::App("C".into()), org()]);
+    let same_org = RunSpend::new(c).meter("KEY", through(vec![Grantee::App("C".into()), org()]));
     assert_eq!(
         same_org.admit().unwrap_err(),
         "2 requests a month for its organization",
@@ -104,7 +112,7 @@ fn a_runs_reported_units_count_toward_the_secret_it_carried() {
     *held.limits.lock().unwrap() = limits(100, &[("tokens_in:*", 50), ("*", 200)]);
     let c = ceilings(&held, &Arc::new(AtomicU64::new(DEC)));
     let run = RunSpend::new(c.clone());
-    let meter = run.meter("KEY", vec![app()]);
+    let meter = run.meter("KEY", through(vec![app()]));
     run.reported("tokens_in:m", 20);
     meter.admit().unwrap();
     meter.sent();
@@ -128,7 +136,7 @@ fn a_runs_reported_units_count_toward_the_secret_it_carried() {
     idle.reported("tokens_in:m", 1_000);
     c.settle(true);
     assert!(c.take().is_empty());
-    let fresh = RunSpend::new(c).meter("KEY", vec![app()]);
+    let fresh = RunSpend::new(c).meter("KEY", through(vec![app()]));
     fresh.admit().unwrap();
     held.logged.lock().unwrap().insert(
         app(),
@@ -152,7 +160,7 @@ fn unlogged_use_still_counts_and_the_month_turning_starts_over() {
     *held.limits.lock().unwrap() = limits(1, &[]);
     let clock = Arc::new(AtomicU64::new(DEC));
     let c = ceilings(&held, &clock);
-    let meter = RunSpend::new(c.clone()).meter("KEY", vec![app()]);
+    let meter = RunSpend::new(c.clone()).meter("KEY", through(vec![app()]));
     meter.sent();
     let notes = c.take();
     assert_eq!(notes[0].use_.month, 202_612);
@@ -178,14 +186,17 @@ fn unlogged_use_still_counts_and_the_month_turning_starts_over() {
 fn no_ceiling_refuses_nothing() {
     let held = Arc::new(Held::default());
     let c = ceilings(&held, &Arc::new(AtomicU64::new(DEC)));
-    let meter = RunSpend::new(c.clone()).meter("KEY", vec![app()]);
+    let meter = RunSpend::new(c.clone()).meter("KEY", through(vec![app()]));
     meter.sent();
     meter.admit().unwrap();
     assert!(
         c.take().is_empty(),
         "nothing kept for a secret with no ceiling"
     );
-    RunSpend::new(c).meter("GONE", vec![app()]).admit().unwrap();
+    RunSpend::new(c)
+        .meter("GONE", through(vec![app()]))
+        .admit()
+        .unwrap();
 }
 
 /// Per-grantee limits `requests`, and a total of `total` requests and `units` of `*`.
@@ -208,8 +219,8 @@ fn a_secrets_total_stops_every_grantee_once_they_reach_it_together() {
     *held.limits.lock().unwrap() = with_total(10, 3, 1_000);
     let clock = Arc::new(AtomicU64::new(DEC));
     let c = ceilings(&held, &clock);
-    let org_a = RunSpend::new(c.clone()).meter("KEY", vec![Grantee::Org("A".into())]);
-    let org_b = RunSpend::new(c.clone()).meter("KEY", vec![Grantee::Org("B".into())]);
+    let org_a = RunSpend::new(c.clone()).meter("KEY", through(vec![Grantee::Org("A".into())]));
+    let org_b = RunSpend::new(c.clone()).meter("KEY", through(vec![Grantee::Org("B".into())]));
     for meter in [&org_a, &org_b, &org_a] {
         meter.admit().unwrap();
         meter.sent();
@@ -220,7 +231,7 @@ fn a_secrets_total_stops_every_grantee_once_they_reach_it_together() {
             "3 requests a month for this secret"
         );
     }
-    let third = RunSpend::new(c.clone()).meter("KEY", vec![Grantee::Org("C".into())]);
+    let third = RunSpend::new(c.clone()).meter("KEY", through(vec![Grantee::Org("C".into())]));
     assert_eq!(
         third.admit().unwrap_err(),
         "3 requests a month for this secret"
@@ -242,7 +253,7 @@ fn a_grant_the_meter_does_not_name_still_counts_toward_the_total() {
     *held.limits.lock().unwrap() = with_total(10, 100, 50);
     let c = ceilings(&held, &Arc::new(AtomicU64::new(DEC)));
     let run = RunSpend::new(c.clone());
-    let unnamed = run.meter("KEY", Vec::new());
+    let unnamed = run.meter("KEY", through(Vec::new()));
     unnamed.admit().unwrap();
     unnamed.sent();
     run.reported("tokens_in:m", 50);
@@ -259,5 +270,53 @@ fn a_grant_the_meter_does_not_name_still_counts_toward_the_total() {
             notes[0].use_.units.get("*").copied()
         ),
         (1, Some(50))
+    );
+}
+
+/// A secret granted to a deployment reaches every customer through one grant. `perOrg` still
+/// limits each customer's organization by itself, and one it is also granted to counts once.
+#[test]
+fn each_organization_reached_through_a_deployment_has_its_own_limit() {
+    let held = Arc::new(Held::default());
+    held.limits.lock().unwrap().per_org = crate::system::SecretCap {
+        requests: Some(3),
+        units: [("tokens_in:*".to_owned(), 50)].into(),
+    };
+    let c = ceilings(&held, &Arc::new(AtomicU64::new(DEC)));
+    let of = |org: &str| Reach {
+        grantees: vec![Grantee::Deployment("d".into())],
+        org: Some(Grantee::Org(org.into())),
+    };
+    let run = RunSpend::new(c.clone());
+    let meter = run.meter("KEY", of("A"));
+    meter.sent();
+    run.reported("tokens_in:m", 50);
+    assert_eq!(
+        RunSpend::new(c.clone())
+            .meter("KEY", of("A"))
+            .admit()
+            .unwrap_err(),
+        "50 of tokens_in:* a month for its organization"
+    );
+    RunSpend::new(c.clone())
+        .meter("KEY", of("B"))
+        .admit()
+        .unwrap();
+    let notes = c.take();
+    assert_eq!(notes.len(), 1, "only the organization keeps a line");
+    assert_eq!(notes[0].grantee, Some(Grantee::Org("A".into())));
+
+    let both = Reach {
+        grantees: vec![Grantee::Org("G".into())],
+        org: Some(Grantee::Org("G".into())),
+    };
+    let meter = RunSpend::new(c).meter("KEY", both);
+    for _ in 0..3 {
+        meter.admit().unwrap();
+        meter.sent();
+    }
+    assert_eq!(
+        meter.admit().unwrap_err(),
+        "3 requests a month for its organization"
     );
 }

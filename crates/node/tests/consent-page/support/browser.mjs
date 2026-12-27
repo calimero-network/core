@@ -217,6 +217,16 @@ export async function guardPrompts(p, { refuse = 0 } = {}) {
   return calls;
 }
 
+/** `page` with an extension in `navigator.credentials` that answers every prompt as LastPass does: one is pending. */
+export async function extensionInTheWay(page) {
+  await page.addInitScript(() => {
+    const pending = async () => {
+      throw new DOMException('A request is already pending.', 'OperationError');
+    };
+    Object.assign(navigator.credentials, { get: pending, create: pending });
+  });
+}
+
 /** Every prompt in `calls` was asked on its click: soon enough, and with no request in between. */
 export function expectPromptsOnClick(calls, count) {
   expect(calls).toHaveLength(count);

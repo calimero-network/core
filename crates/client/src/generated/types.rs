@@ -860,7 +860,7 @@ pub struct BackupBehind {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), the pages of its frontend other websites may frame (`embed`, path patterns relative to the frontend root), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityCard {
     pub package: String,
@@ -876,6 +876,8 @@ pub struct CapabilityCard {
     pub outbound: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed: Option<Vec<String>>,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     pub secrets: Value,
     #[serde(rename = "secretBindings")]
@@ -1371,6 +1373,15 @@ pub struct OpsGroups {
     pub extra: Map<String, Value>,
 }
 
+/// The names packages are served at under the apps domain, each with its package.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppNames {
+    pub names: BTreeMap<String, String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `GET /ops/joint-accounts`: whether the operator turned joint accounts on.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct JointSetting {
@@ -1440,7 +1451,18 @@ pub struct SecretLimitsTotal {
     pub extra: Map<String, Value>,
 }
 
-/// The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants) and in `total` over every grantee and instance it reached, whatever grant reached it, reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them, per grantee and in `total`: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SecretLimitsPerOrg {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<BTreeMap<String, u64>>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants) in `total` over every grantee and instance it reached, whatever grant reached it, and in `perOrg` for each organization whose instances it reached, whatever grant reached them, reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them, per grantee, in `total` and in `perOrg`: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SecretLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1449,6 +1471,9 @@ pub struct SecretLimits {
     pub units: Option<BTreeMap<String, u64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<SecretLimitsTotal>,
+    #[serde(rename = "perOrg")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_org: Option<SecretLimitsPerOrg>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1473,7 +1498,7 @@ pub struct OperatorSecretUsageItemsItem {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and a page of what each grantee spent, as the system log holds them.
+/// `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and a page of what each grantee spent (under `perOrg`, each organization it reached too), as the system log holds them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorSecretUsage {
     pub month: u64,
@@ -2416,6 +2441,15 @@ pub struct AccountRequestMade {
     pub extra: Map<String, Value>,
 }
 
+/// `POST /account/requests/{request}/open`: where to send the person, the app's session sealed in its fragment.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountRequestOpened {
+    pub redirect: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `POST /consent/requests`: the request, the page to send the person to, when it lapses and the code the page shows.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConsentRequestMade {
@@ -2464,6 +2498,8 @@ pub enum ConsentResultKind {
     RenameOrg,
     /// `deleteOrg`.
     DeleteOrg,
+    /// `addApps`.
+    AddApps,
     /// `setCapabilities`.
     SetCapabilities,
     /// `setAllApps`.
@@ -2507,6 +2543,7 @@ impl ConsentResultKind {
             Self::RevokeInvite => "revokeInvite",
             Self::RenameOrg => "renameOrg",
             Self::DeleteOrg => "deleteOrg",
+            Self::AddApps => "addApps",
             Self::SetCapabilities => "setCapabilities",
             Self::SetAllApps => "setAllApps",
             Self::SetEgress => "setEgress",
@@ -2546,6 +2583,7 @@ impl<'de> Deserialize<'de> for ConsentResultKind {
             "revokeInvite" => Self::RevokeInvite,
             "renameOrg" => Self::RenameOrg,
             "deleteOrg" => Self::DeleteOrg,
+            "addApps" => Self::AddApps,
             "setCapabilities" => Self::SetCapabilities,
             "setAllApps" => Self::SetAllApps,
             "setEgress" => Self::SetEgress,
@@ -2603,6 +2641,16 @@ impl<'de> Deserialize<'de> for ConsentResultStatus {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsentResultOutcomeTeamsItem {
+    pub package: String,
+    #[serde(rename = "teamId")]
+    pub team_id: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConsentResultOutcome {
     #[serde(rename = "orgId")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2629,6 +2677,10 @@ pub struct ConsentResultOutcome {
     pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teams: Option<Vec<ConsentResultOutcomeTeamsItem>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5376,7 +5428,7 @@ pub struct UnitMember {
     pub extra: Map<String, Value>,
 }
 
-/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
+/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on. `embedAdded`: the part moves into a release of `package` marking pages of its frontend other websites may frame (`frontend.embed`, `patterns`) that no pattern of the release it runs covers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code")]
 pub enum UpdateReason {
@@ -5444,6 +5496,12 @@ pub enum UpdateReason {
     #[serde(rename = "unclassified")]
     Unclassified {
         version: String,
+        member: Option<String>,
+        package: String,
+    },
+    #[serde(rename = "embedAdded")]
+    EmbedAdded {
+        patterns: Vec<String>,
         member: Option<String>,
         package: String,
     },
@@ -8575,6 +8633,12 @@ pub struct ConsentPageCreateRequestDeleteOrgSubject {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsentPageCreateRequestAddAppsSubject {
+    pub org: String,
+    pub packages: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConsentPageCreateRequestSetCapabilitiesSubject {
     pub org: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8828,6 +8892,12 @@ pub enum ConsentPageCreateRequest {
         return_to: String,
         subject: ConsentPageCreateRequestDeleteOrgSubject,
     },
+    #[serde(rename = "addApps")]
+    AddApps {
+        #[serde(rename = "returnTo")]
+        return_to: String,
+        subject: ConsentPageCreateRequestAddAppsSubject,
+    },
     #[serde(rename = "setCapabilities")]
     SetCapabilities {
         #[serde(rename = "returnTo")]
@@ -8940,6 +9010,14 @@ pub struct AccountPageCreateRequest {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountPageOpenAppRequestHolderProof {
+    pub at: u64,
+    pub signature: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
