@@ -215,8 +215,10 @@ impl Feature {
             | Self::JointAccounts
             | Self::VisitorPresence
             | Self::VisitorEvents
-            | Self::VisitorBodies
-            | Self::EmbedPages => "1.0.3",
+            | Self::VisitorBodies => "1.0.3",
+            // Above 1.0.12, the newest version a feature built beside it already takes, so
+            // no two features share a version that some builds advertise with one alone.
+            Self::EmbedPages => "1.0.13",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -717,7 +719,7 @@ mod tests {
         for cmd in [install(json!(["widget/*"])), approval(added)] {
             assert_gated(&cmd, Feature::EmbedPages);
             let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
-            assert_eq!(refused.details()["needs"], "1.0.3");
+            assert_eq!(refused.details()["needs"], "1.0.13");
         }
         assert!(install(json!([])).features().is_empty());
         let pinned = json!([{ "code": "pinsLineage", "member": null, "package": "p" }]);
