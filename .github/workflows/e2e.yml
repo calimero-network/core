@@ -290,7 +290,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.e2e == 'true' || needs.plan.outputs.consent_page == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # The nightly's fat LTO build takes 50 to 60 minutes; the others about 30.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly) && 90 || 60 }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

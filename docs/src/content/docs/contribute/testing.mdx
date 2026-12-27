@@ -1022,7 +1022,8 @@ minutes, and records node 1 with `perf record -g` for most of it
 inferno renders the samples; the artifact `merod-flamegraph` holds
 `merod-flamegraph.svg`, the folded stacks `merod.folded` (compare two nights
 with `inferno-diff-folded old.folded new.folded | inferno-flamegraph > diff.svg`)
-and the profiled run's soak report. Locally, on Linux:
+and the profiled run's soak report. A function the compiler inlined has no frame
+of its own: its time is under the function it was inlined into. Locally, on Linux:
 
 ```bash
 cargo install inferno --version 0.12.8 --locked
