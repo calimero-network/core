@@ -4,19 +4,25 @@
 //! It is out of the node's app groups, so nothing runs, streams, backs up or answers from it, and
 //! this node writes nothing to it; its Raft group goes on, for its leader to confirm that read.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use calimero_log::{Group, GroupId, NodeId, RpcRequest};
 use tokio::time::Instant;
+use tracing::{debug, info, warn};
 
 use super::Node;
 use crate::app::AppMachine;
+use crate::system::shard::is_app_group;
 use crate::types::AppId;
 
 /// How long a group its app left waits for the seed at most.
 const LEFT_FOR: Duration = Duration::from_secs(10);
+const NOTED: &str = "left-groups"; // the row of this node's store
+
+/// The groups this node took out as no app uses them, each with its app, until their data is gone.
+type Noted = BTreeMap<GroupId, AppId>;
 
 pub(super) type LeftGroups = Mutex<AllLeft>;
 
@@ -48,13 +54,19 @@ impl Node {
     }
 
     /// Take `group`, which its app left, out of the app groups and let it wait for the seed of the
-    /// restore the app is under. `false`: there is none; stop it.
+    /// restore the app is under. `false`: there is none; stop it. Noted first either way, as this
+    /// node may stop before its data is gone ([`Self::drop_noted_groups`]).
     pub(super) async fn leave_to_its_seed(&self, group: GroupId) -> bool {
         let of_app = self.sys_machine(|m| m.app_of_group(group).is_some());
         let Some(g) = self.app_group(group).filter(|_| !of_app) else {
             return false;
         };
         let app_id = g.read_local(|m, _| m.app_id.clone());
+        if let Err(e) = self.edit_noted(|noted| drop(noted.insert(group, app_id.clone()))) {
+            let error_kind = crate::log_safe::kind(e.as_ref());
+            warn!(group, error_kind = %error_kind, "a group an app left stays: that it was left is not recorded");
+            return true;
+        }
         if !self.under_restore(&app_id) {
             return false;
         }
@@ -69,10 +81,86 @@ impl Node {
         let _out = self.apps.write().ok().and_then(|mut a| a.remove(&group));
         g.read_local(|m, _| m.wake_streams());
         if let Some(earlier) = earlier {
-            self.stop_app_group(earlier.group.id(), Some(earlier.group))
+            self.drop_left(earlier.group.id(), Some(earlier.group))
                 .await;
         }
         true
+    }
+
+    /// Stop `group` and delete its data, then its note. What fails is done again by a later pass.
+    pub(super) async fn drop_left(&self, group: GroupId, left: Option<Arc<Group<AppMachine>>>) {
+        if self.stop_app_group(group, left).await {
+            self.forget_noted(group);
+        }
+    }
+
+    fn noted(&self) -> eyre::Result<Noted> {
+        Ok(self.engine.get_node_meta(NOTED)?.unwrap_or_default())
+    }
+
+    fn edit_noted(&self, edit: impl FnOnce(&mut Noted)) -> eyre::Result<()> {
+        let before = self.noted()?;
+        let mut noted = before.clone();
+        edit(&mut noted);
+        if noted == before {
+            return Ok(());
+        }
+        self.disk().put_node_meta(NOTED, &noted)
+    }
+
+    fn forget_noted(&self, group: GroupId) {
+        if let Err(e) = self.edit_noted(|noted| drop(noted.remove(&group))) {
+            debug!(group, error = %e, "the note of a group an app left stays for now");
+        }
+    }
+
+    /// Delete the groups this node noted as left and does not run: it stopped before they were gone.
+    /// Only once [`Self::out_of_use`] confirms it; the later passes ask again.
+    pub(super) async fn drop_noted_groups(&self) {
+        let noted = match self.noted() {
+            Ok(noted) => noted,
+            Err(e) => {
+                let error_kind = crate::log_safe::kind(e.as_ref());
+                warn!(error_kind = %error_kind, "the groups noted as left do not read, and stay");
+                return;
+            }
+        };
+        for (group, app_id) in noted {
+            if self.engine.hosts(group) {
+                continue;
+            }
+            match self.out_of_use(group, &app_id).await {
+                Some(true) => match self.engine.remove_group(group).await {
+                    Ok(()) => {
+                        info!(group, app = %app_id, "deleted a group its app left");
+                        self.forget_noted(group);
+                    }
+                    Err(e) => {
+                        let error_kind = crate::log_safe::kind(e.as_ref());
+                        warn!(group, error_kind = %error_kind, "a group an app left stays for now");
+                    }
+                },
+                Some(false) => self.forget_noted(group),
+                None => return,
+            }
+        }
+    }
+
+    /// Whether no app uses `group`, which `app_id` left, by a confirmed read of root and of the
+    /// app's organization; `None` where they do not answer within `Config::read_wait`.
+    async fn out_of_use(&self, group: GroupId, app_id: &str) -> Option<bool> {
+        if !is_app_group(group) {
+            return Some(false);
+        }
+        let now = Box::pin(self.app_now(app_id, &[]));
+        let now = tokio::time::timeout(self.config.read_wait, now).await;
+        let left = match now.ok()? {
+            Ok((app, _org)) => app.group != group,
+            Err(e) if e.status == 404 => true,
+            Err(_) => return None,
+        };
+        // Root's records as that read confirmed them: another app's may name it.
+        Some(left && self.sys_machine(|m| m.app_of_group(group).is_none()))
     }
 
     /// Stop the groups left whose app's restore ended, or that waited for [`LEFT_FOR`].
@@ -89,7 +177,7 @@ impl Node {
             }
             let left = self.left().waiting.remove(&app_id);
             if let Some(left) = left {
-                self.stop_app_group(left.group.id(), Some(left.group)).await;
+                self.drop_left(left.group.id(), Some(left.group)).await;
             }
         }
     }
@@ -153,6 +241,26 @@ impl Node {
         let app_id = of(&g);
         let waits = since.elapsed() < LEFT_FOR && self.under_restore(&app_id);
         waits.then_some((g, app_id))
+    }
+
+    /// [`Self::out_of_use`]. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn group_out_of_use(&self, group: GroupId, app_id: &str) -> Option<bool> {
+        self.out_of_use(group, app_id).await
+    }
+
+    /// Note `group` as one `app_id` left. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn note_left_group(&self, group: GroupId, app_id: &str) {
+        self.edit_noted(|noted| drop(noted.insert(group, app_id.to_owned())))
+            .expect("the note is written");
+    }
+
+    /// The groups noted as left. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn noted_groups(&self) -> Vec<GroupId> {
+        self.noted().expect("the note reads").into_keys().collect()
     }
 
     /// The group `app_id` left, while it waits here. Tests only.

@@ -82,6 +82,14 @@ pub const fn is_session_group(group: GroupId) -> bool {
     group >= SESSION_GROUP_BASE && group < TENANT_APP_GROUP_BASE
 }
 
+/// Whether `group` is an app group: root's or an organization's.
+pub const fn is_app_group(group: GroupId) -> bool {
+    group > SYSTEM_GROUP
+        && group != GroupId::MAX
+        && !is_tenant_group(group)
+        && !is_session_group(group)
+}
+
 /// The session shard session `session` lives in: the first eight bytes of
 /// `SHA-256("calimero.session-shard.v1\0" || session)`, modulo
 /// [`SESSION_SHARDS`] — the same on every node, for every release. By session,
@@ -300,6 +308,9 @@ mod tests {
         assert!(!is_tenant_group(tenant_app_groups(first)));
         assert!(!is_tenant_group(tenant_app_groups(second) + 5));
         assert!(!is_tenant_group(SYSTEM_GROUP) && !is_tenant_group(2));
+        assert!(is_app_group(2) && is_app_group(tenant_app_groups(first) + 1));
+        assert!(!is_app_group(0) && !is_app_group(SYSTEM_GROUP) && !is_app_group(GroupId::MAX));
+        assert!(!is_app_group(first) && !is_app_group(SESSION_GROUP_BASE));
     }
 
     #[test]

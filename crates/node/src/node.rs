@@ -6510,7 +6510,12 @@ impl Node {
     }
 
     /// Stop app group `group`, which no lookup finds any more, and drop its data.
-    async fn stop_app_group(&self, group: GroupId, stopped: Option<Arc<Group<AppMachine>>>) {
+    /// Whether its data is gone.
+    async fn stop_app_group(
+        &self,
+        group: GroupId,
+        stopped: Option<Arc<Group<AppMachine>>>,
+    ) -> bool {
         // A deleted app's files go with it; an app restored into a new
         // group keeps them, as the restored state names them.
         let app_id = stopped
@@ -6521,8 +6526,9 @@ impl Node {
             self.drop_deleted_files(&g);
         }
         let _held = self.move_step("removing").await;
-        let _r = self.engine.remove_group(group).await;
+        let removed = self.engine.remove_group(group).await;
         info!(group, "stopped hosting app group");
+        removed.is_ok()
     }
 
     /// Bring hosted groups in line with the system state.
@@ -6624,7 +6630,7 @@ impl Node {
                 continue;
             }
             let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
-            self.stop_app_group(group, stopped).await;
+            self.drop_left(group, stopped).await;
         }
         self.engines
             .keep_cuts_of(|app| self.hosted_even_empty(app).is_some());
@@ -6685,6 +6691,8 @@ impl Node {
             .await;
         }
         self.prune_deleted_tenants().await;
+        // Last: it asks the organizations' groups, which this pass starts.
+        self.drop_noted_groups().await;
     }
 
     /// Stop hosting the tenant groups of organizations root no longer names (deleted), and
