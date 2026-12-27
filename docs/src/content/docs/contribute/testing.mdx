@@ -432,7 +432,7 @@ gates; latency gates nothing.
 ## The consent page in a browser
 
 `crates/node/tests/it/consent_page/` approves every kind of request with a software authenticator over plain HTTP, so it never sees the page itself: its script, its copy, a passkey prompt, a redirect back to the app.
-`crates/node/tests/consent-page/` drives the page in Chromium (Playwright) against three real `merod run --dev` processes, and CI runs it.
+`crates/node/tests/consent-page/` drives the page in Chromium (Playwright) against three real `merod run --dev` processes, and CI runs it; the same suite checks that the browser enforces the `frame-ancestors` the node sends an app page another website frames.
 
 What it does:
 
@@ -441,6 +441,7 @@ What it does:
 - serves the app's own page itself at `http://<label>.localhost:PORT/1.0.0/` (the package's real origin) with mero-js bundled from this tree, signs in there and asks for a consent page as a frontend does;
 - opens the page, checks the model the node sent and the text a person reads, saves a screenshot of each sheet (`test-results/screens`), clicks approve and checks what the cluster did.
 - `shoot` saves a sheet's state in both themes (`<name>-light.png`, `<name>-dark.png`); `CONSENT_SCREENSHOTS` names another folder.
+- frames the app pages other websites may frame (`tests/embed.spec.mjs`, [Pages other websites may frame](/build/guides/frontends/#pages-other-websites-may-frame)): a release packed with `meroctl app pack` from `support/embed-frontend/` and a crate whose `frontend-embed` marks `embed.html`, an instance whose owner lists `https://shop.example.com` (`meroctl instance embed-sites`), and websites the test serves itself (`route.fulfill` on `https://shop.example.com` and `https://other.example.com`) whose `<iframe>` loads the node's `http://<label>.localhost:PORT/app/{app}/...` (Chromium trusts `*.localhost` as it does `https`, so the frame is not mixed content). The listed website's frame loads, with its relative script and stylesheet, reads `embedSites` from the instance's well-known file and answers the website's `postMessage`; the browser refuses the frame (its `frame-ancestors` or `X-Frame-Options` report, and its error page) for an unlisted website, a page the release does not mark, the consent page, and every website once the organization turns `allowEmbedding` off.
 
 The app's page signs in with a software passkey for the same account, because Chromium refuses the RP id `localhost` from a `<label>.localhost` origin; the consent page, on the node's own origin, uses the real authenticator.
 One counter is kept for every authenticator of a run (`support/counter.mjs`), because the node refuses a passkey counter that does not move forward.
@@ -457,6 +458,7 @@ npm test                                       # about a minute on a laptop
 ```
 
 It uses the debug `merod` and `meroctl` under `target/debug` and `target/app-components/kv.wasm`; `MEROD_BINARY`, `MEROCTL` and `KV_STORE_WASM` name others, as the clients' cluster tests take them.
+`CONSENT_CHROMIUM` names a Chromium executable of your own, for a machine with a browser installed but not the one this Playwright release downloads.
 Safari cannot be driven with a virtual authenticator, so it is not covered.
 
 ## Upgrade path
@@ -903,8 +905,9 @@ The jobs:
   so a change that breaks a client carries the client's fix in the same PR.
 - job `consent page in a browser` (`consent-page`): the suite above against
   `build-release`'s `merod`, `meroctl` and kv component. Unlike the jobs above it
-  runs on every PR that reaches the page (`crates/node/src/consent_page.rs`,
-  `crates/node/src/consent_page/`, `crates/node/tests/consent-page/`) or this
+  runs on every PR that reaches the pages it drives (`crates/node/src/consent_page.rs`,
+  `crates/node/src/consent_page/`, `crates/node/src/app_host.rs`,
+  `crates/node/src/api/embed_sites.rs`, `crates/node/tests/consent-page/`) or this
   workflow, labelled `ci:e2e` or not (`plan`'s `consent_page` output), and
   `build-release` runs for it alone. The sheets are the artifact
   `consent-page-screens`.
