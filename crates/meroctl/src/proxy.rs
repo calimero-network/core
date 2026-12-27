@@ -37,7 +37,6 @@ use calimero_client::{Body, Credential, Error, Request, Transport};
 use eyre::bail;
 use futures_util::{StreamExt, TryStreamExt};
 use serde_json::{json, Value};
-use tokio::sync::Mutex;
 
 use crate::env::{now, Home};
 
@@ -102,10 +101,6 @@ pub struct ProxyArgs {
 
 struct Proxy {
     transport: Transport,
-    home: Home,
-    url: String,
-    /// The session token last saved for the node, so a refresh is saved once.
-    saved: Mutex<Option<String>>,
     allow_remote: bool,
     openapi: Option<Value>,
     listen: SocketAddr,
@@ -147,16 +142,14 @@ pub async fn run(
         .connect_timeout(Duration::from_secs(30))
         .build()?;
     let transport = Transport::with_http(&url, policy, http)?;
-    let mut saved = None;
+    home.save_refreshes(&url, &transport);
     if let Some(key) = &api_key {
         transport.use_api_key(key).await;
     } else if let Some(session) = home.session(&url) {
-        saved = Some(session.session_token.clone());
-        transport.use_session(session.clone()).await;
-        if session.expires_at <= now() + 30 {
-            let fresh = transport.refresh().await?;
-            home.save_session(&url, Some(&fresh))?;
-            saved = Some(fresh.session_token);
+        let expires_at = session.expires_at;
+        transport.use_session(session).await;
+        if expires_at <= now() + 30 {
+            let _fresh = transport.refresh().await?;
         }
     }
     // Attest before taking any request: a node the policy refuses is found
@@ -167,9 +160,6 @@ pub async fn run(
     let listen = listener.local_addr()?;
     let proxy = Arc::new(Proxy {
         transport,
-        home,
-        url: url.clone(),
-        saved: Mutex::new(saved),
         allow_remote: args.allow_remote,
         openapi,
         listen,
@@ -288,10 +278,7 @@ async fn proxied(proxy: &Proxy, req: AxumRequest) -> Response {
         request.credential = Credential::Authorization(auth.clone());
     }
     match proxy.transport.send(request).await {
-        Ok(resp) => {
-            proxy.save_refreshed().await;
-            passed_back(resp)
-        }
+        Ok(resp) => passed_back(resp),
         Err(Error::Api {
             status,
             code,
@@ -383,23 +370,6 @@ fn passed_back(resp: reqwest::Response) -> Response {
     *out.status_mut() = status;
     *out.headers_mut() = headers;
     out
-}
-
-impl Proxy {
-    /// Save the held session when a refresh replaced it.
-    async fn save_refreshed(&self) {
-        let Some(session) = self.transport.session().await else {
-            return;
-        };
-        let mut saved = self.saved.lock().await;
-        if saved.as_deref() == Some(session.session_token.as_str()) {
-            return;
-        }
-        if let Err(e) = self.home.save_session(&self.url, Some(&session)) {
-            eprintln!("meroctl proxy: the refreshed session could not be saved: {e}");
-        }
-        *saved = Some(session.session_token);
-    }
 }
 
 /// `GET /openapi.json`: the document given with `--openapi`, else the node's

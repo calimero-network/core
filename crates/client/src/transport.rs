@@ -366,6 +366,9 @@ impl Route {
     }
 }
 
+/// Told of the session each refresh opened ([`Transport::on_refresh`]).
+type OnRefresh = Box<dyn Fn(&Session) + Send + Sync>;
+
 /// The credential a transport's requests carry, shared with the channels it opens to the apps'
 /// leaders, so a sign-in, a refresh or a `forget` holds for every node it talks to.
 #[derive(Default)]
@@ -377,6 +380,7 @@ struct Held {
     /// One refresh at a time: requests that got a `401` together refresh once
     /// (a refresh token presented twice ends the session).
     refreshing: tokio::sync::Mutex<()>,
+    on_refresh: std::sync::OnceLock<OnRefresh>,
 }
 
 /// The leaders a transport learned ([`LEADER_HEADER`]): each app's route, and one channel per
@@ -534,6 +538,13 @@ impl Transport {
     /// The session held now (a refresh replaces it).
     pub async fn session(&self) -> Option<Session> {
         self.held.session.read().await.clone()
+    }
+
+    /// Hand each session a refresh opens to `kept`, before anything else is sent with it: the
+    /// refresh may have spent the token before, so whoever stores the session stores this one.
+    /// Set once; a later one is ignored.
+    pub fn on_refresh(&self, kept: impl Fn(&Session) + Send + Sync + 'static) {
+        let _set = self.held.on_refresh.set(Box::new(kept));
     }
 
     /// Send `req` and answer the node's response, whatever its status. With
@@ -889,6 +900,9 @@ impl Transport {
             .json(json!({ "refreshToken": current.refresh_token }));
         let resp = self.send_once(&req, token.as_deref()).await?;
         let s: Session = serde_json::from_value(answer(resp).await?).map_err(eyre::Report::from)?;
+        if let Some(kept) = self.held.on_refresh.get() {
+            kept(&s);
+        }
         self.use_session(s.clone()).await;
         Ok(s)
     }
@@ -1258,6 +1272,12 @@ mod tests {
         assert_eq!(t.session().await.unwrap().session_token, "s0");
 
         // Without `confirm`, the same `401` is an expired session: refreshed, sent again.
+        let (told, sent) = (std::sync::Arc::default(), std::sync::Arc::clone(&log));
+        let kept: std::sync::Arc<std::sync::Mutex<Vec<_>>> = std::sync::Arc::clone(&told);
+        t.on_refresh(move |s| {
+            let sent = sent.lock().unwrap().len();
+            kept.lock().unwrap().push((s.refresh_token.clone(), sent));
+        });
         let _e = t
             .json(Request::new(Method::POST, "auth/apikeys").json(json!({ "label": "k" })))
             .await
@@ -1271,6 +1291,8 @@ mod tests {
                 "auth/apikeys"
             ]
         );
+        // The new session was handed out before the request was sent again.
+        assert_eq!(*told.lock().unwrap(), [("r3".to_owned(), 3)]);
     }
 
     #[tokio::test]
