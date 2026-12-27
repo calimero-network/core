@@ -3231,9 +3231,9 @@ async fn a_sign_up_names_only_a_deployment_that_offers_its_pages_app() {
     assert_eq!((n[&labs], n[&other]), (1, 1), "{n:?}");
 }
 
-/// A node behind the system log answers `503` for a sign-up it would refuse for its deployment.
+/// What a node behind the system log does not know it answers `503`, whether or not it exists.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_node_behind_the_system_log_refuses_no_sign_up_for_its_deployment() {
+async fn a_node_behind_the_system_log_refuses_nothing_as_unknown() {
     let c = frontend_cluster().await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let (labs, labs_origin) =
@@ -3247,22 +3247,68 @@ async fn a_node_behind_the_system_log_refuses_no_sign_up_for_its_deployment() {
             .all(|o| node.app_origin_package(o).is_some())
     })
     .await;
+    let port = url::Url::parse(&c.urls[2]).unwrap().port().unwrap();
+    let host = format!(
+        "{}.localhost",
+        calimero_node::app_host::label("com.test.labs")
+    );
+    let web = reqwest::Client::builder()
+        .resolve(&host, ([127, 0, 0, 1], port).into())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let page = |path: String| {
+        let sent = web.get(format!("http://{host}:{port}{path}")).send();
+        async move { sent.await.unwrap().status().as_u16() }
+    };
+    let ops = c.client(2);
+    ops.use_api_key("ops-secret").await;
+    let anyone = c.client(2);
+    let nowhere = "https://nowhere.example";
+
     let dir = &node.config.data_dir;
     calimero_log::testing::hold_apply(dir, calimero_node::node::SYSTEM_GROUP);
     let owner = json!({ "account": account_of(&alice).await });
     let _unseen = deploy(&alice, &mut alice_pk, "unseen", owner).await;
-    let (unknown, not_offered) = tokio::join!(
-        sign_up_from(&c, 2, "a", &labs_origin, true, None, Some("unknown")),
-        sign_up_from(&c, 2, "b", &other_origin, true, None, Some(&labs)),
+    let refused = tokio::join!(
+        sign_up_from(&c, 2, "a", nowhere, true, None, None),
+        sign_up_from(&c, 2, "b", nowhere, false, None, None),
+        sign_up_from(&c, 2, "c", &labs_origin, true, None, Some("unknown")),
+        sign_up_from(&c, 2, "d", &other_origin, true, None, Some(&labs)),
+        anyone.deployments().get("unknown"),
+        ops.ops().deployment("unknown"),
+        ops.ops().instance_cap_get("unknown"),
+        ops.ops().secret("unknown"),
+        ops.ops().secret_grants("unknown", None, None),
+        ops.ops().secret_usage("unknown", None, None),
+        ops.ops().package_get("com.test.unknown", None, None),
+        page("/d/unknown/".into()),
+        page("/app/unknown/".into()),
+        page(format!("/d/{labs}/")),
     );
     calimero_log::testing::release_apply(dir, calimero_node::node::SYSTEM_GROUP);
-    for (what, answered) in [("unknown", unknown), ("not offered here", not_offered)] {
-        let e = answered.unwrap_err();
-        assert!(
-            matches!(e, calimero_client::Error::Api { status: 503, .. }),
-            "{what}: {e}"
-        );
-    }
+    let status = |e: Option<calimero_client::Error>| match e {
+        Some(calimero_client::Error::Api { status, .. }) => status,
+        other => panic!("not refused by the node: {other:?}"),
+    };
+    let answered = [
+        ("an origin, at the begin", status(refused.0.err())),
+        ("an origin, at the finish", status(refused.1.err())),
+        ("a sign-up's deployment", status(refused.2.err())),
+        ("another page's deployment", status(refused.3.err())),
+        ("a deployment", status(refused.4.err())),
+        ("an operator's deployment", status(refused.5.err())),
+        ("an instance cap", status(refused.6.err())),
+        ("a secret", status(refused.7.err())),
+        ("a secret's grants", status(refused.8.err())),
+        ("a secret's usage", status(refused.9.err())),
+        ("a package", status(refused.10.err())),
+        ("a deployment's link", refused.11),
+        ("an instance's link", refused.12),
+    ];
+    let wrong: Vec<_> = answered.iter().filter(|(_, code)| *code != 503).collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(refused.13, 302, "what it knows is served");
 }
 
 /// Under the `deployments` policy a deployment with no sign-up set takes no one (`403 SIGN_UP_REFUSED`);

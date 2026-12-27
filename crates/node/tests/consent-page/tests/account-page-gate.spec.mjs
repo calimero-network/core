@@ -26,7 +26,7 @@ const json = (body, status = 200) => ({
   body: JSON.stringify(body),
 });
 
-/** Serve the page at `NODE` with `mode`'s model; `answer` takes the step and gives its reply. */
+/** Serve the page at `NODE` with `mode`'s model; `answer` takes the step (and what it was sent) and gives its reply. */
 async function serve(page, mode, answer) {
   await page.route(`${NODE}/**`, (route) => {
     const url = new URL(route.request().url());
@@ -34,6 +34,8 @@ async function serve(page, mode, answer) {
       return route.fulfill({ status: 200, contentType: 'text/html', body: pageHtml() });
     }
     if (url.pathname === `/account/${ID}/model`) {
+      const refused = answer('model');
+      if (refused) return route.fulfill(refused);
       return route.fulfill(
         json({
           gate: null,
@@ -49,7 +51,7 @@ async function serve(page, mode, answer) {
       );
     }
     if (url.pathname.startsWith(`/account/${ID}/`)) {
-      const reply = answer(url.pathname.slice(`/account/${ID}/`.length));
+      const reply = answer(url.pathname.slice(`/account/${ID}/`.length), route.request().postDataJSON());
       if (reply) return route.fulfill(reply);
     }
     if (url.pathname === '/gate')
@@ -90,6 +92,27 @@ test('a gate that did not admit the person says so and offers the way back', asy
     await expect(page.locator('#status')).toContainText('go back to the app');
     await expect(page.locator('#cancel')).toHaveText('Back to the app');
     await expect(page.locator('#go')).toBeEnabled();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the admission outlasts a page that has to be loaded again', async () => {
+  const browser = await launch();
+  try {
+    const page = await browser.newPage();
+    let loads = 0;
+    const begun = [];
+    await serve(page, 'signUp', (step, sent) => {
+      if (step === 'model')
+        return ++loads === 1 ? json(refusal('NOT_CAUGHT_UP', 'the node is behind'), 503) : null;
+      if (step === 'begin') begun.push(sent);
+      return null;
+    });
+    await page.goto(`${NODE}/account/${ID}#admission=sig&expires=99`);
+    await page.getByRole('button', { name: 'Load again' }).click();
+    await expect.poll(() => begun[0]?.admission).toEqual({ signature: 'sig', expiresAt: 99 });
+    expect(new URL(page.url()).hash).toBe('');
   } finally {
     await browser.close();
   }

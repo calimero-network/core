@@ -606,7 +606,7 @@ async fn ops_package_get(
 ) -> ApiResult<Json<PackageVersions>> {
     let (limit, after) = (q.limit()?, q.after()?);
     operator(&node, &headers)?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     package_page(
         &node,
         &package,

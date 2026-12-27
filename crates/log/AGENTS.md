@@ -245,8 +245,12 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   snapshot-record lock, then `shared`. Regressions: `machine::build_races`.
   openraft does not wait for a build when a core shuts down, so
   `Engine::remove_group` drops a group's data under both locks and marks its
-  `GroupState` removed (`Group::drop_data`); a build still running then fails
-  (`refuse_if_removed`) and writes no checkpoint, record or file for it.
+  `GroupState` removed (`Group::drop_data`); a build, apply or install still running then fails
+  (`refuse_if_removed`) and writes nothing for it. `Engine::remove_group_unless_voter` looks at
+  the group's membership once it is stopped, and leaves the data to its next start while
+  `Group::counted_voters` names this node. Regressions (`tests/cluster.rs`):
+  `a_group_that_counts_this_nodes_vote_keeps_its_data`,
+  `an_apply_under_way_as_a_group_is_kept_is_left_to_its_next_start`.
   `Engine::open` deletes every `g<group>-*.snap` file no group's `snapshot`
   record names (a receive or build a crash cut short, a file a crash kept from
   being deleted, a removed group's), before any group starts

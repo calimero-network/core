@@ -981,6 +981,14 @@ async fn attestation_binds_only_a_bundle_the_node_runs() {
         404,
         "a hash it never held"
     );
+    let behind = (0..3).find(|i| *i != leader).unwrap();
+    let dir = &c.nodes[behind].node.config.data_dir;
+    let root = calimero_node::node::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(dir, root);
+    let _bob = signed_up(&c, leader, "bob").await;
+    let unknown = status(behind, hex::encode([9_u8; 32])).await;
+    calimero_log::testing::release_apply(dir, root);
+    assert_eq!(unknown, 503, "a node behind the system log cannot say");
 }
 
 /// A deployment deleted through the system leader is gone for an anonymous
