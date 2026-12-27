@@ -2288,6 +2288,64 @@ async fn a_message_waits_while_its_node_cannot_see_where_the_target_moved() {
     judged_by_the_organization_it_moved_to(Lag::LetGo).await;
 }
 
+/// A call whose app leaves its organization once the node that runs it caught up is not judged
+/// there: a client is told to send it again, a queued message is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_call_whose_app_left_before_its_caller_was_judged_is_not_refused_for_good() {
+    let w = listing_world().await;
+    {
+        let mut pk = w.alice_pk.lock().await;
+        let granted = (w.alice.apps()).delegate(&w.sender, &w.peer, Some(&mut *pk));
+        let _granted = granted.await.unwrap();
+    }
+    w.pause_xcalls(true);
+    let ids = std::slice::from_ref(&w.id);
+    let _sent = w.send(&w.peer, "takeBytes", ids).await.unwrap();
+    let account = id_of(&wire(w.alice.auth().me().await.unwrap())["accountId"]);
+    let runs = w.c.app_leader(&w.peer).unwrap();
+    let node = w.node(runs);
+    let call = CallRequest {
+        sys_index: Some(node.system.applied()),
+        ..CallRequest::new(
+            w.peer.clone(),
+            "takeBytes".to_owned(),
+            json!({}),
+            Caller::Account { account },
+        )
+    };
+
+    let (asked, judge_call) = node.hold_next_judgment();
+    let called = async {
+        let refused = node.call_component(&call).await.map(|ran| ran.error);
+        let refused = refused.unwrap_err();
+        assert_eq!((refused.status, &refused.code[..]), (503, "NOT_CAUGHT_UP"));
+    };
+    let leaves = async {
+        asked.notified().await;
+        let (delivered, judge_message) = node.hold_next_judgment();
+        w.pause_xcalls(false);
+        delivered.notified().await;
+        let moving = w.moves(runs, &w.peer, Lag::LetGo).await;
+        let left = |s: &calimero_node::system::SystemState| !s.apps.records.contains_key(&w.peer);
+        until(EVENTUALLY, "the node that runs it sees it leave", || {
+            node.sys_org(&w.org, left)
+        })
+        .await;
+        judge_call.notify_one();
+        judge_message.notify_one();
+        moving
+    };
+    let ((), moving) = tokio::join!(called, leaves);
+    moving.ends().await;
+    let _undelivered = w.dead_reason().await;
+    assert!((0..3).all(|i| !w.holds(i, &w.peer, &w.id)));
+
+    let _gone = w.alice.apps().delete(&w.stranger).await.unwrap();
+    let call = w.alice.apps();
+    let call = call.call(&w.stranger, "takePlain", None, None, None, None);
+    assert_eq!(call.await.unwrap_err().code(), Some("NOT_FOUND"));
+}
+
 /// Two companies that share an organization hosted by a third account cannot export each other's
 /// files while each uploads to an instance only its team reaches and hands them to a room neither
 /// reaches ([Exports](https://calimero-network.github.io/core/protocol/blobs/#exports)). The host

@@ -2151,7 +2151,10 @@ pub fn read_only_in(node: &Node, app: &crate::types::AppRecord, account: Option<
 /// for every check made after a request's rounds: the one in hand can predate an owner or access
 /// change. `None`: deleted since, or in another organization than the one that was waited for.
 /// Regression: `a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfer`.
-fn own_record(node: &Node, app: &crate::types::AppRecord) -> Option<crate::types::AppRecord> {
+pub(crate) fn own_record(
+    node: &Node,
+    app: &crate::types::AppRecord,
+) -> Option<crate::types::AppRecord> {
     let now = node.authoritative_app(&app.app_id);
     now.filter(|now| now.org == app.org)
 }

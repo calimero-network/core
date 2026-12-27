@@ -1233,6 +1233,14 @@ impl Node {
         files::set_hold(&self.probes.caller_hold)
     }
 
+    /// Holds the next call this node runs, once it caught up and before it judges the caller.
+    /// Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn hold_next_judgment(&self) -> files::Hold {
+        files::set_hold(&self.probes.judge_hold)
+    }
+
     /// Holds the next blob deletion on this node after its checks, before it deletes. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -2570,6 +2578,11 @@ impl Node {
             let leader = g.leader().await;
             return Err(WriteError::NotLeader { leader }.into());
         }
+        // A client is told at once; the node's own work is tried again.
+        let behind = || match req.sys_index {
+            Some(_) => LocalError::Refused(crate::node::not_caught_up()),
+            None => WriteError::Unavailable("not caught up to judge this call".into()).into(),
+        };
         // The caller's standing (org role, teams, read-only rows) is read below, from root and
         // from the app's organization, and a run may read anyone's: never from copies older than
         // those its gate judged it on (`CallRequest::sys_index`, `CallRequest::org_index`), nor,
@@ -2578,12 +2591,10 @@ impl Node {
             .caught_up_for(&req.app_id, req.sys_index, req.org_index)
             .await
         {
-            // A client is told at once; the node's own work is tried again.
-            return Err(match req.sys_index {
-                Some(_) => LocalError::Refused(crate::node::not_caught_up()),
-                None => WriteError::Unavailable("not caught up to judge this call".into()).into(),
-            });
+            return Err(behind());
         }
+        #[cfg(feature = "testing")]
+        files::checkpoint(&self.probes.judge_hold).await;
         let app = self.app_here(&req.app_id);
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
@@ -2601,6 +2612,10 @@ impl Node {
             _ => true,
         };
         if visitor_out || !reached {
+            // Left its organization since the wait above: not judged yet, so not refused for good.
+            if (app.as_ref()).is_some_and(|a| crate::api::own_record(self, a).is_none()) {
+                return Err(behind());
+            }
             let unreached = Applied::unlogged(
                 g.applied(),
                 Outcome {
