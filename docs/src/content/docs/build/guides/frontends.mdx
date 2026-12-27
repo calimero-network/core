@@ -159,7 +159,10 @@ shown before install, `/.well-known/calimero.json` lists them by release
   The owner's list of websites comes in a later release. Until then the node
   frames nothing: a release that marks pages is served exactly as one that does
   not. A release that marks any installs once the cluster version is 1.0.3 or
-  later; an older node ignores the key.
+  later; an older node ignores the key and records the release without its
+  patterns. Every node takes that record at its word: none of its pages is
+  framed, its card shows none, and an update from it to a release that marks
+  pages is red (`embedAdded`).
 </Aside>
 
 ## Develop it locally
