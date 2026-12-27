@@ -64,6 +64,7 @@ import kotlinx.serialization.Contextual
  * @param lineage 
  * @param moving 
  * @param replicasEpoch 
+ * @param secretsAsOf 
  */
 @Serializable
 
@@ -153,7 +154,10 @@ data class App (
     val moving: kotlin.String? = null,
 
     @SerialName(value = "replicasEpoch")
-    val replicasEpoch: kotlin.Long? = null
+    val replicasEpoch: kotlin.Long? = null,
+
+    @SerialName(value = "secretsAsOf")
+    val secretsAsOf: kotlin.Long? = null
 
 ) {
 

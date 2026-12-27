@@ -1043,7 +1043,7 @@ async fn an_instance_is_undone_during_its_run(switched: bool) {
         // Nobody else writes the member's record.
         calimero_node::testing::record_wait(&node.config.data_dir, Duration::from_secs(1));
     }
-    let undone = alice.apps().undo(&notes, None, Some(&mut pk)).await;
+    let undone = alice.apps().undo(&notes, None, None, Some(&mut pk)).await;
     let undone = undone.map(wire).unwrap();
     assert_eq!(undone["restored"], true, "{undone}");
     hold_restore_points(&c, &kv, false);

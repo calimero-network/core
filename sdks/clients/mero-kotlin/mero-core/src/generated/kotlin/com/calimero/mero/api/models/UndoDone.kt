@@ -31,7 +31,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, each app reverted, `overtaken: true` where a later undo or restore gave an app another group since, and the newest state each had (`kept`): for a week an operator can restore it by its name `backup` on node `node`.
+ * What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, each app reverted, `overtaken: true` where a later undo or restore gave an app another group since, and the newest state each had (`kept`): for a week an operator can restore it by its name `backup` on node `node`. `useBackupSecrets`: the caller chose the restore points' secret values. `secretsAsOf`: the apps restored whose record has that field, each with its value.
  *
  * @param app 
  * @param groups 
@@ -39,6 +39,8 @@ import kotlinx.serialization.Contextual
  * @param apps 
  * @param kept 
  * @param overtaken 
+ * @param useBackupSecrets 
+ * @param secretsAsOf 
  */
 @Serializable
 
@@ -60,7 +62,13 @@ data class UndoDone (
     val kept: kotlin.collections.List<UndoDoneKeptInner>,
 
     @SerialName(value = "overtaken")
-    val overtaken: kotlin.Boolean? = null
+    val overtaken: kotlin.Boolean? = null,
+
+    @SerialName(value = "useBackupSecrets")
+    val useBackupSecrets: kotlin.Boolean? = null,
+
+    @SerialName(value = "secretsAsOf")
+    val secretsAsOf: kotlin.collections.Map<kotlin.String, kotlin.Long>? = null
 
 ) {
 

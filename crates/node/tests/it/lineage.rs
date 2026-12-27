@@ -491,7 +491,7 @@ async fn a_half_finished_upgrade_is_repaired_by_upgrading_to_what_the_group_runs
     // code the group no longer ran before it.
     let e = alice
         .apps()
-        .undo(&app, None, Some(&mut pk))
+        .undo(&app, None, None, Some(&mut pk))
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("NO_RESTORE_POINT"), "{e}");

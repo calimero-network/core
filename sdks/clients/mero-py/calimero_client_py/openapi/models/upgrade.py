@@ -37,8 +37,8 @@ class Upgrade:
     `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a
     failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied
     on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it
-    (`fromRelease` the release undone). `afterUndo`: on an upgrade that failed after an undo, when that was and the
-    release undone.
+    (`fromRelease` the release undone), with `useBackupSecrets` where the restore point's secret values were chosen.
+    `afterUndo`: on an upgrade that failed after an undo, when that was and the release undone.
 
         Attributes:
             from_ (str):
@@ -61,6 +61,7 @@ class Upgrade:
             approved_by (Union[Unset, str]):
             auto (Union[Unset, bool]):
             undo (Union[Unset, bool]):
+            use_backup_secrets (Union[Unset, bool]):
             after_undo (Union[Unset, UpgradeAfterUndo]):
     """
 
@@ -96,6 +97,7 @@ class Upgrade:
     approved_by: Union[Unset, str] = UNSET
     auto: Union[Unset, bool] = UNSET
     undo: Union[Unset, bool] = UNSET
+    use_backup_secrets: Union[Unset, bool] = UNSET
     after_undo: Union[Unset, "UpgradeAfterUndo"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -178,6 +180,8 @@ class Upgrade:
 
         undo = self.undo
 
+        use_backup_secrets = self.use_backup_secrets
+
         after_undo: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.after_undo, Unset):
             after_undo = self.after_undo.to_dict()
@@ -213,6 +217,8 @@ class Upgrade:
             field_dict["auto"] = auto
         if undo is not UNSET:
             field_dict["undo"] = undo
+        if use_backup_secrets is not UNSET:
+            field_dict["useBackupSecrets"] = use_backup_secrets
         if after_undo is not UNSET:
             field_dict["afterUndo"] = after_undo
 
@@ -409,6 +415,8 @@ class Upgrade:
 
         undo = d.pop("undo", UNSET)
 
+        use_backup_secrets = d.pop("useBackupSecrets", UNSET)
+
         _after_undo = d.pop("afterUndo", UNSET)
         after_undo: Union[Unset, UpgradeAfterUndo]
         if isinstance(_after_undo, Unset):
@@ -432,6 +440,7 @@ class Upgrade:
             approved_by=approved_by,
             auto=auto,
             undo=undo,
+            use_backup_secrets=use_backup_secrets,
             after_undo=after_undo,
         )
 

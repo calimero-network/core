@@ -36,7 +36,7 @@ use super::{off_workers, Node, SegmentPin};
 use crate::backup::{stamp, BackupError, FileStamp, Found};
 use crate::error::ApiError;
 use crate::system::cluster_version::Feature;
-use crate::types::{AppRecord, RestorePointFile, RestoreSource, UNDO_WINDOW_SECS};
+use crate::types::{AppRecord, LeftGroup, RestorePointFile, RestoreSource, UNDO_WINDOW_SECS};
 
 /// Where restore points go, under the node's data directory.
 pub const RESTORE_POINTS_DIR: &str = "restore-points";
@@ -875,7 +875,7 @@ impl Node {
             // The check before the undo read them: one lost since leaves the group empty.
             let _seeding = me.seeding.begin(&app_id);
             let done = match me.fetch_backup_segments(&app_id, &found).await {
-                Ok(()) => me.seed_restore(&app_id, group, &found, &moving).await,
+                Ok(()) => (me.seed_restore(&app_id, group, &found, &moving, None)).await,
                 Err(e) => Err(e),
             };
             if done.is_err() {
@@ -884,11 +884,43 @@ impl Node {
             match done {
                 Ok(_) => info!(app = %app_id, group, "undid an upgrade from its restore point"),
                 Err(e) => {
-                    warn!(app = %app_id, group, status = e.status, code = %e.code, "the undo's restore did not finish; send the undo again")
+                    warn!(app = %app_id, group, status = e.status, code = %e.code, "the undo's restore did not finish; it is taken up again later. Where this node does not hold the app's present secret values, send the undo again or restore the app with useBackupSecrets")
                 }
             }
         });
         Ok(())
+    }
+
+    /// On `seed`, the node that holds `app_id`'s restore point, before the undo `request` is
+    /// logged: [`Self::hold_secrets`] with that point's SHA-256 and the caller's choice, or with
+    /// no `hold` drop what it kept. Answers what the undo's entry says of the group the app leaves.
+    pub(crate) async fn undo_secrets_on(
+        &self,
+        seed: u64,
+        (app_id, request): (&str, &str),
+        hold: Option<(&str, bool)>,
+    ) -> Result<Option<LeftGroup>, ApiError> {
+        if seed == self.config.node_id {
+            let Some((source, use_backup)) = hold else {
+                self.forget_secrets_of(app_id, request).await;
+                return Ok(None);
+            };
+            let held = self.hold_secrets(app_id, (source, request), use_backup);
+            return held.await.map(Some);
+        }
+        let body = match hold {
+            Some((source, use_backup)) => json!({ "app": app_id, "op": "holdSecrets",
+                "request": request, "source": source, "useBackupSecrets": use_backup }),
+            None => json!({ "app": app_id, "op": "forgetSecrets", "request": request }),
+        };
+        let gone = || unavailable("the node that holds the restore point does not answer");
+        let addr = self.sys(|s| s.replica_node(&seed).map(|n| n.addr.clone()));
+        let addr = addr.ok_or_else(gone)?;
+        let asked = self.peer_post(&addr, "internal/restore-point", &body);
+        let refused = |e: eyre::Report| e.downcast::<ApiError>().unwrap_or_else(|_| gone());
+        let answer = asked.await.map_err(refused)?;
+        // Nothing where it only dropped them.
+        serde_json::from_value(answer).map_err(|_| gone())
     }
 
     /// Start seeding `app_id`'s undo into `group` on `seed`, the node that holds its

@@ -35,6 +35,7 @@ import kotlinx.serialization.Contextual
  *
  * @param backup 
  * @param recovery 
+ * @param useBackupSecrets 
  * @param operatorProof 
  */
 @Serializable
@@ -46,6 +47,9 @@ data class OpsRestoreRequest (
 
     @SerialName(value = "recovery")
     val recovery: OpsRestoreRequestRecovery? = null,
+
+    @SerialName(value = "useBackupSecrets")
+    val useBackupSecrets: kotlin.Boolean? = null,
 
     @SerialName(value = "operatorProof")
     val operatorProof: OperatorProof? = null

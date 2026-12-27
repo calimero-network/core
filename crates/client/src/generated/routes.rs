@@ -1030,10 +1030,12 @@ impl Apps<'_> {
         self,
         app: &str,
         without_kept_state: Option<bool>,
+        use_backup_secrets: Option<bool>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<UndoDone> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "withoutKeptState", without_kept_state)?;
+        route::put_some(&mut fields, "useBackupSecrets", use_backup_secrets)?;
         let body = Value::Object(fields);
         let req =
             Request::new(Method::POST, format!("apps/{}/undo", route::segment(app))).json(body);
@@ -3002,11 +3004,13 @@ impl Ops<'_> {
         app: &str,
         backup: Option<&str>,
         recovery: Option<OpsRestoreRequestRecovery>,
+        use_backup_secrets: Option<bool>,
         operator: Option<&OperatorSigner<'_>>,
     ) -> Result<AppRestored> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "backup", backup)?;
         route::put_some(&mut fields, "recovery", recovery)?;
+        route::put_some(&mut fields, "useBackupSecrets", use_backup_secrets)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

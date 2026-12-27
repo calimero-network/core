@@ -94,6 +94,19 @@ impl RpcRequest {
         })
     }
 
+    /// Whether each entry an append carries is blank or, as its sender says, committed: a voter
+    /// that takes it is asked to confirm no call and no voter change.
+    #[must_use]
+    pub fn asks_for_no_change(&self) -> bool {
+        let Self::Append(r) = self else {
+            return true;
+        };
+        let committed = |index| (r.leader_commit.as_ref()).is_some_and(|c| index <= c.index);
+        (r.entries.iter()).all(|e| {
+            matches!(e.payload, openraft::EntryPayload::Blank) || committed(e.log_id.index)
+        })
+    }
+
     /// What Raft answers an append whose vote is less than `own`, this node's: `own`.
     #[must_use]
     pub fn outdated_append(&self, own: Vote) -> Option<RpcResponse> {
@@ -964,6 +977,43 @@ mod tests {
         StreamAppendError, Transport, Vote,
     };
     use crate::types::{GroupId, NodeId};
+
+    /// A blank entry and a committed one ask for no change; a call or a voter change does.
+    #[test]
+    fn an_append_asks_for_a_change_by_an_entry_not_committed() {
+        use crate::types::{Bytes, Entry, LogId};
+        use openraft::EntryPayload::{Blank, Membership, Normal};
+        let vote = Vote::new_committed(2, 1);
+        let id = |index| LogId::new(vote.leader_id, index);
+        let asks = |payloads: Vec<_>, committed: Option<u64>| {
+            let entries = (3..).zip(payloads).map(|(index, payload)| Entry {
+                log_id: id(index),
+                payload,
+            });
+            let append = RpcRequest::Append(AppendEntriesRequest {
+                vote,
+                prev_log_id: Some(id(2)),
+                entries: entries.collect(),
+                leader_commit: committed.map(id),
+            });
+            !append.asks_for_no_change()
+        };
+        let call = || Normal(Bytes(b"a=1".to_vec()));
+        let voters = || {
+            Membership(openraft::Membership::new_with_defaults(
+                vec![[1].into()],
+                [],
+            ))
+        };
+        assert!(!asks(vec![], None));
+        assert!(!asks(vec![Blank], Some(2)));
+        assert!(!asks(vec![call(), voters(), Blank], Some(4)));
+        for change in [call(), voters()] {
+            assert!(asks(vec![change.clone()], None));
+            assert!(asks(vec![change.clone()], Some(2)));
+            assert!(asks(vec![call(), change, Blank], Some(3)));
+        }
+    }
 
     /// Votes are ordered by term, then node id, then whether a majority granted them.
     #[test]

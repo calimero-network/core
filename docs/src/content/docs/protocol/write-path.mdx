@@ -110,7 +110,9 @@ can later prove which node answered what at which log index.
    the index the entry node's round named (`CallRequest::sys_index`), which
    covers every system write committed before the request arrived, so the call
    costs one read-index round, not two ([One round per
-   request](/protocol/system-group/#one-round-per-request)).
+   request](/protocol/system-group/#one-round-per-request)). Where the app's record
+   then names another group, after a restore or an undo, the call is not run in this
+   one: the node that took the request reads the record again and tries there.
 9. **Answer.** The node that took the request returns the result with a
    [receipt](/protocol/tee-attestation/#receipts) signed by its attested receipt key.
 

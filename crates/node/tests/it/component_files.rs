@@ -1118,6 +1118,42 @@ async fn a_conflicting_entry_removes_the_files_stored_for_it() {
     .await;
 }
 
+/// A call whose group stops taking proposals once its file is stored is answered `503`, and its
+/// bytes are neither charged nor kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_refused_as_its_groups_proposals_end_leaves_no_file() {
+    let f = start().await;
+    let node = Arc::clone(&f.c.nodes[f.leader()].as_ref().unwrap().node);
+    let (before, charged, applied) = (f.blob_counts(), f.charged().await, f.applied());
+    let req = CallRequest::new(
+        f.app.clone(),
+        "putFile".to_owned(),
+        json!({ "len": "100000", "seed": "41" }),
+        Caller::Account {
+            account: f.account().await,
+        },
+    );
+    let (reached, release) = node.hold_next_file_push();
+    // In a task of its own: the call holds its thread while it stores the file.
+    let called = tokio::spawn({
+        let node = Arc::clone(&node);
+        async move { node.call_component(&req).await }
+    });
+    reached.notified().await;
+    assert!(f.charged().await > charged, "the file is counted");
+    node.hosted(&f.app).unwrap().end_proposals();
+    release.notify_one();
+    let e = called.await.unwrap().unwrap_err();
+    assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"), "{e}");
+    f.until_charged(charged).await;
+    f.until("the refused call left its bytes behind", || {
+        f.sweep_past_grace();
+        f.blob_counts() == before
+    })
+    .await;
+    assert_eq!(f.applied(), applied, "nothing was logged");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_bytes_being_pushed_are_bounded_across_calls() {
     let f = start().await;

@@ -22,10 +22,14 @@ class AppRestore:
     Attributes:
         seed (Union[Unset, int]):
         source (Union[Unset, AppRestoreSource]):
+        use_backup_secrets (Union[Unset, bool]):
+        secrets_as_of (Union[Unset, int]):
     """
 
     seed: Union[Unset, int] = UNSET
     source: Union[Unset, "AppRestoreSource"] = UNSET
+    use_backup_secrets: Union[Unset, bool] = UNSET
+    secrets_as_of: Union[Unset, int] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -37,6 +41,10 @@ class AppRestore:
         if not isinstance(self.source, Unset):
             source = self.source.to_dict()
 
+        use_backup_secrets = self.use_backup_secrets
+
+        secrets_as_of = self.secrets_as_of
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -44,6 +52,10 @@ class AppRestore:
             field_dict["seed"] = seed
         if source is not UNSET:
             field_dict["source"] = source
+        if use_backup_secrets is not UNSET:
+            field_dict["useBackupSecrets"] = use_backup_secrets
+        if secrets_as_of is not UNSET:
+            field_dict["secretsAsOf"] = secrets_as_of
 
         return field_dict
 
@@ -61,9 +73,15 @@ class AppRestore:
         else:
             source = AppRestoreSource.from_dict(_source)
 
+        use_backup_secrets = d.pop("useBackupSecrets", UNSET)
+
+        secrets_as_of = d.pop("secretsAsOf", UNSET)
+
         app_restore = cls(
             seed=seed,
             source=source,
+            use_backup_secrets=use_backup_secrets,
+            secrets_as_of=secrets_as_of,
         )
 
         app_restore.additional_properties = d

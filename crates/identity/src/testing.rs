@@ -8,6 +8,7 @@ use crate::webauthn::{Assertion, Registration};
 use crate::{b64url, random, sha256};
 
 /// One passkey held in memory.
+#[derive(Clone)]
 pub struct SoftAuthenticator {
     pkcs8: Vec<u8>,
     credential_id: Vec<u8>,

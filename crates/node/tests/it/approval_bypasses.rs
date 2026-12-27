@@ -198,6 +198,21 @@ async fn a_node_on_an_unapproved_release_reaches_no_app_through_internal_routes(
         ("internal/last-write".into(), false, json!({ "app": app })),
         ("internal/xcalls".into(), false, json!({ "app": app })),
         (
+            "internal/restore-point".into(),
+            false,
+            json!({ "app": app, "op": "secrets", "group": group }),
+        ),
+        (
+            "internal/restore-point".into(),
+            false,
+            json!({ "app": app, "op": "holdSecrets", "request": "r", "source": "s" }),
+        ),
+        (
+            "internal/restore-point".into(),
+            false,
+            json!({ "app": app, "op": "forgetSecrets", "request": "r" }),
+        ),
+        (
             "internal/blob/held".into(),
             false,
             json!({ "app": app, "id": hex::encode([7; 32]) }),
