@@ -947,6 +947,20 @@ cluster an organization's admins also bring people in with their organization
 invites. Where the operator has named the cluster's owner (`--deployers
 owner`), the owner runs all of this instead (`/sign-up`, passkey).
 
+## Stop or restart a node
+
+Send the process SIGTERM (systemd and Docker do) and let it finish.
+It [hands the groups it leads to other nodes](/protocol/replication/#handing-leadership-on) while it
+still serves (up to 3 seconds), cuts its event streams, which clients open again at another node,
+lets other open requests finish (up to 2 seconds) and closes its store (up to 10 seconds).
+Give it 20 seconds before it is killed: systemd's default of 90 seconds is enough, Docker's of 10
+is not (`docker stop --time 20`, `stop_grace_period: 20s`).
+A node killed at any point loses no confirmed write; the groups it still led elect a leader, and
+take no writes until then.
+
+Stop one node at a time, and the next one only once the last is back: a group keeps a leader while
+most of its voters run.
+
 ## Upgrade the cluster's release
 
 A new `merod` reaches production as a new mero-tee release (a new image). An

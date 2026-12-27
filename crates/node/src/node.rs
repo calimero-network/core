@@ -39,6 +39,7 @@ pub mod digests;
 pub(crate) mod disk;
 mod engines;
 mod job;
+mod leads;
 pub(crate) mod org_moves;
 pub(crate) mod org_read;
 pub(crate) mod peers;
@@ -1026,6 +1027,8 @@ pub struct Node {
     /// tasks the node spawns for one item ([`Node::spawn_until_stopped`]) end on it, so none
     /// holds the node, and with it the store and its lock, past the stop.
     pub(crate) stopping: tokio_util::sync::CancellationToken,
+    /// Cancelled once a stop ended the groups. Not `stopping`: open requests still write then.
+    pub(crate) groups_stopped: tokio_util::sync::CancellationToken,
     /// This node, for what a run is handed (its blob host).
     this: Mutex<Weak<Node>>,
     /// The rollback counter's checkpoints (`rollback`), when this node has one.
@@ -1234,6 +1237,32 @@ struct PeerTransport {
     node: Mutex<Weak<Node>>,
 }
 
+impl PeerTransport {
+    /// Runs `send` until the node stopped its groups: a peer that takes a message and does not answer
+    /// would hold the node, and with it the store.
+    fn while_groups_run<T: Send + 'static, F>(
+        &self,
+        send: impl FnOnce(Arc<Node>) -> F,
+    ) -> BoxFuture<Result<T, String>>
+    where
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        const STOPPED: &str = "node is shutting down";
+        let Some(node) = self.node.lock().ok().and_then(|n| n.upgrade()) else {
+            return Box::pin(std::future::ready(Err(STOPPED.to_owned())));
+        };
+        let stopped = node.groups_stopped.clone();
+        let send = send(node);
+        Box::pin(async move {
+            tokio::select! {
+                biased;
+                () = stopped.cancelled() => Err(STOPPED.to_owned()),
+                answer = send => answer,
+            }
+        })
+    }
+}
+
 impl Transport for PeerTransport {
     fn send(
         &self,
@@ -1242,9 +1271,7 @@ impl Transport for PeerTransport {
         group: GroupId,
         request: RpcRequest,
     ) -> BoxFuture<Result<RpcResponse, String>> {
-        let node = self.node.lock().ok().and_then(|n| n.upgrade());
-        Box::pin(async move {
-            let node = node.ok_or("node is shutting down")?;
+        self.while_groups_run(move |node| async move {
             // The id decides where it goes: the membership's address is only a hint.
             let addr = node
                 .replica_addr(target)
@@ -1277,9 +1304,7 @@ impl Transport for PeerTransport {
         _addr: String,
         items: Vec<(GroupId, RpcRequest)>,
     ) -> BoxFuture<Result<Vec<Result<RpcResponse, String>>, String>> {
-        let node = self.node.lock().ok().and_then(|n| n.upgrade());
-        Box::pin(async move {
-            let node = node.ok_or("node is shutting down")?;
+        self.while_groups_run(move |node| async move {
             let addr = node
                 .replica_addr(target)
                 .ok_or_else(|| format!("node {target} is not a node of this cluster"))?;
@@ -2103,6 +2128,7 @@ impl Node {
             secret_ceilings,
             starting: tokio::sync::Mutex::new(()),
             stopping: tokio_util::sync::CancellationToken::new(),
+            groups_stopped: tokio_util::sync::CancellationToken::new(),
             this: Mutex::new(Weak::new()),
             checkpoints,
         });
@@ -3274,6 +3300,19 @@ impl Node {
             .collect()
     }
 
+    /// Test hook: the id of every group this node leads now.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn groups_led(&self) -> BTreeSet<GroupId> {
+        let (families, _) = self.control_groups(None, usize::MAX);
+        let mut all: Vec<calimero_log::Status> = families.into_iter().map(|(_, _, s)| s).collect();
+        let apps = self.apps.read();
+        let apps = apps.unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.extend(apps.values().map(|g| g.status()));
+        all.retain(|s| s.is_leader);
+        all.into_iter().map(|s| s.group).collect()
+    }
+
     /// Test hook: this node's replica of session group `k`.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -3693,10 +3732,7 @@ impl Node {
     }
 
     /// Keep session group `k` in step, on the node that leads it: root's marks,
-    /// its voters the system group's, and its leadership on its preferred
-    /// voter (`k` modulo the voters, in order), so the session groups' write
-    /// load spreads over the system voters rather than piling on the node
-    /// that formed them all.
+    /// and its voters the system group's.
     async fn tend_session_group(&self, k: u32, g: &Arc<Group<SystemMachine>>) {
         if !g.status().is_leader {
             return;
@@ -3727,21 +3763,6 @@ impl Node {
         struck.retain(|id| g.status().learners.contains(id));
         if !write_in_flight(g) {
             let _cut = within_step(g.remove_learners(struck, system_write_deadline())).await;
-        }
-        // Spread leadership only over a membership that has settled on the
-        // system voters: handing a group to a voter on its way out (removed, or
-        // stopped) would leave it leaderless.
-        let mut voters = g.status().voters;
-        voters.sort_unstable();
-        let mut system = self.system.status().voters;
-        system.sort_unstable();
-        if voters != system {
-            return;
-        }
-        if let Some(preferred) = voters.get(k as usize % voters.len().max(1)) {
-            if *preferred != self.config.node_id {
-                let _moved = g.transfer_leader(*preferred).await;
-            }
         }
     }
 
@@ -5902,13 +5923,9 @@ impl Node {
     /// Ask the voter furthest along, of those that answer and are not struck, to lead the system
     /// group. With none, this node leads on, and asks again on a later pass.
     async fn hand_on_the_system_group(&self) {
-        let answering = self.system.answering();
-        let left = self.sys(|s| s.fleet.removed_nodes.clone());
-        let replication = self.system.metrics().replication.unwrap_or_default();
-        let fit = self.system.status().voters.into_iter();
-        let fit = fit.filter(|v| answering.contains(v) && !left.contains(v));
-        let next = fit.max_by_key(|v| replication.get(v).cloned().flatten().map(|l| l.index));
-        if let Some(next) = next {
+        let voters = self.system.status().voters;
+        let fit = self.fit_to_lead(&self.system, voters, &self.system.answering(), 0);
+        if let Some(next) = fit.first().copied() {
             if let Err(e) = self.system.hand_lead_to(next).await {
                 debug!(next, error = %e, "the lead was not handed on");
             }

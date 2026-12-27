@@ -499,7 +499,7 @@ impl Five {
         })
         .await;
         for id in self.stop {
-            self.c.stop(usize::try_from(id).unwrap() - 1).await;
+            self.c.crash(usize::try_from(id).unwrap() - 1).await;
         }
         // A leader answers for as long as its lease lasts.
         let deadline = tokio::time::Instant::now() + FOUNDED;

@@ -212,7 +212,7 @@ fn frame(n: Notice) -> Event {
 /// system entry, judges the holder again and marks the views that read the directory), runs
 /// what is due (the first change at once, then at most once per watch interval, or at once
 /// when a client resumes), and forgets the stream once it has been without a client for
-/// [`crate::watch::RESUME_GRACE`] or the app leaves this node.
+/// [`crate::watch::RESUME_GRACE`], the app leaves this node or the node stops.
 async fn drive(
     node: Arc<Node>,
     stream: Arc<WatchStream>,
@@ -263,6 +263,7 @@ async fn drive(
                 }
             }
             () = stream.wake.notified() => {}
+            () = node.stopping.cancelled() => break,
         }
         next = flush(&node, &stream).await;
     }

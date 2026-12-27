@@ -243,8 +243,8 @@ async fn a_survivor_s_backup_that_does_not_open_is_written_again() {
     let ops = c.client(2);
     ops.use_api_key("ops-secret").await;
     back_up_until_idle(&node).await;
-    c.stop(0).await;
-    c.stop(1).await;
+    c.crash(0).await;
+    c.crash(1).await;
     back_up_until_idle(&node).await;
 
     let session = backup::session_subject(0);

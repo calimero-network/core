@@ -289,6 +289,67 @@ async fn a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease
     assert!(asked(log).await, "the same vote, after the hold");
 }
 
+/// Writes at `at` without a pause, four at a time, until dropped.
+fn constant_writes(c: &Cluster, at: NodeId) -> tokio::task::JoinSet<()> {
+    let mut writers = tokio::task::JoinSet::new();
+    for _ in 0..4 {
+        let group = Arc::clone(&c.groups[&at]);
+        let _task = writers.spawn(async move {
+            loop {
+                let write = |_: &Kv, _: u64| Proposal::Append(b"other=1".to_vec());
+                let _written = group.propose(write, testing::soon()).await;
+            }
+        });
+    }
+    writers
+}
+
+/// `reads` strong reads, one after the other, of a leader whose followers' answers take `ms`, while
+/// it writes without a pause or not at all: how long each took, or why it was refused.
+async fn slow_reads(writes: bool, ms: u64, reads: usize) -> Vec<Result<Duration, WriteError>> {
+    let c = cluster_with(false, 200, 1_200, 2_400).await;
+    let l = c.leader(None).await;
+    c.put(l, "k=1").await;
+    *c.net.answers_take.lock().unwrap() = Duration::from_millis(ms);
+    let _writers = writes.then(|| constant_writes(&c, l));
+    let mut took = Vec::new();
+    for _ in 0..reads {
+        let asked = std::time::Instant::now();
+        let read = c.strong(l, "k").await;
+        took.push(read.map(|_| asked.elapsed()));
+    }
+    took
+}
+
+/// A leader whose followers answer slowly still confirms that it leads: an answer that comes after
+/// its round ended counts for the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_answers_confirm_a_leader() {
+    let (in_use, writing) = tokio::join!(slow_reads(false, 180, 12), slow_reads(true, 300, 6));
+    for (case, reads) in [("in use", in_use), ("constant writes", writing)] {
+        assert!(reads.iter().all(Result::is_ok), "{case}: {reads:?}");
+    }
+}
+
+/// A lease counts from before its check began, also when a later round confirmed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lease_counts_from_before_the_first_round() {
+    let c = cluster_with(true, 200, 2_000, 4_000).await;
+    let l = c.leader(None).await;
+    c.put(l, "k=1").await;
+    *c.net.answers_take.lock().unwrap() = Duration::from_millis(300);
+    let _writers = constant_writes(&c, l);
+    let asked = tokio::time::Instant::now();
+    let _read = c.strong(l, "k").await.unwrap();
+    assert!(asked.elapsed() > Duration::from_millis(200), "one round");
+    let _new = c.net.cut.lock().unwrap().insert(l);
+    let _leased = c.strong(l, "k").await.unwrap();
+    // The lease lasts 1.8 s, a round 0.2 s.
+    tokio::time::sleep_until(asked + Duration::from_millis(1_900)).await;
+    let read = tokio::time::timeout(Duration::from_millis(50), c.strong(l, "k")).await;
+    assert!(!matches!(read, Ok(Ok(_))), "past the lease: {read:?}");
+}
+
 /// Three nodes whose leases outlast the test, `k=old` written, and the leader.
 async fn long_leases() -> (Cluster, NodeId) {
     let c = cluster_with(true, 50, 5_000, 6_000).await;

@@ -512,6 +512,9 @@ It starts a cluster of both releases, stops one replica of an app until the othe
 The returning node takes no snapshot of its own, so `calimero_group_snapshot_index` past what it had applied proves that the leader's arrived.
 In between, a node on this tree that has cut its log and keeps no snapshot file goes back to the pinned release, which makes its own snapshot and goes on.
 
+**A stop beside the release.** The same job runs `crates/node/tests/fault/upgrade_stops.py`: a node on this tree leads an app whose other replicas run the pinned release, and stops on SIGTERM.
+One of them must lead the app within 2 seconds, sooner than an election would have it.
+
 What is written and checked lives in cases, `upgrade_cases/NN_*.py`, each a
 `Case` with `seed`, `mixed`, `verify` and `extend` steps (the
 [module's docstring](https://github.com/calimero-network/core/blob/master/crates/node/tests/fault/upgrade_path.py)
