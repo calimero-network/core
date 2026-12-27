@@ -1853,6 +1853,7 @@ async fn an_undo_is_not_done_on_a_node_behind_on_the_system_log() {
     let point = restore_point(&w).await;
     assert_eq!(point.node, node(&w, other).config.node_id, "{point:?}");
     let on = alice_on(&w, at).await;
+    common::another_leads_org(&w.c.nodes, at, &w.org).await;
     let data = data_dir(&w, at);
     let (seed, app) = (Arc::clone(node(&w, other)), w.app.clone());
     let release = async {
@@ -1893,6 +1894,7 @@ async fn an_undo_is_done_though_its_seed_is_behind_on_the_system_log() {
     let point = restore_point(&w).await;
     assert_eq!(point.node, node(&w, other).config.node_id, "{point:?}");
     let on = alice_on(&w, at).await;
+    common::another_leads_org(&w.c.nodes, other, &w.org).await;
     let (asks, seed) = (Arc::clone(node(&w, at)), data_dir(&w, other));
     let (app, before) = (w.app.clone(), group_of(&w, at));
     let behind = async {

@@ -25,7 +25,7 @@ use calimero_node::Running;
 use calimero_sealed::client::SealedTransport as SealedClient;
 use serde_json::{json, Value};
 
-use crate::harness;
+use crate::{common, harness};
 
 use harness::{kv_wasm, signed_up, typed, wire, Cluster};
 use reqwest::Method;
@@ -1485,7 +1485,9 @@ async fn follower_of(c: &Cluster, org: &str, held: Held) -> usize {
         },
     )
     .await;
-    found.expect("a node that does not lead the group")
+    let found = found.expect("a node that does not lead the group");
+    common::another_leads_org(&c.nodes, found, org).await;
+    found
 }
 
 /// Which group a node's applies are held back on.
