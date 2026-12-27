@@ -992,28 +992,35 @@ async fn a_units_member_moved_already_is_done_where_its_instance_failed() {
 }
 
 /// A member follows its instance, whichever of the two moved to another organization during the run.
+async fn a_units_member_follows_its_instance(instance_moves: bool) {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let [notes, kv, org] = two_releases_of_a_unit(&alice, true, KV_CODES).await;
+    written(&alice, &kv).await;
+    hold_restore_points(&c, &kv, true);
+    let run = alice.apps();
+    let run = run.upgrade_unit(&notes, "0.2.0", None, Some(&mut pk)).await;
+    let run = wire(run.unwrap());
+    restore_point_waits(&c, &kv).await;
+    let moves = if instance_moves { &notes } else { &kv };
+    let _other = moved_out(&c, &alice, &mut pk, (moves, &org), true).await;
+    hold_restore_points(&c, &kv, false);
+    let status = finished_run(&alice, &org, run["runId"].as_str().unwrap()).await;
+    let case = format!("instance moves: {instance_moves}: {status}");
+    assert!(run_apps(&status, "failed").is_empty(), "{case}");
+    assert_eq!(version_of(&alice, &kv).await, "0.1.1", "{case}");
+    let (named, runs) = codes_of(&c, &kv).await;
+    assert_eq!(runs, Some(named), "{case}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_units_member_follows_its_instance_across_organizations() {
-    for instance_moves in [false, true] {
-        let c = Cluster::start(3).await;
-        let (alice, mut pk) = signed_up(&c, 0, "alice").await;
-        let [notes, kv, org] = two_releases_of_a_unit(&alice, true, KV_CODES).await;
-        written(&alice, &kv).await;
-        hold_restore_points(&c, &kv, true);
-        let run = alice.apps();
-        let run = run.upgrade_unit(&notes, "0.2.0", None, Some(&mut pk)).await;
-        let run = wire(run.unwrap());
-        restore_point_waits(&c, &kv).await;
-        let moves = if instance_moves { &notes } else { &kv };
-        let _other = moved_out(&c, &alice, &mut pk, (moves, &org), true).await;
-        hold_restore_points(&c, &kv, false);
-        let status = finished_run(&alice, &org, run["runId"].as_str().unwrap()).await;
-        let case = format!("instance moves: {instance_moves}: {status}");
-        assert!(run_apps(&status, "failed").is_empty(), "{case}");
-        assert_eq!(version_of(&alice, &kv).await, "0.1.1", "{case}");
-        let (named, runs) = codes_of(&c, &kv).await;
-        assert_eq!(runs, Some(named), "{case}");
-    }
+async fn a_units_member_that_moved_follows_its_instance_across_organizations() {
+    a_units_member_follows_its_instance(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_units_member_follows_its_instance_that_moved_across_organizations() {
+    a_units_member_follows_its_instance(true).await;
 }
 
 /// Where a unit's instance is undone before its run came to a member, that member stays too, but
