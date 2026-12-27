@@ -273,9 +273,18 @@ async fn the_genesis_is_the_founders_whichever_node_leads() {
         })
     })
     .await;
-    let raft = nodes[0].node.system.raft();
-    raft.trigger().transfer_leader(2).await.unwrap();
-    leads(&nodes[1]).await;
+    // Asked again while another leads: one ask may be lost, or lose to an election.
+    harness::poll::eventually(EVENTUALLY_DEADLINE, "the second node leads", || async {
+        for n in nodes.iter().filter(|n| n.node.system.status().is_leader) {
+            let raft = n.node.system.raft();
+            if n.node.config.node_id != 2 {
+                raft.trigger().transfer_leader(2).await.unwrap();
+            }
+        }
+        let leads = nodes[1].node.system.status().is_leader;
+        leads.then_some(()).ok_or("not yet")
+    })
+    .await;
     // Several passes (one each 500 ms).
     tokio::time::sleep(Duration::from_secs(2)).await;
     for n in &nodes {
