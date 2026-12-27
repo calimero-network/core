@@ -367,27 +367,7 @@ async fn app_undo(
         }
         shown.push(part);
         let replicas = match &rp.file {
-            Some(f) => {
-                let mut r = vec![f.node];
-                r.extend(node.sys(|s| {
-                    a.replicas
-                        .iter()
-                        .copied()
-                        .filter(|id| *id != f.node && s.replica_node(id).is_some())
-                        .collect::<Vec<_>>()
-                }));
-                r.truncate(a.replicas.len().max(1));
-                for id in &r {
-                    let release = node.release_of_node(*id).await;
-                    if !node.sys(|s| s.release_may_hold(a, release.as_deref())) {
-                        return Err(ApiError::forbidden(&format!(
-                            "node {id} runs release {}, which is not approved for this app",
-                            release.as_deref().unwrap_or("(not attested yet)")
-                        )));
-                    }
-                }
-                r
-            }
+            Some(f) => super::restore::restored_replicas(&node, a, f.node).await?,
             None => Vec::new(),
         };
         let _prev = apps.insert(a.app_id.clone(), replicas);
