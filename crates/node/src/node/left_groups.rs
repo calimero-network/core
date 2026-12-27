@@ -63,7 +63,8 @@ impl Node {
         };
         let app_id = g.read_local(|m, _| m.app_id.clone());
         if let Err(e) = self.edit_noted(|noted| drop(noted.insert(group, app_id.clone()))) {
-            warn!(group, error = %e, "a group an app left stays: that it was left is not recorded");
+            let error_kind = crate::log_safe::kind(e.as_ref());
+            warn!(group, error_kind = %error_kind, "a group an app left stays: that it was left is not recorded");
             return true;
         }
         if !self.under_restore(&app_id) {
@@ -119,7 +120,8 @@ impl Node {
         let noted = match self.noted() {
             Ok(noted) => noted,
             Err(e) => {
-                warn!(error = %e, "the groups noted as left do not read, and stay");
+                let error_kind = crate::log_safe::kind(e.as_ref());
+                warn!(error_kind = %error_kind, "the groups noted as left do not read, and stay");
                 return;
             }
         };
@@ -133,7 +135,10 @@ impl Node {
                         info!(group, app = %app_id, "deleted a group its app left");
                         self.forget_noted(group);
                     }
-                    Err(e) => warn!(group, error = %e, "a group an app left stays for now"),
+                    Err(e) => {
+                        let error_kind = crate::log_safe::kind(e.as_ref());
+                        warn!(group, error_kind = %error_kind, "a group an app left stays for now");
+                    }
                 },
                 Some(false) => self.forget_noted(group),
                 None => return,
