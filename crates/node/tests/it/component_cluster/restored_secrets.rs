@@ -2086,7 +2086,6 @@ async fn sent_again(filled: bool, to_another: bool) {
 async fn an_undo_sent_again_says_as_of_when_the_first_read_its_secrets() {
     let mut w = world(|_| {}).await;
     w.upgraded().await;
-    let old = w.group();
     let point = (w.node(0)).sys(|s| s.apps.records[&w.app].restore_point.clone());
     let seed = usize::try_from(point.unwrap().file.unwrap().node).unwrap() - 1;
     let data = w.data(0);
@@ -2099,8 +2098,9 @@ async fn an_undo_sent_again_says_as_of_when_the_first_read_its_secrets() {
     w.set("REPLACED", "newest").await;
     w.silence(true);
     hold_undos(&data, None);
-    let filled = || (w.node(seed).hosted(&w.app)).is_some_and(|g| g.id() != old);
-    crate::harness::poll::until(LONG, "the first filled its group", filled).await;
+    // Only there has it asked in vain: the node may host the new group before.
+    let reached = || calimero_node::testing::seeds_reached(&w.data(seed)) > 0;
+    crate::harness::poll::until(LONG, "the first is at its seed", reached).await;
     w.silence(false);
     past(read).await;
     let again = w.undo_begun().await.await.unwrap().unwrap();
