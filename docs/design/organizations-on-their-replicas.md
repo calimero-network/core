@@ -314,8 +314,8 @@ is the exception.
    the chosen organization it answers `503`.
 3. Done (on [calimero-network/core#5851](https://github.com/calimero-network/core/pull/5851)):
    from `TenantsOnReplicas` on, `Node::meant_to_hold` decides who holds a tenant group: the
-   voters root names (`group_voters`, else `founding`), a node whose own copy says it votes, and
-   the replicas of the organization's apps (`SystemMachine::apps_on`). The group's voting leader
+   voters root names (`group_voters`, else `founding`), a node whose own copy says it votes until
+   that copy has known no leader for `read_wait` (2 s), and the replicas of the organization's apps (`SystemMachine::apps_on`). The group's voting leader
    adds the replicas as learners and removes every other learner (`Node::tend_tenant_learners`,
    `calimero_log::Group::remove_learners`); a node no longer meant to hold a group drops its copy
    after `TENANT_DROP_GRACE` (10 s), so a move does not drop and catch up a copy in a turn. A

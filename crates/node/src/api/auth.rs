@@ -143,7 +143,7 @@ async fn begin_rp_id(node: &Node, origin: Option<&str>) -> Result<String, ApiErr
     let mut found = app_origin(node, origin);
     if found.is_none() {
         // Registered through another node a moment ago, perhaps.
-        let _caught_up = node.sys_fresh().await;
+        crate::node::require_caught_up(node.sys_fresh().await)?;
         found = app_origin(node, origin);
     }
     found.map(|a| a.rp_id.unwrap_or(cluster)).ok_or_else(|| {
@@ -479,7 +479,7 @@ async fn finish_registration(
     let (made_on, relying) = match page {
         Some(_) => (None, account_page_rp(node)),
         None => {
-            let app = claimed_app(node, &body.registration.client_data_json).await;
+            let app = claimed_app(node, &body.registration.client_data_json).await?;
             let relying = rp_with(rp(node), app.as_ref());
             (app, relying)
         }
@@ -616,7 +616,7 @@ async fn sign_up_confirmed(
         // From the origin the sign-up came from: the package's (the registered
         // origin itself, for one), or the cluster's.
         let from = claimed_app(node, &confirm.assertion.client_data_json)
-            .await
+            .await?
             .filter(|a| {
                 app.as_deref() == Some(a.package.as_str())
                     && a.registered() == origin
@@ -666,15 +666,16 @@ async fn sign_up_confirmed(
     let mut spent = None;
     if let Some(r) = &invite {
         let org_of = || node.sys(|s| s.orgs.invite_org.get(&r.invite_key).cloned());
-        let org = match org_of() {
-            Some(org) => Some(org),
-            None => {
-                let _caught_up = node.sys_fresh().await;
-                org_of()
-            }
+        let key = &r.invite_key;
+        let on_root = || {
+            node.sys(|s| s.sign_up.invites.contains_key(key) || s.orgs.invites.contains_key(key))
         };
-        if let Some(org) = org.filter(|_| node.sys(|s| !s.orgs.invites.contains_key(&r.invite_key)))
-        {
+        let mut org = org_of();
+        if org.is_none() && !on_root() {
+            crate::node::require_caught_up(node.sys_fresh().await)?;
+            org = org_of();
+        }
+        if let Some(org) = org.filter(|_| !on_root()) {
             let _joined = node
                 .sys_write(&SystemCmd::RedeemInvite {
                     invite_key: r.invite_key.clone(),

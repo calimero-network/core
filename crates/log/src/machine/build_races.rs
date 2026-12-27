@@ -224,3 +224,27 @@ async fn a_build_that_ends_after_a_replace_never_serves_the_state_before() {
     );
     assert_eq!(built(&sm.db, snapshot).await, (3, replaced));
 }
+
+/// An install that waits while its group is removed writes nothing: the data the removal left is
+/// the group's next start's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_install_that_waits_for_a_removal_writes_nothing() {
+    let leader_dir = tempfile::tempdir().unwrap();
+    let follower_dir = tempfile::tempdir().unwrap();
+    let (follower, meta, file) = follower_receiving(leader_dir.path(), follower_dir.path()).await;
+    let removal = follower.state.lock_snapshot_record();
+    let mut installing = follower.clone();
+    let install = std::thread::spawn(move || installing.install(&meta, file));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!install.is_finished(), "the install waits for the removal");
+    follower.state.flags.removed.store(true, Ordering::Release);
+    drop(removal);
+
+    let refused = install.join().unwrap().unwrap_err();
+    assert!(refused.to_string().contains("was removed"), "{refused}");
+    let next = follower.state.generation.load(Ordering::Acquire) + 1;
+    let db = Arc::clone(&follower.db);
+    assert_eq!(crate::store::load_generation(&db, GROUP).unwrap() + 1, next);
+    let staged = GroupState::new(db, GROUP, next);
+    assert_eq!(staged.get(b"x"), None, "nor a row of its state");
+}

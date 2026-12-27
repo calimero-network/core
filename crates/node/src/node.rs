@@ -72,9 +72,9 @@ pub use component::{AttemptLimits, ComputeLimits};
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 pub use peers::{
-    takes_unbound_receipt_key, Issuer, PeerIdentity, APPLIED_GROUP_HEADER, APPLIED_INDEX_HEADER,
-    ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS, ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS,
-    PEER_NODE_HEADER, WRITE_WITHIN_HEADER,
+    takes_unbound_receipt_key, Issuer, PeerIdentity, Unidentified, APPLIED_GROUP_HEADER,
+    APPLIED_INDEX_HEADER, ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS, ISSUER_WARM_EVERY,
+    MAX_CONCURRENT_ISSUER_ATTESTS, PEER_NODE_HEADER, WRITE_WITHIN_HEADER,
 };
 
 pub use component::BodyHold;
@@ -813,6 +813,9 @@ pub struct Node {
     /// When this node first found each tenant group it hosts no longer meant for it
     /// (`Node::meant_to_hold`); dropped after [`TENANT_DROP_GRACE`].
     unmeant_since: Mutex<HashMap<crate::types::OrgId, tokio::time::Instant>>,
+    /// The tenant groups this node kept as it stopped them, not running yet
+    /// (`Node::start_kept_tenant`).
+    kept_tenants: Mutex<BTreeMap<crate::types::OrgId, GroupId>>,
     /// Held while this node backs up (`Node::back_up`): the backup every 60 seconds and
     /// one the operator asks for would otherwise copy the same snapshot into the same
     /// temporary file of `--backup-dir`, and the second to rename it fails.
@@ -1007,6 +1010,8 @@ pub struct Node {
     pub checkpoints: Option<Arc<crate::rollback::Checkpoints>>,
     /// The system group's read-index rounds, shared by concurrent `sys_fresh`.
     sys_reads: ReadRounds,
+    /// The rounds on root that refusals of peers wait for (`Node::caught_up_to_refuse`).
+    refusal_rounds: PacedRounds,
     /// The operator's choice of the app groups' read lease; `None` is `auto`.
     app_read_lease: Option<bool>,
     /// Each asked node's last answer to `internal/clock`.
@@ -1119,6 +1124,37 @@ fn rounds_of(all: &Mutex<HashMap<GroupId, Arc<ReadRounds>>>, group: GroupId) -> 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     Arc::clone(rounds.entry(group).or_default())
+}
+
+/// [`ReadRounds`] that begin at least [`REFUSAL_ROUND_EVERY`] apart.
+#[derive(Default)]
+struct PacedRounds {
+    rounds: ReadRounds,
+    /// When the next round may begin. Read and set only by the caller whose turn it is.
+    next: Mutex<Option<tokio::time::Instant>>,
+}
+
+impl PacedRounds {
+    /// The index of a round begun after this caller arrived ([`ReadRounds::round`]).
+    async fn round<F>(&self, read: F) -> Option<u64>
+    where
+        F: Future<Output = Option<u64>>,
+    {
+        let next = || {
+            self.next
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let paced = async {
+            let due = *next();
+            if let Some(due) = due {
+                tokio::time::sleep_until(due).await;
+            }
+            *next() = Some(tokio::time::Instant::now() + REFUSAL_ROUND_EVERY);
+            read.await
+        };
+        self.rounds.round(Duration::ZERO, Box::pin(paced)).await
+    }
 }
 
 /// A system-family group's read index as its leader answers a peer
@@ -1450,6 +1486,10 @@ pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// leader answered one.
 pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
 
+/// The least time between two rounds on root this node begins before it refuses its peers
+/// (`Node::caught_up_to_refuse`).
+pub const REFUSAL_ROUND_EVERY: Duration = Duration::from_millis(200);
+
 /// How often a node asks each other node that can vote for its clock source.
 pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
 
@@ -1478,6 +1518,7 @@ pub const SYSTEM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// before its own commit. A write past it may still commit: the caller retries with the same
 /// idempotency key, or a later pass redoes the step from state.
 pub const APP_WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+const TAKE_OUT_WITHIN: Duration = Duration::from_secs(5); // see [`take_out_deadline`]
 
 /// How long a token refresh may take, all its writes and waits included: under the 30 s at which
 /// the proxy in front of merod cuts it off, which would lose the token it made.
@@ -1591,6 +1632,12 @@ pub(crate) fn app_write_deadline() -> calimero_log::Deadline {
     tokio::time::Instant::now() + APP_WRITE_TIMEOUT
 }
 
+/// The deadline of taking the nodes a move dropped out of the app's group: a move that is done
+/// answers after it, and the group's leader tries again later.
+pub(crate) fn take_out_deadline() -> calimero_log::Deadline {
+    tokio::time::Instant::now() + TAKE_OUT_WITHIN
+}
+
 /// How long root's leader leaves a recorded sign-up to its own request before it drives the
 /// invite's unbind itself (`Node::settle_sign_ups`).
 pub const SIGN_UP_SETTLE_GRACE: Duration = Duration::from_secs(5);
@@ -1615,7 +1662,7 @@ pub(crate) fn require_caught_up(fresh: bool) -> Result<(), ApiError> {
 
 /// The answer of a node that could not catch up in time to judge a request itself.
 pub(crate) fn behind() -> ApiError {
-    ApiError::unavailable(BEHIND)
+    ApiError::unavailable_now(BEHIND)
 }
 
 /// What an upgrade run is told of an app it upgraded already (`RUN_UPGRADED`): done, no failure.
@@ -1957,6 +2004,7 @@ impl Node {
             founding_seen: Mutex::default(),
             openings: Mutex::default(),
             unmeant_since: Mutex::default(),
+            kept_tenants: Mutex::default(),
             backing_up: tokio::sync::Mutex::new(()),
             backup_asked: tokio::sync::Mutex::new(()),
             backups_checked: Mutex::new(None),
@@ -2031,6 +2079,7 @@ impl Node {
             compute: component::ComputeState::default(),
             runs_kick: Arc::new(tokio::sync::Notify::new()),
             sys_reads: ReadRounds::default(),
+            refusal_rounds: PacedRounds::default(),
             app_read_lease,
             clock_sources: Mutex::default(),
             lease_blockers: Mutex::default(),
@@ -2170,17 +2219,18 @@ impl Node {
     /// `CreateOrg` commits on root), so a command routed to it finds it. Gives up
     /// at `deadline`; the write then falls back to the root group and the caller
     /// surfaces its refusal, as a system write that never found a leader does.
+    /// `false`: root names no such organization here, and this node could not catch up with it.
     pub(crate) async fn await_tenant_ready(
         &self,
         org: &crate::types::OrgId,
         deadline: tokio::time::Instant,
-    ) {
+    ) -> bool {
         // An organization root's directory does not name, once caught up, has no tenant group to
         // wait for: the command is refused as it stands, at once rather than after the deadline.
         if !self.sys(|s| s.orgs.records.contains_key(org)) {
-            let _caught_up = self.sys_fresh().await;
+            let caught_up = self.sys_fresh().await;
             if !self.sys(|s| s.orgs.records.contains_key(org)) {
-                return;
+                return caught_up;
             }
         }
         loop {
@@ -2191,7 +2241,7 @@ impl Node {
                 .get(org)
                 .is_some_and(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)));
             if ready || tokio::time::Instant::now() >= deadline {
-                return;
+                return true;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -2257,8 +2307,7 @@ impl Node {
         // As of a round of the organization's tenant group: a demotion committed there
         // before the request is in the standing the command carries.
         require_caught_up(self.org_fresh(org).await)?;
-        let standing = self.sys_org(org, |s| s.orgs.records.get(org).map(|o| Box::new(cut(o))));
-        Ok((standing, false))
+        Ok((self.own_copy_of(org, |o| Box::new(cut(o)))?, false))
     }
 
     /// [`Node::standing`] of `account`, and on `teams`, for a command that carries one only once
@@ -2779,7 +2828,10 @@ impl Node {
     /// call).
     async fn org_fresh_with(&self, org: &str, lease: Duration) -> bool {
         let wait = CatchUp::on(self.tenant_group_of(org));
-        wait.ended(self.org_caught_up(org, lease).await)
+        let caught_up = wait.ended(self.org_caught_up(org, lease).await);
+        #[cfg(feature = "testing")]
+        self.confirmed_held().await;
+        caught_up
     }
 
     fn tenant_group_of(&self, org: &str) -> Option<GroupId> {
@@ -2805,9 +2857,19 @@ impl Node {
         // tenant's and not root's mirror of it (`Node::tenant_holds`).
         if !self.tenant_holds(org) {
             let deadline = tokio::time::Instant::now() + self.catch_up_wait();
-            self.await_tenant_ready(&org.to_owned(), deadline).await;
+            let _known = self.await_tenant_ready(&org.to_owned(), deadline).await;
         }
-        self.tenant_fresh_with(org, lease).await == Some(true)
+        let caught_up = self.tenant_fresh_with(org, lease).await == Some(true);
+        // Its caller reads the copy next: that stays the one that answers for `read_wait`.
+        if let Some(g) = self.hosted_tenant_copy(org).filter(|_| caught_up) {
+            g.count_leaderless_anew();
+        }
+        // A new group gets its record from its first leader: awaited, as the caller reads it next.
+        if caught_up && !self.tenant_holds(org) {
+            let deadline = tokio::time::Instant::now() + self.catch_up_wait();
+            let _known = self.await_tenant_ready(&org.to_owned(), deadline).await;
+        }
+        caught_up
     }
 
     /// Root, and organization `org`'s tenant group when given, as of rounds begun after the
@@ -2828,7 +2890,8 @@ impl Node {
     /// rounds begun after it arrived.
     pub(crate) async fn org_fresh_from(&self, index: Option<u64>, org: &str) -> bool {
         let (root, tenant) = tokio::join!(self.sys_fresh_from(index), self.org_fresh(org));
-        root && tenant
+        // The caller reads this node's copy next.
+        root && tenant && !self.reads_org_remotely(org)
     }
 
     /// How far this node applied organization `org`, for another replica to catch up to
@@ -3149,6 +3212,20 @@ impl Node {
     #[must_use]
     pub fn tenant_replica(&self, org: &str) -> Option<Arc<Group<SystemMachine>>> {
         self.hosted_tenant(org)
+    }
+
+    /// Test hook: this node's copy of organization `org`'s tenant group, meant to hold it or not.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn tenant_copy(&self, org: &str) -> Option<Arc<Group<SystemMachine>>> {
+        self.hosted_tenant_copy(org)
+    }
+
+    /// Test hook: how many tenant groups this node kept and could not start yet.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn kept_tenants_waiting(&self) -> usize {
+        self.kept_tenants.lock().map_or(0, |k| k.len())
     }
 
     /// Test hook: the status of organization `org`'s tenant group on this node.
@@ -3964,7 +4041,7 @@ impl Node {
         // A new organization's tenant may not be seeded here yet: wait for it as
         // the propose does, and leave a command it still cannot judge to `apply`.
         if let crate::system::shard::ShardId::Tenant(org) = &routed {
-            self.await_tenant_ready(org, deadline).await;
+            let caught_up = self.await_tenant_ready(org, deadline).await;
             let ready = self
                 .hosted_tenant(org)
                 .is_some_and(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)));
@@ -3972,6 +4049,7 @@ impl Node {
                 // An organization root's directory does not name (`await_tenant_ready` caught it
                 // up) has no group to apply the command: refused here, never logged.
                 if !self.sys(|s| s.orgs.records.contains_key(org)) {
+                    require_caught_up(caught_up)?;
                     return Err(ApiError::not_found("no such organization"));
                 }
                 return Ok(false);
@@ -4188,7 +4266,7 @@ impl Node {
             }
         }
         if let crate::system::shard::ShardId::Tenant(org) = &shard {
-            self.await_tenant_ready(org, deadline).await;
+            let _known = self.await_tenant_ready(org, deadline).await;
             // The tenant applies it against its replica of root's registries:
             // bring that replica to the root state this request read first.
             if sync && !keeps_shards_in_step(cmd) {
@@ -4553,6 +4631,21 @@ impl Node {
             }
             tokio::time::sleep(SYS_FRESH_RETRY).await;
         }
+    }
+
+    /// Whether this node caught up with root as of the call, within `Config::read_wait`.
+    /// Refusals share their rounds, begun at least [`REFUSAL_ROUND_EVERY`] apart.
+    pub(crate) async fn caught_up_to_refuse(&self) -> bool {
+        let wait = CatchUp::on(None);
+        let caught_up = async {
+            let round = self.refusal_rounds.round(self.sys_round(Duration::ZERO));
+            match round.await {
+                Some(i) => self.system.wait_applied(i, self.config.read_wait).await,
+                None => false,
+            }
+        };
+        let caught_up = tokio::time::timeout(self.config.read_wait, caught_up).await;
+        wait.ended(caught_up.unwrap_or(false))
     }
 
     /// The index of a read-index round begun after this caller arrived,
@@ -5037,6 +5130,41 @@ impl Node {
             turn,
             _held: held,
         }
+    }
+
+    /// Take out of `app`'s group, on its leader, the learners its record does not name: a move
+    /// that dropped them as voters ended without doing it. One under way names old and new nodes.
+    /// In a task of its own, as a group without a majority would hold up the pass.
+    fn take_out_dropped(&self, app: &AppRecord, g: &Arc<Group<AppMachine>>) {
+        let dropped = |g: &Group<AppMachine>, app: &AppRecord| -> BTreeSet<NodeId> {
+            let learners = g.status().learners.into_iter();
+            learners.filter(|id| !app.replicas.contains(id)).collect()
+        };
+        if !g.status().is_leader || dropped(g, app).is_empty() {
+            return;
+        }
+        let Some(me) = self.shared() else {
+            return;
+        };
+        let (app_id, g) = (app.app_id.clone(), Arc::clone(g));
+        self.spawn_until_stopped(async move {
+            // Before the guard: a leader without a majority must not keep a restore out.
+            if me.members_led_here(&[g.id()].into()).await.is_empty() {
+                return;
+            }
+            let Some(_moving) = me.begin_move(&app_id) else {
+                return;
+            };
+            // The record as of now, not as of before the guard.
+            let Ok(app) = me.app_caught_up(&app_id, None).await else {
+                return;
+            };
+            let _held = me.move_step("taking out").await;
+            let gone = g.remove_learners(dropped(&g, &app), take_out_deadline());
+            if let Err(e) = gone.await {
+                debug!(app = %app_id, error = %e, "nodes the app left stay learners for now");
+            }
+        });
     }
 
     /// The app groups hosted here that the app has left, as records read fresh say: an older one
@@ -6348,6 +6476,7 @@ impl Node {
                     debug!(app = %app.app_id, error = %e.message, "init not yet possible");
                 }
             }
+            self.take_out_dropped(&app, &g);
         }
         self.start_stored_groups().await;
         // Stop groups this node no longer replicates.
@@ -6475,7 +6604,7 @@ impl Node {
                 let error_kind = crate::log_safe::kind(e.as_ref());
                 warn!(error_kind = %error_kind, "kept a deleted organization's restore");
             }
-            if let Some(group) = self.stop_hosting_tenant(&org).await {
+            if let Some(group) = self.stop_hosting_tenant(&org, false).await {
                 info!(
                     group,
                     "stopped hosting a deleted organization's tenant group"
@@ -6485,8 +6614,12 @@ impl Node {
     }
 
     /// Stop hosting organization `org`'s tenant group and drop its data; the group's id when
-    /// this node hosted it.
-    async fn stop_hosting_tenant(&self, org: &crate::types::OrgId) -> Option<GroupId> {
+    /// this node hosted it. With `unless_voter`, a group that counts its vote goes on instead.
+    async fn stop_hosting_tenant(
+        &self,
+        org: &crate::types::OrgId,
+        unless_voter: bool,
+    ) -> Option<GroupId> {
         let g = self
             .tenants
             .write()
@@ -6494,18 +6627,49 @@ impl Node {
             .remove(org)?;
         let group = g.id();
         drop(g);
+        if unless_voter {
+            let removed = self.engine.remove_group_unless_voter(group).await;
+            if let Err(e) = &removed {
+                let error_kind = crate::log_safe::kind(e.as_ref());
+                warn!(group, error_kind = %error_kind, "could not finish dropping a tenant group");
+            }
+            if !matches!(removed, Ok(true)) {
+                self.start_kept_tenant(org, group).await;
+                return None;
+            }
+        } else {
+            let _r = self.engine.remove_group(group).await;
+        }
         let _gone = self
             .tenant_reads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(org);
-        let _r = self.engine.remove_group(group).await;
         crate::metrics::forget_family_state("tenant", &org.to_string());
         Some(group)
     }
 
-    /// Drop the tenant groups this node hosts but is no longer meant to (`unmeant`: it neither
-    /// votes in them nor runs an app of their organization), once each has been so for
+    /// Start organization `org`'s tenant group again, which this node stopped and kept; one that
+    /// does not start is tried again at the next reconcile.
+    async fn start_kept_tenant(&self, org: &crate::types::OrgId, group: GroupId) {
+        let started = self.ensure_tenant_group(org, group).await;
+        let mut kept = self
+            .kept_tenants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(e) = started {
+            let error_kind = crate::log_safe::kind(e.as_ref());
+            // Tried on every pass: said once.
+            if kept.insert(org.clone(), group).is_none() {
+                warn!(group, error_kind = %error_kind, "could not start a kept tenant group");
+            }
+        } else {
+            let _started = kept.remove(org);
+        }
+    }
+
+    /// Drop the tenant groups this node hosts but is no longer meant to (`unmeant`,
+    /// [`Node::meant_to_hold`]), once each has been so for
     /// [`TENANT_DROP_GRACE`], so a node a group's voters are moving to, or an app replica
     /// moving off, is not dropped and added back in a turn. `meant` are the ones it keeps.
     async fn drop_unmeant_tenants(
@@ -6513,6 +6677,14 @@ impl Node {
         meant: &[(crate::types::OrgId, GroupId)],
         unmeant: Vec<crate::types::OrgId>,
     ) {
+        let kept = self
+            .kept_tenants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for (org, group) in kept {
+            self.start_kept_tenant(&org, group).await;
+        }
         let due: Vec<crate::types::OrgId> = {
             let hosted = self
                 .tenants
@@ -6528,7 +6700,11 @@ impl Node {
             let now = tokio::time::Instant::now();
             unmeant
                 .into_iter()
-                .filter(|org| hosted.contains_key(org))
+                .filter(|org| {
+                    // One that still counts this node's vote goes on, not stopped to be kept.
+                    let copy = hosted.get(org);
+                    copy.is_some_and(|g| !g.counted_voters().contains(&self.config.node_id))
+                })
                 .filter(|org| {
                     now.duration_since(*since.entry(org.clone()).or_insert(now))
                         >= self.config.tenant_drop_grace
@@ -6541,7 +6717,13 @@ impl Node {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&org);
-            if let Some(group) = self.stop_hosting_tenant(&org).await {
+            #[cfg(feature = "testing")]
+            crate::testing::removal_parked(
+                &self.config.public_url,
+                crate::testing::RemovalStep::DroppingCopy,
+            )
+            .await;
+            if let Some(group) = self.stop_hosting_tenant(&org, true).await {
                 info!(
                     group,
                     "stopped hosting a tenant group this node neither votes in nor runs apps of"
@@ -10723,6 +10905,50 @@ mod index_of_tests {
         let earlier_release = json!({ "index": 3 });
         assert_eq!(index_of(&earlier_release, 7), Some(3));
         assert_eq!(index_of(&json!({}), 7), None);
+    }
+}
+
+#[cfg(test)]
+mod paced_rounds_tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::{Duration, PacedRounds, REFUSAL_ROUND_EVERY};
+
+    /// Ask `paced` for a round that counts itself in `began` and takes `takes`.
+    async fn ask(paced: &PacedRounds, began: &AtomicU32, takes: Duration) -> Option<u64> {
+        let read = async {
+            let n = began.fetch_add(1, Ordering::SeqCst) + 1;
+            tokio::time::sleep(takes).await;
+            Some(n.into())
+        };
+        paced.round(read).await
+    }
+
+    #[tokio::test]
+    async fn callers_waiting_together_share_a_round() {
+        let (paced, began) = (PacedRounds::default(), AtomicU32::new(0));
+        let asked = (0..100).map(|_| ask(&paced, &began, Duration::from_millis(5)));
+        let answers = futures_util::future::join_all(asked).await;
+        assert_eq!(answers[0], Some(1));
+        assert!(answers[1..].iter().all(|a| *a == Some(2)), "{answers:?}");
+    }
+
+    #[tokio::test]
+    async fn rounds_begin_apart_whether_callers_stay_or_leave() {
+        let (paced, began) = (PacedRounds::default(), AtomicU32::new(0));
+        let start = std::time::Instant::now();
+        // Each leaves while its round is under way, or before it may begin.
+        for _ in 0..50 {
+            let asked = ask(&paced, &began, Duration::from_millis(50));
+            let _left = tokio::time::timeout(Duration::from_millis(10), asked).await;
+        }
+        // One that stays gets its answer.
+        assert!(ask(&paced, &began, Duration::ZERO).await.is_some());
+        let rounds = began.load(Ordering::SeqCst);
+        assert!(
+            REFUSAL_ROUND_EVERY * (rounds - 1) <= start.elapsed(),
+            "{rounds}"
+        );
     }
 }
 

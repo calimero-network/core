@@ -46,7 +46,31 @@ function passkeyPrompt(fn) {
 function refused(r) {
   var e = new Error((r.body && r.body.message) || "refused: " + r.status);
   e.reason = r.body && ((r.body.details && r.body.details.reason) || r.body.error);
+  e.status = r.status;
   return e;
+}
+// What the page shows, read once from the node at `url`.
+function loadModel(url) {
+  return fetch(url, { credentials: "omit" })
+    .then(function (r) {
+      if (r.ok) return r.json();
+      return r.json().catch(function () {}).then(function (j) { throw refused({ status: r.status, body: j }); });
+    });
+}
+// Under a page that could not be read: `headline`, or, for a node that cannot answer now, a way
+// to read it again. Only the person's click does.
+function notLoaded(e, headline) {
+  var wait = e.status === 503;
+  document.getElementById("headline").textContent = wait ? "Try again in a moment" : headline;
+  if (!wait) return;
+  var again = document.createElement("button");
+  again.type = "button";
+  again.className = "primary";
+  again.textContent = "Load again";
+  again.addEventListener("click", function () { location.reload(); });
+  var actions = document.getElementById("actions");
+  actions.replaceChildren(again);
+  actions.hidden = false;
 }
 // The passkey's signature over a challenge `o` from the node (base64url challenge, `rpId`, ...).
 function getAssertion(o) {

@@ -80,6 +80,7 @@ use tokio::sync::Semaphore;
 
 pub use calimero_control_plane::origins::{deployment_package, Site};
 
+use crate::error::ApiError;
 use crate::node::Node;
 use crate::system::{compare_versions, SystemState};
 
@@ -694,7 +695,7 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
         // A deployment's host opens where `/d/{deployment}/` does.
         Some(pinned(node, |s| offered_release(s, package, &format!("{id}/"))).await)
     } else if rest.is_empty() {
-        Some(Some(format!("/{latest}/")))
+        Some(Ok(Some(format!("/{latest}/"))))
     } else if let Some(tail) = rest.strip_prefix("app/") {
         Some(pinned(node, |s| instance_release(s, node, package, tail)).await)
     } else if let Some(tail) = rest.strip_prefix("d/") {
@@ -703,13 +704,13 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
         if mine {
             Some(pinned(node, |s| offered_release(s, package, tail)).await)
         } else {
-            Some(None)
+            Some(Ok(None))
         }
     } else {
         None
     };
     match redirect {
-        Some(Some(location)) => {
+        Some(Ok(Some(location))) => {
             let query = req.uri().query().unwrap_or_default();
             if query.len() > MAX_REDIRECT_QUERY_BYTES {
                 return StatusCode::URI_TOO_LONG.into_response();
@@ -717,7 +718,8 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
             let location = with_query(location, query);
             return (StatusCode::FOUND, [(header::LOCATION, location)]).into_response();
         }
-        Some(None) => return StatusCode::NOT_FOUND.into_response(),
+        Some(Ok(None)) => return StatusCode::NOT_FOUND.into_response(),
+        Some(Err(e)) => return e.into_response(),
         None => {}
     }
     let (version, file) = rest.split_once('/').unwrap_or((rest, ""));
@@ -782,12 +784,15 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
 
 /// Where a pinned path (`/app/...`, `/d/...`) redirects, from this node's
 /// state, or, when that names nothing, from state caught up with the log.
-async fn pinned(node: &Node, find: impl Fn(&SystemState) -> Option<String>) -> Option<String> {
+async fn pinned(
+    node: &Node,
+    find: impl Fn(&SystemState) -> Option<String>,
+) -> Result<Option<String>, ApiError> {
     if let Some(found) = node.sys(&find) {
-        return Some(found);
+        return Ok(Some(found));
     }
-    let _caught_up = node.sys_fresh().await;
-    node.sys(&find)
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    Ok(node.sys(&find))
 }
 
 /// `location` with the request's `query` appended (after a query of its

@@ -1074,14 +1074,14 @@ impl<M: Machine> StateMachine<M> {
         .await?
     }
 
-    /// Fail the build of a group the engine removed (`Engine::remove_group`);
+    /// Fail the build, apply or install of a group the engine removed (`Engine::remove_group`);
     /// the file it wrote goes with its lease. The caller holds the snapshot-record
     /// lock or the applied-state lock, which the removal takes both of.
     fn refuse_if_removed(&self) -> eyre::Result<()> {
         if !self.state.flags.removed.load(Ordering::Acquire) {
             return Ok(());
         }
-        eyre::bail!("group {} was removed: no snapshot is built", self.group)
+        eyre::bail!("group {} was removed: nothing of it is written", self.group)
     }
 
     /// Record a snapshot this node built as the one the group serves, and
@@ -1190,6 +1190,10 @@ impl<M: Machine> StateMachine<M> {
 
     fn install(&mut self, meta: &SnapshotMeta, received: SnapshotFile) -> eyre::Result<()> {
         let SnapshotFile { id, path } = received;
+        // Held throughout: a removal waits for this install, and refuses one that comes after. A
+        // build that read the old generation sees the switch before it records its file.
+        let _held = self.state.lock_snapshot_record();
+        self.refuse_if_removed()?;
         let old = self.state.generation.load(Ordering::Acquire);
         let next = old.wrapping_add(1);
         self.db.drop_generation(self.group, next)?;
@@ -1220,9 +1224,8 @@ impl<M: Machine> StateMachine<M> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // A build that read the old generation sees the switch when it comes
-        // to record its file, and never records over the snapshot kept here.
-        let _held = self.state.lock_snapshot_record();
+        #[cfg(feature = "testing")]
+        drop((self.state.flags.switch.lock()).unwrap_or_else(std::sync::PoisonError::into_inner));
         {
             self.state.begin_install();
             let mut st = self.shared.write().map_err(|e| eyre::eyre!("{e}"))?;
@@ -1395,6 +1398,8 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         let sm = self.clone();
         let (out, last, _recorded) = off_workers(move || {
             let mut st = sm.shared.write().map_err(io)?;
+            // openraft does not wait for an apply when its core shuts down.
+            sm.refuse_if_removed().map_err(io)?;
             sm.apply_batch(&mut st, batch).inspect_err(|e| {
                 // The core stops on this error ([`crate::Group`] restarts
                 // it); until then nothing may read what never committed.

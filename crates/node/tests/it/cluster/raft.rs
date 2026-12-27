@@ -54,7 +54,7 @@ async fn idle_groups_go_quiet_and_a_write_still_commits() {
 /// A Raft message the sender meant for one node, reaching another (an address
 /// now answered by another node of the cluster: a reused port, a node moved or
 /// replaced), is refused there, never handled as that node's own. It comes over
-/// the real peer path (`peer_post`: an identified channel, `api::peer`) from
+/// the real peer path (`peer_post`: an identified channel, `api::internal::peer`) from
 /// the genuine leader, so the sender and membership checks pass: only the
 /// addressee is wrong. A message without an addressee (a peer on the previous
 /// release) is still handled, and both are counted.

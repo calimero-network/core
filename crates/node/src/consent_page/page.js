@@ -362,8 +362,7 @@
     }).catch(function (e) { button.disabled = false; $("status").textContent = e.message; });
   }
   function load() {
-    return fetch(base + "/model", { credentials: "omit" })
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.message || r.status); return j; }); });
+    return loadModel(base + "/model");
   }
   function renderVersion(m) {
     var u = m.kind === "upgrade" && m.upgrade;
@@ -772,7 +771,7 @@
     .then(function () { if (!$("actions").hidden && chosenOrg !== "") prepare(); })
     .catch(function (e) {
       document.querySelectorAll(".host").forEach(function (h) { h.textContent = location.host; });
-      $("headline").textContent = "Nothing to approve here";
+      notLoaded(e, "Nothing to approve here");
       $("status").textContent = String(e.message || e);
     });
 })();

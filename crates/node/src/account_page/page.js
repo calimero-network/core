@@ -11,12 +11,11 @@
   // A sign-up's confirmation, waiting for one more click.
   var confirming = null;
   // The admission the deployment's gate sent the person back with (`#admission=…&expires=…`),
-  // read once and taken off the address bar.
+  // taken off the address bar once the page has loaded.
   var admission = (function () {
     var q = new URLSearchParams(location.hash.replace(/^#/, ""));
     var sig = q.get("admission"), exp = Number(q.get("expires"));
     if (!sig || !exp) return null;
-    history.replaceState(null, "", location.pathname);
     return { signature: sig, expiresAt: exp };
   })();
   // The gate still to pass before a passkey is made.
@@ -243,12 +242,15 @@
   $("go").addEventListener("click", go);
   $("cancel").addEventListener("click", cancel);
   $("name").addEventListener("change", function () { if (!confirming && !gated()) begin().catch(function () {}); });
-  fetch(base + "/model", { credentials: "omit" })
-    .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.message || r.status); return j; }); })
-    .then(function (m) { render(m); if (!gated()) return begin(); })
+  loadModel(base + "/model")
+    .then(function (m) {
+      if (admission) history.replaceState(null, "", location.pathname);
+      render(m);
+      if (!gated()) return begin();
+    })
     .catch(function (e) {
       document.querySelectorAll(".host").forEach(function (h) { h.textContent = location.host; });
-      if (!model) $("headline").textContent = "Nothing to do here";
+      if (!model) notLoaded(e, "Nothing to do here");
       $("status").textContent = failure(e);
     });
 })();

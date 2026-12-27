@@ -1031,10 +1031,14 @@ async fn move_replicas(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let app = node.app_caught_up(&app_id, None).await?;
     // Asked of the nodes where the log does not say yet: a move without steps could undo another.
-    let steps = node
+    let steps = match node
         .require_features(&[crate::system::cluster_version::Feature::ReplicaMoveSteps])
         .await
-        .is_ok();
+    {
+        Ok(()) => true,
+        Err(e) if e.code == FEATURE_NOT_ACTIVE => false,
+        Err(e) => return Err(e),
+    };
     let g = node
         .hosted_even_empty(&app_id)
         .ok_or_else(|| ApiError::bad_request("NOT_HOSTED", "send this to a current replica"))?;
@@ -1060,8 +1064,14 @@ async fn move_replicas(
     if too_few(&node, &target) && !few_may_stay(Some(&voters), &target, app.restore.is_some()) {
         return Err(too_few_err());
     }
-    let on_target = voters == target && st.learners.iter().all(|id| target.contains(id));
+    // The learners the app is not moved onto: voters a move dropped, or nodes one cut short added.
+    let take_out_others = || {
+        let others = (g.status().learners.into_iter()).filter(|id| !target.contains(id));
+        g.remove_learners(others.collect(), crate::node::take_out_deadline())
+    };
+    let on_target = voters == target;
     if on_target && recorded(&app, &target) {
+        take_out_others().await.map_err(|e| membership_err(&e))?;
         return answer(true);
     }
     // Already the target (the move only adds nodes): without steps this write spends the
@@ -1081,13 +1091,7 @@ async fn move_replicas(
         }
     };
     tokio::time::sleep(Duration::from_millis(500)).await;
-    // Learners a move cut short left: a member of the group keeps its copy for good.
-    let left = (g.status().learners.into_iter())
-        .filter(|id| !target.contains(id))
-        .collect();
-    (g.remove_learners(left, crate::node::app_write_deadline())
-        .await)
-        .map_err(|e| membership_err(&e))?;
+    take_out_others().await.map_err(|e| membership_err(&e))?;
     let addrs: Vec<(u64, String)> = node.sys(|s| {
         target
             .iter()
@@ -1180,6 +1184,12 @@ async fn move_replicas(
             return Err(ended
                 .err()
                 .unwrap_or_else(|| crate::node::rejected(crate::system::MOVE_REPLACED)));
+        }
+    }
+    // The group's leader takes them out later otherwise (`Node::take_out_dropped`).
+    if target.contains(&node.config.node_id) {
+        if let Err(e) = take_out_others().await {
+            tracing::debug!(app = %app_id, error = %e, "the nodes the app left stay learners for now");
         }
     }
     answer(false)
@@ -1507,7 +1517,7 @@ async fn ops_instance_cap_get(
     Path(id): Path<String>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     Ok(Json(json!(instance_cap_view(&node, &id)?)))
 }
 
@@ -1646,7 +1656,7 @@ async fn ops_secret(
     Path(name): Path<String>,
 ) -> ApiResult<Json<crate::system::OperatorSecretView>> {
     operator(&node, &headers)?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
         s.deployments
             .operator_secrets
@@ -1729,7 +1739,7 @@ async fn ops_secret_grants(
 ) -> ApiResult<Json<OperatorSecretGrants>> {
     operator(&node, &headers)?;
     let (limit, after) = (q.limit()?, q.after()?);
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let grants: BTreeSet<String> = node
         .sys(|s| {
             s.deployments
@@ -1756,7 +1766,7 @@ async fn ops_secret_usage(
 ) -> ApiResult<Json<OperatorSecretUsage>> {
     operator(&node, &headers)?;
     let (limit, after) = (q.limit()?, q.after()?);
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let month = crate::system::utc_month(now_secs());
     let (limits, total, grantees) = node
         .sys(|s| {

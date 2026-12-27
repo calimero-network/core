@@ -99,8 +99,9 @@ that implements it. A module's own detail is in its `//!` doc. Read
   (`identify_raft_sender`), for that group's messages only: a leader voting itself out.
   A node that follows it no more answers an append by a lesser vote than its own with its own,
   and refuses the rest (`admit_raft`).
-- **The inbound gate.** `api::peer` admits a peer route only for a node whose attested release
-  is approved for the app (`caller_may_hold`); a Raft message also needs its sender to be a
+- **The inbound gate.** `api::internal::request_peer` identifies who asks on a peer route, and an
+  app's data goes only to a node of the cluster whose attested release is approved for the app
+  (`caller_may_hold`); a Raft message also needs its sender to be a
   member of the group. Outbound bytes go only to peers `Node::may_send` allows.
 - **Raft addressee.** Every Raft message names its `target`; any other node refuses it
   `421 NOT_ADDRESSEE`, so a message that reaches a reused address moves no term or log.
@@ -115,7 +116,8 @@ that implements it. A module's own detail is in its `//!` doc. Read
 - **An organization lives where it is used.** A tenant group is held by its voters and the replicas of its
   organization's apps only (`Node::meant_to_hold`): its leader adds those as learners and
   removes the rest (`tend_tenant_learners`), and any other node drops its copy after
-  `TENANT_DROP_GRACE`.
+  `TENANT_DROP_GRACE`, unless the group counts its vote by then
+  (`Engine::remove_group_unless_voter`).
 - **An organization without a copy is asked of its leader.** A node that holds no copy of an organization reads a governance
   standing from its tenant group's leader (`internal/org-read`, `node/org_read.rs`), found
   through root's `group_voters`; the answer is `Org::as_seen_by` the accounts asked about.

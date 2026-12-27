@@ -39,6 +39,36 @@ pub struct PeerIdentity {
     pub release: Option<String>,
 }
 
+/// Why a caller is not identified. Either way it is served nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unidentified {
+    /// It is not the node it claims to be, not a peer, or fails the peer policy.
+    Refused,
+    /// Its attestation could not be had or judged now: it may ask again.
+    NotNow,
+}
+
+/// Whether an attestation that failed with `e` may be asked for again: no answer came that can be
+/// judged. A `400`, a `404` and a body that is no attestation document are answers.
+fn unidentified(e: &eyre::Report) -> Unidentified {
+    if e.chain()
+        .any(|c| c.is::<crate::attest::VerifierUnavailable>())
+    {
+        return Unidentified::NotNow;
+    }
+    let Some(http) = e.chain().find_map(|c| c.downcast_ref::<reqwest::Error>()) else {
+        return Unidentified::Refused;
+    };
+    let status = http.status().map(|s| s.as_u16());
+    // Not `is_decode`, which also holds for a body cut off on its way.
+    let unreadable = e.chain().any(|c| c.is::<serde_json::Error>());
+    if matches!(status, Some(400 | 404)) || unreadable {
+        Unidentified::Refused
+    } else {
+        Unidentified::NotNow
+    }
+}
+
 /// A node that signs sessions, as this node attested it: its receipt key and
 /// release, from one quote ([`super::Node::session_issuer`]).
 #[derive(Clone, Debug)]
@@ -53,8 +83,8 @@ pub struct Issuer {
 pub(super) type Detached<T> =
     futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>;
 
-/// A caller's proven transport key and the node it claims to be.
-type CallerClaim = ([u8; 32], NodeId);
+/// A caller's proven transport key, the node it claims to be, and the address it is attested at.
+type CallerClaim = ([u8; 32], NodeId, String);
 
 /// The slot a peer's attestor writes the release it verified into.
 pub(super) type ReleaseSlot = Arc<Mutex<Option<String>>>;
@@ -106,9 +136,9 @@ pub(crate) struct Peers {
     callers: Mutex<HashMap<[u8; 32], PeerIdentity>>,
     /// One attestation of a caller at a time.
     identifying: Arc<tokio::sync::Mutex<()>>,
-    /// Attestations of callers under way, by key and claimed node: each runs
-    /// in a task of its own, so a caller that hangs up does not abort it.
-    identifications: Mutex<HashMap<CallerClaim, Detached<Option<PeerIdentity>>>>,
+    /// Attestations of callers under way: each runs in a task of its own, so a caller that
+    /// hangs up does not abort it.
+    identifications: Mutex<HashMap<CallerClaim, Detached<Result<PeerIdentity, Unidentified>>>>,
     /// The issuers of node-signed sessions this node has attested, by node id
     /// ([`super::Node::session_issuer`]), every peer's ahead of time
     /// ([`super::Node::warm_issuers`]).
@@ -193,15 +223,17 @@ impl Peers {
         Arc::clone(&self.identifying)
     }
 
-    /// The identification of `key` as `claimed` under way, else `identify`
+    /// The identification of `claim` under way, else `identify`
     /// started in a task of its own. `None`: too many are under way.
     pub(super) fn identification(
         &self,
-        key: [u8; 32],
-        claimed: NodeId,
-        identify: impl FnOnce() -> futures_util::future::BoxFuture<'static, Option<PeerIdentity>>,
-    ) -> Option<Detached<Option<PeerIdentity>>> {
-        detach(&self.identifications, (key, claimed), identify)
+        claim: CallerClaim,
+        identify: impl FnOnce() -> futures_util::future::BoxFuture<
+            'static,
+            Result<PeerIdentity, Unidentified>,
+        >,
+    ) -> Option<Detached<Result<PeerIdentity, Unidentified>>> {
+        detach(&self.identifications, claim, identify)
     }
 
     /// The issuer `id` as this node last attested it.
@@ -644,13 +676,17 @@ impl Node {
     /// (or in `--peers`) at an address whose attestation names that key, and
     /// the release that same attestation names. Attested here, with a fresh
     /// nonce, at the address the cluster has for `claimed`; cached by key (a
-    /// key lives as long as the process holding it). `None` when the claim
-    /// does not hold: no such node, removed, or another key there.
+    /// key lives as long as the process holding it). [`Unidentified::Refused`] when
+    /// the claim does not hold: no such node, removed, or another key there.
     ///
     /// The attestation runs in a task of its own (`detach`): it takes
     /// longer than a Raft RPC may (about a second on TDX), and a caller that
     /// gives up must not abort it, or no RPC from that peer is ever taken.
-    pub async fn identify_peer(&self, key: [u8; 32], claimed: NodeId) -> Option<PeerIdentity> {
+    pub async fn identify_peer(
+        &self,
+        key: [u8; 32],
+        claimed: NodeId,
+    ) -> Result<PeerIdentity, Unidentified> {
         self.identify(key, claimed, Self::is_peer).await
     }
 
@@ -660,7 +696,7 @@ impl Node {
         &self,
         key: [u8; 32],
         claimed: NodeId,
-    ) -> Option<PeerIdentity> {
+    ) -> Result<PeerIdentity, Unidentified> {
         self.identify(key, claimed, Self::is_raft_sender).await
     }
 
@@ -669,18 +705,18 @@ impl Node {
         key: [u8; 32],
         claimed: NodeId,
         admits: fn(&Self, NodeId) -> bool,
-    ) -> Option<PeerIdentity> {
+    ) -> Result<PeerIdentity, Unidentified> {
         use futures_util::FutureExt as _;
+        use Unidentified::{NotNow, Refused};
+        let admitted = |p: PeerIdentity| admits(self, p.node).then_some(p).ok_or(Refused);
         if let Some(p) = self.peers.cached_caller(&key, claimed) {
-            return admits(self, p.node).then_some(p);
+            return admitted(p);
         }
         if !admits(self, claimed) {
-            return None;
+            return Err(Refused);
         }
-        let addr = self
-            .addr_of(claimed)
-            .or_else(|| self.system.committed_member_addr(claimed))?;
-        let url: Url = addr.parse().ok()?;
+        let addr = self.attested_at(claimed).ok_or(Refused)?;
+        let url: Url = addr.parse().map_err(|_| Refused)?;
         // What the task needs, and the node only weakly: a stopping node must
         // not be kept alive (its store open) by an attestation under way.
         let (http, policy, turn) = (
@@ -689,12 +725,12 @@ impl Node {
             self.peers.identifying_turn(),
         );
         let (cluster_key, cluster) = (self.cluster_key, self.config.cluster.clone());
-        let node = self.this.lock().ok()?.clone();
-        let identifying = self.peers.identification(key, claimed, || {
+        let node = self.this.lock().map_err(|_| NotNow)?.clone();
+        let identifying = self.peers.identification((key, claimed, addr), || {
             async move {
                 let _one = turn.lock().await;
-                if let Some(p) = node.upgrade()?.peers.cached_caller(&key, claimed) {
-                    return Some(p);
+                if let Some(p) = node.upgrade().ok_or(NotNow)?.peers.cached_caller(&key, claimed) {
+                    return Ok(p);
                 }
                 let release = Arc::new(Mutex::new(None));
                 let attestor = crate::attest::PeerAttestor {
@@ -712,7 +748,7 @@ impl Node {
                     Ok(k) => k,
                     Err(e) => {
                         warn!(node = claimed, error = %format!("{e:#}"), "could not attest a calling peer");
-                        return None;
+                        return Err(unidentified(&e));
                     }
                 };
                 if attested != key {
@@ -720,20 +756,25 @@ impl Node {
                         node = claimed,
                         "a peer called with a key its node's address does not attest"
                     );
-                    return None;
+                    return Err(Refused);
                 }
                 let identity = PeerIdentity {
                     node: claimed,
-                    release: release.lock().ok()?.clone(),
+                    release: release.lock().map_err(|_| NotNow)?.clone(),
                 };
-                node.upgrade()?
+                node.upgrade()
+                    .ok_or(NotNow)?
                     .peers
                     .remember_caller(key, identity.clone());
-                Some(identity)
+                Ok(identity)
             }
             .boxed()
-        })?;
-        identifying.await.filter(|p| admits(self, p.node))
+        });
+        let Some(identifying) = identifying else {
+            debug!(node = claimed, "too many callers are being attested");
+            return Err(NotNow);
+        };
+        identifying.await.and_then(admitted)
     }
 
     /// Whether `id` is a node of this cluster: registered as a replica node (or
@@ -760,6 +801,13 @@ impl Node {
     /// Where node `id`, a job node or not, is reached ([`Node::replica_addr`]).
     pub(super) fn addr_of(&self, id: NodeId) -> Option<String> {
         self.addr_if(id, |_| true)
+    }
+
+    /// Where a caller that claims to be node `id` is attested: [`Node::addr_of`], or, for a node on
+    /// its way out of the system group, where the committed membership has it.
+    pub(crate) fn attested_at(&self, id: NodeId) -> Option<String> {
+        self.addr_of(id)
+            .or_else(|| self.system.committed_member_addr(id))
     }
 
     /// The node that issued a session (`claims.node`), as this node attested
@@ -929,4 +977,69 @@ fn refused(e: &eyre::Report) -> bool {
         c.downcast_ref::<reqwest::Error>()
             .is_some_and(reqwest::Error::is_connect)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use eyre::WrapErr as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::{unidentified, Arc, HttpAttestor, Unidentified};
+    use crate::attest::{Policy, VerifierUnavailable};
+
+    #[tokio::test]
+    async fn only_an_attestation_without_an_answer_may_be_asked_for_again() {
+        let down = eyre::Report::new(VerifierUnavailable("pcs".into())).wrap_err("verify");
+        assert_eq!(unidentified(&down), Unidentified::NotNow);
+        let nobody = reqwest::get("http://127.0.0.1:1/").await;
+        let nobody = nobody.wrap_err("attest").unwrap_err();
+        assert_eq!(unidentified(&nobody), Unidentified::NotNow);
+        let verdict = eyre::eyre!("the release is not allowed").wrap_err("verify");
+        assert_eq!(unidentified(&verdict), Unidentified::Refused);
+    }
+
+    /// An address that answers with no attestation is judged; one that is busy, or whose answer
+    /// is cut off, is not.
+    #[tokio::test]
+    async fn an_answer_that_is_no_attestation_is_final() {
+        for (answer, says) in [
+            (
+                "400 Bad Request\r\ncontent-length: 0\r\n\r\n",
+                Unidentified::Refused,
+            ),
+            (
+                "404 Not Found\r\ncontent-length: 0\r\n\r\n",
+                Unidentified::Refused,
+            ),
+            (
+                "200 OK\r\ncontent-length: 2\r\n\r\n{}",
+                Unidentified::Refused,
+            ),
+            (
+                "200 OK\r\ncontent-length: 99\r\n\r\n{}",
+                Unidentified::NotNow,
+            ),
+            (
+                "503 Busy\r\ncontent-length: 0\r\n\r\n",
+                Unidentified::NotNow,
+            ),
+        ] {
+            let at = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/", at.local_addr().unwrap());
+            let served = tokio::spawn(async move {
+                let (mut caller, _) = at.accept().await.unwrap();
+                let _asked = caller.read(&mut [0; 4096]).await.unwrap();
+                let answer = format!("HTTP/1.1 {answer}");
+                caller.write_all(answer.as_bytes()).await.unwrap();
+            });
+            let attestor = HttpAttestor {
+                policy: Policy::default(),
+                seen_release: Arc::default(),
+            };
+            let (http, url) = (reqwest::Client::new(), url.parse().unwrap());
+            let attested = attestor.attest_with(&http, &url, |r, _| r).await;
+            served.await.unwrap();
+            assert_eq!(unidentified(&attested.unwrap_err()), says, "{answer}");
+        }
+    }
 }

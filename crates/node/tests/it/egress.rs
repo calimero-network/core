@@ -367,6 +367,31 @@ async fn a_sign_in_judges_its_package_only_once_signed_in() {
     );
 }
 
+/// On a node behind the system log the follow-up is answered `503`, not that there is no such package.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_sign_in_on_a_node_behind_calls_no_package_unknown() {
+    let c = Cluster::start(3).await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let behind = (1..3)
+        .find(|i| !node(*i).system.status().is_leader)
+        .unwrap();
+    let (alice, mut pk) = signed_up(&c, behind, "alice").await;
+    let org = home_org(&alice).await;
+    // Its sign-in writes no counter, which would wait for the held log.
+    pk.stop_counting();
+    let then = json!([{ "approveOutbound": {
+        "org": org, "package": "com.calimero.not-installed", "prefixes": [PREFIX],
+    } }]);
+    let dir = &node(behind).config.data_dir;
+    let root = calimero_node::node::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(dir, root);
+    let _bob = signed_up(&c, 0, "bob").await;
+    let s = sign_in_approving(&c, behind, &mut pk, then).await;
+    calimero_log::testing::release_apply(dir, root);
+    assert!(s["sessionToken"].is_string(), "{s}");
+    assert_eq!(s["then"][0]["error"]["status"], 503, "{s}");
+}
+
 async fn get(cl: &Client, path: &str) -> Value {
     cl.transport()
         .json(Request::new(Method::GET, path))
