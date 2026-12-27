@@ -4021,7 +4021,15 @@ async fn approve(node: &Arc<Node>, id: &str, body: &[u8]) -> Result<Value, ApiEr
             .consent
             .transition(id, &Decision::Pending, Decision::Deciding, now)?;
     }
-    let out = act(node, &req, body.confirm, sys_index).await;
+    // An upgrade goes to its own function, not through `act`: `act`'s poll frame holds every
+    // action's locals, and an upgrade that creates apps nests their creates below it, deeper
+    // than a worker thread's stack in a debug build.
+    let out = match &req.action {
+        Action::Upgrade { .. } | Action::UpgradeUnit { .. } => {
+            Box::pin(act_upgrade(node, &req, body.confirm, sys_index)).await
+        }
+        _ => act(node, &req, body.confirm, sys_index).await,
+    };
     match out {
         Ok(Acted { shown, outcome }) => {
             let r = node.consent.decide(
@@ -4252,6 +4260,58 @@ async fn act(
             )
             .await?
         }
+        Action::Delegate {
+            source,
+            target,
+            methods,
+            ..
+        } => {
+            // What the page listed is what is granted: the same methods, judged again now.
+            let (_, _, now) =
+                crate::api::apps::delegation_plan(node, &req.account, source, target).await?;
+            if &now != methods {
+                return Err(stale("the methods the app's release lists"));
+            }
+            crate::api::apps::delegate(node, &p, source, target, confirm).await?
+        }
+        Action::Upgrade { .. } | Action::UpgradeUnit { .. } => {
+            return Box::pin(act_upgrade(node, req, confirm, sys_index)).await
+        }
+        Action::Outbound {
+            scope,
+            package,
+            prefixes,
+            ..
+        } => {
+            set_outbound_approval(
+                node,
+                &p,
+                scope.clone(),
+                OutboundApprovalBody {
+                    package: package.clone(),
+                    prefixes: calimero_primitives::outbound::OutboundSelection::Prefixes(
+                        prefixes.clone(),
+                    ),
+                    replace: false,
+                    confirm,
+                },
+            )
+            .await?
+        }
+    };
+    Ok(Acted::shown(v))
+}
+
+/// [`act`] for an upgrade of an app or a unit, which `approve` calls directly so that `act`'s
+/// frame is not on the stack below an upgrade's nested creates.
+async fn act_upgrade(
+    node: &Arc<Node>,
+    req: &ConsentRequest,
+    confirm: Option<ConfirmBody>,
+    sys_index: Option<u64>,
+) -> Result<Acted, ApiError> {
+    let p = page_principal(node, &req.account, sys_index);
+    let Json(v) = match &req.action {
         Action::UpgradeUnit {
             app,
             version,
@@ -4269,20 +4329,6 @@ async fn act(
                 return Err(stale("the apps the upgrade would create"));
             }
             Box::pin(crate::api::upgrade_unit(node, &p, app, version, confirm)).await?
-        }
-        Action::Delegate {
-            source,
-            target,
-            methods,
-            ..
-        } => {
-            // What the page listed is what is granted: the same methods, judged again now.
-            let (_, _, now) =
-                crate::api::apps::delegation_plan(node, &req.account, source, target).await?;
-            if &now != methods {
-                return Err(stale("the methods the app's release lists"));
-            }
-            crate::api::apps::delegate(node, &p, source, target, confirm).await?
         }
         Action::Upgrade {
             app,
@@ -4321,27 +4367,7 @@ async fn act(
             ))
             .await?
         }
-        Action::Outbound {
-            scope,
-            package,
-            prefixes,
-            ..
-        } => {
-            set_outbound_approval(
-                node,
-                &p,
-                scope.clone(),
-                OutboundApprovalBody {
-                    package: package.clone(),
-                    prefixes: calimero_primitives::outbound::OutboundSelection::Prefixes(
-                        prefixes.clone(),
-                    ),
-                    replace: false,
-                    confirm,
-                },
-            )
-            .await?
-        }
+        _ => unreachable!("act_upgrade is called for an upgrade only"),
     };
     Ok(Acted::shown(v))
 }
