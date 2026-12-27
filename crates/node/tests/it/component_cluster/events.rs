@@ -999,3 +999,44 @@ async fn a_slow_stream_stops_soon_after_its_key_is_revoked() {
     }
     assert!(got < calls * each, "all {got} events went out");
 }
+
+/// A node that passes on the stream of a replica judges its reader on rounds of its own: a key
+/// revoked through another node gets no later event while this node is behind the revocation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_proxied_event_made_after_a_revocation_is_never_passed_on() {
+    let mut t = Told::start(3, |cfg| cfg.replicas = 2).await;
+    let leads = |i: &usize| {
+        let node = &t.c.nodes[*i].as_ref().unwrap().node;
+        node.system.status().is_leader
+    };
+    // Root's leader cannot be behind: it holds the app.
+    let root = (0..3).find(leads).unwrap();
+    if !t.hosts(root) {
+        t.move_to(&[t.leader as u64 + 1, root as u64 + 1]).await;
+    }
+    let passes_on = crate::harness::poll::found(EVENTUALLY, "two nodes host the app", || {
+        let mut without = (0..3).filter(|i| !t.hosts(*i));
+        without.next().filter(|_| without.next().is_none())
+    })
+    .await;
+
+    let auth = t.through[root].auth();
+    let label = typed(json!({ "label": "ci" }));
+    let key = auth.apikey_create(label, Some(&mut t.pk)).await.unwrap();
+    let machine = t.c.client(passes_on);
+    machine.use_api_key(&key.key).await;
+    let mut open: Events = Box::pin(machine.events(&t.app, 0).await.unwrap());
+    let _i = t.tell("before").await;
+    let _sent = read_to(&mut open, "before").await;
+
+    let dir = (t.c.nodes[passes_on].as_ref().unwrap().node.config.data_dir).clone();
+    let system = calimero_node::node::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(&dir, system);
+    let revoked = auth.apikey_revoke(&key.key_id, Some(&mut t.pk)).await;
+    let _revoked = revoked.unwrap();
+    let _i = t.tell("after").await;
+    let sent = tokio::time::timeout(Duration::from_secs(1), open.next()).await;
+    calimero_log::testing::release_apply(&dir, system);
+    assert!(sent.is_err(), "judged on the state held back: {sent:?}");
+    ends("the stream of the revoked key", &mut open).await;
+}

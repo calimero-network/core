@@ -536,6 +536,41 @@ async fn a_grant_within_the_lease_is_honoured_by_a_leader_behind() {
     }
 }
 
+/// The lease reuses a round, never an answer: a node that applied a revocation or a removal refuses
+/// at once, though the round that let the key and the member in is still leased.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_up_to_date_replica_refuses_a_removed_member_within_the_lease() {
+    let mut p = Placed::start(LONG_LEASE, "fixture-kv", Reach::Org, "member").await;
+    let node = Arc::clone(p.node(p.entry));
+    let label = typed(json!({ "label": "ci" }));
+    let made = p.bob.auth().apikey_create(label, Some(&mut p.b)).await;
+    let made = made.unwrap();
+    let machine = p.c.client(p.entry);
+    machine.use_api_key(&made.key).await;
+    for by in [&p.bob, &machine] {
+        let _let_in = by.apps().presence_get(&p.app).await.unwrap();
+    }
+
+    let revoked = p.bob.auth().apikey_revoke(&made.key_id, Some(&mut p.b));
+    let _revoked = revoked.await.unwrap();
+    until(EVENTUALLY, "the node applied the revocation", || {
+        node.sys(|s| (s.accounts.api_keys.values()).all(|k| k.key_id != made.key_id))
+    })
+    .await;
+    let e = machine.apps().presence_get(&p.app).await.unwrap_err();
+    assert_eq!(e.code(), Some("UNAUTHENTICATED"), "{e}");
+
+    let _let_in = p.bob.apps().presence_get(&p.app).await.unwrap();
+    p.remove().await;
+    until(EVENTUALLY, "the node applied the removal", || {
+        node.org_of(&p.org)
+            .is_some_and(|o| o.role(&p.bob_id).is_none())
+    })
+    .await;
+    let e = p.bob.apps().presence_get(&p.app).await.unwrap_err();
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+}
+
 /// A member added to the app's team a moment ago is served by a leader that has not applied it.
 async fn a_member_just_added_is_served(lease: u64) {
     let mut p = Placed::start(lease, "fixture-kv", Reach::Team, "member").await;
