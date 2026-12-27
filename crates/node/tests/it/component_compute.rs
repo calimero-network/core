@@ -512,6 +512,7 @@ async fn a_run_whose_component_its_leader_cannot_look_up_yet_waits() {
         }
     };
     lead(0).await;
+    common::another_leads_org(&c.nodes, behind, &home_org(&owner).await).await;
     let dir = &node(behind).config.data_dir;
     let root = calimero_node::node::SYSTEM_GROUP;
     calimero_log::testing::hold_apply(dir, root);

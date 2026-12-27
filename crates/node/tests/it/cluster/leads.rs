@@ -143,7 +143,7 @@ async fn a_silent_voter_keeps_the_system_group_from_no_hand_over() {
     let stuck = at(&c, leader).hosted(&apps[0]).unwrap().id();
     for n in others(&c, leader) {
         // One that hears nothing would stand for election before the stop is over.
-        let group = n.hosted(&apps[0]).unwrap().raft();
+        let group = n.hosted_even_empty(&apps[0]).unwrap().raft();
         group.runtime_config().elect(false);
         testing::silence_raft(&n.config.public_url, stuck, true);
     }
@@ -259,7 +259,7 @@ async fn two_nodes_that_stop_at_once_end_and_the_groups_are_led_once_one_is_back
     assert!(started.elapsed() < Duration::from_secs(5));
     c.restart(0).await;
     harness::poll::until(harness::poll::EVENTUALLY, "the app is led", || {
-        let group = at(&c, 3).hosted(&app).unwrap().status().group;
+        let group = at(&c, 3).hosted_even_empty(&app).unwrap().status().group;
         led_by_others(&c).contains(&group) && led_by_others(&c).contains(&1)
     })
     .await;
@@ -303,7 +303,7 @@ async fn a_write_under_way_at_a_stop_is_confirmed() {
     let write = async {
         let answer = calls.call(app, "set", Some(args), None, None, None).await;
         let terms = others(&c, leader).into_iter();
-        let terms = terms.map(|n| n.hosted(app).unwrap().status().term);
+        let terms = terms.map(|n| n.hosted_even_empty(app).unwrap().status().term);
         (answer, terms.max())
     };
     let stopped = async {

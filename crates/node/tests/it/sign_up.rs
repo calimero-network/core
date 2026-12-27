@@ -15,7 +15,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::system::{SignUp, SystemCmd};
 use serde_json::{json, Value};
 
-use crate::harness;
+use crate::{common, harness};
 
 use harness::{ops_signed, typed, wire, Cluster, ORIGIN};
 use reqwest::Method;
@@ -294,6 +294,7 @@ async fn an_org_invite_a_node_cannot_look_up_is_not_refused() {
         },
     )
     .await;
+    common::another_leads_org(&c.nodes, 2, &org).await;
     let dir = &node.config.data_dir;
     let root = calimero_node::system::shard::SYSTEM_GROUP;
     for behind in [node.sys(|s| s.tenant_groups[&org]), root] {

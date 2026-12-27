@@ -24,7 +24,10 @@ use crate::harness::poll;
 
 /// A world whose release has a second version, of the same component under another custom section.
 async fn upgradable() -> egress::World {
-    upgradable_in(common::Cluster::start(3).await).await
+    let w = upgradable_in(common::Cluster::start(3).await).await;
+    // What `runs_code` answers from here on is some code.
+    let _first = poll::found(poll::EVENTUALLY, "node 0 runs the app", || runs_code(&w)).await;
+    w
 }
 
 async fn upgradable_in(c: common::Cluster) -> egress::World {
@@ -1033,7 +1036,8 @@ async fn kept_state_restored(mut w: egress::World) {
     };
     resume_after(&w, Duration::from_secs(3600));
     others(PeerBlobs::Refuse);
-    let stopped = common::ops_signed(&ops, &path, body).await.unwrap_err();
+    let stopped = egress::restore_undone(&ops, &path, body).await;
+    let stopped = stopped.unwrap_err();
     assert!(stopped.is_unavailable(), "{stopped}");
     others(PeerBlobs::Accept);
     let _restored = common::ops_signed(&ops, &path, json!({})).await.unwrap();
@@ -1202,8 +1206,20 @@ async fn a_restore_point_from_before_all_the_app_wrote_is_refused() {
 
 /// The code the app's own group runs on node 0, whatever the directory names.
 fn runs_code(w: &egress::World) -> Option<String> {
-    let hosted = node(w, 0).hosted(&w.app).unwrap();
+    code_on(w, 0)
+}
+
+fn code_on(w: &egress::World, i: usize) -> Option<String> {
+    let hosted = node(w, i).hosted(&w.app)?;
     hosted.read_local(|m, _| m.state.bundle.clone())
+}
+
+/// The code the app runs on node 0 once that is no longer `was`.
+async fn code_after(w: &egress::World, was: &Option<String>) -> String {
+    poll::found(poll::EVENTUALLY, "the app switched", || {
+        runs_code(w).filter(|now| Some(now) != was.as_ref())
+    })
+    .await
 }
 
 /// Undoes the upgrade: the code `was` and the file with `bytes`, deleted since, are back.
@@ -1228,7 +1244,7 @@ async fn upgraded_unanswered(w: &mut egress::World, on: &Client, bytes: &[u8]) -
     node(w, 0).lose_next_upgrade_answer();
     let _lost = upgrade(w, on).await.unwrap_err();
     let _point = restore_point(w).await;
-    assert_ne!(runs_code(w), was);
+    let _now = code_after(w, &was).await;
     let id = json!({ "id": w.file });
     let apps = w.alice.apps();
     let deleted = apps.call(&w.app, "forgetFile", Some(id), None, None, None);
@@ -1257,8 +1273,9 @@ async fn an_upgrade_to_the_recorded_release_is_refused_while_the_app_runs_anothe
     release(&w, "1.2.0").await;
     let (dave, mut dave_pk) = second_admin(&mut w, 1).await;
     let on = alice_on(&w, 0).await;
+    let was = runs_code(&w);
     let _up = upgrade(&mut w, &on).await.unwrap();
-    let recorded = runs_code(&w);
+    let recorded = Some(code_after(&w, &was).await);
 
     let data = node(&w, 0).config.data_dir.clone();
     calimero_node::testing::hold_upgrade_records(&data, true);
@@ -1797,7 +1814,7 @@ async fn an_upgrade_recorded_after_an_undo_is_refused() {
     let was = runs_code(&w);
     let _up = upgrade(&mut w, &on).await.unwrap();
     let _point = restore_point(&w).await;
-    let first = runs_code(&w);
+    let first = Some(code_after(&w, &was).await);
 
     let data = data_dir(&w, 0);
     calimero_node::testing::hold_upgrade_records(&data, true);
@@ -1837,6 +1854,7 @@ async fn an_undo_is_not_done_on_a_node_behind_on_the_system_log() {
     let point = restore_point(&w).await;
     assert_eq!(point.node, node(&w, other).config.node_id, "{point:?}");
     let on = alice_on(&w, at).await;
+    common::another_leads_org(&w.c.nodes, at, &w.org).await;
     let data = data_dir(&w, at);
     let (seed, app) = (Arc::clone(node(&w, other)), w.app.clone());
     let release = async {
@@ -1877,6 +1895,7 @@ async fn an_undo_is_done_though_its_seed_is_behind_on_the_system_log() {
     let point = restore_point(&w).await;
     assert_eq!(point.node, node(&w, other).config.node_id, "{point:?}");
     let on = alice_on(&w, at).await;
+    common::another_leads_org(&w.c.nodes, other, &w.org).await;
     let (asks, seed) = (Arc::clone(node(&w, at)), data_dir(&w, other));
     let (app, before) = (w.app.clone(), group_of(&w, at));
     let behind = async {
@@ -2121,8 +2140,10 @@ async fn brought_back(w: &egress::World, i: usize, was: &Option<String>, bytes: 
         node(w, i).sys(|s| s.apps.records[&w.app].restore.is_none())
     })
     .await;
-    let hosted = node(w, i).hosted(&w.app).unwrap();
-    assert_eq!(hosted.read_local(|m, _| m.state.bundle.clone()), *was);
+    poll::until(poll::EVENTUALLY, "the app runs its old code", || {
+        code_on(w, i) == *was
+    })
+    .await;
     assert_eq!(egress::stream(w, &w.alice).await.unwrap(), bytes);
 }
 
@@ -2225,7 +2246,9 @@ async fn an_upgrade_waits_for_an_undo_whose_node_stopped() {
     let bytes = [4; 70];
     w.file = put(&w, &bytes).await;
     let out = moved_off(&w).await;
-    let was = node(&w, (out + 1) % 4).hosted(&w.app).unwrap();
+    // A replica hides its copy until it applied the move's last change of the voters.
+    let here = || node(&w, (out + 1) % 4).hosted(&w.app);
+    let was = poll::found(poll::EVENTUALLY, "a replica shows its copy", here).await;
     let was = was.read_local(|m, _| m.state.bundle.clone());
     let on = alice_on(&w, out).await;
     let _up = upgrade(&mut w, &on).await.unwrap();
@@ -2311,9 +2334,10 @@ async fn a_run_an_undo_overtook_leaves_the_undos_record() {
     release(&w, "1.2.0").await;
     let (dave, mut dave_pk) = second_admin(&mut w, 1).await;
     let on = alice_on(&w, 0).await;
+    let was = runs_code(&w);
     let _up = upgrade(&mut w, &on).await.unwrap();
     let _point = restore_point(&w).await;
-    let first = runs_code(&w);
+    let first = Some(code_after(&w, &was).await);
 
     let data = data_dir(&w, 0);
     calimero_node::testing::hold_upgrade_records(&data, true);
@@ -2522,7 +2546,10 @@ async fn a_run_notes_an_app_whose_restore_did_not_end() {
     assert_eq!(why, Some(json!("APP_RESTORING")), "{run:?}");
     let app = w.alice.apps().get(&w.app).await.map(wire).unwrap();
     assert_eq!(app["lastUpgrade"]["undo"], true, "{app}");
-    assert_eq!(runs_code(&w), was);
+    poll::until(poll::EVENTUALLY, "the app runs its old code", || {
+        runs_code(&w) == was
+    })
+    .await;
 }
 
 /// An undo made while a run waits for the app's restore point wins: the run fails the app.
@@ -2603,7 +2630,10 @@ async fn run_before_an_undo_of(first: &str, asked_first: bool) {
     let app = w.alice.apps().get(&w.app).await.map(wire).unwrap();
     assert_eq!(app["lastUpgrade"]["undo"], true, "{app}");
     assert_eq!(app["release"]["version"], "1.0.0", "{app}");
-    assert_eq!(runs_code(&w), was);
+    poll::until(poll::EVENTUALLY, "the app runs its old code", || {
+        runs_code(&w) == was
+    })
+    .await;
 }
 
 /// An undo that keeps the app's group and lands once a run switched the app is followed by the
@@ -2646,8 +2676,11 @@ async fn an_undo_while_a_run_switches_the_app_is_followed_by_the_runs_release() 
     assert_eq!(last["run"], run.run_id, "{shown}");
     assert!(last["undo"].is_null(), "{shown}");
     assert!(last["at"].as_u64().unwrap() >= run.started_at, "{shown}");
-    assert_eq!(json!(runs_code(&w)), shown["bundle"], "{shown}");
-    assert_ne!(runs_code(&w), was);
+    assert_ne!(shown["bundle"], json!(was), "{shown}");
+    poll::until(poll::EVENTUALLY, "the app runs its record's code", || {
+        json!(runs_code(&w)) == shown["bundle"]
+    })
+    .await;
 
     let again = w.alice.apps().undo_view(&w.app).await.map(wire).unwrap();
     assert_eq!(again["available"], true, "{again}");

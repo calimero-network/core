@@ -227,7 +227,7 @@ found the same key there; the same quote gives it the caller's release
 (`Node::identify_peer`, cached by key).
 A claim that does not hold is refused with `403`, and so is an address that answers with no attestation.
 When the attestation cannot be had or judged now (the node has no room for another quote, or Intel's
-collateral is out of reach), the request is refused with `503`, and the caller may ask again.
+collateral is out of reach, or both took longer than the 5 s a caller waits), the request is refused with `503`, and the caller may ask again.
 The client's NK handshake never tells
 the server who is calling, and a gate on what a node answers needs exactly
 that. The handshake's `POST` also carries `x-calimero-peer-proof`, an
@@ -300,9 +300,16 @@ A node's channel to a peer is identified (Noise IK with its own transport key, `
 <id>`); `Node::identify_peer` attests the claimed node's registered address itself and takes the
 claim only if that quote names the proven key (cached by key; the quote's release with it).
 That attestation, and the one before a channel to a peer opens (`Node::connected`), runs in a task
-of its own (`node::peers::detach`, one per caller or peer at a time, `MAX_DETACHED`): on TDX it takes about
-a second, longer than the one heartbeat openraft gives an RPC, and dropped with the RPC it never
-finished.
+of its own (`node::peers::detach`, one per peer at a time, at most `MAX_DETACHED` in all): on TDX it
+takes about a second, longer than the one heartbeat openraft gives an RPC, and dropped with the RPC it
+never finished.
+Nodes are attested independently of each other, at the address the cluster has for them.
+A caller waits at most `CALLER_ATTEST_WAIT` (5 s, as long as a forwarded call waits for its answer).
+The attestation may take longer, up to `CALLER_ATTEST_LIMIT` (30 s): its node may have other quotes to make first, and Intel's collateral is fetched for it.
+It goes on without the callers, and the key it finds counts for the next call.
+It is remembered only if the cluster still has the node at the attested address.
+All who claim to be one node share its attestation (`Peers::identification`), so a wrong claim takes no place from the node itself, and a key is refused only by an attestation that began after the call.
+A caller whose node is not attested in time is served nothing and may ask again.
 `api::internal::peer` replaces the bare cluster-secret check and refuses an anonymous session;
 `request_peer` is the same for the routes that serve a request, and refuses for good once caught up.
 Routes: app data (`view`, `call`, `events`, `storage`, `last-write`, `xcalls`, `blob/held`,
