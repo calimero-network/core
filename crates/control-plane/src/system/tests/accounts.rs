@@ -1853,34 +1853,143 @@ fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
     assert!(m.state.sessions.revoked_sessions.contains("s1"));
 }
 
-/// A session group lacks a token root holds only while it can tell that it never held it: not
-/// one it knows, nor any of a session that ended or that may have forgotten one.
-#[test]
-fn a_group_lacks_only_a_token_it_never_held() {
-    use super::MAX_ROTATED_PER_SESSION;
-    use crate::system::sessions::MAX_TOKENS_PER_SESSION;
+/// Commands of a session's group, one after the other, on a state of its own.
+struct SessionGroup(SystemMachine);
 
-    let with = |live: usize, exchanged: usize| {
-        let mut s = SystemState::default();
-        for i in 0..live {
-            s.sessions.insert(format!("l{i}"), full_record("s1", 9_999));
-        }
-        for i in 0..exchanged {
-            s.note_rotated(format!("x{i}"), full_record("s1", 9_999));
-        }
-        s.sessions
+impl SessionGroup {
+    /// Root's copies of session "s1", an app's token each, move here: whether they did.
+    fn moves(&mut self, tokens: &[(&str, u64)]) -> bool {
+        let tokens = tokens
+            .iter()
+            .map(|(hash, expires_at)| ((*hash).to_owned(), full_record("s1", *expires_at)))
+            .collect();
+        let session = "s1".into();
+        let out = self
+            .0
+            .run_authorized(SystemCmd::MoveSession { session, tokens });
+        out.unwrap()["moved"].as_bool().unwrap()
+    }
+
+    fn exchanges(&mut self, old: &str, new: &str, expires_at: u64) {
+        let exchange = SystemCmd::UseRefresh {
+            old_hash: old.into(),
+            new_hash: new.into(),
+            record: full_record("s1", expires_at),
+            now: 50,
+            signature: String::new(),
+        };
+        let _out = self.0.run_authorized(exchange).unwrap();
+    }
+
+    /// Ends `session` at `now`, which also forgets what has expired by then.
+    fn ends(&mut self, session: &str, now: u64) {
+        let _out = self
+            .0
+            .run_authorized(SystemCmd::RevokeSession {
+                session: session.into(),
+                actor: "alice".into(),
+                now,
+            })
+            .unwrap();
+    }
+
+    fn live(&self) -> Vec<String> {
+        let live = self.0.state.sessions.live_of("s1").into_iter();
+        live.map(|(hash, _)| hash).collect()
+    }
+}
+
+/// Root's copies of a session, the long-lived token of one app and the short-lived one of another.
+const COPIES: [(&str, u64); 2] = [("long", 9_000), ("short", 100)];
+
+/// A session only root holds moves into its group whole, and once: a second move changes nothing,
+/// nor does one after an exchange.
+#[test]
+fn a_session_moves_into_its_group_whole_and_once() {
+    let mut g = SessionGroup(SystemMachine::default());
+    assert!(!g.moves(&[]), "nothing to move");
+    assert!(g.moves(&COPIES));
+    assert_eq!(g.live(), ["long", "short"]);
+    assert!(!g.moves(&COPIES));
+    g.exchanges("long", "long1", 9_100);
+    g.exchanges("short", "short1", 9_100);
+    assert!(!g.moves(&COPIES));
+    assert_eq!(g.live(), ["long1", "short1"]);
+}
+
+/// ... also once the group forgot a token that is still valid in root's copy, which it exchanged
+/// too long ago, and exchanged ones that expired made room for more.
+#[test]
+fn a_moved_session_takes_back_no_token_its_group_forgot() {
+    use super::MAX_ROTATED_PER_SESSION;
+    let mut g = SessionGroup(SystemMachine::default());
+    assert!(g.moves(&COPIES));
+    g.exchanges("long", "long1", 9_100);
+    g.exchanges("short", "short1", 9_100);
+    for i in 1..MAX_ROTATED_PER_SESSION {
+        g.exchanges(&format!("long{i}"), &format!("long{}", i + 1), 9_100);
+    }
+    let kept = |g: &SessionGroup| g.0.state.sessions.exchanged_of("s1").len();
+    assert_eq!(kept(&g), MAX_ROTATED_PER_SESSION + 1, "and the mark");
+    g.ends("another", 101);
+    assert_eq!(kept(&g), MAX_ROTATED_PER_SESSION, "the short one expired");
+    assert!(!g.0.state.sessions.known("long"));
+    assert!(!g.moves(&COPIES));
+    assert!(!g.live().contains(&"long".to_owned()));
+}
+
+/// ... and a session that ended is not moved back, also once its group forgot that end and every
+/// token it exchanged, for as long as root's copy lasts.
+#[test]
+fn a_moved_session_that_ended_stays_over_while_roots_copy_lasts() {
+    use crate::system::REVOKED_SESSION_KEEP_SECS;
+    let mut g = SessionGroup(SystemMachine::default());
+    assert!(g.moves(&COPIES));
+    g.exchanges("short", "short1", 200);
+    g.ends("s1", 60);
+    assert!(!g.moves(&COPIES), "right after");
+    g.ends("another", 60 + REVOKED_SESSION_KEEP_SECS);
+    assert!(!g.0.state.sessions.is_revoked("s1"), "forgotten");
+    assert!(!g.moves(&COPIES), "long after");
+    g.ends("another", 9_000 + REVOKED_SESSION_KEEP_SECS);
+    assert!(!g.0.state.sessions.holds("s1"), "nothing is kept for good");
+
+    // One that ended before it moved, by name.
+    let mut g = SessionGroup(SystemMachine::default());
+    g.ends("s1", 60);
+    assert!(!g.moves(&COPIES));
+}
+
+/// A replica that applies a move from the log and one that starts from a snapshot taken after it
+/// hold the same, and go on the same.
+#[test]
+fn a_move_replays_and_restores_alike() {
+    use super::MAX_ROTATED_PER_SESSION;
+    let first = |g: &mut SessionGroup| {
+        assert!(g.moves(&COPIES));
+        g.exchanges("long", "long0", 9_100);
     };
-    let lacks = |live, exchanged| with(live, exchanged).lacks("new", "s1");
-    assert!(lacks(0, 0), "a session not moved yet");
-    assert!(lacks(1, 0) && lacks(1, 1), "one moved without the token");
-    assert!(!with(1, 1).lacks("l0", "s1") && !with(1, 1).lacks("x0", "s1"));
-    assert!(!lacks(0, 1), "an end forgotten");
-    let (exchanged, live) = (MAX_ROTATED_PER_SESSION, MAX_TOKENS_PER_SESSION);
-    assert!(lacks(1, exchanged - 1) && !lacks(1, exchanged));
-    assert!(lacks(live - 1, 0) && !lacks(live, 0));
-    let mut revoked = with(1, 0);
-    revoked.revoke("s1", 10);
-    assert!(!revoked.lacks("new", "s1"));
+    let then = |g: &mut SessionGroup| {
+        assert!(!g.moves(&COPIES));
+        for i in 0..=MAX_ROTATED_PER_SESSION {
+            g.exchanges(&format!("long{i}"), &format!("long{}", i + 1), 9_100);
+        }
+        g.ends("another", 101);
+    };
+    let mut log = SessionGroup(SystemMachine::default());
+    first(&mut log);
+    let mut restored = SessionGroup(SystemMachine::default());
+    let snapshot = log.0.state.to_rows().unwrap();
+    let pairs = snapshot.iter().map(|(k, v)| (k.as_slice(), v.as_slice()));
+    restored.0.state = SystemState::from_rows(pairs).unwrap();
+    then(&mut log);
+    then(&mut restored);
+    let mut replayed = SessionGroup(SystemMachine::default());
+    first(&mut replayed);
+    then(&mut replayed);
+    let rows = |g: &SessionGroup| g.0.state.to_rows().unwrap();
+    assert_eq!(rows(&log), rows(&replayed));
+    assert_eq!(rows(&log), rows(&restored));
 }
 
 /// The `refresh` table's session index holds exactly the live tokens of each session, through

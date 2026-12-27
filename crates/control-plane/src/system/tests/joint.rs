@@ -766,6 +766,20 @@ fn a_joint_account_is_refused_where_the_operator_upgrades_apps() {
     );
 }
 
+/// No session of a joint account moves into a session group: nobody signs in as one.
+#[test]
+fn no_session_of_a_joint_account_moves() {
+    let mut r = Room::made();
+    for (account, refused) in [("alice".to_owned(), false), (r.id.clone(), true)] {
+        let (_token, hash, record) = refresh_token(&account, "pk", &account);
+        let moved = r.m.run(SystemCmd::MoveSession {
+            session: account.clone(),
+            tokens: vec![(hash, record)],
+        });
+        assert_eq!(moved.is_err(), refused, "{account}");
+    }
+}
+
 #[test]
 fn joint_accounts_need_their_cluster_version_and_leave_older_state_as_it_was() {
     let (m, mut alice, _bob, _carol) = proven_cluster();

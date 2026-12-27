@@ -89,7 +89,7 @@ pub use prejudge::{prejudge, refused_without_role};
 pub use recovery::Recovery;
 pub use recovery::{RecoveryFinished, RecoveryStarted};
 pub use sessions::{
-    RefreshRows, RevokedAtRows, Rotated, RotatedRows, Sessions, SessionsRevoked,
+    moved_mark, RefreshRows, RevokedAtRows, Rotated, RotatedRows, Sessions, SessionsRevoked,
     MAX_ROTATED_PER_SESSION, REFRESH_EXCHANGED, REVOKED_SESSION_KEEP_SECS,
 };
 
@@ -1047,7 +1047,7 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
 /// Fold a session group's sessions into root's state `root`, for a system
 /// backup or recovery file that holds the cluster's sessions whole: a cluster
 /// founded again from it starts with empty session groups, and each session
-/// moves back into its group on its first refresh (`PutSession`). A session the
+/// moves back into its group on its first refresh (`MoveSession`). A session the
 /// group holds replaces root's copy (root keeps the one a sign-up opened, whose
 /// token the group may have exchanged since), and one it revoked stays revoked.
 pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
@@ -6773,7 +6773,9 @@ impl SystemCmd {
             Self::RemovePasskey { .. } => Area::Accounts,
             Self::RevokeAllSessions { .. } => Area::Sessions,
             Self::RefreshReused { .. } => Area::Sessions,
-            Self::PutSession { .. } | Self::RevokeShardSessions { .. } => Area::Sessions,
+            Self::PutSession { .. }
+            | Self::MoveSession { .. }
+            | Self::RevokeShardSessions { .. } => Area::Sessions,
             Self::NoteSignIn { .. } => Area::Accounts,
             Self::SetSignCount { .. } => Area::Accounts,
             Self::CreateApiKey { .. } => Area::Accounts,
@@ -6940,6 +6942,7 @@ impl SystemCmd {
             | Self::OpenAppSession { record, .. }
             | Self::PutSession { record, .. } => Some(shard::session_shard(&record.session)),
             Self::RevokeSession { session, .. }
+            | Self::MoveSession { session, .. }
             | Self::RefreshReused {
                 session: Some(session),
                 ..
@@ -7998,6 +8001,14 @@ pub enum SystemCmd {
         /// still holds a copy of, for as long as that copy lasts.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         exchanged: bool,
+    },
+    /// Node-written: `session`, which root alone holds after a founding from backups, moves into
+    /// its group whole, `tokens` being every live one of root's copy. Changes nothing where the
+    /// group holds anything of it already, its end included, and answers whether it moved
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    MoveSession {
+        session: String,
+        tokens: Vec<(String, RefreshRecord)>,
     },
     /// Node-written after a sign-in's `CreateRefresh` applied on its session
     /// group: its account's half on root — the passkey's last sign-in and the

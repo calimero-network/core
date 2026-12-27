@@ -1850,7 +1850,12 @@ async fn rehome_root_session(
     let root_fresh = tokio::time::timeout_at(by, round)
         .await
         .is_ok_and(|(_index, fresh)| fresh);
-    let (live, rotated) = node.sys(|s| (s.sessions.refresh.get(hash), s.sessions.rotated(hash)));
+    let (live, rotated) = node.sys(|s| {
+        // With the token of every app the session opened.
+        let live = s.sessions.refresh.get(hash);
+        let live = live.map(|rec| (s.sessions.live_of(&rec.session), rec));
+        (live, s.sessions.rotated(hash))
+    });
     // Its end may be what this replica has not applied yet.
     if (live.is_some() || rotated.is_some()) && !(root_fresh && group_fresh) {
         return Err(behind());
@@ -1858,40 +1863,34 @@ async fn rehome_root_session(
     if let Some(old) = rotated {
         return Err(end_reused(node, old, hash, holder_proof, by).await);
     }
-    let Some(rec) = live else {
+    let Some((tokens, rec)) = live else {
         return Ok((None, root_fresh));
     };
     if node.sys(|s| s.sessions.is_revoked(&rec.session)) {
         return Err(ApiError::unauthenticated("session revoked"));
     }
-    // The token of every app the session opened, so the first to come leaves none behind.
-    let tokens = node.sys(|s| s.sessions.live_of(&rec.session));
-    let (here, missing) = node.session_sys(&rec.session, |s| {
-        let mut missing = tokens;
-        missing.retain(|(token, _)| s.sessions.lacks(token, &rec.session));
-        (s.sessions.refresh.get(hash), missing)
-    });
-    if !missing.iter().any(|(token, _)| token == hash) {
+    let in_group = || {
+        node.session_sys(&rec.session, |s| {
+            (s.sessions.refresh.get(hash), s.sessions.holds(&rec.session))
+        })
+    };
+    let (here, held) = in_group();
+    if held {
         return Ok((here, root_fresh));
     }
-    let put = |(hash, record)| async move {
-        let put = SystemCmd::PutSession {
-            hash,
-            record,
-            exchanged: false,
-        };
-        node.sys_write_by(&put, by).await
-    };
-    let (own, others): (Vec<_>, Vec<_>) = missing.into_iter().partition(|(token, _)| token == hash);
-    // This one last: a move that failed for another is made again when it is next presented.
-    for tokens in [others, own] {
-        let _put = futures_util::future::try_join_all(tokens.into_iter().map(put)).await?;
+    let session = rec.session.clone();
+    let out = node
+        .sys_write_by(&SystemCmd::MoveSession { session, tokens }, by)
+        .await?;
+    if out["moved"] == json!(true) {
+        return Ok((Some(rec), root_fresh));
     }
-    let token_shard = crate::system::shard::session_shard(&rec.session);
-    let found = node
-        .hosted_session(token_shard)
-        .and_then(|g| g.read_local(|m, _| m.state.sessions.refresh.get(hash)));
-    Ok((found.or(Some(rec)), root_fresh))
+    // Another refresh moved it, or it ended: what the group says, once this replica has it.
+    let caught_up = tokio::time::timeout_at(by, node.session_fresh(&rec.session)).await;
+    if !caught_up.unwrap_or(false) {
+        return Err(behind());
+    }
+    Ok((in_group().0, root_fresh))
 }
 
 /// Whether `rec`'s token is young enough to be kept rather than exchanged

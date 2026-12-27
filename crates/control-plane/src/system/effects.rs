@@ -168,6 +168,7 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::SpendJointExport { .. }
         | C::WithdrawJointApproval { .. }
         | C::PutSession { .. }
+        | C::MoveSession { .. }
         | C::NoteSignIn { .. }
         | C::SetJointAccounts { .. }
         // Where a frontend is served, which no app reads.

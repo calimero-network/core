@@ -165,6 +165,9 @@ pub enum Feature {
     /// organization's pending approval)
     /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
     EmbedPages,
+    /// `MoveSession`: a session only root holds after a founding from backups moves into its
+    /// session group whole, once. Below it the refresh that would move it answers `503`.
+    SessionMoves,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -206,6 +209,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::WholeUndos,
     Feature::PresentSecrets,
     Feature::EmbedPages,
+    Feature::SessionMoves,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -253,6 +257,7 @@ impl Feature {
             Self::WholeUndos => "wholeUndos",
             Self::PresentSecrets => "presentSecrets",
             Self::EmbedPages => "embedPages",
+            Self::SessionMoves => "sessionMoves",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -308,6 +313,8 @@ impl Feature {
             // Above 1.0.12, the newest version a feature built beside it already takes, so
             // no two features share a version that some builds advertise with one alone.
             Self::EmbedPages => "1.0.13",
+            // Above 1.0.13, which builds without `SessionMoves` advertise.
+            Self::SessionMoves => "1.0.14",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -639,6 +646,7 @@ impl SystemCmd {
                 vec![Feature::OpenApps]
             }
             Self::OpenAppSession { .. } => vec![Feature::OpenApps],
+            Self::MoveSession { .. } => vec![Feature::SessionMoves],
             Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
             Self::BindPublisher {
                 standing: Some(_), ..
@@ -902,6 +910,17 @@ mod tests {
         assert!(install(json!([])).features().is_empty());
         let pinned = json!([{ "code": "pinsLineage", "member": null, "package": "p" }]);
         assert!(approval(pinned).features().is_empty());
+    }
+
+    /// An older node cannot decode a session's move.
+    #[test]
+    fn a_session_moves_only_from_its_cluster_version_on() {
+        let cmd = SystemCmd::MoveSession {
+            session: "s".into(),
+            tokens: Vec::new(),
+        };
+        assert_gated(&cmd, Feature::SessionMoves);
+        assert!(check(Some(Feature::EmbedPages.since()), &cmd.features()).is_err());
     }
 
     /// A deployment's instance cap and the place an install holds under it are refused

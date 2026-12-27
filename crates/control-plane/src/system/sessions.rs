@@ -80,6 +80,9 @@ pub const MAX_ROTATED_PER_SESSION: usize = 8;
 /// one closest to its expiry goes, and that app signs in or is opened again.
 pub const MAX_TOKENS_PER_SESSION: usize = 32;
 
+/// The [`Rotated::seq`] of the mark a move leaves ([`move_session`]): never dropped to make room.
+const MARK_SEQ: u64 = u64::MAX;
+
 /// The sessions area's tables. [`SystemState`] holds them flattened (`sessions`), so the
 /// state's rows and its JSON are what they were when these were its own fields: each keeps its
 /// row name (`refresh`, `revokedSessions`, `revokedAt`, `rotatedRefresh`, `rotatedSeq`).
@@ -388,6 +391,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             record,
             exchanged,
         } => put_session(state, hash, record, exchanged),
+        SystemCmd::MoveSession { session, tokens } => {
+            Ok(json!({ "moved": move_session(&mut state.sessions, &session, tokens) }))
+        }
         SystemCmd::RefreshReused { hash, now, .. } => {
             refresh_reused(&mut state.sessions, &hash, now)
         }
@@ -508,6 +514,44 @@ fn put_session(
         }
     }
     Ok(Value::Null)
+}
+
+/// Take every token of a session only root holds (`MoveSession`), and a mark that outlasts them:
+/// however the session goes on or ends, these then hold something of it while root's copy lasts,
+/// so it moves once. Whether it moved.
+fn move_session(
+    sessions: &mut Sessions,
+    session: &str,
+    tokens: Vec<(String, RefreshRecord)>,
+) -> bool {
+    if sessions.holds(session) {
+        return false;
+    }
+    let Some((hash, record)) = moved_mark(session, tokens.iter().map(|(_, r)| r)) else {
+        return false;
+    };
+    let mark = Rotated {
+        seq: MARK_SEQ,
+        record: rotated_only(record),
+    };
+    let _new = sessions.rotated_refresh.insert(hash, mark);
+    for (hash, record) in tokens {
+        sessions.insert(hash, record);
+    }
+    true
+}
+
+/// An exchanged token, no real one's hash (which has no colon), by which a group remembers
+/// `session` for longer than root's `copies` of it last, by more than two nodes' clocks differ.
+/// `None` without a copy.
+#[must_use]
+pub fn moved_mark<'a>(
+    session: &str,
+    copies: impl IntoIterator<Item = &'a RefreshRecord>,
+) -> Option<(String, RefreshRecord)> {
+    let mut record = copies.into_iter().max_by_key(|r| r.expires_at)?.clone();
+    record.expires_at += REVOKED_SESSION_KEEP_SECS;
+    Some((format!("moved:{session}"), record))
 }
 
 /// A second use of an exchanged token: a stolen token, so its session ends.
@@ -649,20 +693,6 @@ impl Sessions {
             || !self.exchanged_of(session).is_empty()
     }
 
-    /// Whether live token `hash` of `session`, held by root, is one these never held. Not told
-    /// for a session that ended, nor once an exchanged or an evicted token may be forgotten.
-    #[must_use]
-    pub fn lacks(&self, hash: &str, session: &str) -> bool {
-        let live = self.tokens_of(session).len();
-        let exchanged = self.exchanged_of(session).len();
-        // Exchanged tokens and no live one: it ended, though that may be forgotten.
-        let ended = self.is_revoked(session) || (exchanged > 0 && live == 0);
-        !ended
-            && !self.known(hash)
-            && exchanged < MAX_ROTATED_PER_SESSION
-            && live < MAX_TOKENS_PER_SESSION
-    }
-
     /// Put live refresh token `hash` (the table indexes it by account and session).
     pub fn insert(&mut self, hash: String, record: RefreshRecord) {
         let _new = self.refresh.insert(hash, record);
@@ -725,7 +755,7 @@ impl Sessions {
     }
 
     /// Note exchanged token `hash` as [`rotated_only`] keeps it, and drop its session's
-    /// oldest past [`MAX_ROTATED_PER_SESSION`].
+    /// oldest past [`MAX_ROTATED_PER_SESSION`], a move's mark aside.
     fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
         let record = rotated_only(record);
         *self.rotated_seq += 1;
@@ -737,12 +767,13 @@ impl Sessions {
                 record,
             },
         );
-        let held = self.rotated_refresh.find(
+        let mut held = self.rotated_refresh.find(
             "session",
             &rows::owned(shard::Family::Sessions, &session),
             None,
             None,
         );
+        held.retain(|(_, r)| r.seq != MARK_SEQ);
         let over = held.len().saturating_sub(MAX_ROTATED_PER_SESSION);
         for (old, _) in held.into_iter().take(over) {
             let _gone = self.rotated_refresh.remove(&old);

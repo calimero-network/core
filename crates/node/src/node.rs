@@ -3092,11 +3092,9 @@ impl Node {
         by: tokio::time::Instant,
     ) -> Result<(), ApiError> {
         let copies = self.sys(|s| s.sessions.tokens_of(session));
-        let Some(mut record) = copies.into_iter().max_by_key(|r| r.expires_at) else {
+        let Some((hash, record)) = crate::system::moved_mark(session, &copies) else {
             return Ok(());
         };
-        // Past root's copy by more than two nodes' clocks differ.
-        record.expires_at += crate::system::REVOKED_SESSION_KEEP_SECS;
         let noted = self.session_sys(session, |s| {
             let mut exchanged = s.sessions.exchanged_of(session).into_iter();
             exchanged.any(|r| r.expires_at >= record.expires_at)
@@ -3107,8 +3105,7 @@ impl Node {
         let _noted = self
             .sys_write_by(
                 &SystemCmd::PutSession {
-                    // No token's hash, which has no colon.
-                    hash: format!("moved:{session}"),
+                    hash,
                     record,
                     exchanged: true,
                 },
