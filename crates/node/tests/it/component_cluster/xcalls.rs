@@ -2,6 +2,7 @@
 //! the person, and synchronous calls such as a captcha check.
 
 use super::*;
+use crate::harness::poll;
 use calimero_node::component::xcall::DELEGATION_REQUIRED;
 use calimero_node::system::compare_versions;
 
@@ -237,6 +238,88 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
     // Only the owner reads them.
     let e = bob.apps().xcalls(&source, None, None).await.unwrap_err();
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+}
+
+/// A message whose target moved to another organization before it judged the call is dead-lettered
+/// once, as soon as the source's node knows of the move, and `onXcallFailed` is told once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_message_whose_target_moved_before_it_ran_is_dead_lettered() {
+    let read_wait = Duration::from_secs(1);
+    let c = Cluster::start_with(3, |cfg| cfg.read_wait = read_wait).await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let home = home_org(&alice).await;
+    let other = alice.orgs().create("other", None, None).await.unwrap();
+    let other = other.org_id;
+    // The source's node falls behind on root below: it leads nothing the move writes to.
+    let sends = (1..3)
+        .find(|i| !node(*i).system.status().is_leader)
+        .unwrap();
+    for org in [&home, &other] {
+        poll::until(poll::EVENTUALLY, "it holds the organization", || {
+            node(sends).tenant_replica(org).is_some()
+        })
+        .await;
+        common::another_leads_org(&c.nodes, sends, org).await;
+    }
+    let mut apps = Vec::new();
+    for (name, leads) in [("source", sends), ("target", 3 - sends)] {
+        let body = json!({ "name": name, "bundle": bundle, "org": home });
+        let app = alice.apps().create(typed(body)).await.unwrap().app_id;
+        poll::eventually(poll::EVENTUALLY, "its node leads the app", || async {
+            let now = c.app_leader(&app).ok_or("no leader")?;
+            if now != leads {
+                let group = node(now).hosted(&app).unwrap();
+                let _handed = group.hand_lead_to(node(leads).config.node_id).await;
+                return Err("another leads");
+            }
+            Ok(())
+        })
+        .await;
+        apps.push(app);
+    }
+    let (source, target) = (&apps[0], &apps[1]);
+
+    let pause = |on| {
+        for cfg in &c.configs {
+            calimero_node::testing::pause_xcalls(&cfg.data_dir, on);
+        }
+    };
+    pause(true);
+    let relay = json!({ "app": target, "key": "k", "value": "1" });
+    let sent = (alice.apps()).call(source, "relay", Some(relay), None, None, None);
+    let _sent = sent.await.unwrap();
+    let runs = || (0..3).map(|i| node(i).logged_runs()).sum::<u64>();
+    let before = runs();
+    let (reached, judge) = node(3 - sends).hold_next_judgment();
+    pause(false);
+    reached.notified().await;
+    let dir = &node(sends).config.data_dir;
+    let root = calimero_node::node::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(dir, root);
+    let moved = (alice.apps()).app_move(target, &other, Some(false), Some(&mut pk));
+    let _moved = moved.await.unwrap();
+    judge.notify_one();
+    // Past the wait for root of the attempt the target refuses.
+    tokio::time::sleep(read_wait * 3).await;
+    let report = || {
+        let group = node(sends).hosted(source).unwrap();
+        let report = group.read_local(|m, _| (m.xcalls_report(), m.dead_letters().len()));
+        (report.0["pending"].clone(), report.1)
+    };
+    let behind = report();
+    calimero_log::testing::release_apply(dir, root);
+    assert_eq!(behind, (json!(1), 0), "it waits while its node is behind");
+
+    let told = eventually(&alice, source, "xcallFailures", json!({}), |f| {
+        f["setFromApp"].is_string()
+    })
+    .await;
+    let told = told["setFromApp"].as_str().unwrap();
+    assert!(told.contains("not in the same organization"), "{told}");
+    assert_eq!(report(), (json!(0), 1));
+    assert_eq!(runs() - before, 1, "onXcallFailed alone ran, once");
 }
 
 /// Each xcall a client's call sends starts a chain that ends once it has taken

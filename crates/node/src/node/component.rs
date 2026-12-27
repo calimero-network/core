@@ -4739,6 +4739,13 @@ impl Node {
             Err(e) if e.status >= 500 => Err(e.message),
             // Bytes the target refused were never received: the sender is told.
             Err(e) if !msg.refs.is_empty() => Ok(Some(format!("{}: {}", e.code, e.message))),
+            // One of the two apps moved after the check above: the next attempt judges that.
+            Err(e)
+                if !self.sys_caught_up().await
+                    || !self.sys(|s| same_boundary(s, source, &target.app_id)) =>
+            {
+                Err(e.message)
+            }
             // A refusal (an unknown method, a method that does not allow the source) is
             // the target's final answer, like an app error.
             Err(_) => Ok(None),
