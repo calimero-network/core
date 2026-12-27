@@ -37,11 +37,23 @@ function assertionOf(cred) {
     signature: bytesToB64url(cred.response.signature),
   };
 }
-function passkeyPrompt(fn) {
+// Asks the browser itself for a passkey (`kind`: "get" or "create"), never what a password manager
+// extension put on `navigator.credentials`: LastPass answers there that a request is already pending
+// when none is. mero-js's `browserPasskey` asks the same way, so an app and these pages reach the same passkeys.
+function passkeyPrompt(kind, publicKey) {
   var started = Date.now();
-  return fn().catch(function (e) {
-    throw e && e.name === "NotAllowedError" && Date.now() - started < INSTANT_MS ? AGAIN : e;
+  return CredentialsContainer.prototype[kind].call(navigator.credentials, { publicKey: publicKey }).catch(function (e) {
+    if (e && e.name === "NotAllowedError" && Date.now() - started < INSTANT_MS) throw AGAIN;
+    if (e && /already pending/i.test(e.message)) {
+      throw new Error("another passkey prompt is still open in this tab. Close it, or reload this page, then try again.");
+    }
+    throw e;
   });
+}
+// ES256 alone when the node takes it: some password managers make an EdDSA passkey, then fail to sign with it.
+function es256First(params) {
+  var es256 = params.filter(function (p) { return p.alg === -7; });
+  return es256.length ? es256 : params;
 }
 function refused(r) {
   var e = new Error((r.body && r.body.message) || "refused: " + r.status);
@@ -50,14 +62,12 @@ function refused(r) {
 }
 // The passkey's signature over a challenge `o` from the node (base64url challenge, `rpId`, ...).
 function getAssertion(o) {
-  return passkeyPrompt(function () {
-    return navigator.credentials.get({ publicKey: {
-      challenge: b64urlToBytes(o.challenge),
-      rpId: o.rpId,
-      allowCredentials: (o.allowCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x) }; }),
-      userVerification: o.userVerification,
-      timeout: o.timeout,
-    } });
+  return passkeyPrompt("get", {
+    challenge: b64urlToBytes(o.challenge),
+    rpId: o.rpId,
+    allowCredentials: (o.allowCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x) }; }),
+    userVerification: o.userVerification,
+    timeout: o.timeout,
   });
 }
 // A step-up the node asked for (412): the account's passkey over its challenge.
@@ -71,17 +81,15 @@ function stepUp(r, userVerification) {
 }
 // A new passkey for the account, made from the node's add-passkey options `o`.
 function newPasskey(o) {
-  return passkeyPrompt(function () {
-    return navigator.credentials.create({ publicKey: {
-      challenge: b64urlToBytes(o.challenge),
-      rp: o.rp,
-      user: { id: b64urlToBytes(o.user.id), name: o.user.name, displayName: o.user.displayName },
-      pubKeyCredParams: o.pubKeyCredParams,
-      excludeCredentials: (o.excludeCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x.id) }; }),
-      attestation: o.attestation,
-      authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
-      timeout: 120000,
-    } });
+  return passkeyPrompt("create", {
+    challenge: b64urlToBytes(o.challenge),
+    rp: o.rp,
+    user: { id: b64urlToBytes(o.user.id), name: o.user.name, displayName: o.user.displayName },
+    pubKeyCredParams: es256First(o.pubKeyCredParams),
+    excludeCredentials: (o.excludeCredentials || []).map(function (x) { return { type: "public-key", id: b64urlToBytes(x.id) }; }),
+    attestation: o.attestation,
+    authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
+    timeout: 120000,
   }).then(function (cred) {
     return {
       attestationObject: bytesToB64url(cred.response.attestationObject),

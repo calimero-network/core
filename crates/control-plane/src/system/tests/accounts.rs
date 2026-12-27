@@ -696,6 +696,157 @@ fn a_reused_holder_bound_token_revokes_only_with_its_holders_proof() {
     assert!(m.state.sessions.revoked_sessions.contains("s-plain"));
 }
 
+/// A session opens an app only as its passkey approved it: the app named at sign-in, in the same
+/// session, bound to a holder key, signed with the session's own token; and an exchange never
+/// adds one.
+#[test]
+fn a_session_opens_only_the_apps_its_passkey_approved() {
+    let (mut m, mut alice, _bob, _carol) = proven_cluster();
+    let held = |mut r: crate::types::RefreshRecord, app: &str| {
+        r.app = Some(app.into());
+        r.holder = Some("key".into());
+        r
+    };
+    let (token, hash, record) = refresh_token("alice", &alice.credential_id(), "s1");
+    let mut record = held(record, "home");
+    record.opens = ["chat".to_owned()].into();
+    // The passkey signs the list: a record naming more than it signed is refused.
+    let args = super::sign_in_args(&hash, &record, &[]);
+    let create = |record: &crate::types::RefreshRecord, consent| SystemCmd::CreateRefresh {
+        hash: hash.clone(),
+        record: record.clone(),
+        consent,
+        then: Vec::new(),
+    };
+    let mut wider = record.clone();
+    let _new = wider.opens.insert("docs".into());
+    let c = consent(&mut alice, "session", "__sign_in", &args);
+    assert!(m.run(create(&wider, c)).is_err());
+    let c = consent(&mut alice, "session", "__sign_in", &args);
+    let _ok = m.run(create(&record, c)).unwrap();
+
+    let (other, new_hash, new) = refresh_token("alice", &alice.credential_id(), "s1");
+    let chat = held(new, "chat");
+    let open_with = |record: &crate::types::RefreshRecord, token: &str| {
+        let message = crate::proof::open_app_message(&hash, &new_hash, record, 5);
+        SystemCmd::OpenAppSession {
+            from: hash.clone(),
+            hash: new_hash.clone(),
+            record: record.clone(),
+            now: 5,
+            signature: crate::proof::sign_refresh_use(token, &message),
+        }
+    };
+    let with = |change: &dyn Fn(&mut crate::types::RefreshRecord)| {
+        let mut r = chat.clone();
+        change(&mut r);
+        r
+    };
+    for (why, record) in [
+        (
+            "an app not approved",
+            with(&|r| r.app = Some("docs".into())),
+        ),
+        ("no app", with(&|r| r.app = None)),
+        ("another account", with(&|r| r.account = "bob".into())),
+        ("another session", with(&|r| r.session = "s2".into())),
+        ("another passkey", with(&|r| r.passkey = None)),
+        ("no holder", with(&|r| r.holder = None)),
+        (
+            "opens in turn",
+            with(&|r| r.opens = ["chat".to_owned()].into()),
+        ),
+        ("outlives a new token", with(&|r| r.expires_at = u64::MAX)),
+    ] {
+        assert!(m.run(open_with(&record, &token)).is_err(), "{why}");
+    }
+    assert!(m.run(open_with(&chat, &other)).is_err(), "another token");
+    let mut altered = open_with(&chat, &token);
+    if let SystemCmd::OpenAppSession { record, .. } = &mut altered {
+        record.holder = Some("thief".into());
+    }
+    assert!(m.run(altered).is_err(), "a holder the token did not sign");
+    let _ok = m.run(open_with(&chat, &token)).unwrap();
+    assert!(m.run(open_with(&chat, &token)).is_err(), "once");
+    assert!(m.state.sessions.refresh.contains_key(&hash), "not spent");
+
+    // An exchange gives apps up, and never takes one on.
+    let (_n, next_hash, next) = refresh_token("alice", &alice.credential_id(), "s1");
+    let exchange = |opens: &[&str]| {
+        let mut record = held(next.clone(), "home");
+        record.opens = opens.iter().map(|p| (*p).to_owned()).collect();
+        let message = crate::proof::refresh_use_message(
+            &hash,
+            &next_hash,
+            &record.key,
+            "s1",
+            record.expires_at,
+            5,
+        );
+        SystemCmd::UseRefresh {
+            old_hash: hash.clone(),
+            new_hash: next_hash.clone(),
+            signature: crate::proof::sign_refresh_use(&token, &message),
+            record,
+            now: 5,
+        }
+    };
+    assert!(m.run(exchange(&["chat", "docs"])).is_err());
+    let _ok = m.run(exchange(&[])).unwrap();
+
+    // One sign-out ends them all.
+    let _ok = m
+        .run(SystemCmd::RevokeSession {
+            session: "s1".into(),
+            actor: "alice".into(),
+            now: 6,
+        })
+        .unwrap();
+    assert!(m.state.sessions.tokens_of("s1").is_empty());
+}
+
+/// A session holds a bounded number of opened apps' tokens; its own is never the one dropped.
+#[test]
+fn a_session_holds_a_bounded_number_of_opened_apps() {
+    let (mut m, mut alice, _bob, _carol) = proven_cluster();
+    let (token, hash, mut record) = refresh_token("alice", &alice.credential_id(), "s1");
+    record.holder = Some("key".into());
+    record.opens = ["chat".to_owned()].into();
+    let c = consent(
+        &mut alice,
+        "session",
+        "__sign_in",
+        &super::sign_in_args(&hash, &record, &[]),
+    );
+    let _ok = m
+        .run(SystemCmd::CreateRefresh {
+            hash: hash.clone(),
+            record,
+            consent: c,
+            then: Vec::new(),
+        })
+        .unwrap();
+    for n in 0..=crate::system::sessions::MAX_TOKENS_PER_SESSION {
+        let (_t, new_hash, mut new) = refresh_token("alice", &alice.credential_id(), "s1");
+        new.app = Some("chat".into());
+        new.holder = Some("key".into());
+        new.expires_at = 100 + u64::try_from(n).unwrap();
+        let message = crate::proof::open_app_message(&hash, &new_hash, &new, 5);
+        let _ok = m
+            .run(SystemCmd::OpenAppSession {
+                from: hash.clone(),
+                hash: new_hash,
+                record: new,
+                now: 5,
+                signature: crate::proof::sign_refresh_use(&token, &message),
+            })
+            .unwrap();
+    }
+    let held = m.state.sessions.tokens_of("s1");
+    assert_eq!(held.len(), crate::system::sessions::MAX_TOKENS_PER_SESSION);
+    assert!(m.state.sessions.refresh.contains_key(&hash));
+}
+
 /// A refresh token is exchanged only with its own key's signature, for
 /// the session it already belongs to.
 #[test]

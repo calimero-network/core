@@ -186,7 +186,7 @@ async fn clients_refuse_unattested_nodes_and_plain_requests() {
     .unwrap();
     let e = strict
         .auth()
-        .login_begin(None, None, None)
+        .login_begin(None, None, None, None)
         .await
         .unwrap_err();
     assert!(e.to_string().contains("mock quote refused"), "{e}");
