@@ -494,7 +494,7 @@ public protocol APIProtocol: Sendable {
     func appTransfer(_ input: Operations.AppTransfer.Input) async throws -> Operations.AppTransfer.Output
     /// The upgrade an app may undo
     ///
-    /// `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+    /// `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering, and no check having found a file of it missing); else `reason` says why. It reads no file: each app's `files` says how far the check is that an undo starts, and only `checked` that all are there. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo may lose: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -503,7 +503,7 @@ public protocol APIProtocol: Sendable {
     func appUndoView(_ input: Operations.AppUndoView.Input) async throws -> Operations.AppUndoView.Output
     /// Undo an app's last upgrade
     ///
-    /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (`apps[].lostWrites`, as `GET` showed it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
+    /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -521,7 +521,7 @@ public protocol APIProtocol: Sendable {
     func appUpdate(_ input: Operations.AppUpdate.Input) async throws -> Operations.AppUpdate.Output
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one. With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2730,7 +2730,7 @@ extension APIProtocol {
     }
     /// The upgrade an app may undo
     ///
-    /// `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+    /// `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering, and no check having found a file of it missing); else `reason` says why. It reads no file: each app's `files` says how far the check is that an undo starts, and only `checked` that all are there. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo may lose: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2747,7 +2747,7 @@ extension APIProtocol {
     }
     /// Undo an app's last upgrade
     ///
-    /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (`apps[].lostWrites`, as `GET` showed it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
+    /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2783,7 +2783,7 @@ extension APIProtocol {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one. With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -6013,6 +6013,8 @@ public enum Components {
             public var confirm: Components.Schemas.Confirm?
             /// - Remark: Generated from `#/components/schemas/OrgUpgradeBody/operatorProof`.
             public var operatorProof: Components.Schemas.OperatorProof?
+            /// - Remark: Generated from `#/components/schemas/OrgUpgradeBody/withoutRestorePoint`.
+            public var withoutRestorePoint: Swift.Bool?
             /// Creates a new `OrgUpgradeBody`.
             ///
             /// - Parameters:
@@ -6023,6 +6025,7 @@ public enum Components {
             ///   - migrate:
             ///   - confirm:
             ///   - operatorProof:
+            ///   - withoutRestorePoint:
             public init(
                 package: Swift.String,
                 version: Swift.String,
@@ -6030,7 +6033,8 @@ public enum Components {
                 cascade: Swift.Bool? = nil,
                 migrate: Swift.String? = nil,
                 confirm: Components.Schemas.Confirm? = nil,
-                operatorProof: Components.Schemas.OperatorProof? = nil
+                operatorProof: Components.Schemas.OperatorProof? = nil,
+                withoutRestorePoint: Swift.Bool? = nil
             ) {
                 self.package = package
                 self.version = version
@@ -6039,6 +6043,7 @@ public enum Components {
                 self.migrate = migrate
                 self.confirm = confirm
                 self.operatorProof = operatorProof
+                self.withoutRestorePoint = withoutRestorePoint
             }
             public enum CodingKeys: String, CodingKey {
                 case package
@@ -6048,6 +6053,7 @@ public enum Components {
                 case migrate
                 case confirm
                 case operatorProof
+                case withoutRestorePoint
             }
         }
         /// The request body of `POST /orgs/{org}/publishers`.
@@ -6193,6 +6199,8 @@ public enum Components {
             public var version: Swift.String
             /// - Remark: Generated from `#/components/schemas/PublisherUpgradeBody/migrate`.
             public var migrate: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/PublisherUpgradeBody/withoutRestorePoint`.
+            public var withoutRestorePoint: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/PublisherUpgradeBody/confirm`.
             public var confirm: Components.Schemas.Confirm?
             /// Creates a new `PublisherUpgradeBody`.
@@ -6200,19 +6208,23 @@ public enum Components {
             /// - Parameters:
             ///   - version:
             ///   - migrate:
+            ///   - withoutRestorePoint:
             ///   - confirm:
             public init(
                 version: Swift.String,
                 migrate: Swift.String? = nil,
+                withoutRestorePoint: Swift.Bool? = nil,
                 confirm: Components.Schemas.Confirm? = nil
             ) {
                 self.version = version
                 self.migrate = migrate
+                self.withoutRestorePoint = withoutRestorePoint
                 self.confirm = confirm
             }
             public enum CodingKeys: String, CodingKey {
                 case version
                 case migrate
+                case withoutRestorePoint
                 case confirm
             }
         }
@@ -8521,7 +8533,7 @@ public enum Components {
                 case signature
             }
         }
-        /// What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, and each app reverted.
+        /// What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, each app reverted, `overtaken: true` where a later undo or restore gave an app another group since, and the newest state each had (`kept`): for a week an operator can restore it by its name `backup` on node `node`.
         ///
         /// - Remark: Generated from `#/components/schemas/UndoDone`.
         public struct UndoDone: Codable, Hashable, Sendable {
@@ -8549,31 +8561,80 @@ public enum Components {
             public var groups: Components.Schemas.UndoDone.GroupsPayload
             /// - Remark: Generated from `#/components/schemas/UndoDone/restored`.
             public var restored: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/UndoDone/overtaken`.
+            public var overtaken: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/UndoDone/apps`.
             public var apps: [Components.Schemas.UndoPart]
+            /// - Remark: Generated from `#/components/schemas/UndoDone/KeptPayload`.
+            public struct KeptPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/UndoDone/KeptPayload/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UndoDone/KeptPayload/node`.
+                public var node: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/UndoDone/KeptPayload/backup`.
+                public var backup: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UndoDone/KeptPayload/index`.
+                public var index: Swift.Int64
+                /// Creates a new `KeptPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - node:
+                ///   - backup:
+                ///   - index:
+                public init(
+                    app: Swift.String,
+                    node: Swift.Int64,
+                    backup: Swift.String,
+                    index: Swift.Int64
+                ) {
+                    self.app = app
+                    self.node = node
+                    self.backup = backup
+                    self.index = index
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case app
+                    case node
+                    case backup
+                    case index
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/UndoDone/kept`.
+            public typealias KeptPayload = [Components.Schemas.UndoDone.KeptPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/UndoDone/kept`.
+            public var kept: Components.Schemas.UndoDone.KeptPayload
             /// Creates a new `UndoDone`.
             ///
             /// - Parameters:
             ///   - app:
             ///   - groups:
             ///   - restored:
+            ///   - overtaken:
             ///   - apps:
+            ///   - kept:
             public init(
                 app: Swift.String,
                 groups: Components.Schemas.UndoDone.GroupsPayload,
                 restored: Swift.Bool,
-                apps: [Components.Schemas.UndoPart]
+                overtaken: Swift.Bool? = nil,
+                apps: [Components.Schemas.UndoPart],
+                kept: Components.Schemas.UndoDone.KeptPayload
             ) {
                 self.app = app
                 self.groups = groups
                 self.restored = restored
+                self.overtaken = overtaken
                 self.apps = apps
+                self.kept = kept
             }
             public enum CodingKeys: String, CodingKey {
                 case app
                 case groups
                 case restored
+                case overtaken
                 case apps
+                case kept
             }
         }
         /// `GET /apps/{app}/undo`: whether the app's last upgrade may be undone now (else the refusal's `reason`), until when, and each app it reverts.
@@ -14931,7 +14992,7 @@ public enum Components {
                 case undoneAt
             }
         }
-        /// One app an undo reverts: the release it leaves (`from`) and returns to (`to`, `toBundle`), when it was upgraded and by whom (`auto`: on its own), until when it may be undone, its restore point, and what the undo loses (`lostWrites`: the app group's entries since the restore point, its last write, and `any`: whether it wrote since the upgrade, read from a majority of the replicas the app is on now, the furthest counting, never from the restore point's node alone; each of them `null` when nobody can say, never `false` for writes it cannot see; `lostWrites` itself `null` while the restore point's node does not answer, which `unavailable` then says).
+        /// One app an undo reverts: the release it leaves (`from`) and returns to (`to`, `toBundle`), when it was upgraded and by whom (`auto`: on its own), until when it may be undone, its restore point, and what the undo may lose (`lostWrites`: the app group's entries since the restore point, its last write, and `any`: whether it may have written since the upgrade, as a change of the group's leader counts too, so only `false` is exact; read from a majority of the replicas the app is on now, the furthest counting, never from the restore point's node alone; each of them `null` when nobody can say, never `false` for writes it cannot see; `lostWrites` itself `null` while the restore point's node does not answer, which `unavailable` then says), and how far the check of the restore point's files is (`files`: `read` of its `of` segments, `waiting` while its node checks those of other apps; an undo starts it, and only it finds one `missing`).
         ///
         /// - Remark: Generated from `#/components/schemas/UndoPart`.
         public struct UndoPart: Codable, Hashable, Sendable {
@@ -15040,6 +15101,45 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/UndoPart/unavailable`.
             public var unavailable: Components.Schemas.UndoPart.UnavailablePayload?
+            /// - Remark: Generated from `#/components/schemas/UndoPart/files`.
+            public struct FilesPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/UndoPart/files/state`.
+                @frozen public enum StatePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case notChecked = "notChecked"
+                    case waiting = "waiting"
+                    case reading = "reading"
+                    case checked = "checked"
+                    case missing = "missing"
+                }
+                /// - Remark: Generated from `#/components/schemas/UndoPart/files/state`.
+                public var state: Components.Schemas.UndoPart.FilesPayload.StatePayload
+                /// - Remark: Generated from `#/components/schemas/UndoPart/files/read`.
+                public var read: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/UndoPart/files/of`.
+                public var of: Swift.Int64?
+                /// Creates a new `FilesPayload`.
+                ///
+                /// - Parameters:
+                ///   - state:
+                ///   - read:
+                ///   - of:
+                public init(
+                    state: Components.Schemas.UndoPart.FilesPayload.StatePayload,
+                    read: Swift.Int64,
+                    of: Swift.Int64? = nil
+                ) {
+                    self.state = state
+                    self.read = read
+                    self.of = of
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case state
+                    case read
+                    case of
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/UndoPart/files`.
+            public var files: Components.Schemas.UndoPart.FilesPayload?
             /// Creates a new `UndoPart`.
             ///
             /// - Parameters:
@@ -15055,6 +15155,7 @@ public enum Components {
             ///   - undoneAt:
             ///   - lostWrites:
             ///   - unavailable:
+            ///   - files:
             public init(
                 app: Swift.String,
                 from: Components.Schemas.PackageRef? = nil,
@@ -15067,7 +15168,8 @@ public enum Components {
                 restorePoint: Components.Schemas.UndoPart.RestorePointPayload? = nil,
                 undoneAt: Swift.Int64? = nil,
                 lostWrites: Components.Schemas.UndoPart.LostWritesPayload? = nil,
-                unavailable: Components.Schemas.UndoPart.UnavailablePayload? = nil
+                unavailable: Components.Schemas.UndoPart.UnavailablePayload? = nil,
+                files: Components.Schemas.UndoPart.FilesPayload? = nil
             ) {
                 self.app = app
                 self.from = from
@@ -15081,6 +15183,7 @@ public enum Components {
                 self.undoneAt = undoneAt
                 self.lostWrites = lostWrites
                 self.unavailable = unavailable
+                self.files = files
             }
             public enum CodingKeys: String, CodingKey {
                 case app
@@ -15095,6 +15198,7 @@ public enum Components {
                 case undoneAt
                 case lostWrites
                 case unavailable
+                case files
             }
         }
         /// One outbound request of an instance: `atMs` (Unix milliseconds, the node's clock), `method`, `host` and `path` (no query string, at most 128 bytes, `pathTruncated` when cut; both empty for a URL that did not parse), the host's `status` or, absent that, the `failure` that stopped it (`malformed`, `refused` by a gate, `notApproved`, `awaitingApproval`, `egressOff` (egress turned off), `secret` (a credential binding refused, or a `{{secret:` placeholder), `failed` in transit), the names of the credential bindings the node attached in `secrets` (for a `secret` refusal, the binding refused), and the request's and response's body sizes. Never a secret value, a body, a query string or a header.
@@ -16644,7 +16748,7 @@ public enum Components {
                 case compute
             }
         }
-        /// The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone).
+        /// The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone). `afterUndo`: on an upgrade that failed after an undo, when that was and the release undone.
         ///
         /// - Remark: Generated from `#/components/schemas/Upgrade`.
         public struct Upgrade: Codable, Hashable, Sendable {
@@ -16685,6 +16789,31 @@ public enum Components {
             public var auto: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/Upgrade/undo`.
             public var undo: Swift.Bool?
+            /// - Remark: Generated from `#/components/schemas/Upgrade/afterUndo`.
+            public struct AfterUndoPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/Upgrade/afterUndo/at`.
+                public var at: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/Upgrade/afterUndo/release`.
+                public var release: Components.Schemas.PackageRef?
+                /// Creates a new `AfterUndoPayload`.
+                ///
+                /// - Parameters:
+                ///   - at:
+                ///   - release:
+                public init(
+                    at: Swift.Int64,
+                    release: Components.Schemas.PackageRef? = nil
+                ) {
+                    self.at = at
+                    self.release = release
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case at
+                    case release
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/Upgrade/afterUndo`.
+            public var afterUndo: Components.Schemas.Upgrade.AfterUndoPayload?
             /// Creates a new `Upgrade`.
             ///
             /// - Parameters:
@@ -16703,6 +16832,7 @@ public enum Components {
             ///   - approvedBy:
             ///   - auto:
             ///   - undo:
+            ///   - afterUndo:
             public init(
                 from: Swift.String,
                 to: Swift.String,
@@ -16718,7 +16848,8 @@ public enum Components {
                 reasons: [Components.Schemas.UpdateReason]? = nil,
                 approvedBy: Swift.String? = nil,
                 auto: Swift.Bool? = nil,
-                undo: Swift.Bool? = nil
+                undo: Swift.Bool? = nil,
+                afterUndo: Components.Schemas.Upgrade.AfterUndoPayload? = nil
             ) {
                 self.from = from
                 self.to = to
@@ -16735,6 +16866,7 @@ public enum Components {
                 self.approvedBy = approvedBy
                 self.auto = auto
                 self.undo = undo
+                self.afterUndo = afterUndo
             }
             public enum CodingKeys: String, CodingKey {
                 case from
@@ -16752,6 +16884,7 @@ public enum Components {
                 case approvedBy
                 case auto
                 case undo
+                case afterUndo
             }
         }
         /// A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of.
@@ -30269,7 +30402,7 @@ public enum Operations {
     }
     /// The upgrade an app may undo
     ///
-    /// `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+    /// `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering, and no check having found a file of it missing); else `reason` says why. It reads no file: each app's `files` says how far the check is that an undo starts, and only `checked` that all are there. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo may lose: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -30401,7 +30534,7 @@ public enum Operations {
     }
     /// Undo an app's last upgrade
     ///
-    /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (`apps[].lostWrites`, as `GET` showed it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
+    /// An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -30439,25 +30572,38 @@ public enum Operations {
             @frozen public enum Body: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/apps/{app}/undo/POST/requestBody/json`.
                 public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/undo/POST/requestBody/json/withoutKeptState`.
+                    public var withoutKeptState: Swift.Bool?
                     /// - Remark: Generated from `#/paths/apps/{app}/undo/POST/requestBody/json/confirm`.
                     public var confirm: Components.Schemas.Confirm?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
+                    ///   - withoutKeptState:
                     ///   - confirm:
-                    public init(confirm: Components.Schemas.Confirm? = nil) {
+                    public init(
+                        withoutKeptState: Swift.Bool? = nil,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.withoutKeptState = withoutKeptState
                         self.confirm = confirm
                     }
                     public enum CodingKeys: String, CodingKey {
+                        case withoutKeptState
                         case confirm
                     }
                     public init(from decoder: any Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.withoutKeptState = try container.decodeIfPresent(
+                            Swift.Bool.self,
+                            forKey: .withoutKeptState
+                        )
                         self.confirm = try container.decodeIfPresent(
                             Components.Schemas.Confirm.self,
                             forKey: .confirm
                         )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "withoutKeptState",
                             "confirm"
                         ])
                     }
@@ -30699,7 +30845,7 @@ public enum Operations {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one. With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -30751,6 +30897,8 @@ public enum Operations {
                     public var migrate: Swift.String?
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/json/moveLineage`.
                     public var moveLineage: Swift.Bool?
+                    /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/json/withoutRestorePoint`.
+                    public var withoutRestorePoint: Swift.Bool?
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/json/jointAccount`.
                     public var jointAccount: Swift.String?
                     /// Creates a new `JsonPayload`.
@@ -30763,6 +30911,7 @@ public enum Operations {
                     ///   - confirm:
                     ///   - migrate:
                     ///   - moveLineage:
+                    ///   - withoutRestorePoint:
                     ///   - jointAccount:
                     public init(
                         bundle: Swift.String? = nil,
@@ -30772,6 +30921,7 @@ public enum Operations {
                         confirm: Components.Schemas.Confirm? = nil,
                         migrate: Swift.String? = nil,
                         moveLineage: Swift.Bool? = nil,
+                        withoutRestorePoint: Swift.Bool? = nil,
                         jointAccount: Swift.String? = nil
                     ) {
                         self.bundle = bundle
@@ -30781,6 +30931,7 @@ public enum Operations {
                         self.confirm = confirm
                         self.migrate = migrate
                         self.moveLineage = moveLineage
+                        self.withoutRestorePoint = withoutRestorePoint
                         self.jointAccount = jointAccount
                     }
                     public enum CodingKeys: String, CodingKey {
@@ -30791,6 +30942,7 @@ public enum Operations {
                         case confirm
                         case migrate
                         case moveLineage
+                        case withoutRestorePoint
                         case jointAccount
                     }
                 }
@@ -31413,22 +31565,28 @@ public enum Operations {
                 public struct JsonPayload: Codable, Hashable, Sendable {
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade-unit/POST/requestBody/json/version`.
                     public var version: Swift.String
+                    /// - Remark: Generated from `#/paths/apps/{app}/upgrade-unit/POST/requestBody/json/withoutRestorePoint`.
+                    public var withoutRestorePoint: Swift.Bool?
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade-unit/POST/requestBody/json/confirm`.
                     public var confirm: Components.Schemas.Confirm?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - version:
+                    ///   - withoutRestorePoint:
                     ///   - confirm:
                     public init(
                         version: Swift.String,
+                        withoutRestorePoint: Swift.Bool? = nil,
                         confirm: Components.Schemas.Confirm? = nil
                     ) {
                         self.version = version
+                        self.withoutRestorePoint = withoutRestorePoint
                         self.confirm = confirm
                     }
                     public enum CodingKeys: String, CodingKey {
                         case version
+                        case withoutRestorePoint
                         case confirm
                     }
                 }

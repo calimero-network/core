@@ -1029,6 +1029,7 @@ fn import_holder(
     for app in apps {
         let mut record = slice.apps[&app.app_id].clone();
         record.lineage = pins.remove(&app.app_id).flatten();
+        record.moved_with = None; // its run stays behind
         let group = state.apps.next_group.max(1) + 1;
         *state.apps.next_group = group;
         record.group = group;

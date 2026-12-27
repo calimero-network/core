@@ -41,9 +41,10 @@ pub(super) async fn stream(
     let copy = node.hosted(&app_id);
     match open(&node, copy.as_deref(), &app_id, &id, &account) {
         Ok(sub) => {
-            let events = judged(node, p, app_id, events(sub)).map(move |e| {
+            let events = events(sub).map(Ok::<_, Infallible>);
+            let events = judged(node, p, app_id, events).map(move |e| {
                 let _held = &slot;
-                Ok::<_, Infallible>(e)
+                e
             });
             Ok(Sse::new(events)
                 .keep_alive(KeepAlive::default())
@@ -222,21 +223,23 @@ fn events(sub: Subscription) -> impl Stream<Item = Event> {
 
 /// `items` while `p` still reaches `app_id` ([`still_admitted`]): judged again before the
 /// first item [`REJUDGE_EVERY`] after the last judgment, so a token stream costs no round each.
-fn judged<T>(
+/// An error carries no data and is passed on as it is: a stream that only ends reads as finished.
+fn judged<T, E>(
     node: Arc<Node>,
     p: Principal,
     app_id: String,
-    items: impl Stream<Item = T>,
-) -> impl Stream<Item = T> {
+    items: impl Stream<Item = Result<T, E>>,
+) -> impl Stream<Item = Result<T, E>> {
     let judged_at = Arc::new(Mutex::new(Instant::now()));
     items
         .then(move |item| {
             let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
             let judged_at = Arc::clone(&judged_at);
             async move {
-                let due = judged_at
-                    .lock()
-                    .map_or(true, |at| at.elapsed() >= REJUDGE_EVERY);
+                let due = item.is_ok()
+                    && judged_at
+                        .lock()
+                        .map_or(true, |at| at.elapsed() >= REJUDGE_EVERY);
                 if due {
                     if !still_admitted(&node, &p, &app_id).await {
                         return None;

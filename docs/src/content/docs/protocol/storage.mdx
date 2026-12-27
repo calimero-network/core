@@ -369,7 +369,9 @@ Before it is logged, the receiving node fetches every segment the backup's files
 from the nodes hosting the app's current group, which serve a
 segment only while a group they host lists it: after, none does but the seed's, which a node
 that held no replica of the app would otherwise lack (`409 RECOVERY_SEGMENTS_MISSING` while one
-is not to be had).
+is not to be had). A segment counts as here once its bytes were read and match their hash. A node
+gets 25 s for each one asked of it; where one did not say whether it has it the refusal says so and names
+no other backup.
 `SystemCmd::RestoreApp` moves the app to a new group with the receiving node first
 (`AppRecord.restore`, so `ensure_app_group` forms it with that seed alone and `reconcile` never
 inits it); the seed `Group::replace_state`s the backup into it (rows opened and sealed again for the

@@ -404,7 +404,10 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    `segments/` beside the backup, else from the nodes hosting the app now, so any node that holds the backup can
    take the restore, a replica of the app or not (`409
    RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is in neither: the
-   answer names the nearest complete backup, if there is one).
+   answer names the nearest complete backup, if there is one. Where nodes gave no
+   usable answer, send the restore again. Bytes that are lost for good get that answer too
+   as long as a node that will not come back is still registered: remove that node, or
+   choose an older backup by name).
 
 5. The app moves to a new group: the node seeds it from the backup alone,
    then adds the app's other replicas, which copy the restored state, and
@@ -438,6 +441,8 @@ Send one that is refused `409 MOVE_IN_PROGRESS` again until it is accepted: one 
 minutes, as it waits for each replica to catch up.
 A move cut short there (`moving` in `GET /ops/placement`) can hold the restore back until the
 move is sent again; sending the restore again ends that wait too, and the move with it.
+A restore that cannot finish, as when its file or the node that holds it is gone, ends only by another one: restore the app from a backup you name (`ops restore <app> --backup <name>`).
+The same ends an undo that cannot finish. To go on with the state the undo took back instead, name that kept state (`kept` in the undo's answer) on the node that holds it, within its week.
 
 **Versions.** A backup restores on the release that wrote it or any later
 one: a later release reads every earlier backup format and state, and
@@ -568,7 +573,8 @@ cluster (the cluster identity and every app's keys derive from K_c).
    Each app is restored or refused on its own. One refused `409
    RECOVERY_SEGMENTS_MISSING` lacks bytes of its files in that backup, and nothing was
    changed: restore it again with `--backup` and the complete backup the answer names. It
-   looks at the three nearest; where it names none, try an older one by name.
+   looks at the three nearest; where it names none, try an older one by name. Where it says
+   that nodes gave no usable answer, send the same restore again.
 
    Then check each app's nodes in `meroctl ops placement`, and [move](#move-an-apps-replicas) one that is not on the nodes it should be on.
 
@@ -940,6 +946,20 @@ curl ... -X POST /ops/sign-up/invites \
 cluster an organization's admins also bring people in with their organization
 invites. Where the operator has named the cluster's owner (`--deployers
 owner`), the owner runs all of this instead (`/sign-up`, passkey).
+
+## Stop or restart a node
+
+Send the process SIGTERM (systemd and Docker do) and let it finish.
+It [hands the groups it leads to other nodes](/protocol/replication/#handing-leadership-on) while it
+still serves (up to 3 seconds), cuts its event streams, which clients open again at another node,
+lets other open requests finish (up to 2 seconds) and closes its store (up to 10 seconds).
+Give it 20 seconds before it is killed: systemd's default of 90 seconds is enough, Docker's of 10
+is not (`docker stop --time 20`, `stop_grace_period: 20s`).
+A node killed at any point loses no confirmed write; the groups it still led elect a leader, and
+take no writes until then.
+
+Stop one node at a time, and the next one only once the last is back: a group keeps a leader while
+most of its voters run.
 
 ## Upgrade the cluster's release
 

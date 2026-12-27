@@ -473,6 +473,7 @@ async fn an_upgrade_keys_proof_is_judged_where_it_applies() {
             class: None,
             auto: false,
             restore_point: None,
+            group: None,
         })
         .unwrap()
     };

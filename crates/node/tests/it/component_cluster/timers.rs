@@ -98,7 +98,7 @@ async fn a_tick_runs_once_across_failover() {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     drop(group);
-    c.stop(leader).await;
+    c.crash(leader).await;
 
     // A new leader takes over and ticks the next slot.
     let other = (0..3).find(|i| *i != leader).unwrap();

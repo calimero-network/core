@@ -8,6 +8,7 @@ use std::pin::Pin;
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
+use crate::node::restore::APP_RESTORING;
 use crate::node::{run_upgraded, RUN_UPGRADED};
 
 const BEHIND: u16 = 503; // a node or group that is behind: passing, never the release's failure
@@ -39,6 +40,9 @@ pub(crate) struct UpgradeBody {
     /// Upgrade as this joint account, of which the caller is a member.
     #[serde(default)]
     pub(crate) joint_account: Option<String>,
+    /// Upgrade even where no restore point can be taken: there is no undo then.
+    #[serde(default)]
+    pub(crate) without_restore_point: bool,
 }
 
 /// The class of `app_id`'s move to `release` alone (its members staying where they are),
@@ -395,6 +399,9 @@ pub(crate) async fn upgrade_app(
     if p.joint_member.is_some() {
         args["release"] = json!(release);
         args["compute"] = json!(compute_bundle);
+        if body.without_restore_point {
+            args["withoutRestorePoint"] = json!(true);
+        }
     }
     if !adds.is_empty() {
         args["adds"] = adds_json(&adds);
@@ -455,6 +462,8 @@ pub(crate) async fn upgrade_app(
                 run: None,
                 auto: false,
                 from_release: None,
+                restore_point_wait: crate::node::RESTORE_POINT_WAIT,
+                without_restore_point: body.without_restore_point,
             },
         )
     })
@@ -478,6 +487,10 @@ struct Upgrader {
     /// For an update on its own, the release the app ran when the pass chose it
     /// (`UpgradeFailed::from_release`).
     from_release: Option<PackageRef>,
+    /// How long its restore point may take.
+    restore_point_wait: std::time::Duration,
+    /// It goes on where no restore point can be taken (`UpgradeBody::without_restore_point`).
+    without_restore_point: bool,
 }
 
 impl Upgrader {
@@ -515,7 +528,87 @@ pub(super) fn upgrade_failed(why: &str, index: u64, status: &Status, error: &Val
         .with_details(json!({ "index": index, "status": status, "error": error }))
 }
 
+/// How long an upgrade that finds its bundle on the app's group already waits for the record of
+/// the one that switched it, through another node: longer than that one may still be writing it.
+const RECORD_WAIT: Duration =
+    crate::node::SYSTEM_WRITE_TIMEOUT.saturating_add(Duration::from_secs(5));
+const RECORD_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Whether the record of `app` names all an upgrade would write already. A release that shares the
+/// code is another one.
+fn names(
+    app: &crate::types::AppRecord,
+    bundle: &str,
+    compute_bundle: Option<&str>,
+    release: Option<&PackageRef>,
+) -> bool {
+    app.bundle == bundle
+        && app.compute_bundle.as_deref() == compute_bundle
+        && app.release.as_ref() == release
+}
+
+/// Whether the record of `app_id` satisfies `named` within [`RECORD_WAIT`].
+async fn is_recorded(
+    node: &Node,
+    app_id: &str,
+    named: impl Fn(&crate::types::AppRecord) -> bool,
+) -> bool {
+    let recorded = || async {
+        let app = node.app_now(app_id, &[]).await.map_err(drop)?.0;
+        named(&app).then_some(()).ok_or(())
+    };
+    let wait = RECORD_WAIT;
+    #[cfg(feature = "testing")]
+    let wait = (crate::testing::RECORD_WAIT.get(&node.config.data_dir)).unwrap_or(wait);
+    let within = crate::node::retry_within(wait, RECORD_PAUSE, recorded);
+    within.await.is_ok()
+}
+
+/// `503 RESTORE_POINT_NOT_TAKEN`: the upgrade could not be undone, which whoever starts it
+/// accepts with `withoutRestorePoint` or does not.
+fn no_restore_point_taken(why: &ApiError) -> ApiError {
+    ApiError::new(
+        503,
+        "RESTORE_POINT_NOT_TAKEN",
+        &format!(
+            "no restore point could be taken, so this upgrade could not be undone, and it did not \
+             run: {}. A large app may need another try, as its snapshot goes on being built; send \
+             withoutRestorePoint to upgrade without a way back",
+            why.message
+        ),
+    )
+}
+
+/// It runs to its end in a task of its own, one per app on this node: a caller that goes away
+/// while the restore point is waited for never leaves the app on code its record does not name.
 async fn run_upgrade(
+    node: &Node,
+    app_id: String,
+    target: Target,
+    migrate: Option<String>,
+    who: Upgrader,
+) -> ApiResult {
+    let stopping = || ApiError::unavailable("the node is shutting down");
+    let me = node.shared().ok_or_else(stopping)?;
+    let Some(upgrading) = me.begin_upgrade(&app_id) else {
+        return Err(ApiError::new(
+            409,
+            "UPGRADE_IN_PROGRESS",
+            "an upgrade of this app runs already: once the app names the new release it is done; \
+             sent again after that one ended, an upgrade that did not go through answers why",
+        ));
+    };
+    let (done, ended) = tokio::sync::oneshot::channel();
+    node.spawn_until_stopped(async move {
+        let answer = upgrade_guarded(&me, app_id, target, migrate, who).await;
+        drop(upgrading);
+        let _gone = done.send(answer);
+    });
+    ended.await.unwrap_or_else(|_| Err(stopping()))
+}
+
+/// The body of [`run_upgrade`].
+async fn upgrade_guarded(
     node: &Node,
     app_id: String,
     target: Target,
@@ -537,11 +630,14 @@ async fn run_upgrade(
         Some(class) => class,
         None => run_class(node, &app_id, release.as_ref(), who.run.as_deref()).await,
     };
+    #[cfg(feature = "testing")]
+    crate::testing::upgrade_held(&node.config.data_dir).await;
     // Who may, and where to: judged here, for every path (one app, an
     // organization's run, a publisher's run), before anything runs on the
     // app's group; `UpgradeApp` judges both again.
-    let judge_upgrade = |s: &crate::system::SystemState| -> Option<ApiError> {
-        let a = s.apps.records.get(&app_id)?;
+    let judge_upgrade = |s: &crate::system::SystemState,
+                         a: &crate::types::AppRecord|
+     -> Option<ApiError> {
         if who.auto {
             if let Err(why) = s.auto_update_allows(a, release.as_ref(), class.as_ref(), begun) {
                 return Some(crate::node::rejected(why));
@@ -591,66 +687,99 @@ async fn run_upgrade(
         s.stalled_for_release(to, &a.org, begun)
             .map(|stall| crate::node::stalled(&stall))
     };
-    let judged = boxed(|| async { approved(node, &app_id, &who, &mut None).await }).await;
-    let unapproved = match &judged {
-        // Behind, this node says nothing of the release: no failure is noted.
-        // Nor of an app its run upgraded already.
-        Err(e) if noted_nowhere(e) => return Err(e.clone()),
-        judged => judged.as_ref().err().cloned(),
+    let settled = |a: &crate::types::AppRecord| {
+        migrate.is_none() && names(a, &bundle, compute_bundle.as_deref(), release.as_ref())
+    };
+    // On the app as its organization's own group has it, which root's mirror follows by moments.
+    // Every replica's node must run the runtime the target needs, or the replicas below it could
+    // not run the app once it moved.
+    let judged = || async {
+        let app = approved(node, &app_id, &who, &mut None).await?;
+        if app.restore.is_some() {
+            return Err(crate::node::restore::app_restoring());
+        }
+        // Judged when it was recorded, which spent its second approval.
+        if settled(&app) {
+            return Ok(app);
+        }
+        if let Some(e) = node.sys(|s| judge_upgrade(s, &app)) {
+            return Err(e);
+        }
+        if (who.run.as_deref()).is_some_and(|run| !node.sys(|s| knows_run(s, &app.org, run))) {
+            return Err(ApiError::new(
+                409,
+                "NOT_IN_RUN",
+                "the app is in an organization that does not know this run, so the run cannot move it",
+            ));
+        }
+        // Taking the restore point took a while: an undo since is not to be upgraded over.
+        if undone_since(node, &app, &who) {
+            let why = crate::system::RUN_UNDONE;
+            return Err(ApiError::new(409, "NOT_IN_RUN", why));
+        }
+        let label = release_label(release.as_ref(), &bundle);
+        node.require_runtime(&app.replicas, release.as_ref(), &bundle, &label)
+            .await?;
+        let to = (bundle.as_str(), compute_bundle.as_deref());
+        match held_back(node, &app, to, &who).await {
+            Some(e) => Err(e),
+            None => Ok(app),
+        }
+    };
+    let refused = |e: ApiError| async {
+        // Behind, this node says nothing of the release, nor of an app its run upgraded already.
+        // An update on its own refused before anything ran is not the release's failure either: the leader tries it again after a
+        // backoff (`node::auto_updates`), and a failed record would stop it applying until a
+        // person upgraded the app.
+        if who.auto || noted_nowhere(&e) {
+            return Err(e);
+        }
+        let to = (bundle.as_str(), release.as_ref());
+        Err(note_failed_upgrade(node, &app_id, to, &who, failure(&e), e).await)
+    };
+    let app = match boxed(&judged).await {
+        Ok(app) => app,
+        Err(e) => return refused(e).await,
     };
     // The bundle judged is the one the group must still run when it switches (`BundleMoved`).
-    let (refusal, judged_on) = node.sys(|s| {
-        let judged_on = s
-            .apps
-            .records
-            .get(&app_id)
-            .map(|a| json!({ "bundle": a.bundle, "computeBundle": a.compute_bundle }));
-        (unapproved.or_else(|| judge_upgrade(s)), judged_on)
-    });
-    // Every replica's node must run the runtime the target needs, or the
-    // replicas below it could not run the app once it moved.
-    let replicas = node
-        .sys(|s| s.apps.records.get(&app_id).map(|a| a.replicas.clone()))
-        .unwrap_or_default();
-    let refusal = match refusal {
-        Some(e) => Some(e),
-        None => node
-            .require_runtime(
-                &replicas,
-                release.as_ref(),
-                &bundle,
-                &release_label(release.as_ref(), &bundle),
-            )
-            .await
-            .err(),
-    };
-    if let Some(e) = refusal {
-        // An update on its own refused before anything ran is not the release's
-        // failure: the leader tries it again after a backoff (`node::auto_updates`), and
-        // a failed record would stop it applying until a person upgraded the app.
-        if !who.auto {
-            let to = (bundle.as_str(), release.as_ref());
-            return Err(note_failed_upgrade(node, &app_id, to, &who, failure(&e), e).await);
-        }
-        return Err(e);
-    }
+    let judged_on = json!({ "bundle": app.bundle, "computeBundle": app.compute_bundle });
     // A compute-only app has no group state to switch: the directory record is all there is.
     let compute_only = node.sys(|s| !s.components_of(release.as_ref()).is_app());
     if compute_only && migrate.is_some() {
         return Err(ApiError::no_app_component());
     }
     // The restore point an undo goes back to, taken just before anything runs.
-    let app = judged?;
-    let restore_point = match take_restore_point(node, &app, &bundle, compute_only).await {
+    let wait = who.restore_point_wait;
+    let to = (bundle.as_str(), compute_bundle.as_deref());
+    let taken = take_restore_point(node, &app, to, compute_only, wait).await;
+    let restore_point = match taken {
         Ok(taken) => taken,
-        // An update on its own needs one; a replica that is down or has no snapshot yet
-        // is a passing failure, retried by the leader, not noted on the app.
-        Err(e) if who.auto => return Err(e),
+        // A replica that is down or has no snapshot yet is a passing failure: the leader tries an
+        // update on its own again, a run its app, a person theirs.
+        Err(e) if !who.without_restore_point => return Err(no_restore_point_taken(&e)),
         Err(e) => {
             warn!(app = %app_id, status = e.status, code = %e.code, "no restore point was taken; this upgrade cannot be undone");
             None
         }
     };
+    // That took a while: who may, what is offered and the app's group may be others by now.
+    let app = match boxed(&judged).await {
+        Ok(app) => app,
+        Err(e) => return refused(e).await,
+    };
+    // Recorded meanwhile, it writes no record here: its group must run that code already, or it
+    // would switch with no restore point recorded.
+    let judged_on = if settled(&app) {
+        json!({ "bundle": app.bundle, "computeBundle": app.compute_bundle })
+    } else {
+        judged_on
+    };
+    let taken_of = (restore_point.as_ref()).and_then(|p| p.file.as_ref().map(|f| f.group));
+    if taken_of.is_some_and(|group| group != app.group) {
+        return Err(ApiError::unavailable(
+            "the app was moved to a new group meanwhile; try again",
+        ));
+    }
     let ran = if compute_only {
         Ok(crate::app::Applied {
             index: 0,
@@ -664,7 +793,7 @@ async fn run_upgrade(
         node.call(&CallRequest::host(
             app_id.clone(),
             "__upgrade",
-            json!({ "bundle": bundle, "computeBundle": compute_bundle, "migrate": migrate, "from": judged_on }),
+            json!({ "bundle": bundle, "computeBundle": compute_bundle, "migrate": migrate, "from": judged_on, "group": app.group }),
             who.caller.clone(),
         ))
         .await
@@ -696,7 +825,21 @@ async fn run_upgrade(
     }
     // The app now runs the new bundle: the directory says so too. Catching up ran nothing,
     // and the snapshot is of the code it already ran, so it leaves no undo.
-    let restore_point = restore_point.filter(|_| applied.result["caughtUp"] != json!(true));
+    let caught_up = applied.result["caughtUp"] == json!(true);
+    let restore_point = restore_point.filter(|_| !caught_up);
+    let answer = UpgradeApplied {
+        index: applied.index,
+        status: applied.status,
+        error: applied.error,
+        compute: has_compute,
+    };
+    // Recorded already (sent again after its answer was lost), or by the upgrade that switched it
+    // through another node: this one's record would drop that one's restore point.
+    if settled(&app) || caught_up && is_recorded(node, &app_id, settled).await {
+        return Ok(Json(json!(answer)));
+    }
+    #[cfg(feature = "testing")]
+    crate::testing::upgrade_record_held(&node.config.data_dir).await;
     let cmd = SystemCmd::UpgradeApp {
         app_id: app_id.clone(),
         bundle: bundle.clone(),
@@ -710,6 +853,7 @@ async fn run_upgrade(
         class,
         auto: who.auto,
         restore_point,
+        group: recorded_group(node, &app),
     };
     let written = boxed(|| write_upgrade(node, &cmd)).await;
     if let Err(e) = written {
@@ -719,16 +863,13 @@ async fn run_upgrade(
         let to = (bundle.as_str(), release.as_ref());
         return Err(note_failed_upgrade(node, &app_id, to, &who, failure(&e), e).await);
     }
-    Ok(Json(json!(UpgradeApplied {
-        index: applied.index,
-        status: applied.status,
-        error: applied.error,
-        compute: has_compute,
-    })))
+    Ok(Json(json!(answer)))
 }
 
 /// Apply `to` to `app` unattended (`node::auto_updates`), judged by `auto_update_allows`, its
 /// missing members created first; only a failure of the release itself is noted on the app.
+/// `503 RESTORE_POINT_NOT_TAKEN` when its restore point takes longer than
+/// [`crate::node::AUTO_RESTORE_POINT_WAIT`].
 pub(crate) async fn auto_upgrade(
     node: &Node,
     app: &crate::types::AppRecord,
@@ -783,24 +924,27 @@ pub(crate) async fn auto_upgrade(
             run: None,
             auto: true,
             from_release: node.sys(|s| s.auto_update_from(app)),
+            restore_point_wait: crate::node::AUTO_RESTORE_POINT_WAIT,
+            without_restore_point: false,
         },
     )
     .await
 }
 
-/// The restore point an upgrade of `app` to `bundle` takes before it runs: none needed
-/// (`file: None`) where nothing runs on the app's group (a compute-only app, the bundle it
+/// The restore point an upgrade of `app` to `bundle` and `compute` takes before it runs: none
+/// needed (`file: None`) where nothing runs on the app's group (a compute-only app, the code it
 /// runs already), else the group's snapshot on a replica (`Node::take_restore_point`).
 async fn take_restore_point(
     node: &Node,
     app: &crate::types::AppRecord,
-    bundle: &str,
+    (bundle, compute): (&str, Option<&str>),
     compute_only: bool,
+    wait: std::time::Duration,
 ) -> Result<Option<crate::types::TakenRestorePoint>, ApiError> {
-    if compute_only || app.bundle == bundle {
+    if compute_only || app.bundle == bundle && app.compute_bundle.as_deref() == compute {
         return Ok(Some(crate::types::TakenRestorePoint::default()));
     }
-    let file = node.take_restore_point(app).await?;
+    let file = node.take_restore_point(app, wait).await?;
     Ok(Some(crate::types::TakenRestorePoint { file: Some(file) }))
 }
 
@@ -821,6 +965,12 @@ pub(crate) fn refuse_stalled(
         Some(stall) => Err(crate::node::stalled(&stall)),
         None => Ok(()),
     }
+}
+
+/// The group an upgrade of `app` names in its record, once every node reads one there.
+fn recorded_group(node: &Node, app: &crate::types::AppRecord) -> Option<u64> {
+    let named = node.feature_logged(crate::system::cluster_version::Feature::WholeUndos);
+    named.then_some(app.group)
 }
 
 /// Write the `UpgradeApp` `cmd`. One sent again after its answer was lost is refused though the run
@@ -861,10 +1011,18 @@ fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
 }
 
-/// Whether `e` is no failure of a run's app: this node or a group is behind, or the run upgraded
-/// the app before.
+/// Whether `e` is no failure of a run's app, whose record stays as it is: this node or a group is
+/// behind, the run upgraded the app before, or an undo or a restore was at it, which that record
+/// tells of.
 fn noted_nowhere(e: &ApiError) -> bool {
-    e.status == BEHIND || e.code == RUN_UPGRADED
+    let overtaken = crate::system::UPGRADED_GROUP_GONE.code();
+    e.status == BEHIND || [RUN_UPGRADED, APP_RESTORING, overtaken].contains(&e.code.as_str())
+}
+
+/// Whether a run comes back to the app `e` is of: a node or its group is behind, or a restore
+/// fills it.
+fn passing(e: &ApiError) -> bool {
+    e.status == BEHIND || e.code == APP_RESTORING
 }
 
 /// Note on the app that its upgrade failed for `error`, and answer `e`, or [`run_upgraded`] when
@@ -920,6 +1078,9 @@ pub(super) struct OrgUpgradeBody {
     /// The operator's signature, for an operator's run.
     #[serde(default, rename = "operatorProof")]
     operator_proof: Option<OperatorProofBody>,
+    /// As [`UpgradeBody::without_restore_point`], for each app.
+    #[serde(default)]
+    without_restore_point: bool,
 }
 
 /// The apps an organization-wide upgrade of `package` covers, as `apply`
@@ -1083,6 +1244,13 @@ async fn start_run_with(
             let node = &node;
             async move { node.sys_write(&cmd).await }
         };
+        let noted = |app: &String| {
+            let noted = |s: &crate::system::SystemState| {
+                let run = s.orgs.records.get(&org)?.upgrade_runs.get(&run_id)?;
+                Some(run.done.contains(app) || run.failed.contains_key(app))
+            };
+            node.sys_org(&org, noted).unwrap_or(false)
+        };
         // Counted from the end of the first pass, however long that took.
         let mut began: Option<std::time::Instant> = None;
         let mut left = apps;
@@ -1120,12 +1288,13 @@ async fn start_run_with(
                 let ran = run_one(&node, &org, &run_id, app_now, &body, &who, &migrate, at).await;
                 let ran = ran.or_else(|e| (e.code == RUN_UPGRADED).then_some(()).ok_or(e));
                 match (ran, again) {
-                    (Err(e), Some(_)) if e.status == BEHIND => behind.push(app),
-                    // Never caught up: failed in this run, and no mark against the release.
-                    (Err(e), None) if e.status == BEHIND => {
+                    (Err(e), Some(_)) if passing(&e) => behind.push(app),
+                    // It did not pass: failed in this run, and no mark against the release.
+                    (Err(e), None) if passing(&e) => {
                         let _noted = note(app_id, Some(failure(&e))).await;
                     }
-                    (ran, _) if elsewhere => {
+                    // Or it ended before anything was written on the app.
+                    (ran, _) if elsewhere || !noted(&app_id) => {
                         let _noted = note(app_id, ran.err().map(|e| failure(&e))).await;
                     }
                     _ => {}
@@ -1250,6 +1419,95 @@ fn moved_by(app: &crate::types::AppRecord, run: &str) -> bool {
     last.is_some_and(|u| u.ok && u.run.as_deref() == Some(run))
 }
 
+/// The organization that keeps run `run`.
+fn kept_by(s: &SystemState, run: &str) -> Option<crate::types::OrgId> {
+    let mut orgs = s.orgs.records.iter();
+    let org = orgs.find(|(_, o)| o.upgrade_runs.contains_key(run));
+    org.map(|(id, _)| id.clone())
+}
+
+/// Whether the group of `org` finds run `run` when it judges the record of an app the run moved:
+/// its own, or one of an organization it holds a copy of. `true` where root names no such run.
+fn knows_run(s: &SystemState, org: &str, run: &str) -> bool {
+    kept_by(s, run)
+        .is_none_or(|by| by == org || crate::system::tenant_sync::named_orgs(s).contains(&by))
+}
+
+/// Whether an undo took `app` back since `who`'s run began, as the run's organization has it.
+fn undone_since(node: &Node, app: &crate::types::AppRecord, who: &Upgrader) -> bool {
+    let run = who.run.as_deref();
+    let org = run.and_then(|run| node.sys(|s| kept_by(s, run)));
+    org.is_some_and(|org| {
+        let undone = |s: &SystemState| s.undone_since(run, app).then_some(());
+        node.sys_org(&org, undone).is_some()
+    })
+}
+
+/// Why `who`'s run may not move `app`, a unit's member, to the code `to` now: its instance, in
+/// whichever organization it is, does not run the release the run moves the unit to. Never where
+/// `app`'s group runs `to` already: its record then follows.
+async fn held_back(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    (bundle, compute): (&str, Option<&str>),
+    who: &Upgrader,
+) -> Option<ApiError> {
+    let run = who.run.as_deref()?;
+    let Some(org) = node.sys(|s| kept_by(s, run)) else {
+        return Some(instance_unknown());
+    };
+    // What the run noted first: the instance may move between the two reads.
+    let (unit, noted) = node.sys_org(&org, |s| {
+        let unit = s.unit_of_member(Some(run), &app.app_id)?;
+        let r = s.orgs.records.get(&org)?.upgrade_runs.get(run)?;
+        let noted = r.done.contains(&unit.instance) || r.failed.contains_key(&unit.instance);
+        Some((unit, noted))
+    })?;
+    let instance = node.app_here(&unit.instance);
+    let runs = instance.and_then(|a| node.release_of_app(&a));
+    let why = instance_not_moved(&unit, runs.as_ref().map(|r| &r.at), noted)?;
+    if app.bundle == bundle && app.compute_bundle.as_deref() == compute {
+        return Some(why);
+    }
+    // Asked to go from `to` to `to`, the group switches nothing and says whether it is there.
+    let code = json!({ "bundle": bundle, "computeBundle": compute });
+    let mut args = code.clone();
+    args["from"] = code;
+    let there = CallRequest::host(app.app_id.clone(), "__upgrade", args, who.caller.clone());
+    match node.call(&there).await {
+        Ok(ran) if ran.status == Status::Ok => None,
+        Err(e) if e.status == BEHIND => Some(e),
+        _ => Some(why),
+    }
+}
+
+fn instance_unknown() -> ApiError {
+    ApiError::unavailable(
+        "this node does not know yet whether the unit's instance moved; try again",
+    )
+}
+
+/// Why a member of `unit` waits or stays, with its instance on `runs`: not known yet until the run
+/// `noted` how the instance's move ended.
+fn instance_not_moved(
+    unit: &crate::types::UnitMove,
+    runs: Option<&PackageRef>,
+    noted: bool,
+) -> Option<ApiError> {
+    if runs.is_some_and(|r| (&r.package, &r.version) == (&unit.package, &unit.version)) {
+        return None;
+    }
+    Some(if noted {
+        ApiError::new(
+            409,
+            "INSTANCE_NOT_MOVED",
+            "the unit's instance does not run the release this run moves it to, so this member stays",
+        )
+    } else {
+        instance_unknown()
+    })
+}
+
 /// How long a run waits after a pass, `tries` before it, to go over the apps it found behind
 /// again: half a second, doubling to 30 s; `None` for a pass begun `limit` in.
 fn run_retry_after(tries: u32, elapsed: Duration, limit: Duration) -> Option<Duration> {
@@ -1318,6 +1576,9 @@ async fn run_one(
         let e = ApiError::new(409, "NOT_IN_RUN", why);
         return noted(String::new(), None, e).await;
     }
+    if app.restore.is_some() {
+        return Err(crate::node::restore::app_restoring());
+    }
     let version = targets
         .get(app_id)
         .map_or(body.version.as_str(), |t| t.version.as_str());
@@ -1337,26 +1598,44 @@ async fn run_one(
         return noted(t.bundle, t.release, e).await;
     }
     let moves = |t: Target| run_upgrade(node, app_id.to_owned(), t, migrate.clone(), who.clone());
-    if t.bundle != app.bundle {
+    if t.bundle != app.bundle || t.compute_bundle != app.compute_bundle {
         return moves(Target { class, ..t }).await.map(drop);
     }
-    // Same app component: nothing to run on the app's group,
-    // though its compute component and its release (a
-    // frontend-only one) may differ, which the directory
-    // records; who may is judged as for any upgrade, and a
-    // refusal is noted on the app and the run.
+    // Same code: nothing to run on the app's group, though its
+    // release (a frontend-only one) may differ, which the
+    // directory records; who may is judged as for any upgrade,
+    // and a refusal is noted on the app and the run.
     let class = match class {
         Some(class) => class,
         None => run_class(node, app_id, t.release.as_ref(), who.run.as_deref()).await,
     };
     let written = match approved(node, app_id, who, &mut None).await {
         Err(e) => Err(e),
-        // Another bundle since: its group has code to run after all.
-        Ok(now) if now.bundle != t.bundle => {
+        // Other code since: its group has some to run after all.
+        Ok(now) if now.bundle != t.bundle || now.compute_bundle != t.compute_bundle => {
             let class = Some(class);
             return moves(Target { class, ..t }).await.map(drop);
         }
-        Ok(_) => {
+        // Moved already: another record would drop its restore point.
+        Ok(now)
+            if names(
+                &now,
+                &t.bundle,
+                t.compute_bundle.as_deref(),
+                t.release.as_ref(),
+            ) =>
+        {
+            return Ok(());
+        }
+        Ok(now) => {
+            let to = (t.bundle.as_str(), t.compute_bundle.as_deref());
+            if let Some(e) = held_back(node, &now, to, who).await {
+                return if noted_nowhere(&e) {
+                    Err(e)
+                } else {
+                    noted(t.bundle, t.release, e).await
+                };
+            }
             let cmd = SystemCmd::UpgradeApp {
                 app_id: app_id.to_owned(),
                 bundle: t.bundle.clone(),
@@ -1370,6 +1649,7 @@ async fn run_one(
                 class,
                 auto: false,
                 restore_point: Some(crate::types::TakenRestorePoint::default()),
+                group: recorded_group(node, &now),
             };
             write_upgrade(node, &cmd).await
         }
@@ -1434,6 +1714,8 @@ async fn org_upgrade(
         run: None,
         auto: false,
         from_release: None,
+        restore_point_wait: crate::node::RESTORE_POINT_WAIT,
+        without_restore_point: body.without_restore_point,
     };
     start_run(node, org, body, apps, who).await
 }
@@ -1442,6 +1724,8 @@ async fn org_upgrade(
 #[serde(rename_all = "camelCase")]
 pub(super) struct PublisherUpgradeBody {
     version: String,
+    #[serde(default)]
+    without_restore_point: bool,
     #[serde(default)]
     migrate: Option<String>,
     #[serde(default)]
@@ -1512,6 +1796,8 @@ async fn publisher_upgrade(
         run: None,
         auto: false,
         from_release: None,
+        restore_point_wait: crate::node::RESTORE_POINT_WAIT,
+        without_restore_point: body.without_restore_point,
     };
     let run = OrgUpgradeBody {
         package,
@@ -1521,6 +1807,7 @@ async fn publisher_upgrade(
         migrate: body.migrate,
         confirm: None,
         operator_proof: None,
+        without_restore_point: body.without_restore_point,
     };
     start_run(node, org, run, apps, who).await
 }
@@ -1563,6 +1850,8 @@ async fn ops_org_upgrade(
         run: None,
         auto: false,
         from_release: None,
+        restore_point_wait: crate::node::RESTORE_POINT_WAIT,
+        without_restore_point: body.without_restore_point,
     };
     start_run(node, org, body, apps, who).await
 }
@@ -1635,6 +1924,7 @@ async fn org_upgrade_retry(
         migrate: None,
         confirm: serde_json::from_value(body["confirm"].clone()).ok(),
         operator_proof: None,
+        without_restore_point: body["withoutRestorePoint"] == json!(true),
     };
     if prev.by == crate::system::OPERATOR {
         operator(&node, &headers)?;
@@ -1654,6 +1944,8 @@ async fn org_upgrade_retry(
             run: None,
             auto: false,
             from_release: None,
+            restore_point_wait: crate::node::RESTORE_POINT_WAIT,
+            without_restore_point: retry.without_restore_point,
         };
         return start_run(node, org, retry, failed, who).await;
     }
@@ -1681,6 +1973,8 @@ async fn org_upgrade_retry(
         run: None,
         auto: false,
         from_release: None,
+        restore_point_wait: crate::node::RESTORE_POINT_WAIT,
+        without_restore_point: retry.without_restore_point,
     };
     start_run(node, org, retry, failed, who).await
 }
@@ -1688,6 +1982,8 @@ async fn org_upgrade_retry(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct OpsUpgradeBody {
+    #[serde(default)]
+    without_restore_point: bool,
     #[serde(default)]
     bundle: Option<String>,
     #[serde(default)]
@@ -1801,6 +2097,8 @@ async fn ops_upgrade(
             run: None,
             auto: false,
             from_release: None,
+            restore_point_wait: crate::node::RESTORE_POINT_WAIT,
+            without_restore_point: body.without_restore_point,
         },
     )
     .await
@@ -1811,6 +2109,8 @@ async fn ops_upgrade(
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UnitUpgradeBody {
     version: String,
+    #[serde(default)]
+    without_restore_point: bool,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
 }
@@ -1830,7 +2130,8 @@ async fn app_upgrade_unit(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let version = body.version.clone();
-    upgrade_unit(&node, &p, &app_id, &version, body.confirm.take()).await
+    let without = body.without_restore_point;
+    upgrade_unit(&node, &p, &app_id, &version, without, body.confirm.take()).await
 }
 
 /// What upgrading a unit to `version` moves (targets, member records) and the members it creates
@@ -1973,6 +2274,7 @@ pub(crate) async fn upgrade_unit(
     p: &Principal,
     app_id: &str,
     version: &str,
+    without_restore_point: bool,
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let account = p.account()?;
@@ -2003,6 +2305,8 @@ pub(crate) async fn upgrade_unit(
         run: None,
         auto: false,
         from_release: None,
+        restore_point_wait: crate::node::RESTORE_POINT_WAIT,
+        without_restore_point,
     };
     let run = OrgUpgradeBody {
         package: plan.target.package,
@@ -2012,6 +2316,7 @@ pub(crate) async fn upgrade_unit(
         migrate: None,
         confirm: None,
         operator_proof: None,
+        without_restore_point: false,
     };
     let org = plan.app.org.clone();
     // Judged before the members it creates existed, which it counts as joining.
@@ -2570,6 +2875,29 @@ pub(super) fn routes() -> Router<Arc<Node>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_member_follows_an_instance_on_the_runs_release_and_waits_until_its_end_is_noted() {
+        let unit = crate::types::UnitMove {
+            instance: "i".into(),
+            package: "p".into(),
+            version: "2.0.0".into(),
+        };
+        let at = |package: &str, version: &str| -> PackageRef {
+            serde_json::from_value(json!({ "package": package, "version": version })).unwrap()
+        };
+        let why = |runs: Option<&PackageRef>, noted| {
+            instance_not_moved(&unit, runs, noted).map(|e| (e.status, e.code))
+        };
+        let stays = Some((409, "INSTANCE_NOT_MOVED".to_owned()));
+        for noted in [false, true] {
+            assert_eq!(why(Some(&at("p", "2.0.0")), noted), None);
+        }
+        for runs in [Some(at("p", "1.0.0")), Some(at("q", "2.0.0")), None] {
+            assert_eq!(why(runs.as_ref(), true), stays, "{runs:?}");
+            assert_eq!(why(runs.as_ref(), false).unwrap().0, BEHIND, "{runs:?}");
+        }
+    }
 
     #[test]
     fn a_run_comes_back_ever_later_and_gives_up() {

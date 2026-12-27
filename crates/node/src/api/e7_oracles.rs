@@ -212,6 +212,7 @@ fn undo_answers_answer_as_before() {
     }));
     writes_as_before::<super::undo::UndoDone>(&json!({
         "app": "a1", "groups": { "a1": 7 }, "restored": true, "apps": [part],
+        "kept": [{ "app": "a1", "node": 1, "backup": "b", "index": 9 }],
     }));
 }
 

@@ -301,16 +301,11 @@ pub fn keep_moved_since(records: &mut [RootRecord], held: &SystemState) {
     }
 }
 
-/// The part of [`root_diff`] that scans root's registries whole (the other
-/// organizations they name, packages, bundles, nodes, deployments, publishers,
-/// origins, the cluster's records): skipped when the caller knows the replica
-/// already matched root at root's current index.
-fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mut Vec<RootRecord>) {
-    // Other organizations root's registries name: deployment owners and the
-    // organizations releases serve. Never this tenant's own record, which is
-    // its own.
-    let named: BTreeSet<&OrgId> = root
-        .deployments
+/// The organizations root's registries name, deployment owners and the organizations releases
+/// serve: every tenant's replica of root holds their records, and with them their runs.
+#[must_use]
+pub fn named_orgs(root: &SystemState) -> BTreeSet<&OrgId> {
+    root.deployments
         .records
         .values()
         .filter_map(|d| match &d.owner {
@@ -324,8 +319,17 @@ fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mu
                 .flat_map(|p| p.versions.values())
                 .flat_map(|v| v.orgs.iter()),
         )
-        .filter(|o| o.as_str() != own)
-        .collect();
+        .collect()
+}
+
+/// The part of [`root_diff`] that scans root's registries whole (the other
+/// organizations they name, packages, bundles, nodes, deployments, publishers,
+/// origins, the cluster's records): skipped when the caller knows the replica
+/// already matched root at root's current index.
+fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mut Vec<RootRecord>) {
+    // Never this tenant's own record, which is its own.
+    let mut named = named_orgs(root);
+    named.retain(|o| o.as_str() != own);
     let held: BTreeMap<OrgId, Org> = tenant
         .orgs
         .records

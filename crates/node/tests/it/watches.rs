@@ -343,6 +343,70 @@ async fn a_member_who_loses_access_gets_watch_ended_and_no_notice() {
     assert!(frames_for(&mut stream, 2000).await.is_empty());
 }
 
+/// A stopping node waits neither for a watch's client nor for one that may come back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_watched_view_does_not_hold_up_a_stop() {
+    for stays in [false, true] {
+        let mut c = Cluster::start_with(3, |cfg| cfg.replicas = 2).await;
+        let (alice, _pk) = signed_up(&c, 0, "alice").await;
+        let app = kv_app(&alice, json!({})).await;
+        let (leader, _, _) = roles(&c, &app).await;
+        let s = c.client(leader);
+        s.use_session(alice.session().await.unwrap()).await;
+        let stream = s.watch_stream(&app, None).await.unwrap();
+        let key = json!({ "key": "a" });
+        let watch = s.add_watch(&app, &stream.id, "get", key, None);
+        let _w = watch.await.unwrap();
+        let _open = stays.then_some(stream);
+        let started = tokio::time::Instant::now();
+        c.stop(leader).await;
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(3500), "{stays}: {took:?}");
+    }
+}
+
+/// An event stream of a node that stops ends as on a lost connection, also where another node
+/// passes it on, and that one cannot catch up with the cluster just then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopping_node_cuts_its_event_streams() {
+    let mut c = Cluster::start_with(3, |cfg| cfg.replicas = 2).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let app = kv_app(&alice, json!({})).await;
+    let (_, _, outsider) = roles(&c, &app).await;
+    let open = |at: usize, watch: bool| {
+        let (s, alice, app) = (c.client(at), &alice, &app);
+        async move {
+            s.use_session(alice.session().await.unwrap()).await;
+            let mut req = Request::new(Method::GET, format!("apps/{app}/events"));
+            if watch {
+                req = req.query("watch", "true");
+            }
+            s.transport().send(req).await.unwrap()
+        }
+    };
+    let mut relayed = open(outsider, true).await;
+    let first = relayed.chunk().await.unwrap().unwrap();
+    let first = String::from_utf8_lossy(&first);
+    // A stream's id starts with the node that serves it.
+    let id = first.split(r#""stream":""#).nth(1).unwrap();
+    let served_by: usize = id.split('.').next().unwrap().parse().unwrap();
+    let serving = served_by - 1;
+    let streams = [
+        ("watch, passed on", relayed),
+        ("events, passed on", open(outsider, false).await),
+        ("watch", open(serving, true).await),
+        ("events", open(serving, false).await),
+    ];
+    let passing_on = &c.nodes[outsider].as_ref().unwrap().node;
+    passing_on.set_system_outage(true);
+    c.stop(serving).await;
+    for (what, stream) in streams {
+        let read = tokio::time::timeout(Duration::from_secs(2), common::drain(stream));
+        let (_, finished) = read.await.unwrap_or_else(|_| panic!("{what}: still open"));
+        assert!(!finished, "{what}: ended as if finished");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_resumed_stream_gets_what_it_missed_and_a_lost_one_says_so() {
     let c = Cluster::start(3).await;

@@ -565,8 +565,7 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
     );
     // Its groups stop at once, as in a crash (a graceful stop would let the
     // move finish first).
-    c.nodes[2].as_ref().unwrap().node.engine.shutdown().await;
-    c.stop(2).await;
+    c.crash(2).await;
     let _moved = tokio::time::timeout(Duration::from_secs(10), moving)
         .await
         .expect("the stopped node must end the move it was asked for");

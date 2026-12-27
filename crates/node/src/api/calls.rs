@@ -554,7 +554,8 @@ async fn events(
         .bytes_stream()
         .then(move |b| {
             let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
-            async move { still_admitted(&node, &p, &app_id).await.then_some(b) }
+            // An error carries no data, and a stream that only ends reads as finished.
+            async move { (b.is_err() || still_admitted(&node, &p, &app_id).await).then_some(b) }
         })
         .take_while(|b| std::future::ready(b.is_some()))
         .filter_map(std::future::ready);

@@ -685,6 +685,29 @@ async fn a_red_update_of_a_joint_accounts_app_needs_only_its_members_approvals()
     assert_eq!(w.owner_and_version().await.1, V2);
 }
 
+/// The members of a joint account approve an upgrade that goes on without a restore point as such:
+/// an approval of the same upgrade given without that does not count for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn members_approve_an_upgrade_without_a_restore_point_as_such() {
+    let (mut w, joint) = World::jointly_owned().await;
+    let upgrade = format!("apps/{}/upgrade", w.app);
+    let plain = json!({ "version": V2, "jointAccount": joint });
+    let mut without = plain.clone();
+    without["withoutRestorePoint"] = json!(true);
+    one_of_two(w.erin.post(&upgrade, plain).await, &w.erin.id);
+    one_of_two(w.dave.post(&upgrade, without.clone()).await, &w.dave.id);
+    let waiting = w.actions(&joint).await;
+    let named = |a: &&Value| a["args"].get("withoutRestorePoint") == Some(&json!(true));
+    assert_eq!(
+        (waiting.len(), waiting.iter().filter(named).count()),
+        (2, 1),
+        "{waiting:?}"
+    );
+    let done = w.alice.post(&upgrade, without).await.unwrap();
+    assert_eq!(done["status"], json!("ok"), "{done}");
+    assert_eq!(w.owner_and_version().await.1, V2);
+}
+
 /// No app of another organization is made that names the joint account's app as its member, not
 /// even in an entry a node made up, so it holds up no upgrade the members approve.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

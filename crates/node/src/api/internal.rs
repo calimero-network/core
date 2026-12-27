@@ -1052,8 +1052,8 @@ async fn internal_outbound_log(
 }
 
 /// `internal/restore-point`: a peer asks this replica of `app` to take a restore point
-/// before an upgrade (`take`), whether it holds one and what the app wrote since
-/// (`check`), or to seed the app's undo into `group` from it (`seed`;
+/// before an upgrade (`take`), to keep its newest state before an undo (`keep`), whether it holds one and what the app wrote since
+/// (`check` reads its files first, `look` says how far that is), or to seed the app's undo into `group` from it (`seed`;
 /// `crate::node::restore_points`). App data, so only for a release approved to hold the
 /// app.
 async fn internal_restore_point(
@@ -1064,9 +1064,40 @@ async fn internal_restore_point(
 ) -> ApiResult {
     let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &body.app).await?;
+    #[cfg(feature = "testing")]
+    if body.op == "take" && crate::testing::starting_restore_point(&node.config.data_dir) {
+        let source = json!({ "name": "0", "sha256": "", "index": 0 });
+        let group = node.hosted(&body.app).map(|g| g.id());
+        return Ok(Json(
+            json!({ "node": node.config.node_id, "group": group, "source": source }),
+        ));
+    }
+    #[cfg(feature = "testing")]
+    if body.op == "take" && crate::testing::other_groups_restore_point(&node.config.data_dir) {
+        let source = json!({ "name": "0", "sha256": "", "index": u64::MAX });
+        return Ok(Json(
+            json!({ "node": node.config.node_id, "group": 0, "source": source }),
+        ));
+    }
     match (body.op.as_str(), body.file, body.group) {
-        ("take", None, None) => Ok(Json(json!(node.take_restore_point_here(&body.app).await?))),
-        ("check", Some(file), None) => Ok(Json(node.restore_point_here(&body.app, &file)?)),
+        ("take", None, None) => {
+            let wait = crate::node::RESTORE_POINT_WAIT;
+            let taken = node.take_restore_point_here(&body.app, wait, body.at_least);
+            let file = taken.await?;
+            let mut answer = json!(file);
+            if file.source.index == 0 {
+                answer[crate::node::NEVER_STARTED] = json!(true);
+            }
+            Ok(Json(answer))
+        }
+        ("keep", None, None) => Ok(Json(json!(
+            node.keep_state_here(&body.app, crate::node::RESTORE_POINT_WAIT)
+                .await?
+        ))),
+        (op @ ("check" | "look"), Some(file), None) => Ok(Json(
+            node.restore_point_here(&body.app, &file, op == "check")
+                .await?,
+        )),
         ("seed", None, Some(group)) => {
             // The asking node saw the undo committed; this one may not have applied it yet.
             let _caught_up = node.sys_fresh().await;
@@ -1075,17 +1106,20 @@ async fn internal_restore_point(
         }
         _ => Err(ApiError::bad_request(
             "BAD_REQUEST",
-            "op is take, check with file, or seed with group",
+            "op is take, keep, check or look with file, or seed with group",
         )),
     }
 }
 
 /// `internal/restore-point`'s body.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct RestorePointBody {
     app: String,
     op: String,
+    /// The index a `take` must reach, once the asking node knows it from an earlier try.
+    #[serde(default)]
+    at_least: Option<u64>,
     #[serde(default)]
     file: Option<crate::types::RestorePointFile>,
     #[serde(default)]

@@ -589,6 +589,7 @@ fn a_compute_component_is_recorded_beside_its_service_and_never_run_as_an_app() 
         class: None,
         auto: false,
         restore_point: None,
+        group: None,
     };
     let e = m.run_unproven(upgrade("j1", None)).unwrap_err();
     assert!(e.message().contains("compute component"), "{e}");
@@ -928,6 +929,7 @@ fn a_packages_instances_are_upgraded_by_their_organization_whatever_it_declares(
         class: None,
         auto: false,
         restore_point: None,
+        group: None,
     };
     assert!(
         m.run_unproven(upgrade("pam", "b2")).is_err(),

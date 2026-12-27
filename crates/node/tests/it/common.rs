@@ -286,6 +286,12 @@ impl Cluster {
         }
     }
 
+    /// Stop node `i` as a crash does: its groups first, so it hands no lead on.
+    pub async fn crash(&mut self, i: usize) {
+        self.nodes[i].as_ref().unwrap().node.engine.shutdown().await;
+        self.stop(i).await;
+    }
+
     /// Start node `i` again from its data directory, its configuration changed by `configure`.
     pub async fn restart(&mut self, i: usize, configure: impl Fn(&mut Config)) {
         let node = self.nodes[i]
@@ -379,7 +385,7 @@ impl Cluster {
             .as_ref()
             .unwrap()
             .node
-            .hosted(app)
+            .hosted_even_empty(app)
             .unwrap()
             .applied()
     }
@@ -836,6 +842,45 @@ pub async fn drain(mut resp: reqwest::Response) -> (usize, bool) {
             Ok(None) => return (bytes, true),
             Err(_) => return (bytes, false),
         }
+    }
+}
+
+/// The record of an upgrade of `app` to `version` of its package by its owner, whose passkey `pk`
+/// is, with a restore point without a file: logged, it runs nothing on the app's group.
+pub fn upgrade_only_recorded(
+    node: &calimero_node::node::Node,
+    app: &str,
+    version: &str,
+    pk: &mut SoftAuthenticator,
+) -> calimero_node::system::SystemCmd {
+    let record = node.sys(|s| s.apps.records[app].clone());
+    let mut to = record.release.unwrap();
+    to.version = version.to_owned();
+    let (bundle, compute_bundle) = node.sys(|s| {
+        let v = &s.packages.records[&to.package].versions[version];
+        (v.app_parts()[""].clone(), v.compute.get("").cloned())
+    });
+    let args = serde_json::json!({ "bundle": bundle });
+    let statement = calimero_node::proof::Statement::new(app, "__upgrade", &args);
+    let consent = calimero_node::proof::Consent {
+        assertion: pk.assert(&statement.challenge().unwrap()),
+        statement,
+        at: 0,
+    };
+    calimero_node::system::SystemCmd::UpgradeApp {
+        app_id: app.to_owned(),
+        bundle,
+        compute_bundle,
+        by_operator: false,
+        actor: record.owner,
+        at: calimero_node::types::now_secs(),
+        run: None,
+        consent: serde_json::to_value(consent).unwrap(),
+        release: Some(to),
+        class: None,
+        auto: false,
+        restore_point: Some(calimero_node::types::TakenRestorePoint::default()),
+        group: None,
     }
 }
 

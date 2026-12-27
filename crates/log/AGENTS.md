@@ -33,8 +33,9 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   and takes none once voted out (`LeaseSlot`). Regressions: `tests/lease.rs`.
 - Every leadership confirmation (`confirm_leader`: `read_strong`, a `Reply`, a build's term)
   retries a round that missed a majority once per heartbeat, up to `election_max_ms`: one
-  slow heartbeat round (each waits one `heartbeat_ms`) is not a lost leader. Regression:
-  `a_strong_read_outlasts_a_heartbeat_round_its_followers_answer_late`.
+  slow heartbeat round (each waits one `heartbeat_ms`) is not a lost leader. Regressions:
+  `a_strong_read_outlasts_a_heartbeat_round_its_followers_answer_late`,
+  `a_leader_check_asks_again_after_one_heartbeat`.
 - `Group::propose_led` is `propose` that also hands the builder the `Leadership`
   (the term the same leadership check found: the metrics' term when they say this
   node leads, else the Raft core's after a confirmation; no extra round). Once per
@@ -466,8 +467,13 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   (openraft's `removed_leader_step_down`) and sends its voters `RpcRequest::TransferLeader`
   (`Connection::transfer_leader`); the most caught-up one is elected at once, rather than after
   an election timeout. While off, the connection answers `Unreachable` and openraft hands
-  nothing on. `Group::transfer_leader`, a transfer on demand, is still not implemented.
-  Regressions (`tests/cluster.rs`): `a_removed_leader_hands_leadership_on`,
+  nothing on. `Group::transfer_leader` asks a voter that answers and holds the log
+  (`Group::led_by_another` waits for the new leader), and a node about to stop takes no lead
+  (`Engine::take_no_lead`). Such a vote does not wait for the old leader's read lease, so a
+  leader drops its lease before it asks (`LeaseSlot`), and one voted out takes none.
+  Regressions (`tests/lease.rs`): `a_leader_that_handed_its_lead_on_answers_no_strong_read`,
+  `a_leader_voted_out_takes_no_lease`, `a_hand_over_that_fails_leaves_no_lease_and_a_group_that_elects`;
+  (`tests/cluster.rs`): `a_node_about_to_stop_takes_no_lead`, `a_removed_leader_hands_leadership_on`,
   `a_removed_leader_sends_no_transfer_while_it_is_off`.
 
 Tests: `cargo test -p calimero-log` runs a 3-node cluster in one process

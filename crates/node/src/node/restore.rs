@@ -49,7 +49,7 @@
 //! as registered learners, catching up from that snapshot. Every app then
 //! waits for its own backup (`PendingRestore::AWAITING_BACKUP`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -63,7 +63,7 @@ use zeroize::Zeroizing;
 use super::{MoveGuard, Node, SYSTEM_GROUP};
 use crate::api::ops::hold_with_files_on;
 use crate::app::AppMachine;
-use crate::backup::Found;
+use crate::backup::{Found, SegmentHash};
 use crate::cluster_key::{is_being_founded, Founding};
 use crate::component::ComponentCmd;
 use crate::error::ApiError;
@@ -82,7 +82,13 @@ const RESTORED_PROOFS: usize = 4096;
 /// for a node that gets no further.
 pub const JOIN_WAIT: Duration = Duration::from_secs(120);
 
-/// What a call or view of an app under restore answers.
+/// How long a node may take to serve one missing segment to an undo's check.
+const CHECK_ANSWER_WAIT: Duration = Duration::from_secs(5);
+/// ... and to a restore: less than one request may take, so a node that is silent is told apart.
+const RESTORE_ANSWER_WAIT: Duration = Duration::from_secs(25);
+const _: () = assert!(RESTORE_ANSWER_WAIT.as_secs() < super::SHARED_HTTP_TIMEOUT.as_secs());
+
+/// What a call, view or upgrade of an app under restore answers.
 pub const APP_RESTORING: &str = "APP_RESTORING";
 
 /// How long a restore stays stopped (or unseen, after a start) before the new group's
@@ -97,7 +103,7 @@ pub(crate) struct Seeding(Mutex<HashMap<String, Option<tokio::time::Instant>>>);
 
 impl Seeding {
     /// Seeding `app` now, until the guard drops.
-    fn begin(&self, app: &str) -> SeedingGuard<'_> {
+    pub(super) fn begin(&self, app: &str) -> SeedingGuard<'_> {
         let _prev = self
             .0
             .lock()
@@ -142,7 +148,7 @@ impl Seeding {
     }
 }
 
-struct SeedingGuard<'a> {
+pub(super) struct SeedingGuard<'a> {
     seeding: &'a Seeding,
     app: String,
 }
@@ -156,6 +162,15 @@ impl Drop for SeedingGuard<'_> {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(self.app.clone(), Some(tokio::time::Instant::now()));
     }
+}
+
+/// `409 APP_RESTORING`.
+pub(crate) fn app_restoring() -> ApiError {
+    ApiError::new(
+        409,
+        APP_RESTORING,
+        "this app is being restored from a backup; retry once the restore answers",
+    )
 }
 
 impl Node {
@@ -175,11 +190,7 @@ impl Node {
         }) {
             return Ok(());
         }
-        Err(ApiError::new(
-            409,
-            APP_RESTORING,
-            "this app is being restored from a backup; retry once the restore answers",
-        ))
+        Err(app_restoring())
     }
 }
 
@@ -255,6 +266,41 @@ pub(crate) fn holds_app(
         Some(head) => Ok(crate::app::backup_code(&head)?.0.is_some()),
         None => read.map(|()| false),
     }
+}
+
+/// What [`Node::files_missing`] takes for a segment that is here, and how long it waits for one.
+#[derive(Clone, Copy)]
+pub(super) enum Look<'a> {
+    /// Its row in the index.
+    Listed,
+    /// Its bytes, read and checked, but for those an earlier check found: these are noted here. Ends
+    /// at the first one that no node has.
+    Checked(&'a Mutex<HashSet<String>>),
+    /// Its bytes, read and checked: a restore must end with them.
+    Read,
+}
+
+impl Look<'_> {
+    /// How long a node may take to serve one missing segment.
+    const fn answer_wait(self) -> Duration {
+        match self {
+            Self::Listed | Self::Checked(_) => CHECK_ANSWER_WAIT,
+            Self::Read => RESTORE_ANSWER_WAIT,
+        }
+    }
+}
+
+pub(super) fn noted(read: &Mutex<HashSet<String>>) -> std::sync::MutexGuard<'_, HashSet<String>> {
+    read.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What [`Node::files_missing`] found: how many files lack a segment, those segments, how many
+/// nodes did not say whether they have one, and whether this node could not store one it got.
+pub(super) struct Missing {
+    pub(super) files: usize,
+    pub(super) segments: HashSet<SegmentHash>,
+    pub(super) silent: usize,
+    pub(super) unkept: bool,
 }
 
 /// How long the founder waits for a node of the cluster backed up to answer
@@ -955,9 +1001,8 @@ impl Node {
     /// once the restore has stopped for [`RESUME_AFTER`] (a try that failed, a seed that
     /// restarted), take it up again in a task of its own, while this node leads `g`. A group
     /// that holds the backup's state ends its seeding; on the seed, one that does not is
-    /// seeded from the backup the restore logged, in one of [`Self::backup_dirs`] or among
-    /// this node's restore points. While a move or another try holds the app, a later pass takes
-    /// it up.
+    /// seeded from the backup the restore logged ([`Self::logged_backup`]). While a move or
+    /// another try holds the app, a later pass takes it up.
     pub(crate) fn resume_restore(&self, app: &AppRecord, g: &Arc<Group<AppMachine>>) {
         #[cfg(feature = "testing")]
         let after =
@@ -1032,21 +1077,37 @@ impl Node {
             .ok_or_else(|| {
                 ApiError::conflict("the restore's group holds no state to end it with here")
             })?;
-        let found = self.logged_backup(&app, &source).ok_or_else(|| {
+        let filled = self.fill_again(&app, &source, moving).await;
+        if filled.is_err() {
+            self.forget_check(&source.sha256);
+        }
+        filled
+    }
+
+    /// Fill `app`'s new group from the state `source` that its restore logged.
+    async fn fill_again(
+        &self,
+        app: &AppRecord,
+        source: &crate::types::RestoreSource,
+        moving: &MoveGuard,
+    ) -> Result<(), ApiError> {
+        let found = self.logged_backup(app, source).ok_or_else(|| {
             ApiError::conflict(
                 "this node no longer holds the backup the restore logged; send the restore again",
             )
         })?;
-        self.seed_restore(app_id, app.group, &found, moving)
+        let _seeding = self.seeding.begin(&app.app_id);
+        self.fetch_backup_segments(&app.app_id, &found).await?;
+        self.seed_restore(&app.app_id, app.group, &found, moving)
             .await
             .map(|_restored| ())
     }
 
     /// The backup a restore of `app` logged as its `source`, while this node holds that very file:
-    /// in one of [`Self::backup_dirs`] or among its restore points.
+    /// in one of [`Self::backup_dirs`], among its restore points or the states it kept before an undo.
     pub(crate) fn logged_backup(&self, app: &AppRecord, source: &RestoreSource) -> Option<Found> {
         let mut dirs = self.backup_dirs(app);
-        dirs.push(self.restore_points_dir());
+        dirs.extend([self.restore_points_dir(), self.kept_states_dir()]);
         super::off_workers(|| {
             dirs.iter().find_map(|dir| {
                 crate::backup::find(dir, &self.cluster_key, &app.app_id, &source.name)
@@ -1070,8 +1131,7 @@ impl Node {
 
     /// Before a restore from `found` is logged: put every segment the backup's files list
     /// into this node's store: from here, from beside the backup, or from the nodes hosting the app's
-    /// current group,
-    /// which serve a segment only while a group they host lists it. Refused
+    /// current group, which serve a segment only while a group they host lists it. Refused
     /// `409 RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is not to be had:
     /// the seed could not hand it to the other replicas, and the restore would stop with the
     /// app answering `409 APP_RESTORING`.
@@ -1080,65 +1140,184 @@ impl Node {
         app_id: &str,
         found: &Found,
     ) -> Result<(), ApiError> {
+        let files = self.files_of_backup(found)?;
+        let looked = self.files_missing(app_id, found, &files, Look::Read).await;
+        let missing = looked.segments;
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let listed: HashSet<&String> = files.iter().flatten().collect();
+        if looked.unkept {
+            return Err(ApiError::new(
+                409,
+                "RECOVERY_SEGMENTS_MISSING",
+                "a segment of the backup's files could not be stored on this node, so nothing was \
+                 changed; try again once its disk takes writes",
+            ));
+        }
+        if looked.silent > 0 {
+            return Err(ApiError::new(
+                409,
+                "RECOVERY_SEGMENTS_MISSING",
+                &format!(
+                    "{} of the {} segment(s) of the backup's files are not here yet, and {} node(s) \
+                     gave no usable answer, so nothing was changed; try again",
+                    missing.len(),
+                    listed.len(),
+                    looked.silent
+                ),
+            ));
+        }
+        let instead = self.complete_instead(app_id, found, &missing);
+        let app_dir = found.path.parent().unwrap_or(Path::new(""));
+        let dir = app_dir.parent().unwrap_or(app_dir);
         let key = self.cluster_key;
-        let (segments, _sha256) = super::off_workers(|| {
-            let (group, id) = (found.group, &found.snapshot_id);
-            crate::backup::listed_segments(&key, group, id, &found.path, true)
+        let unread = super::off_workers(|| crate::backup::unread_after(dir, &key, app_id, found));
+        let offer = instead.as_ref().map_or_else(
+            || "no complete backup was found near it in this directory".to_owned(),
+            |name| format!("the nearest complete backup is {name}"),
+        );
+        let newer = unread.last().map_or_else(String::new, |name| {
+            format!(
+                "; {} newer backup(s) do not read on this release, the newest is {name}",
+                unread.len()
+            )
+        });
+        Err(ApiError::new(
+            409,
+            "RECOVERY_SEGMENTS_MISSING",
+            &format!(
+                "{} of the {} segment(s) of the backup's files are neither beside the \
+                 backup nor on a node that serves them, so nothing was changed; {offer}{newer}",
+                missing.len(),
+                listed.len()
+            ),
+        )
+        .with_details(serde_json::json!({ "completeBackup": instead, "unreadBackups": unread })))
+    }
+
+    /// The segments of each file `found`'s state lists.
+    pub(super) fn files_of_backup(&self, found: &Found) -> Result<Vec<Vec<String>>, ApiError> {
+        use crate::node::recovery_disk::segments_of_row;
+        let key = self.cluster_key;
+        super::off_workers(|| {
+            let mut files = Vec::new();
+            calimero_log::read_snapshot_rows(
+                &key,
+                found.group,
+                &found.snapshot_id,
+                std::fs::File::open(&found.path)?,
+                |row| {
+                    let segments = segments_of_row(&row)?;
+                    for hash in &segments {
+                        let _checked = SegmentHash::try_from(hash.clone())?;
+                    }
+                    if !segments.is_empty() {
+                        files.push(segments);
+                    }
+                    Ok(())
+                },
+            )
+            .map(|()| files)
         })
         .map_err(|e| {
             ApiError::bad_request(
                 "BAD_BACKUP",
                 &format!("the backup's files do not read: {e:#}"),
             )
-        })?;
-        let file_key = crate::backup::file_key(&key, app_id);
-        let app_dir = found.path.parent().unwrap_or(std::path::Path::new(""));
-        let peers = self.other_nodes();
-        let mut missing = std::collections::HashSet::new();
-        for segment in &*segments {
-            let hash = &segment.to_string();
-            if super::off_workers(|| self.engine.get_segment(hash).ok().flatten().is_some()) {
+        })
+    }
+
+    /// What of `files`, which `found`'s state lists, lacks a segment here once each one missing was
+    /// looked for beside `found` and beside the app's backups, then asked of the other nodes,
+    /// `app_id`'s replicas first, and what was found was kept. Only one that says so lacks a
+    /// segment; one that takes longer than [`Look::answer_wait`] once is asked for no more.
+    pub(super) async fn files_missing(
+        &self,
+        app_id: &str,
+        found: &Found,
+        files: &[Vec<String>],
+        look: Look<'_>,
+    ) -> Missing {
+        let wait = look.answer_wait();
+        #[cfg(feature = "testing")]
+        let wait = (crate::testing::SEGMENT_WAIT.get(&self.config.data_dir)).unwrap_or(wait);
+        let file_key = crate::backup::file_key(&self.cluster_key, app_id);
+        let backups = (self.config.backup_dir.as_ref()).map(|dir| dir.join(app_id));
+        let beside = [found.path.parent().map(PathBuf::from), backups];
+        let app = self.sys(|s| s.apps.records.get(app_id).cloned());
+        let mut peers = app.map_or_else(Vec::new, |app| self.other_replicas(&app));
+        for addr in self.other_nodes() {
+            if !peers.contains(&addr) {
+                peers.push(addr);
+            }
+        }
+        let (mut silent, mut slow) = (HashSet::new(), HashSet::new());
+        let mut unkept = false;
+        let mut held: HashMap<&String, bool> = HashMap::new();
+        for hash in files.iter().flatten() {
+            if held.contains_key(hash) {
                 continue;
             }
-            let kept = super::off_workers(|| crate::backup::kept_segment(app_dir, &file_key, hash));
-            let stored = match kept {
-                Some(bytes) => self.keep_segment(hash, bytes).await,
-                None => self.segment_from(hash, &peers).await,
+            let listed = || super::off_workers(|| self.engine.has_segment(hash).unwrap_or(false));
+            let reads = || self.local_segment(hash).is_some();
+            let mut here = match look {
+                Look::Listed => listed(),
+                Look::Checked(read) if noted(read).contains(hash) => listed(),
+                Look::Checked(_) | Look::Read => reads(),
             };
-            if stored.is_err() {
-                let _new = missing.insert(*segment);
+            if !here {
+                let kept = super::off_workers(|| {
+                    (beside.iter().flatten())
+                        .find_map(|dir| crate::backup::kept_segment(dir, &file_key, hash))
+                });
+                if let Some(bytes) = kept {
+                    here = self.keep_segment(hash, bytes).await.is_ok();
+                    unkept = !here;
+                }
             }
+            for peer in &peers {
+                if here || unkept {
+                    break;
+                }
+                if slow.contains(peer) {
+                    continue;
+                }
+                match tokio::time::timeout(wait, self.ask_segment(peer, hash)).await {
+                    Ok(Ok(Some(bytes))) => {
+                        here = self.keep_segment(hash, bytes).await.is_ok();
+                        unkept = !here;
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(_)) => {
+                        let _new = silent.insert(peer);
+                    }
+                    Err(_) => {
+                        let _new = (silent.insert(peer), slow.insert(peer));
+                    }
+                }
+            }
+            let _new = held.insert(hash, here);
+            if let (Look::Checked(read), true) = (look, here) {
+                let _new = noted(read).insert(hash.clone());
+            }
+            let lost = matches!(look, Look::Checked(_)) && !here && silent.is_empty();
+            if lost || unkept {
+                break;
+            }
+            // Reading waits for nothing: the node's other work goes on in between.
+            tokio::task::yield_now().await;
         }
-        if !missing.is_empty() {
-            let instead = self.complete_instead(app_id, found, &missing);
-            let dir = app_dir.parent().unwrap_or(app_dir);
-            let unread =
-                super::off_workers(|| crate::backup::unread_after(dir, &key, app_id, found));
-            let offer = instead.as_ref().map_or_else(
-                || "no complete backup was found near it in this directory".to_owned(),
-                |name| format!("the nearest complete backup is {name}"),
-            );
-            let newer = unread.last().map_or_else(String::new, |name| {
-                format!(
-                    "; {} newer backup(s) do not read on this release, the newest is {name}",
-                    unread.len()
-                )
-            });
-            return Err(ApiError::new(
-                409,
-                "RECOVERY_SEGMENTS_MISSING",
-                &format!(
-                    "{} of the {} segment(s) of the backup's files are neither beside the \
-                     backup nor on a node that serves them, so nothing was changed; {offer}{newer}",
-                    missing.len(),
-                    segments.len()
-                ),
-            )
-            .with_details(
-                serde_json::json!({ "completeBackup": instead, "unreadBackups": unread }),
-            ));
+        let lacks = |file: &&Vec<String>| file.iter().any(|hash| held.get(hash) != Some(&true));
+        Missing {
+            files: files.iter().filter(lacks).count(),
+            segments: (files.iter().flatten())
+                .filter(|hash| held.get(hash) != Some(&true))
+                .filter_map(|hash| SegmentHash::parse(hash))
+                .collect(),
+            silent: silent.len(),
+            unkept,
         }
-        Ok(())
     }
 
     /// While the seed votes alone in the restored app's new group, add the app's other replicas

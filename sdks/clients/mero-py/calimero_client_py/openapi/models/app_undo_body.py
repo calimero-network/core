@@ -20,14 +20,18 @@ T = TypeVar("T", bound="AppUndoBody")
 class AppUndoBody:
     """
     Attributes:
+        without_kept_state (Union[Unset, bool]):
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
     """
 
+    without_kept_state: Union[Unset, bool] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.confirm import Confirm
+
+        without_kept_state = self.without_kept_state
 
         confirm: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.confirm, Unset):
@@ -36,6 +40,8 @@ class AppUndoBody:
         field_dict: dict[str, Any] = {}
 
         field_dict.update({})
+        if without_kept_state is not UNSET:
+            field_dict["withoutKeptState"] = without_kept_state
         if confirm is not UNSET:
             field_dict["confirm"] = confirm
 
@@ -46,6 +52,8 @@ class AppUndoBody:
         from ..models.confirm import Confirm
 
         d = dict(src_dict)
+        without_kept_state = d.pop("withoutKeptState", UNSET)
+
         _confirm = d.pop("confirm", UNSET)
         confirm: Union[Unset, Confirm]
         if isinstance(_confirm, Unset):
@@ -54,6 +62,7 @@ class AppUndoBody:
             confirm = Confirm.from_dict(_confirm)
 
         app_undo_body = cls(
+            without_kept_state=without_kept_state,
             confirm=confirm,
         )
 

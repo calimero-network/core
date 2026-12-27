@@ -2060,7 +2060,7 @@ async fn an_app_moves_into_an_organization_whose_group_is_electing_its_leader() 
     let on_replica = c.client(via);
     on_replica.use_session(alice.session().await.unwrap()).await;
 
-    c.stop(leader).await;
+    c.crash(leader).await;
     let led = c
         .nodes
         .iter()
@@ -2777,6 +2777,7 @@ async fn a_publishers_run_moves_apps_of_organizations_its_node_holds_no_copy_of(
         &publisher,
         "com.test.kv",
         "0.2.0",
+        None,
         None,
         Some(&mut alice_pk),
     );

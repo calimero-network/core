@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.UndoDoneKeptInner
 import com.calimero.mero.api.models.UndoPart
 
 import kotlinx.serialization.Serializable
@@ -30,12 +31,14 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, and each app reverted.
+ * What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, each app reverted, `overtaken: true` where a later undo or restore gave an app another group since, and the newest state each had (`kept`): for a week an operator can restore it by its name `backup` on node `node`.
  *
  * @param app 
  * @param groups 
  * @param restored 
  * @param apps 
+ * @param kept 
+ * @param overtaken 
  */
 @Serializable
 
@@ -51,7 +54,13 @@ data class UndoDone (
     val restored: kotlin.Boolean,
 
     @SerialName(value = "apps")
-    val apps: kotlin.collections.List<UndoPart>
+    val apps: kotlin.collections.List<UndoPart>,
+
+    @SerialName(value = "kept")
+    val kept: kotlin.collections.List<UndoDoneKeptInner>,
+
+    @SerialName(value = "overtaken")
+    val overtaken: kotlin.Boolean? = null
 
 ) {
 

@@ -193,6 +193,7 @@ fn manage_package_lets_a_member_approve_outbound_but_not_upgrade() {
         class: None,
         auto: false,
         restore_point: None,
+        group: None,
     };
     for (app, actor, may) in [
         ("in-org", "bob", false),

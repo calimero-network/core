@@ -66,7 +66,8 @@ class App:
                 upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it
                 applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose
                 policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-
-                update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone).
+                update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone). `afterUndo`: on an upgrade
+                that failed after an undo, when that was and the release undone.
             owner_seen_at (Union[Unset, int]):
             deployment (Union[Unset, str]):
             release (Union[Unset, PackageRef]): One service of one package release: `service` is absent for a single-service

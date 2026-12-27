@@ -181,6 +181,7 @@ fn a_release_deadline_stops_new_work_until_the_release_is_approved() {
         class: None,
         auto: false,
         restore_point: None,
+        group: None,
     };
     let install = |by: &str, version: &str, at: u64| SystemCmd::InstallPackage {
         package: "p".into(),

@@ -20,7 +20,7 @@ use serde_json::to_value;
 use crate::harness::poll::{until, EVENTUALLY};
 
 /// Every node of `c` that runs, but `gone`.
-fn others(c: &Cluster, gone: u64) -> Vec<Arc<Node>> {
+pub(super) fn others(c: &Cluster, gone: u64) -> Vec<Arc<Node>> {
     let on = c.nodes.iter().flatten().map(|r| Arc::clone(&r.node));
     on.filter(|n| n.config.node_id != gone).collect()
 }
@@ -30,7 +30,7 @@ fn is_member(node: &Node, id: u64) -> bool {
     st.voters.contains(&id) || st.learners.contains(&id)
 }
 
-fn at(c: &Cluster, id: u64) -> Arc<Node> {
+pub(super) fn at(c: &Cluster, id: u64) -> Arc<Node> {
     Arc::clone(&c.nodes[id as usize - 1].as_ref().unwrap().node)
 }
 
@@ -1519,6 +1519,28 @@ async fn waiting_removals(c: &Cluster, id: u64) -> Vec<u64> {
     named
         .map(|l| l.split('"').next().unwrap().parse().unwrap())
         .collect()
+}
+
+/// A voter struck from the fleet is asked to lead no group by a node that stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopping_node_hands_no_lead_to_a_struck_voter() {
+    // No election within the test: the lead moves only by being handed on.
+    let long = |cfg: &mut calimero_node::Config| {
+        cfg.raft.election_min_ms = 20_000;
+        cfg.raft.election_max_ms = 21_000;
+    };
+    let (mut c, leader) = three_voters_and_a_learner_with(long).await;
+    // The voter asked first of two that are equal.
+    let gone = (1..=3).find(|id| *id != leader).unwrap();
+    hold_removals(&c, true);
+    drain(&c, leader, gone).await;
+    let _ = strike(&c, leader, gone).await;
+    struck_everywhere(&c, gone).await;
+    assert_eq!(system_leader(&c).await as u64 + 1, leader);
+    c.stop(leader as usize - 1).await;
+    let next = system_leader(&c).await as u64 + 1;
+    hold_removals(&c, false);
+    assert_ne!(next, gone);
 }
 
 /// Where a removal stops between the strike and the change of the group.
