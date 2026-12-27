@@ -9,7 +9,7 @@ CBOR library takes part (WebAuthn's attestation objects, an outside format, are
    app guest (WASM)                      node (host)
  ┌────────────────────┐          ┌──────────────────────────────┐
  │ calimero-sdk       │  bytes   │ calimero-app-host            │
- │   to_vec(&value) ──┼────────▶ │   storage.add, blob refs     │──▶ Value
+ │   to_vec(&value) ──┼────────▶ │   storage.add, blob refs     │──▶ Value, tagged_bytes
  │   from_slice(..)  ◀┼──────────│                              │
  └────────────────────┘  stored  │ calimero-log, node (entries) │──▶ to_vec_in_order
                          rows    └──────────────────────────────┘
@@ -24,7 +24,8 @@ Spec: [Costs and limits](https://calimero-network.github.io/core/build/collectio
 | `to_vec(&v)` | Deterministic CBOR: one value, one encoding. For anything stored or hashed. |
 | `to_vec_in_order(&v)` | The same CBOR with maps in the value's own order. Faster; only for bytes written once and kept as written (log entries), never for a row or a hash. |
 | `from_slice::<T>(&b)` | The first item of `b` as a `T`. |
-| `Value` | Any item, for code that does not know the type (the blob scan). |
+| `tagged_bytes::<N>(&b, tag)` | The `N`-byte strings directly under `tag` in the first item of `b`, read without keeping the item (the blob scan). It refuses exactly what `from_slice::<Value>` refuses. |
+| `Value` | Any item, for code that does not know the type (`storage.add`). |
 | `Tagged<T, TAG>` | `T` under a required tag (the SDK's `BlobRef` is tag `0xCA1B`). |
 | `fits_integer(n)` | Whether `n` needs no big-number tag: -2^64 to 2^64 - 1, what `storage.add` keeps. |
 | `MAX_DEPTH`, `Error` | Nesting limit (256) and why a value was not encoded or decoded. |
@@ -126,6 +127,7 @@ src/
   ser/compound.rs    arrays, maps and structs (held and sorted), tuple variants, tags
   de.rs            the decoder: heads, strings, integers, the Deserializer
   de/access.rs       serde access types: Items, VariantAccess, TagAccess, TagItems
+  scan.rs          tagged_bytes
   value.rs         Value
   tag.rs           Tagged, and the tag enum Value and Tagged share
   float.rs         half precision by hand (no crate in every app for it)

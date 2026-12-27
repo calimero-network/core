@@ -333,7 +333,7 @@ pub(crate) const CONSENT_PAGE_REQUIRED: &str = "CONSENT_PAGE_REQUIRED";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct EgressBody {
-    /// `false` turns egress off: at once, from any signed-in client of an owner or admin.
+    /// `false` turns egress off, from any signed-in client of an owner or admin.
     /// `true` turns it back on: only through the consent page (`setEgress`), else `403
     /// CONSENT_PAGE_REQUIRED`.
     pub(crate) egress: bool,
@@ -345,7 +345,7 @@ pub(crate) struct EgressBody {
 /// (`SystemCmd::SetEgress`): its owner or an admin, with a passkey over `org:<org> /
 /// __set_egress / { app, egress }`, as approving outbound hosts takes one. Off, no outbound
 /// request leaves the cluster for the apps it covers, whatever their releases declare and
-/// whatever was approved, from their next request on; the organization approves no new
+/// whatever was approved, once the node that runs them has the change; the organization approves no new
 /// outbound host while its own switch is off. On again is a red change: the consent page
 /// alone runs it (`Principal::consent_page`), so the person sees what it lets out. `404` to
 /// anyone outside the organization (or for an app not in it), `403` to a member below admin.
@@ -430,7 +430,7 @@ pub(super) async fn app_set_egress(
     let account = p.account()?;
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app_caught_up(&app_id, p.sys_index).await?;
-    if !super::reaches(&node, &app, Some(&account)) {
+    if !super::reaches(&node, &app, Some(&account), None) {
         return Err(ApiError::not_found("no such app"));
     }
     set_egress(&node, &p, app.org, Some(app_id), body).await

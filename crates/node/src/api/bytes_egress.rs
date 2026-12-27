@@ -287,7 +287,7 @@ pub(super) async fn bytes_egress_set(
 /// Whether `account` manages `app`, or is a member of its organization that its grants reach.
 fn reads_switch(node: &Node, app: &AppRecord, account: Option<&str>) -> bool {
     manages_app(node, app, account)
-        || (may_handle_files(node, app, account) && reaches(node, app, account))
+        || (may_handle_files(node, app, account) && reaches(node, app, account, None))
 }
 
 /// Whether callers outside the instance's grants may receive the app's bytes (`on`), for the

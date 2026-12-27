@@ -7,7 +7,7 @@
 
 use calimero_cbor::Value;
 
-use super::run_limit::RunLimit;
+use super::run_limit::{RunLimit, MAX_RUN_BYTES};
 use super::HostCore;
 use crate::fuel::{per_byte, FUEL_HOST_CALL, FUEL_PER_RANGE_ENTRY, FUEL_STATE_ACCESS};
 use crate::overlay::Cursor;
@@ -61,10 +61,17 @@ impl HostCore {
         let bytes = key.len().saturating_add(value.len());
         self.burn_bytes(bytes);
         self.check_write(key)?;
-        self.check_blob_refs(value)?;
-        if let Err(limit) = self.admit_write(bytes) {
-            return Ok(Err(limit));
+        // An attempt leaves a value no run may write to the run made in full.
+        if value.len() > MAX_RUN_BYTES {
+            self.begin_heavy_call()?;
         }
+        // Judged before the value is decoded, counted only once its files are known.
+        let total = match self.count_write().and_then(|()| self.total_with(bytes)) {
+            Ok(total) => total,
+            Err(limit) => return Ok(Err(limit)),
+        };
+        self.check_blob_refs(value)?;
+        self.run_bytes = total;
         self.burn(FUEL_STATE_ACCESS);
         self.commit_write(stored_key(GENERATION, key), Some(value.to_vec()));
         Ok(Ok(()))

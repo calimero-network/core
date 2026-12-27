@@ -43,6 +43,9 @@ for a missing approval starts with a stable word an app can match on:
   off: nothing leaves the cluster for this app, whatever was approved. Tell the
   user their organization chose that; there is nothing to approve.
 
+Right after an app moved to another organization, the node that runs it may not see the move yet.
+A request then fails with a plain reason that asks to send it again shortly.
+
 A run with no outbound client answers `Fetch` with the plain reason, as the
 `message` and with no wrapper around it:
 
@@ -302,8 +305,8 @@ asks for nothing.
 - **Releases only add.** A prefix a later release declares that the owner was
   never shown answers `AwaitingApproval` until approved; the rest keep working.
 - **Revoke by setting the list.** `"replace": true` sets the publisher's list
-  exactly; an empty list with it revokes everything. It holds from the next
-  call.
+  exactly; an empty list with it revokes everything. It holds for each request
+  sent once the node that runs the app has the change.
 - **Operator-governed clusters.** A cluster deployed with
   `--outbound-approvals operator` takes approvals from its operator instead,
   for every app: `POST /ops/outbound` with the same body, over the Ops API.
@@ -330,13 +333,14 @@ POST /orgs/{org}/egress
 { "egress": false }
 ```
 
-or for one instance, `POST /apps/{app}/egress` with the same body. From each
-app's next request on, every outbound request of the apps it covers is refused
+or for one instance, `POST /apps/{app}/egress` with the same body. Once the
+node that runs an app has the change, every outbound request of the apps it
+covers, a running action's too, is refused
 `EgressOff:` before any other gate, whatever the release declares and whatever
 an approval (the organization's or the operator's) says, and while the
 organization's switch is off it approves no new host (`409 EGRESS_OFF`). The
 approvals stay recorded. Turning it off takes the same passkey step-up as
-approving a host, and takes effect at once.
+approving a host.
 
 Turning egress back on is a red change: the node takes it only from its
 consent page (`POST /consent/requests` with `kind: setEgress`, `subject:

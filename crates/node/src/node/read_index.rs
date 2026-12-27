@@ -313,6 +313,31 @@ impl Node {
         self.probes.run_retry_ms.store(ms, Ordering::SeqCst);
     }
 
+    /// Have an event stream that cannot judge end after `limit`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn end_event_streams_after(&self, limit: Duration) {
+        let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+        self.probes.events_judged_ms.store(ms, Ordering::SeqCst);
+    }
+
+    /// `limit`, or what [`Node::end_event_streams_after`] set.
+    #[cfg_attr(
+        not(feature = "testing"),
+        allow(clippy::unused_self, reason = "only tests set another")
+    )]
+    pub(crate) fn events_judged_within(&self, limit: Duration) -> Duration {
+        #[cfg(feature = "testing")]
+        {
+            limit.min(Duration::from_millis(
+                self.probes.events_judged_ms.load(Ordering::SeqCst),
+            ))
+        }
+        #[cfg(not(feature = "testing"))]
+        {
+            limit
+        }
+    }
+
     /// Have the upgrade runs this node drives begin no pass after their first while `on`. Tests only.
     #[cfg(feature = "testing")]
     pub fn hold_runs(&self, on: bool) {

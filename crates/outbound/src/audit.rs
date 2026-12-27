@@ -47,7 +47,8 @@ pub enum AuditFailure {
     /// The run's request could not be read.
     Malformed,
     /// A gate refused it: the operator's hosts, the release's declared prefixes,
-    /// a size limit, a header, the scheme or the port.
+    /// a size limit, a header, the scheme or the port; or the node cannot see yet
+    /// which organization the app moved to.
     Refused,
     /// Its prefix is not approved for the app's publisher ([`OutboundRefusal::NotApproved`]).
     NotApproved,

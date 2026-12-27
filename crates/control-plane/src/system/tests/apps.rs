@@ -630,6 +630,11 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
             consent,
         }
     };
+    let admits = |m: &SystemMachine, key: &str, now: u64| {
+        let org = m.state.orgs.records.get("org");
+        let forms = &m.state.apps.records["forms"];
+        forms.access.admitting_link(key, org, now).is_some()
+    };
     // A member who may not change the instance's access makes none.
     assert!(m
         .run_unproven(create(&key, "bob", Value::Null, None))
@@ -671,7 +676,7 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
     );
     let _ok = m.run_unproven(set(json!([{ "kind": "org" }]))).unwrap();
     assert_eq!(m.state.apps.records["forms"].access.links().len(), 1);
-    assert!(m.state.public_link_admits(&key, 20).is_some());
+    assert!(admits(&m, &key, 20));
 
     // The organization turns links off: no new one, and the existing one admits nobody.
     let settings = |allow: bool| SystemCmd::SetOrgSettings {
@@ -684,20 +689,20 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
         consent: Value::Null,
     };
     let _ok = m.run_unproven(settings(false)).unwrap();
-    assert!(m.state.public_link_admits(&key, 20).is_none());
+    assert!(!admits(&m, &key, 20));
     assert_eq!(
         m.run_unproven(create("other", "alice", Value::Null, None)),
         Err(PUBLIC_LINKS_OFF.into())
     );
     let _ok = m.run_unproven(settings(true)).unwrap();
-    assert!(m.state.public_link_admits(&key, 20).is_some());
+    assert!(admits(&m, &key, 20));
 
     // An expired link admits nobody.
     let _ok = m
         .run_unproven(create("soon", "alice", Value::Null, Some(100)))
         .unwrap();
-    assert!(m.state.public_link_admits("soon", 99).is_some());
-    assert!(m.state.public_link_admits("soon", 100).is_none());
+    assert!(admits(&m, "soon", 99));
+    assert!(!admits(&m, "soon", 100));
 
     // Whoever may change the instance's access sets what the link takes from visitors, with a
     // passkey over the new allowance, within 16 MiB; the link keeps its place and terms.
@@ -750,7 +755,7 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
         &json!({ "linkKey": "other" }),
         revoke,
     );
-    assert!(m.state.public_link_admits(&key, 20).is_none());
+    assert!(!admits(&m, &key, 20));
     assert_eq!(
         m.run_unproven(revoke(Value::Null)),
         Err(PUBLIC_LINK_GONE.into())
@@ -4838,7 +4843,9 @@ fn a_link_that_moves_in_follows_the_targets_switch() {
         let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
         assert!(s.target.state.public_link("k1").is_none());
         let _landed = land(&mut s.target, "new", VISIT, true);
-        let admits = s.target.state.public_link_admits("k1", 1).is_some();
+        let app = &s.target.state.apps.records["oa"];
+        let there = s.target.state.orgs.records.get("new");
+        let admits = app.access.admitting_link("k1", there, 1).is_some();
         assert_eq!(admits, allowed);
     }
 }

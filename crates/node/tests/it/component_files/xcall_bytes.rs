@@ -338,6 +338,19 @@ impl World {
         self.until_held(to, id).await;
     }
 
+    /// Why the sender's first undelivered xcall can never be delivered.
+    async fn dead_letter(&self) -> String {
+        let dead = eventually(EVENTUALLY, "the dead letter", || async {
+            let x = self.alice.apps().xcalls(&self.sender, None, None).await;
+            let x = x.map(wire).unwrap();
+            x["items"][0]["reason"]
+                .as_str()
+                .map(ToOwned::to_owned)
+                .ok_or(x)
+        });
+        dead.await
+    }
+
     /// Turns the bytes egress switch of `app` on or off, as its owner.
     async fn egress(&self, app: &str, on: bool) {
         let mut pk = self.alice_pk.lock().await;
@@ -493,23 +506,7 @@ async fn a_send_the_person_has_not_granted_is_refused_and_lands_once_granted() {
         .send(&w.peer, "takeBytes", std::slice::from_ref(&w.id))
         .await
         .unwrap();
-    let dead = eventually(EVENTUALLY, "the dead letter", || async {
-        let x = w
-            .alice
-            .apps()
-            .xcalls(&w.sender, None, None)
-            .await
-            .map(wire)
-            .unwrap();
-        let dead = x["items"].as_array().cloned().unwrap_or_default();
-        if dead.is_empty() {
-            Err(x)
-        } else {
-            Ok(dead)
-        }
-    })
-    .await;
-    let reason = dead[0]["reason"].as_str().unwrap();
+    let reason = w.dead_letter().await;
     assert!(reason.starts_with("DELEGATION_REQUIRED"), "{reason}");
     assert!((0..3).all(|i| !w.holds(i, &w.peer, &w.id)));
 
@@ -1247,7 +1244,7 @@ async fn a_guest_removed_from_a_units_parent_is_outside_its_child_before_the_mir
     let got = w.stream_by(&gus, &peer, &own).await;
     hold_mirrors(&w.c, false);
     let e = got.expect_err("taken off the parent's list, mirror behind");
-    assert!(e.to_string().contains("no such stream"), "{e}");
+    assert!(e.to_string().contains("no such app"), "{e}");
 }
 
 /// Turning the origin's switch off ends an inside non-member's running stream of a received
@@ -2065,6 +2062,235 @@ async fn an_app_whose_egress_is_off_sends_nothing_to_an_app_that_may_send_it_out
     assert!(!w.holds(0, &w.peer, &w.id));
     off(w.peer.clone()).await;
     w.hand_over(&w.peer, &w.id).await;
+}
+
+impl World {
+    /// Turns the sender's egress off with root's mirror of it held back on every node.
+    async fn off_before_the_mirror(&self) {
+        hold_mirrors(&self.c, true);
+        let off = {
+            let mut pk = self.alice_pk.lock().await;
+            let set = (self.alice.apps()).set_egress(&self.sender, false, Some(&mut *pk));
+            set.await.map(wire).unwrap()
+        };
+        assert_eq!(off["egress"], false, "{off}");
+        let is_off =
+            |s: &calimero_node::system::SystemState| s.apps.records[&self.sender].egress_off;
+        until(EVENTUALLY, "every node applied the switch", || {
+            (0..3).all(|i| self.node(i).sys_org(&self.org, is_off))
+        })
+        .await;
+        assert!((0..3).all(|i| !self.node(i).sys(is_off)));
+    }
+
+    fn pause_xcalls(&self, on: bool) {
+        for config in &self.c.configs {
+            calimero_node::testing::pause_xcalls(&config.data_dir, on);
+        }
+    }
+
+    /// Moves `app` to `org` through a node other than `not`.
+    async fn move_through_another(&self, not: usize, app: &str, org: &str) {
+        let mut pk = self.alice_pk.lock().await;
+        let by = self.c.client((not + 1) % 3);
+        let _s = by.sign_in(&mut *pk).await.unwrap();
+        let moved = (by.apps()).app_move(app, org, Some(false), Some(&mut *pk));
+        let _moved = moved.await.unwrap();
+    }
+}
+
+/// The sender's switch stops its xcall where the organization's own group has it, though root's
+/// mirror has not: one that is queued, and a send of bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_xcall_is_judged_on_the_senders_switch_before_roots_mirror_has_it() {
+    let w = world(true, true).await;
+    w.pause_xcalls(true);
+    let ids = std::slice::from_ref(&w.id);
+    let _sent = w.send(&w.peer, "takeBytes", ids).await.unwrap();
+    w.off_before_the_mirror().await;
+    let e = w.send(&w.peer, "takeBytes", ids).await.unwrap_err();
+    let refused = format!("{e} {:?}", e.details());
+    assert!(refused.contains("egress is off"), "{refused}");
+
+    w.pause_xcalls(false);
+    let reason = w.dead_letter().await;
+    assert!(reason.contains("egress is off"), "{reason}");
+    assert!((0..3).all(|i| !w.holds(i, &w.peer, &w.id)));
+    hold_mirrors(&w.c, false);
+}
+
+/// The sender's switch is asked again once the target stored the bytes, before its method runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_switch_turned_off_while_a_delivered_file_is_stored_stops_the_delivery() {
+    let w = world(true, true).await;
+    let target = w.node(w.c.app_leader(&w.peer).unwrap());
+    let (reached, release) = target.hold_next_file_push();
+    let sent = delivery_on(&w, 1, None);
+    let runs = target.logged_runs();
+    let switched = async {
+        reached.notified().await;
+        w.off_before_the_mirror().await;
+        release.notify_one();
+    };
+    let (called, ()) = tokio::join!(target.call_component(&sent), switched);
+    let e = called.unwrap_err();
+    assert!(e.message.contains("egress is off"), "{e}");
+    assert_eq!(target.logged_runs(), runs, "the app ran");
+    hold_mirrors(&w.c, false);
+}
+
+/// An organization of alice's whose group node `i` does not lead.
+async fn led_by_another(w: &World, i: usize) -> String {
+    let node = w.node(i);
+    let mut target = w.other.clone();
+    for i in 0..12 {
+        if !node.leads_org(&target) {
+            break;
+        }
+        let made = (w.alice.orgs())
+            .create(&format!("target {i}"), None, None)
+            .await;
+        target = id_of(&wire(made.unwrap())["orgId"]);
+        until(EVENTUALLY, "every node holds the target", || {
+            (0..3).all(|i| w.node(i).org_of(&target).is_some())
+        })
+        .await;
+    }
+    assert!(!node.leads_org(&target));
+    target
+}
+
+/// A message of an app that moved waits while its node cannot see where to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_message_waits_while_its_node_cannot_see_where_the_sender_moved() {
+    let w = world(true, true).await;
+    let leads = w.c.app_leader(&w.sender).unwrap();
+    let node = w.node(leads);
+    let target = led_by_another(&w, leads).await;
+    w.pause_xcalls(true);
+    let ids = std::slice::from_ref(&w.id);
+    let _sent = w.send(&w.peer, "takeBytes", ids).await.unwrap();
+    hold_mirrors(&w.c, true);
+    let dir = &w.c.configs[leads].data_dir;
+    let group = node.sys(|s| s.tenant_groups[&target]);
+    calimero_log::testing::hold_apply(dir, group);
+    w.move_through_another(leads, &w.sender, &target).await;
+    let left = |s: &calimero_node::system::SystemState| !s.apps.records.contains_key(&w.sender);
+    until(EVENTUALLY, "the sender's node sees it leave", || {
+        node.sys_org(&w.org, left)
+    })
+    .await;
+
+    w.pause_xcalls(false);
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let g = node.hosted(&w.sender).unwrap();
+    let dead = g.read_local(|m, _| m.dead_letters());
+    assert!(dead.is_empty(), "it waits");
+    assert!((0..3).all(|i| !w.holds(i, &w.peer, &w.id)));
+
+    calimero_log::testing::release_apply(dir, group);
+    hold_mirrors(&w.c, false);
+    let reason = w.dead_reason().await;
+    assert!(reason.contains("not in the same organization"), "{reason}");
+}
+
+/// A target that moves while its caller's standing is waited for is judged where it is now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_target_that_moves_while_its_caller_is_judged_is_judged_again() {
+    let patient = |cfg: &mut calimero_node::Config| {
+        more_fuel(cfg);
+        cfg.read_wait = std::time::Duration::from_secs(10);
+    };
+    let (w, leads) = loop {
+        let w = build(false, false, false, true, patient).await;
+        let leads = w.c.app_leader(&w.sender).unwrap();
+        if !w.node(leads).leads_org(&w.org) {
+            break (w, leads);
+        }
+    };
+    {
+        let mut pk = w.alice_pk.lock().await;
+        let granted = (w.alice.apps()).delegate(&w.sender, &w.peer, Some(&mut *pk));
+        let _granted = granted.await.unwrap();
+    }
+    w.pause_xcalls(true);
+    let ids = std::slice::from_ref(&w.id);
+    let _sent = w.send(&w.peer, "takeBytes", ids).await.unwrap();
+
+    // Root goes on naming the organization the target leaves, and so does the sender's node.
+    hold_mirrors(&w.c, true);
+    let dir = &w.c.configs[leads].data_dir;
+    let group = w.node(leads).sys(|s| s.tenant_groups[&w.org]);
+    calimero_log::testing::hold_apply(dir, group);
+    w.move_through_another(leads, &w.peer, &w.other).await;
+    until(EVENTUALLY, "the target is in its new organization", || {
+        let there = |s: &calimero_node::system::SystemState| s.apps.records.contains_key(&w.peer);
+        w.node(leads).sys_org(&w.other, there)
+    })
+    .await;
+    w.pause_xcalls(false);
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    calimero_log::testing::release_apply(dir, group);
+    w.until_held(&w.peer, &w.id).await;
+    hold_mirrors(&w.c, false);
+}
+
+/// A target moves once its caller's grant was read: the message waits, and is judged by the
+/// organization the target is in now. `seen`: the sender's node has that one's change.
+async fn judged_by_the_organization_it_moved_to(seen: bool) {
+    let w = listing_world().await;
+    let leads = w.c.app_leader(&w.sender).unwrap();
+    let target = led_by_another(&w, leads).await;
+    let node = w.node(leads);
+    {
+        let mut pk = w.alice_pk.lock().await;
+        let granted = (w.alice.apps()).delegate(&w.sender, &w.peer, Some(&mut *pk));
+        let _granted = granted.await.unwrap();
+    }
+    w.pause_xcalls(true);
+    let ids = std::slice::from_ref(&w.id);
+    let _sent = w.send(&w.peer, "takeBytes", ids).await.unwrap();
+    // Set now: the send is judged too.
+    let (reached, release) = node.hold_next_caller();
+    w.pause_xcalls(false);
+    reached.notified().await;
+    // Root goes on naming the organization the target leaves.
+    hold_mirrors(&w.c, true);
+    let dir = &w.c.configs[leads].data_dir;
+    let group = node.sys(|s| s.tenant_groups[&target]);
+    if !seen {
+        calimero_log::testing::hold_apply(dir, group);
+    }
+    w.move_through_another(leads, &w.peer, &target).await;
+    let there = |s: &calimero_node::system::SystemState| s.apps.records.contains_key(&w.peer);
+    until(
+        EVENTUALLY,
+        "the sender's node sees the target leave",
+        || !node.sys_org(&w.org, there) && (!seen || node.sys_org(&target, there)),
+    )
+    .await;
+    let (again, release_again) = node.hold_next_caller();
+    release.notify_one();
+    let judged = tokio::time::timeout(EVENTUALLY, again.notified()).await;
+    judged.expect("it waits, and is judged again");
+    calimero_log::testing::release_apply(dir, group);
+    until(EVENTUALLY, "the target is in its new organization", || {
+        node.sys_org(&target, there)
+    })
+    .await;
+    release_again.notify_one();
+    w.until_held(&w.peer, &w.id).await;
+    hold_mirrors(&w.c, false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_target_that_moved_once_the_grant_was_read_is_judged_again() {
+    judged_by_the_organization_it_moved_to(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_message_waits_while_its_node_cannot_see_where_the_target_moved() {
+    judged_by_the_organization_it_moved_to(false).await;
 }
 
 /// Two companies that share an organization hosted by a third account cannot export each other's

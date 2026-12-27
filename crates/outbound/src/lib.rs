@@ -217,15 +217,33 @@ pub const AWAITING_APPROVAL: &str =
 /// nothing can leave the cluster.
 pub const EGRESS_OFF: &str = calimero_primitives::outbound::OutboundRefusal::EgressOff.word();
 
-/// Whether egress is off for one app right now: `Some(who)` names who turned it
-/// off ("its organization", "the instance"). The node answers it from its
-/// replicated system state.
-pub type EgressCheck = Arc<dyn Fn() -> Option<&'static str> + Send + Sync>;
+/// The refusal while the node cannot see which organization the app is in. It names no
+/// [`OutboundRefusal`](calimero_primitives::outbound::OutboundRefusal): nobody has to act, and
+/// the app may send the request again.
+pub const APP_UNPLACED: &str =
+    "this node cannot see yet which organization the app moved to: send the request again shortly";
 
-/// `inner`, asking `off` before each request and refusing it with
-/// [`EGRESS_OFF`] while egress is off, before any other gate: nothing is
+/// Why no request leaves the cluster for one app right now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NoEgress {
+    /// Turned off, by "its organization" or "the instance": [`EGRESS_OFF`].
+    Off(&'static str),
+    /// [`APP_UNPLACED`].
+    Unplaced,
+}
+
+/// Whether egress is closed for one app right now, and why. The node answers it
+/// from its replicated system state.
+pub type EgressCheck = Arc<dyn Fn() -> Option<NoEgress> + Send + Sync>;
+
+/// What the app's approver approves now, asked before each request of a run.
+pub type ApprovalCheck = Arc<dyn Fn() -> Option<Approval> + Send + Sync>;
+
+/// `inner`, asking `off` before each request and refusing it while egress is
+/// closed ([`NoEgress`]), before any other gate: nothing is
 /// resolved, filled in or sent. A refused request is recorded in `audit` under
-/// `context` ([`AuditFailure::EgressOff`]), as `inner` records what it handles.
+/// `context` ([`AuditFailure::EgressOff`], or `Refused` for an unplaced app), as
+/// `inner` records what it handles.
 #[must_use]
 pub fn egress_gated(
     inner: Arc<dyn OutboundHost>,
@@ -260,16 +278,23 @@ impl fmt::Debug for EgressGated {
 
 impl OutboundHost for EgressGated {
     fn send(&self, request: &[u8]) -> Result<Vec<u8>, String> {
-        if let Some(who) = (self.off)() {
+        if let Some(why) = (self.off)() {
             let at = audit::now_ms();
             let mut entry = OutboundRequest::try_from_slice(request)
                 .map_or_else(|_| AuditEntry::malformed(at), |r| AuditEntry::of(&r, at));
-            entry.failure = Some(AuditFailure::EgressOff);
+            let (failure, reason) = match why {
+                NoEgress::Off(who) => (
+                    AuditFailure::EgressOff,
+                    format!(
+                        "{EGRESS_OFF}: {who} turned egress off, so no request leaves the cluster \
+                         for this app, whatever was approved"
+                    ),
+                ),
+                NoEgress::Unplaced => (AuditFailure::Refused, APP_UNPLACED.to_owned()),
+            };
+            entry.failure = Some(failure);
             self.audit.record(&self.context, entry);
-            return Err(format!(
-                "{EGRESS_OFF}: {who} turned egress off, so no request leaves the cluster \
-                 for this app, whatever was approved"
-            ));
+            return Err(reason);
         }
         self.inner.send(request)
     }
@@ -770,7 +795,7 @@ impl OutboundService {
         self.for_run_metered(
             app,
             declared,
-            approval,
+            Arc::new(move || approval.clone()),
             context,
             sent,
             Arc::default(),
@@ -792,7 +817,7 @@ impl OutboundService {
         self: &Arc<Self>,
         app: AppIdentity,
         declared: Vec<String>,
-        approval: Option<Approval>,
+        approval: ApprovalCheck,
         context: String,
         sent: Arc<AtomicU64>,
         bytes: Arc<OutboundBytes>,
@@ -1185,12 +1210,11 @@ fn media_type(content_type: Option<&str>) -> String {
 }
 
 /// One run's client: the service, bound to the run's app and its declared URLs.
-#[derive(Debug)]
 struct RunOutbound {
     service: Arc<OutboundService>,
     app: AppIdentity,
     declared: BTreeSet<String>,
-    approval: Option<Approval>,
+    approval: ApprovalCheck,
     context: String,
     /// Requests handed to the transport.
     sent: Arc<AtomicU64>,
@@ -1201,6 +1225,16 @@ struct RunOutbound {
     timeout: Duration,
     /// Where the run's streamed text goes as it is read.
     texts: Option<Arc<dyn TextSink>>,
+}
+
+impl fmt::Debug for RunOutbound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunOutbound")
+            .field("app", &self.app)
+            .field("declared", &self.declared)
+            .field("context", &self.context)
+            .finish_non_exhaustive()
+    }
 }
 
 impl OutboundHost for RunOutbound {
@@ -1220,33 +1254,34 @@ impl OutboundHost for RunOutbound {
         let host = reqwest::Url::parse(&request.url)
             .ok()
             .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
-        let prepared =
-            match self
-                .service
-                .prepare(&self.app, &self.declared, self.approval.as_ref(), request)
-            {
-                Ok(prepared) => Prepared {
-                    timeout: self.timeout,
-                    ..prepared
-                },
-                Err(reason) => {
-                    entry.failure = Some(audit::refusal_kind(&reason));
-                    entry.secrets = audit::refused_binding(&reason);
-                    audit.record(&self.context, entry);
-                    // The node's name for the refusal, never its words: they quote the
-                    // request (its URL, a header or secret name the guest wrote) and this
-                    // line ships to the operator's log. The guest gets the words.
-                    let reason = reason.to_string();
-                    warn!(
-                        context = %self.context,
-                        package = %self.app.package,
-                        host = host.as_deref().unwrap_or("-"),
-                        refusal = refusal_kind(&reason),
-                        "outbound request refused"
-                    );
-                    return Err(reason);
-                }
-            };
+        let prepared = match self.service.prepare(
+            &self.app,
+            &self.declared,
+            (self.approval)().as_ref(),
+            request,
+        ) {
+            Ok(prepared) => Prepared {
+                timeout: self.timeout,
+                ..prepared
+            },
+            Err(reason) => {
+                entry.failure = Some(audit::refusal_kind(&reason));
+                entry.secrets = audit::refused_binding(&reason);
+                audit.record(&self.context, entry);
+                // The node's name for the refusal, never its words: they quote the
+                // request (its URL, a header or secret name the guest wrote) and this
+                // line ships to the operator's log. The guest gets the words.
+                let reason = reason.to_string();
+                warn!(
+                    context = %self.context,
+                    package = %self.app.package,
+                    host = host.as_deref().unwrap_or("-"),
+                    refusal = refusal_kind(&reason),
+                    "outbound request refused"
+                );
+                return Err(reason);
+            }
+        };
         entry.secrets = audit::secret_names(&prepared.attached);
         let answer = self.service.transmit(self, &prepared, started);
         match answer {

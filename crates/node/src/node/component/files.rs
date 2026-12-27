@@ -231,6 +231,8 @@ pub(crate) struct Probes {
     pub leader_indexes_held: std::sync::atomic::AtomicBool,
     /// How long an upgrade run retries (`Node::retry_runs_for`), in ms; as in production at `u64::MAX`.
     pub run_retry_ms: std::sync::atomic::AtomicU64,
+    /// The longest an event stream tries to judge (`Node::end_event_streams_after`).
+    pub events_judged_ms: std::sync::atomic::AtomicU64,
     /// Wakes the senders [`Probes::leader_indexes_held`] holds once it is lifted.
     pub leader_indexes_go: tokio::sync::Notify,
     /// While set, the leader's delivery round waits before each job delivery.
@@ -274,6 +276,8 @@ pub(crate) struct Probes {
     pub push_hold: std::sync::Mutex<Option<Hold>>,
     /// Holds the next blob deletion on this node between its checks and its delete.
     pub deletion_hold: std::sync::Mutex<Option<Hold>>,
+    /// Holds the next xcall whose person this node judges, once the grant was read.
+    pub caller_hold: std::sync::Mutex<Option<Hold>>,
     /// While set, a development (mock) job node is held to the scratch rule a TDX one is.
     pub strict_job_scratch: std::sync::atomic::AtomicBool,
     /// Organizations this node reads from their tenant group's leader although it holds a
@@ -353,6 +357,7 @@ impl Default for Probes {
             read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_held: std::sync::atomic::AtomicBool::new(false),
             run_retry_ms: std::sync::atomic::AtomicU64::new(u64::MAX),
+            events_judged_ms: std::sync::atomic::AtomicU64::new(u64::MAX),
             leader_indexes_go: tokio::sync::Notify::new(),
             deliveries_held: std::sync::atomic::AtomicBool::new(false),
             deliveries_go: tokio::sync::Notify::new(),
@@ -376,6 +381,7 @@ impl Default for Probes {
             barrier_fault: std::sync::atomic::AtomicBool::new(false),
             push_hold: std::sync::Mutex::new(None),
             deletion_hold: std::sync::Mutex::new(None),
+            caller_hold: std::sync::Mutex::new(None),
             strict_job_scratch: std::sync::atomic::AtomicBool::new(false),
             orgs_read_remotely: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         }
@@ -970,10 +976,8 @@ impl Files for NodeFiles {
     fn may_send_to(&self, target: &str) -> Result<(), String> {
         let refused = || calimero_app_host::XCALL_BYTES_REFUSED.to_owned();
         let node = self.node.upgrade().ok_or_else(refused)?;
-        match node.sys(|s| super::xcall_bytes_refusal(s, &self.app_id, target)) {
-            None => Ok(()),
-            Some(why) => Err(format!("{}: {why}", refused())),
-        }
+        node.xcall_bytes(&self.app_id, target)
+            .map_err(|e| format!("{}: {}", refused(), e.message))
     }
 
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {

@@ -117,6 +117,7 @@ meroctl instance watch my-kv --from 0      # --limit N to stop after N events
 
 A client that renders state from a view and then follows the stream passes
 `from` = the view's `index + 1`, so it misses nothing and sees nothing twice.
+When a stream ends, open it again from the last entry you saw (the number before `:` in the event's id) and skip the ids you have.
 A node keeps an app's last 10 000 events, or 8 MiB of them if that is less. A
 client that was away longer gets `events-reset` (no id, data `{}`) as its first
 event, and one whose open stream fell further behind gets it at that point: it

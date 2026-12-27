@@ -29,6 +29,8 @@ use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use crate::harness::{typed, wire};
 
 mod changes;
+mod grants;
+pub(crate) mod streams;
 
 const NOT_CAUGHT_UP: &str = "NOT_CAUGHT_UP";
 /// How long a replica is held before it catches up: well within its read wait.

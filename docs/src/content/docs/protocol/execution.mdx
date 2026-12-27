@@ -288,7 +288,7 @@ An action whose request asks for a streamed answer (the header `calimero-stream:
 | `reset` | `{}` | A retry began: what came before is void. |
 | `end` | `{ failed }` | The action ended: `null`, or why it failed. The action's result stays the source of truth. |
 
-- **Who.** Only the account that started the action, on any credential of that account. Anyone else, a member of the app's organization or another account's API key, gets the `404` of an action that does not exist. The credential is judged again while the stream runs, so a revoked key or an ended session stops it within a second.
+- **Who.** Only the account that started the action, on any credential of that account. Anyone else, a member of the app's organization or another account's API key, gets the `404` of an action that does not exist. The credential is judged again while the stream runs, so a revoked key or an ended session stops it within a second. Its first second rests on the judgement that opened it.
 - **What.** Only redacted text: the one redaction that runs across the events releases each piece once no later piece can complete a secret in it, so a key split across events never reaches a subscriber. Several requests in one attempt add to the same stream.
 - **Where.** On the node running the action, in memory only: nothing is logged, stored or replicated. Another node forwards the subscription to the app's leader. A subscriber first gets everything sent so far.
 - **Bounds.** 1 MiB of text per action, 64 MiB and 256 streams per node. Past a byte cap the stream ends with `end { failed: "stream too large" }`; the app's answer stays whole. An ended stream stays 60 s for late subscribers. When the action moves to another leader its streams close without an `end`, and the subscriber opens them again: a retry's stream on the new leader begins with `reset`.
@@ -409,7 +409,9 @@ Code: `calimero-outbound`.
 
 - `SystemCmd::SetEgress { org, app?, egress }` is ungated: an earlier release cannot decode it (a hard cutover).
 - It sets `Org::egress_off` or `AppRecord::egress_off`, read through `SystemState::egress_off`; the consent args are `system::egress_args`.
-- `outbound_for` wraps every client in `calimero_outbound::egress_gated`, which reads the system state before each request and refuses `EgressOff:`.
+- `outbound_for` wraps every client in `calimero_outbound::egress_gated`, which asks before each request and refuses `EgressOff:`.
+  The switch and the approved hosts are read from this node's copies of the root group and of the organization's own group, and a request is sent only when both allow it (`Node::no_egress`, `Node::outbound_approval`).
+  While the node cannot see which organization the app moved to, a request is refused with `APP_UNPLACED`, which the app may send again.
 - `SetOutboundApproval` for an org whose switch is off is `409 EGRESS_OFF`; `api::refuse_egress_off` answers it before the passkey, also on the consent page's `outbound`.
 - Turning egress on goes only through the consent page (`setEgress`, `consent_page::orgs::egress`, a red `egressOn` attention); other principals get `403 CONSENT_PAGE_REQUIRED` (`Principal::consent_page`).
 - `GET /apps/{app}/egress` answers `egress`, `offBy` and `summary` (`egress::NO_EGRESS`); `GET /orgs/{org}` answers `egressOff`.
@@ -461,11 +463,16 @@ Code: `Node::abi_gate`, `abi_check`.
 ### Events
 
 A component's `EventRecord` carries its `audience` and caller.
-The stream (`api::local_events`, or a peer's `internal/events`) and a call's answer check `SystemState::receives` when they send it.
+The stream (`api::local_events`, or a peer's `internal/events`) and a call's answer check that the subscriber still reaches the app and is in that audience (`SystemState::hears`) when they send it.
 
-- The stream judges on fresh system state, since an event made after a removal committed can reach a replica that has not applied it.
-- A read-index round, applied here (`Node::sys_caught_up`), covers all the events the stream reads from the ring at once.
-- A replica that cannot catch up within `Config::read_wait` ends the stream; the subscriber resumes from its last id.
+- The stream judges on state at least as new as the event.
+- One round on root and one on the organization's group, applied here (`Node::caught_up_for`), cover all the events the stream reads from the ring at once.
+- An event stream opens with `200`.
+  While its replica cannot catch up within `Config::read_wait` it sends nothing and tries again, for up to ten seconds in all (`api::fresh_app_for_events`).
+  Then it ends, and the subscriber resumes from its last id.
+  Each node that judges the stream counts its own ten seconds: the replica that serves it, and the node that passes it on.
+- A presence stream judges its first snapshot before it answers, and answers `503` when it cannot within one `Config::read_wait`; a later change that cannot be judged ends it at once.
+- A presence stream that missed changes sends a snapshot of everyone present, judged as any change is, and goes on from there.
 - Every stream `gate` lets open also re-judges its principal before each batch (`api::still_admitted`, `Principal::admitted_on`).
   A session token's own expiry does not end a stream, as it is refreshed.
 

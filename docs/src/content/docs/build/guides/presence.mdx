@@ -168,9 +168,9 @@ in [Visitors](/protocol/presence/#visitors).
 | Event and presence streams per account per node (`MAX_EVENT_STREAMS_PER_ACCOUNT`) | 64, sessions and API keys together | `429 RATE_LIMITED`: close one or try another node |
 | Event and presence streams per app per node (`MAX_EVENT_STREAMS_PER_APP`) | 1,024 | `429 RATE_LIMITED`: try another node or later |
 
-The stream holds a short buffer per app (256 changes). A client too slow to
-read it loses the changes it missed without a sign, so reconnect (a new
-`snapshot`) when a view looks stale, and on any disconnect.
+The stream holds a short buffer per app (256 changes).
+A client too slow to read it gets a new `snapshot` in place of the changes it missed, so replace the whole view on every `snapshot`, as above.
+When the stream ends, open it again; it starts with a new snapshot.
 
 <Aside type="caution">
   Presence is best effort and unverified history: it is not in any log or
