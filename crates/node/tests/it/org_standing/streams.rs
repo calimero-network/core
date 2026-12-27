@@ -73,6 +73,10 @@ async fn placed(lease_ms: u64) -> Placed {
     Placed::start(lease_ms, "team-space", Reach::Org, "member").await
 }
 
+fn patient(cfg: &mut calimero_node::Config) {
+    cfg.read_wait = Duration::from_secs(10);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_event_waits_for_the_organizations_group() {
     let mut p = placed(0).await;
@@ -471,7 +475,8 @@ async fn a_grant_taken_away_ends_the_stream_though_roots_mirror_shows_it() {
 /// though root's record still shows the grant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_stream_ends_while_its_node_cannot_see_where_its_app_moved() {
-    let mut p = placed(0).await;
+    // The move ends well before the wait for the session does.
+    let mut p = Placed::start_with(patient, 0, "team-space", Reach::Org, "member").await;
     let target = another_org(&mut p).await;
     let features = p
         .node(p.entry)
@@ -506,7 +511,6 @@ async fn a_deleted_organization_ends_the_streams_of_its_apps() {
 /// A presence stream that falls behind goes on from a snapshot, sent once it is judged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_presence_stream_that_falls_behind_goes_on_from_a_judged_snapshot() {
-    let patient = |cfg: &mut calimero_node::Config| cfg.read_wait = Duration::from_secs(10);
     let mut p = Placed::start_with(patient, 0, "team-space", Reach::Org, "member").await;
     let mut stream = presence(&p.bob, &p.app).await;
     let node = Arc::clone(p.node(p.entry));
