@@ -31,13 +31,15 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * An app restored from a backup or a recovery file: its new group, the rows seeded, the backup it came from and the group's status once every replica holds it.
+ * An app restored from a backup or a recovery file: its new group, the rows seeded, the backup it came from and the group's status once every replica holds it. `useBackupSecrets`: the caller chose the backup's secret values. `secretsAsOf`: the app's present ones could not be read again once the restore was logged, so one changed since then (Unix seconds) may have its older value: set it again.
  *
  * @param app 
  * @param group 
  * @param rows 
  * @param backup 
  * @param status 
+ * @param useBackupSecrets 
+ * @param secretsAsOf 
  */
 @Serializable
 
@@ -56,7 +58,13 @@ data class AppRestored (
     val backup: AppRestoredBackup,
 
     @SerialName(value = "status")
-    val status: GroupStatus
+    val status: GroupStatus,
+
+    @SerialName(value = "useBackupSecrets")
+    val useBackupSecrets: kotlin.Boolean? = null,
+
+    @SerialName(value = "secretsAsOf")
+    val secretsAsOf: kotlin.Long? = null
 
 ) {
 

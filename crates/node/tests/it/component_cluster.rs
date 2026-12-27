@@ -28,6 +28,7 @@ mod outbound;
 mod refusals;
 mod release_access;
 mod replication;
+mod restored_secrets;
 mod secrets;
 mod timers;
 mod unique_ids;

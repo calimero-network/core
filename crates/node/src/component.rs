@@ -2576,16 +2576,42 @@ fn put_instance_secrets(tx: &mut StateTx<'_>, all: &InstanceSecrets) {
     }
 }
 
+/// Whether `row` holds an instance's own secrets.
+pub(crate) fn is_secrets_row(row: &calimero_log::PortableRow) -> bool {
+    matches!(row, calimero_log::PortableRow::Hidden { tag, .. } if *tag == rows::CSECRET)
+}
+
+/// The state row that holds `all`; none without a secret.
+pub(crate) fn secrets_row(
+    all: &InstanceSecrets,
+) -> eyre::Result<Option<calimero_log::PortableRow>> {
+    if all.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(calimero_log::PortableRow::Hidden {
+        tag: rows::CSECRET,
+        key: SECRETS_ROW.to_vec(),
+        value: crate::stored::row(all)?,
+    }))
+}
+
 impl AppMachine {
     /// The instance's own secrets (`rows::CSECRET`), as applied here.
     #[must_use]
     pub fn instance_secrets(&self) -> InstanceSecrets {
-        self.state
-            .kv
-            .group()
-            .and_then(|g| g.get_hidden(rows::CSECRET, SECRETS_ROW))
-            .and_then(|raw| crate::stored::read(&raw).ok())
-            .unwrap_or_default()
+        self.try_instance_secrets().unwrap_or_default()
+    }
+
+    /// [`Self::instance_secrets`], or why they do not read.
+    pub(crate) fn try_instance_secrets(&self) -> eyre::Result<InstanceSecrets> {
+        let Some(g) = self.state.kv.group() else {
+            eyre::bail!("the app has no state here");
+        };
+        let raw = g.try_get_hidden(rows::CSECRET, SECRETS_ROW)?;
+        raw.map_or_else(
+            || Ok(InstanceSecrets::new()),
+            |r| Ok(crate::stored::read(&r)?),
+        )
     }
 }
 
@@ -5344,6 +5370,19 @@ mod tests {
             "one does not read back"
         );
         assert_eq!(read(&r, &mut next), (false, vec![]));
+    }
+
+    /// Secrets that do not read are never taken for none.
+    #[test]
+    fn a_secrets_row_that_does_not_read_is_an_error() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        assert!(r.machine.try_instance_secrets().unwrap().is_empty());
+        let state = r.engine.group_state(5);
+        let mut tx = StateTx::new(&state);
+        tx.put_hidden(rows::CSECRET, SECRETS_ROW, b"not secrets");
+        tx.commit_unsynced().unwrap();
+        assert!(r.machine.try_instance_secrets().is_err());
     }
 
     /// A stream reads at most so many stored bytes at once, and goes on where it stopped.

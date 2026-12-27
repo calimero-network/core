@@ -19,10 +19,12 @@ use serde_json::json;
 use super::{operator, operator_proof, ApiResult, OperatorProofBody};
 use crate::backup::BackupError;
 use crate::error::ApiError;
-use crate::node::restore::backup_code;
+use crate::node::present_secrets::SeedSecrets;
+use crate::node::restore::{backup_code, AppRestored};
 use crate::node::{off_workers, Node};
+use crate::system::cluster_version::Feature;
 use crate::system::SystemCmd;
-use crate::types::RestoreSource;
+use crate::types::{PendingRestore, RestoreSource};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -34,6 +36,9 @@ pub(super) struct RestoreBody {
     /// `--recovery-dir`), opened with its key.
     #[serde(default)]
     recovery: Option<RecoveryFileBody>,
+    /// Restore with the backup's secret values, not the app's present ones.
+    #[serde(default)]
+    use_backup_secrets: bool,
     #[serde(default)]
     operator_proof: Option<OperatorProofBody>,
 }
@@ -267,9 +272,11 @@ pub(super) async fn recover_holder(
                 release: Some(opened.header.release.clone()),
             };
             let index = opened.header.index;
+            let own = Some(SeedSecrets::Backup { gone: true });
             let done = node
-                .seed_with(&app_id, group, index, backup, &moving, |g| {
-                    crate::node::restore::fill_from_file(g, &opened, &key, node.seeded_event_budget())
+                .seed_with((&app_id, group), index, backup, &moving, own, |g, secrets| {
+                    let budget = node.seeded_event_budget();
+                    crate::node::restore::fill_from_file(g, &opened, &key, budget, secrets)
                 })
                 .await;
             match done {
@@ -390,7 +397,7 @@ async fn ops_restore_recovery(
     node: Arc<Node>,
     app_id: String,
     r: RecoveryFileBody,
-    signed: Option<OperatorProofBody>,
+    (use_backup_secrets, signed): (bool, Option<OperatorProofBody>),
 ) -> ApiResult {
     use crate::recovery_disk::{self as disk, Kind};
     let bad = |e: eyre::Report| ApiError::bad_request("BAD_RECOVERY_FILE", &format!("{e:#}"));
@@ -482,7 +489,10 @@ async fn ops_restore_recovery(
         &node,
         &app_id,
         "__restore_app",
-        &node.sys(|s| s.restore_args(&app_id, &source, &bundle, compute_bundle.as_deref())),
+        &node.sys(|s| {
+            let code = (bundle.as_str(), compute_bundle.as_deref());
+            s.restore_args(&app_id, &source, code, use_backup_secrets)
+        }),
         signed,
     )?;
     let moving = claim(&node, &app_id)?;
@@ -496,24 +506,35 @@ async fn ops_restore_recovery(
         release: Some(h.release.clone()),
     };
     tokio::spawn(async move {
-        let out = node
-            .sys_write(&SystemCmd::RestoreApp {
-                app_id: app_id.clone(),
-                replicas,
-                bundle,
-                compute_bundle,
-                source,
-                proof,
-            })
-            .await?;
-        let group = out["group"]
-            .as_u64()
-            .ok_or_else(|| ApiError::internal("the restore recorded no group"))?;
-        node.seed_with(&app_id, group, index, backup, &moving, |g| {
-            crate::node::restore::fill_from_file(g, &opened, &key, node.seeded_event_budget())
-        })
+        let restore = SystemCmd::RestoreApp {
+            app_id: app_id.clone(),
+            replicas,
+            bundle,
+            compute_bundle,
+            source,
+            use_backup_secrets,
+            left: None,
+            proof,
+        };
+        let group = logged_restore(&node, &app_id, restore).await?;
+        node.seed_with(
+            (&app_id, group),
+            index,
+            backup,
+            &moving,
+            None,
+            |g, secrets| {
+                let budget = node.seeded_event_budget();
+                crate::node::restore::fill_from_file(g, &opened, &key, budget, secrets)
+            },
+        )
         .await
-        .map(|r| Json(json!(r)))
+        .map(|r| {
+            Json(json!(AppRestored {
+                use_backup_secrets,
+                ..r
+            }))
+        })
     })
     .await
     .map_err(|e| ApiError::internal(&e.to_string()))?
@@ -568,6 +589,9 @@ pub(super) async fn ops_restore(
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     operator(&node, &headers)?;
+    if b.use_backup_secrets {
+        node.require_features(&[Feature::PresentSecrets]).await?;
+    }
     if let Some(r) = b.recovery {
         if b.backup.is_some() {
             return Err(ApiError::bad_request(
@@ -575,7 +599,8 @@ pub(super) async fn ops_restore(
                 "name a backup or a recovery file, not both",
             ));
         }
-        return ops_restore_recovery(node, app_id, r, b.operator_proof).await;
+        let signed = (b.use_backup_secrets, b.operator_proof);
+        return ops_restore_recovery(node, app_id, r, signed).await;
     }
     let app = node.app(&app_id).await?;
     let mut dirs = node.backup_dirs(&app);
@@ -698,7 +723,10 @@ pub(super) async fn ops_restore(
         &node,
         &app_id,
         "__restore_app",
-        &node.sys(|s| s.restore_args(&app_id, &source, &bundle, compute_bundle.as_deref())),
+        &node.sys(|s| {
+            let code = (bundle.as_str(), compute_bundle.as_deref());
+            s.restore_args(&app_id, &source, code, b.use_backup_secrets)
+        }),
         b.operator_proof,
     )?;
     let moving = claim(&node, &app_id)?;
@@ -708,31 +736,85 @@ pub(super) async fn ops_restore(
         // What the seed hands over must be here before the restore is logged: after,
         // no node but the seed hosts a group that lists it.
         node.fetch_backup_segments(&app_id, &found).await?;
-        let out = node
-            .sys_write(&SystemCmd::RestoreApp {
-                app_id: app_id.clone(),
-                replicas,
-                bundle,
-                compute_bundle,
-                source,
-                proof,
-            })
-            .await?;
-        let group = out["group"]
-            .as_u64()
-            .ok_or_else(|| ApiError::internal("the restore recorded no group"))?;
-        node.seed_restore(&app_id, group, &found, &moving)
+        let restore = SystemCmd::RestoreApp {
+            app_id: app_id.clone(),
+            replicas,
+            bundle,
+            compute_bundle,
+            source,
+            use_backup_secrets: b.use_backup_secrets,
+            left: None,
+            proof,
+        };
+        let group = logged_restore(&node, &app_id, restore).await?;
+        node.seed_restore(&app_id, group, &found, &moving, None)
             .await
-            .map(|r| Json(json!(r)))
+            .map(|r| {
+                Json(json!(AppRestored {
+                    use_backup_secrets: b.use_backup_secrets,
+                    ..r
+                }))
+            })
     })
     .await
     .map_err(|e| ApiError::internal(&e.to_string()))?
 }
 
+/// Log `restore` of `app_id`, which this node seeds, once it keeps the secret values to seed it
+/// with; dropped again where the log refuses it. Answers the new group, also where the refusal is
+/// of a write sent again whose first try was logged.
+async fn logged_restore(
+    node: &Node,
+    app_id: &str,
+    mut restore: SystemCmd,
+) -> Result<u64, ApiError> {
+    let SystemCmd::RestoreApp {
+        source,
+        use_backup_secrets,
+        replicas,
+        left,
+        ..
+    } = &mut restore
+    else {
+        return Err(ApiError::internal("not a restore"));
+    };
+    let request = calimero_identity::b64url(&calimero_identity::random::<16>());
+    let of = (source.sha256.as_str(), request.as_str());
+    let from = node.hold_secrets(app_id, of, *use_backup_secrets).await?;
+    *left = (node.feature_logged(Feature::PresentSecrets)).then_some(from);
+    let logged = PendingRestore {
+        seed: replicas.first().copied(),
+        source: Some(source.clone()),
+        use_backup_secrets: *use_backup_secrets,
+        secrets_as_of: left.and_then(|l| l.secrets_as_of),
+    };
+    #[cfg(feature = "testing")]
+    crate::testing::undo_held(&node.config.data_dir, crate::testing::UndoStep::Write).await;
+    let e = match node.sys_write_restore(&restore).await {
+        Ok(out) => {
+            #[cfg(feature = "testing")]
+            if node.loses_upgrade_answer() {
+                return Err(ApiError::unavailable("the answer was lost"));
+            }
+            return out["group"]
+                .as_u64()
+                .ok_or_else(|| ApiError::internal("the restore recorded no group"));
+        }
+        // One that was not decided may be logged still: the sweep judges it.
+        Err(e) if e.status >= 500 => return Err(e),
+        Err(e) => e,
+    };
+    if let Some(group) = node.logged_into(app_id, from.group, &logged).await {
+        return Ok(group);
+    }
+    node.forget_secrets_of(app_id, &request).await;
+    Err(e)
+}
+
 /// What `POST /recover/holder` answers: each app restored from the holder's files.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct HolderRecovered {
-    apps: Vec<crate::node::restore::AppRestored>,
+    apps: Vec<AppRestored>,
 }
 
 /// `GET /ops/recovery-files`: a holder and its recovery files, each with its signed header.

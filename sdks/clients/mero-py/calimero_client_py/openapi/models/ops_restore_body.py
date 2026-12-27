@@ -23,12 +23,14 @@ class OpsRestoreBody:
     Attributes:
         backup (Union[Unset, str]):
         recovery (Union[Unset, OpsRestoreBodyRecovery]):
+        use_backup_secrets (Union[Unset, bool]):
         operator_proof (Union[Unset, OperatorProof]): The operator key's Ed25519 signature (hex) over the statement a
             `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
     """
 
     backup: Union[Unset, str] = UNSET
     recovery: Union[Unset, "OpsRestoreBodyRecovery"] = UNSET
+    use_backup_secrets: Union[Unset, bool] = UNSET
     operator_proof: Union[Unset, "OperatorProof"] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -41,6 +43,8 @@ class OpsRestoreBody:
         if not isinstance(self.recovery, Unset):
             recovery = self.recovery.to_dict()
 
+        use_backup_secrets = self.use_backup_secrets
+
         operator_proof: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.operator_proof, Unset):
             operator_proof = self.operator_proof.to_dict()
@@ -52,6 +56,8 @@ class OpsRestoreBody:
             field_dict["backup"] = backup
         if recovery is not UNSET:
             field_dict["recovery"] = recovery
+        if use_backup_secrets is not UNSET:
+            field_dict["useBackupSecrets"] = use_backup_secrets
         if operator_proof is not UNSET:
             field_dict["operatorProof"] = operator_proof
 
@@ -72,6 +78,8 @@ class OpsRestoreBody:
         else:
             recovery = OpsRestoreBodyRecovery.from_dict(_recovery)
 
+        use_backup_secrets = d.pop("useBackupSecrets", UNSET)
+
         _operator_proof = d.pop("operatorProof", UNSET)
         operator_proof: Union[Unset, OperatorProof]
         if isinstance(_operator_proof, Unset):
@@ -82,6 +90,7 @@ class OpsRestoreBody:
         ops_restore_body = cls(
             backup=backup,
             recovery=recovery,
+            use_backup_secrets=use_backup_secrets,
             operator_proof=operator_proof,
         )
 

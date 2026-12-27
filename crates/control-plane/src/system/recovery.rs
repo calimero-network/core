@@ -1039,6 +1039,8 @@ fn import_holder(
         record.restore = Some(crate::types::PendingRestore {
             seed: Some(seed),
             source: Some(app.source),
+            use_backup_secrets: false,
+            secrets_as_of: None,
         });
         groups.push(json!({ "app": app.app_id, "group": group }));
         let _prev = state.apps.records.insert(app.app_id, record);

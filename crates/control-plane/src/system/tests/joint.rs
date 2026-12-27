@@ -785,6 +785,7 @@ fn no_policy_or_operator_moves_an_app_of_a_joint_account() {
     use super::super::AUTO_UPDATE_REFUSED;
     const HOLD_OVER: u64 = 1000 + 24 * 3600;
     let restore = || SystemCmd::RestoreApp {
+        left: None,
         app_id: "inst".into(),
         replicas: vec![1],
         bundle: "b1".into(),
@@ -794,6 +795,7 @@ fn no_policy_or_operator_moves_an_app_of_a_joint_account() {
             sha256: "ab".into(),
             index: 7,
         },
+        use_backup_secrets: false,
         proof: Value::Null,
     };
     let update = || {

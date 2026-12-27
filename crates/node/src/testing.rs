@@ -833,6 +833,108 @@ pub fn record_wait(data_dir: &std::path::Path, wait: Duration) {
     RECORD_WAIT.set(data_dir, wait);
 }
 
+/// Nodes that hold a secret's change once it is committed, and whether one waits.
+static HELD_SECRET_CHANGES: PerNode<(bool, bool)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` answer no change of an app's secret, committed
+/// there as its leader, while `hold`.
+pub fn hold_secret_changes(data_dir: &std::path::Path, hold: bool) {
+    HELD_SECRET_CHANGES.set(data_dir, (hold, false));
+}
+
+/// Whether a change waits for [`hold_secret_changes`].
+#[must_use]
+pub fn secret_change_waits(data_dir: &std::path::Path) -> bool {
+    HELD_SECRET_CHANGES.get(data_dir) == Some((true, true))
+}
+
+pub(crate) async fn secret_change_held(data_dir: &std::path::Path) {
+    let held = |h: &mut (bool, bool)| {
+        h.1 = h.0;
+        h.0
+    };
+    while HELD_SECRET_CHANGES.update(data_dir, held) == Some(true) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Nodes that read no app's present secret values, and those that hold a restore before its seed.
+static SILENT_SECRETS: PerNode<bool> = PerNode::new();
+static HELD_SEEDS: PerNode<bool> = PerNode::new();
+static SEEDS_REACHED: PerNode<usize> = PerNode::new();
+static CUT_SEED_ENDS: PerNode<bool> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` answer no app's present secret values, as one
+/// whose group confirms none, until `silent` is `false`.
+pub fn silence_secrets(data_dir: &std::path::Path, silent: bool) {
+    SILENT_SECRETS.set(data_dir, silent);
+}
+
+pub(crate) fn secrets_silent(data_dir: &std::path::Path) -> bool {
+    SILENT_SECRETS.get(data_dir) == Some(true)
+}
+
+static HELD_SECRETS: PerNode<(bool, bool)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` answer nothing yet of the secret values of a
+/// group its app left, until `hold` is `false`.
+pub fn hold_left_secrets(data_dir: &std::path::Path, hold: bool) {
+    HELD_SECRETS.set(data_dir, (hold, false));
+}
+
+/// Whether a read waits where [`hold_left_secrets`] holds it.
+pub fn left_secrets_wait(data_dir: &std::path::Path) -> bool {
+    HELD_SECRETS.get(data_dir) == Some((true, true))
+}
+
+pub(crate) async fn left_secrets_held(data_dir: &std::path::Path) {
+    while HELD_SECRETS.get(data_dir).is_some_and(|(hold, _)| hold) {
+        HELD_SECRETS.set(data_dir, (true, true));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+static NOT_HELD_SECRETS: PerNode<bool> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` keep no secret values for the restores and
+/// undos it seeds, while `on`.
+pub fn hold_no_secrets(data_dir: &std::path::Path, on: bool) {
+    NOT_HELD_SECRETS.set(data_dir, on);
+}
+
+pub(crate) fn secrets_not_held(data_dir: &std::path::Path) -> bool {
+    NOT_HELD_SECRETS.get(data_dir) == Some(true)
+}
+
+/// Make the node whose data directory is `data_dir` hold a restore it logged before it seeds the
+/// new group, until `hold` is `false`.
+pub fn hold_seeds(data_dir: &std::path::Path, hold: bool) {
+    HELD_SEEDS.set(data_dir, hold);
+}
+
+/// How many tries to fill a restored group on the node whose data directory is `data_dir` got to
+/// where [`hold_seeds`] holds them.
+pub fn seeds_reached(data_dir: &std::path::Path) -> usize {
+    SEEDS_REACHED.get(data_dir).unwrap_or_default()
+}
+
+/// Make the node whose data directory is `data_dir` stop the next restore it seeds once the new
+/// group is filled, before the restore ends.
+pub fn cut_next_seed_end(data_dir: &std::path::Path) {
+    CUT_SEED_ENDS.set(data_dir, true);
+}
+
+pub(crate) fn seed_end_cut(data_dir: &std::path::Path) -> bool {
+    CUT_SEED_ENDS.update(data_dir, std::mem::take) == Some(true)
+}
+
+pub(crate) async fn seed_held(data_dir: &std::path::Path) {
+    SEEDS_REACHED.set(data_dir, seeds_reached(data_dir) + 1);
+    while HELD_SEEDS.get(data_dir) == Some(true) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// The most updates that apply on their own a node runs at once, where a test set it.
 pub(crate) static MOST_AUTO_UPDATES: PerNode<usize> = PerNode::new();
 

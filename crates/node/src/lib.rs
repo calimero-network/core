@@ -553,6 +553,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                 () = tokio::time::sleep(crate::node::RESTORE_POINT_SWEEP_EVERY) => {}
             }
             let Some(node) = weak.upgrade() else { return };
+            node.sweep_kept_secrets(crate::node::KEPT_SECRETS_FOR).await;
             if let Err(e) = tokio::task::spawn_blocking(move || node.sweep_restore_points()).await {
                 warn!(error = %e, "restore point sweep failed");
             }

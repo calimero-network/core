@@ -112,6 +112,8 @@ pub enum ContextCmd {
     /// organization, with a passkey): back to the release it ran and to the state of its
     /// restore point, taken just before the upgrade; whatever it wrote since is lost.
     /// Without `--yes`, shows what would be undone and lost.
+    /// A secret changed while it runs may be lost too, and one answered `503` may still
+    /// apply later: check the instance's secrets afterwards.
     Undo {
         #[arg(value_name = "INSTANCE")]
         context: String,
@@ -121,6 +123,10 @@ pub enum ContextCmd {
         /// Go on where the newest state cannot be kept first: it is lost for good then.
         #[arg(long, requires = "yes")]
         without_kept_state: bool,
+        /// Undo with the restore point's secret values: without it the instance keeps its
+        /// present ones, and is not undone where they cannot be read.
+        #[arg(long, requires = "yes")]
+        use_backup_secrets: bool,
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
     },
@@ -495,14 +501,15 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             context,
             yes,
             without_kept_state,
+            use_backup_secrets,
             dev_passkey,
         } => {
             let app = env.app(&context).await?;
             if yes {
                 let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
-                let out = apps
-                    .undo(&app, without_kept_state.then_some(true), pk.get())
-                    .await;
+                let without_kept = without_kept_state.then_some(true);
+                let backups = use_backup_secrets.then_some(true);
+                let out = apps.undo(&app, without_kept, backups, pk.get()).await;
                 pk.save()?;
                 to_json(&out?)?
             } else {

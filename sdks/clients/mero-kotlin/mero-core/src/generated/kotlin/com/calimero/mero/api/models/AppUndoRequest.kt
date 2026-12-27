@@ -33,6 +33,7 @@ import kotlinx.serialization.Contextual
  * 
  *
  * @param withoutKeptState 
+ * @param useBackupSecrets 
  * @param confirm 
  */
 @Serializable
@@ -41,6 +42,9 @@ data class AppUndoRequest (
 
     @SerialName(value = "withoutKeptState")
     val withoutKeptState: kotlin.Boolean? = null,
+
+    @SerialName(value = "useBackupSecrets")
+    val useBackupSecrets: kotlin.Boolean? = null,
 
     @SerialName(value = "confirm")
     val confirm: Confirm? = null
