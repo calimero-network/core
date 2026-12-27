@@ -279,6 +279,14 @@ uses `localhost`.
   they are not under an organization's outbound approvals or egress switch;
   `GET /apps/{app}/egress` names them while egress is off.
   `media-src 'self' data: blob:` lets a page play audio and video it holds in memory.
+- `frame-ancestors 'self'`: no other website frames a page. A release's signed
+  manifest may mark pages under `frontend.embed` (path patterns relative to the
+  frontend root, at most `MAX_FRONTEND_EMBED`), recorded at install as
+  `PackageVersion::frontend_embed` and listed by release in the well-known
+  file; only the instance route `/app/{app}/{path}` would add the websites the
+  instance's owner names, and no owner's list exists yet, so every page keeps
+  `frame-ancestors 'self'`. An update that marks a new page is red
+  ([Pages other websites may frame](/build/guides/frontends/#pages-other-websites-may-frame)).
 
 `GET /packages/{package}/{version}/frontend` (anyone, over the sealed channel
 like every route) answers the release's entry and every file with its SHA-256

@@ -765,6 +765,13 @@ pub struct PackageVersion {
     /// (`frontend.connect`), so every node's update check counts them; left out when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frontend_connect: Vec<String>,
+    /// The pages of its served frontend other websites may frame, from its signed manifest
+    /// (`frontend.embed`), so every node's update check counts them; left out when empty.
+    /// An older node drops it, so an install carrying any is
+    /// [`Feature::EmbedPages`](cluster_version::Feature::EmbedPages)
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frontend_embed: Vec<String>,
     /// Its signed manifest declares `bytes.egress`: its views may stream bytes to callers
     /// outside the owner and the organization's members, once the owner turns that on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -629,6 +629,11 @@ impl Node {
                     .as_ref()
                     .map(|f| f.connect.clone())
                     .unwrap_or_default(),
+                frontend_embed: manifest
+                    .frontend
+                    .as_ref()
+                    .map(|f| f.embed.clone())
+                    .unwrap_or_default(),
                 bytes_egress: manifest.bytes.is_some_and(|b| b.egress),
                 components: if only_compute {
                     Components::ComputeOnly

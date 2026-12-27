@@ -66,6 +66,7 @@ fn mpk_using(
             entry: frontend[0].0.to_owned(),
             files: frontend.iter().map(|(p, b)| artifact(p, b)).collect(),
             connect: Vec::new(),
+            embed: Vec::new(),
         }),
         frontend_aliases: Vec::new(),
         upgrades: None,

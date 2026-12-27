@@ -124,6 +124,13 @@ pub enum Feature {
     ///
     /// Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
     SecretLimitsPerOrg,
+    /// Pages of a release's frontend other websites may frame: an `InstallPackage` whose
+    /// release records them (`PackageVersion::frontend_embed`), which an older node drops,
+    /// an upgrade carrying `Reason::EmbedAdded`, which it cannot decode, and an
+    /// `ImportHolder` whose slice carries either (a release, an app's last upgrade, an
+    /// organization's pending approval)
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    EmbedPages,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -155,6 +162,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::AppNames,
     Feature::OpenApps,
     Feature::SecretLimitsPerOrg,
+    Feature::EmbedPages,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -192,6 +200,7 @@ impl Feature {
             Self::AppNames => "appNames",
             Self::OpenApps => "openApps",
             Self::SecretLimitsPerOrg => "secretLimitsPerOrg",
+            Self::EmbedPages => "embedPages",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -228,6 +237,9 @@ impl Feature {
             | Self::AppNames
             | Self::OpenApps
             | Self::SecretLimitsPerOrg => "1.0.3",
+            // Above 1.0.12, the newest version a feature built beside it already takes, so
+            // no two features share a version that some builds advertise with one alone.
+            Self::EmbedPages => "1.0.13",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -457,24 +469,34 @@ impl SystemCmd {
             Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
             Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
             Self::HandOverPackage { .. } => vec![Feature::PackageHandover],
-            Self::ImportHolder { slice, .. }
+            Self::ImportHolder { slice, .. } => {
+                let mut out = Vec::new();
                 if slice
                     .packages
                     .values()
-                    .any(PackageRecord::has_handover_state) =>
-            {
-                vec![Feature::PackageHandover]
+                    .any(PackageRecord::has_handover_state)
+                {
+                    out.push(Feature::PackageHandover);
+                }
+                if frames_pages(slice) {
+                    out.push(Feature::EmbedPages);
+                }
+                out
             }
             Self::UpgradeApp {
                 class: Some(class), ..
             }
-            | Self::ApproveUpgrade { class, .. }
-                if class
-                    .reasons
-                    .iter()
-                    .any(|r| matches!(r, calimero_bundle::update::Reason::MovesLineage { .. })) =>
-            {
-                vec![Feature::LineageMove]
+            | Self::ApproveUpgrade { class, .. } => {
+                use calimero_bundle::update::Reason;
+                let has = |f: fn(&Reason) -> bool| class.reasons.iter().any(f);
+                let mut out = Vec::new();
+                if has(|r| matches!(r, Reason::MovesLineage { .. })) {
+                    out.push(Feature::LineageMove);
+                }
+                if has(|r| matches!(r, Reason::EmbedAdded { .. })) {
+                    out.push(Feature::EmbedPages);
+                }
+                out
             }
             Self::GrantOperatorSecret {
                 grantee: super::Grantee::Deployment(_),
@@ -484,10 +506,15 @@ impl SystemCmd {
                 grantee: super::Grantee::Deployment(_),
                 ..
             } => vec![Feature::DeploymentGrants],
-            Self::InstallPackage { release, .. }
-                if release.uses.values().any(|u| u.methods.is_some()) =>
-            {
-                vec![Feature::DeclaredXcalls]
+            Self::InstallPackage { release, .. } => {
+                let mut out = Vec::new();
+                if release.uses.values().any(|u| u.methods.is_some()) {
+                    out.push(Feature::DeclaredXcalls);
+                }
+                if !release.frontend_embed.is_empty() {
+                    out.push(Feature::EmbedPages);
+                }
+                out
             }
             Self::SetDeploymentGate { .. } => vec![Feature::DeploymentGates],
             Self::SetInstanceCap { .. }
@@ -540,6 +567,34 @@ impl SystemCmd {
             _ => Vec::new(),
         }
     }
+}
+
+/// Whether an imported `slice` carries what [`Feature::EmbedPages`] brings: a release that
+/// records pages other websites may frame, or an app's last upgrade or an organization's
+/// pending approval whose class says `embedAdded`. An older node drops the first and cannot
+/// decode the others.
+fn frames_pages(slice: &super::HolderSlice) -> bool {
+    use calimero_bundle::update::Reason;
+    let added = |reasons: &[Reason]| {
+        reasons
+            .iter()
+            .any(|r| matches!(r, Reason::EmbedAdded { .. }))
+    };
+    slice
+        .packages
+        .values()
+        .flat_map(|p| p.versions.values())
+        .any(|v| !v.frontend_embed.is_empty())
+        || slice
+            .apps
+            .values()
+            .filter_map(|a| a.last_upgrade.as_ref())
+            .any(|u| added(&u.reasons))
+        || slice
+            .org
+            .iter()
+            .flat_map(|o| o.pending_upgrades.values())
+            .any(|p| added(&p.class.reasons))
 }
 
 /// Whether a node advertising `advertised` may join the system group at the
@@ -674,6 +729,45 @@ mod tests {
         assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
         assert!(install(without).features().is_empty());
         assert!(install(json!({})).features().is_empty());
+    }
+
+    /// A release that marks pages other websites may frame is an entry an older node applies
+    /// without them, and an approval adding one carries a reason it cannot decode: both are
+    /// refused below the version that brings `embedPages`; a release marking none needs nothing.
+    #[test]
+    fn framed_pages_need_embed_pages() {
+        let install = |embed: Value| {
+            let release = serde_json::from_value(json!({
+                "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
+                "services": {}, "installedBy": "alice", "installedAt": 0, "frontendEmbed": embed,
+            }))
+            .unwrap();
+            SystemCmd::InstallPackage {
+                package: "p".into(),
+                signer_id: String::new(),
+                release,
+            }
+        };
+        let approval = |reasons: Value| SystemCmd::ApproveUpgrade {
+            app_id: "kv".into(),
+            package: "p".into(),
+            version: "1.1.0".into(),
+            targets: std::collections::BTreeMap::new(),
+            class: serde_json::from_value(json!({ "class": "red", "reasons": reasons })).unwrap(),
+            actor: "alice".into(),
+            at: 0,
+            consent: Value::Null,
+            standing: None,
+        };
+        let added = json!([{ "code": "embedAdded", "member": null, "package": "p", "patterns": ["widget/*"] }]);
+        for cmd in [install(json!(["widget/*"])), approval(added)] {
+            assert_gated(&cmd, Feature::EmbedPages);
+            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["needs"], "1.0.13");
+        }
+        assert!(install(json!([])).features().is_empty());
+        let pinned = json!([{ "code": "pinsLineage", "member": null, "package": "p" }]);
+        assert!(approval(pinned).features().is_empty());
     }
 
     /// A deployment's instance cap and the place an install holds under it are refused
