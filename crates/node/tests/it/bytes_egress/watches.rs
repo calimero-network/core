@@ -69,6 +69,11 @@ async fn a_refused_refresh_is_not_told_to_a_watcher_signed_out_meanwhile() {
         .add_watch(&w.app, &s.id, "watchFile", args.clone(), None)
         .await
         .unwrap();
+    let releases = || async {
+        let log = w.alice.apps().bytes_egress_log(&w.app, None, None).await;
+        log.unwrap().totals.rows
+    };
+    let added = releases().await;
     let account = carol.auth().me().await.unwrap().account_id;
     let holder: usize = s.id.split('.').next().unwrap().parse().unwrap();
     let node = &w.c.nodes[holder - 1].as_ref().unwrap().node;
@@ -92,4 +97,5 @@ async fn a_refused_refresh_is_not_told_to_a_watcher_signed_out_meanwhile() {
     let (_, kind, data) = next(&mut s, poll::EVENTUALLY).await.expect("a frame");
     assert_eq!(kind, "watch-ended", "{data}");
     assert_eq!(data["reason"], "access-lost", "{data}");
+    assert_eq!(releases().await, added, "the log refused the refresh");
 }
