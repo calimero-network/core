@@ -1036,7 +1036,8 @@ async fn kept_state_restored(mut w: egress::World) {
     };
     resume_after(&w, Duration::from_secs(3600));
     others(PeerBlobs::Refuse);
-    let stopped = common::ops_signed(&ops, &path, body).await.unwrap_err();
+    let stopped = egress::restore_undone(&ops, &path, body).await;
+    let stopped = stopped.unwrap_err();
     assert!(stopped.is_unavailable(), "{stopped}");
     others(PeerBlobs::Accept);
     let _restored = common::ops_signed(&ops, &path, json!({})).await.unwrap();
@@ -2245,7 +2246,9 @@ async fn an_upgrade_waits_for_an_undo_whose_node_stopped() {
     let bytes = [4; 70];
     w.file = put(&w, &bytes).await;
     let out = moved_off(&w).await;
-    let was = node(&w, (out + 1) % 4).hosted(&w.app).unwrap();
+    // A replica hides its copy until it applied the move's last change of the voters.
+    let here = || node(&w, (out + 1) % 4).hosted(&w.app);
+    let was = poll::found(poll::EVENTUALLY, "a replica shows its copy", here).await;
     let was = was.read_local(|m, _| m.state.bundle.clone());
     let on = alice_on(&w, out).await;
     let _up = upgrade(&mut w, &on).await.unwrap();

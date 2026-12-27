@@ -1128,7 +1128,9 @@ async fn a_restore_says_as_of_when_its_secrets_are_where_they_are_not_read_again
     w.silence(false);
     w.holds("backed up", &SINCE_UPGRADE).await;
 
-    let restored = w.restore(json!({ "useBackupSecrets": true })).await;
+    let path = format!("ops/apps/{}/restore", w.app);
+    let body = json!({ "backup": w.backup, "useBackupSecrets": true });
+    let restored = common::egress::restore_undone(&w.ops().await, &path, body).await;
     assert_eq!(restored.unwrap().get("secretsAsOf"), None);
     assert_eq!(w.record().await.get("secretsAsOf"), None);
 }
@@ -2007,7 +2009,8 @@ async fn an_undo_waits_for_another_try(configure: impl Fn(&mut calimero_node::Co
     common::egress::hold_mirrors(&w.c, true);
     drop(held);
     on.resume_restore_now(&w.app).await.unwrap();
-    let held = on.begin_move(&w.app).unwrap();
+    let free = || on.begin_move(&w.app);
+    let held = crate::harness::poll::found(LONG, "the app is free", free).await;
     let written = crate::harness::poll::eventually(LONG, "the app takes a write", || async {
         let entry = json!({ "key": "k", "value": "since" });
         let set = (w.alice.apps()).call(&w.app, "set", Some(entry), None, None, None);
