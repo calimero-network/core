@@ -4590,8 +4590,14 @@ async fn a_leader_hands_its_lead_to_the_voter_named() {
         let soon = calimero_log::testing::soon();
         let term = g.transfer_leader(to, soon).await.unwrap();
         assert_eq!(g.led_by_another(term, soon).await.unwrap(), to);
-        let now = c.groups[&to].status();
-        assert!(now.is_leader, "{now:?}");
+        // The others may hear of the new leader before its own status names it.
+        let mut now = c.groups[&to].status();
+        wait_for("the voter named leads", || {
+            now = c.groups[&to].status();
+            now.is_leader
+        })
+        .await;
+        assert_eq!(now.term, c.groups[&from].status().term, "{now:?}");
         let read = c.groups[&to].read_strong(|m, _| m.map.get("k").cloned());
         assert_eq!(read.await.unwrap(), Some(from.to_string()));
     }
