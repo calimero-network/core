@@ -151,10 +151,10 @@ match a file of the frontend, or `pack` and the node refuse it
 (`FRONTEND_BAD_EMBED`, `FRONTEND_TOO_MANY_EMBED`,
 `FRONTEND_EMBED_MATCHES_NOTHING`). The patterns match the file a request is
 answered with, so a folder's `index.html` is matched by its own path. In a
-single-page app the node answers every client route with `index.html`, so
-`widget/*` covers none of those routes, and marking `index.html` marks them all.
-They are
-shown before install, `/.well-known/calimero.json` lists them by release
+single-page app the node answers every client route with the frontend's entry
+(`index.html` by default), so `widget/*` covers none of those routes, and
+marking the entry marks them all. They are shown before install,
+`/.well-known/calimero.json` lists them by release
 (`embed`), and an update that marks a page no earlier pattern covered is red
 (`embedAdded`), so it never applies without a person's approval.
 
