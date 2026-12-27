@@ -11,7 +11,7 @@ use calimero_node::component::{encode_entry, ComponentCmd};
 use calimero_node::node::{CallRequest, ViewRequest, SYSTEM_GROUP};
 use calimero_node::recovery_disk as disk;
 use calimero_node::system::cluster_version::Feature;
-use calimero_node::system::SystemCmd;
+use calimero_node::system::{shard, SystemCmd};
 use calimero_node::testing::{hold_undos, UndoStep};
 use common::finished_run;
 use tokio::task::JoinHandle;
@@ -1472,6 +1472,7 @@ async fn seed_stopped_at_its_second_read() -> (World, tokio::time::Instant) {
         new.is_some_and(|g| g.id() != old && g.status().is_leader)
     };
     crate::harness::poll::until(LONG, "the seed leads the new group", leads).await;
+    waits_on(&w, &[seed], old).await;
 
     let began = tokio::time::Instant::now();
     w.c.stop(seed).await;
@@ -1494,6 +1495,172 @@ async fn seed_stopped_at_its_second_read() -> (World, tokio::time::Instant) {
     }
     calimero_node::testing::restore_resume_after(&all[seed], Duration::from_millis(500));
     (w, changed)
+}
+
+fn stores(w: &World, i: usize, group: u64) -> bool {
+    let stored = w.node(i).engine.stored_groups().unwrap();
+    stored.contains(&group)
+}
+
+/// Until node `i` holds neither data nor a note of `group`.
+async fn gone_from(w: &World, i: usize, group: u64) {
+    let gone = || !stores(w, i, group) && w.node(i).noted_groups().is_empty();
+    crate::harness::poll::until(LONG, "the group left is gone", gone).await;
+}
+
+/// A node that stopped while the group a restored app left waited deletes it once it runs again,
+/// also while the restore is still under way, which ends all the same. A note whose group is gone
+/// already goes too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_runs_again_deletes_the_group_an_app_left() {
+    let (mut w, _changed) = seed_stopped_at_its_second_read().await;
+    let old = w.node((w.at + 2) % 3).left_group(&w.app).unwrap().id();
+    let data = w.c.configs[w.at].data_dir.clone();
+    calimero_node::testing::hold_seeds(&data, true);
+    w.c.restart(w.at, |_| {}).await;
+    gone_from(&w, w.at, old).await;
+    assert!(w.restoring());
+
+    w.node(w.at).note_left_group(old, &w.app);
+    gone_from(&w, w.at, old).await;
+    calimero_node::testing::hold_seeds(&data, false);
+    let ended = || !w.restoring();
+    crate::harness::poll::until(LONG, "the restore ends", ended).await;
+    let unsure = w.record().await.get("secretsAsOf").is_some();
+    let value = if unsure { "new" } else { "newest" };
+    let expected = [("ADDED", "added"), ("KEPT", "kept"), ("REPLACED", value)];
+    w.holds("later", &expected).await;
+}
+
+/// An undo whose seed stops at its second read ends once that runs again, and says as of when its
+/// values are where the group left was not there to ask. That group goes from the seed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_undo_whose_seed_stops_ends_once_it_runs_again() {
+    let mut w = world(|_| {}).await;
+    w.upgraded().await;
+    let (old, all) = (w.group(), [0, 1, 2].map(|i| w.data(i)));
+    let point = (w.node(0)).sys(|s| s.apps.records[&w.app].restore_point.clone());
+    let seed = usize::try_from(point.unwrap().file.unwrap().node).unwrap() - 1;
+    let asks = (seed + 1) % 3;
+    hold_undos(&all[asks], Some(UndoStep::Write));
+    let undo = w.undo_begun_on(asks).await;
+    w.read_once(asks).await;
+    w.set("REPLACED", "newest").await;
+    for data in &all {
+        calimero_node::testing::hold_left_secrets(data, true);
+    }
+    hold_undos(&all[asks], None);
+    let asked = || calimero_node::testing::left_secrets_wait(&all[seed]);
+    crate::harness::poll::until(LONG, "the group left is asked", asked).await;
+    waits_on(&w, &[seed], old).await;
+    w.c.stop(seed).await;
+    for data in &all {
+        calimero_node::testing::hold_left_secrets(data, false);
+    }
+    calimero_node::testing::restore_resume_after(&all[seed], Duration::from_millis(500));
+    w.c.restart(seed, |_| {}).await;
+    let undone = undo.await.unwrap().unwrap();
+    let as_of = w.record().await["secretsAsOf"].as_u64();
+    assert_eq!(undone["secretsAsOf"][&w.app].as_u64(), as_of, "{undone}");
+    let value = if as_of.is_some() { "newer" } else { "newest" };
+    w.holds("later", &[("KEPT", "kept"), ("REPLACED", value)])
+        .await;
+    gone_from(&w, seed, old).await;
+}
+
+/// A node that runs again keeps the group an app left while root does not confirm that no app uses
+/// it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_group_left_stays_while_root_does_not_answer() {
+    stays_while_silent(|_| SYSTEM_GROUP).await;
+}
+
+/// ... and while the app's organization does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_group_left_stays_while_the_organization_does_not_answer() {
+    stays_while_silent(|w| {
+        let any = w.node((w.at + 1) % 3);
+        any.sys(|s| s.tenant_groups[&s.apps.records[&w.app].org])
+    })
+    .await;
+}
+
+async fn stays_while_silent(group: impl Fn(&World) -> u64) {
+    let (mut w, _changed) = seed_stopped_at_its_second_read().await;
+    let old = w.node((w.at + 2) % 3).left_group(&w.app).unwrap().id();
+    let group = group(&w);
+    let urls: Vec<_> = (w.c.configs.iter()).map(|c| c.public_url.clone()).collect();
+    let silence = |silent: bool| {
+        for url in &urls {
+            calimero_node::testing::silence_raft(url, group, silent);
+        }
+    };
+    silence(true);
+    tokio::time::sleep(Duration::from_secs(1)).await; // longer than a lease
+    w.c.restart(w.at, |_| {}).await;
+    tokio::time::sleep(Duration::from_secs(5)).await; // several passes
+    assert!(stores(&w, w.at, old), "deleted unconfirmed");
+    assert_eq!(w.node(w.at).noted_groups(), [old]);
+    silence(false);
+    gone_from(&w, w.at, old).await;
+}
+
+/// Of an app restored twice, a node that runs again deletes the group it noted, and keeps the one
+/// the app is in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_the_group_left_goes_from_a_node_that_runs_again() {
+    let mut w = world(|_| {}).await;
+    let first = w.at;
+    let other = backed_up(&w.c, (first + 1) % 3, &w.app).await;
+    calimero_node::testing::hold_seeds(&w.data(first), true);
+    let overtaken = w.restore_begun(json!({})).await;
+    w.at_its_seed(1).await;
+    let between = w.group();
+    (w.at, w.backup) = ((first + 1) % 3, other);
+    let seed = w.data(w.at);
+    calimero_node::testing::hold_seeds(&seed, true);
+    let second = w.restore_begun(json!({ "useBackupSecrets": true })).await;
+    w.at_its_seed(1).await;
+    waits_on(&w, &[first], between).await;
+    let present = w.group();
+    let there = || stores(&w, first, present) && w.node(first).noted_groups() == [between];
+    crate::harness::poll::until(LONG, "both are there", there).await;
+    w.c.restart(first, |_| {}).await;
+    gone_from(&w, first, between).await;
+    assert!(stores(&w, first, present));
+
+    calimero_node::testing::hold_seeds(&seed, false);
+    let _restored = second.await.unwrap().unwrap();
+    assert!(overtaken.await.unwrap().is_err());
+    w.holds("later", &NOW).await;
+}
+
+/// A group that an app is in, as root or its own organization says, is in use, and so is each that
+/// is no app's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_group_in_use_is_not_one_an_app_left() {
+    let w = world(|_| {}).await;
+    let (on, now) = (Arc::clone(w.node(w.at)), w.group());
+    let next = now + 1; // what a restore gives the app
+    assert_eq!(on.group_out_of_use(next, &w.app).await, Some(true));
+    assert_eq!(on.group_out_of_use(now, &w.app).await, Some(false));
+    assert_eq!(on.group_out_of_use(now, "gone").await, Some(false));
+    let tenant = on.sys(|s| s.tenant_groups[&s.apps.records[&w.app].org]);
+    for group in [SYSTEM_GROUP, tenant, shard::SESSION_GROUP_BASE] {
+        let unused = on.group_out_of_use(group, "gone").await;
+        assert_eq!(unused, Some(false), "group {group}");
+    }
+
+    common::egress::hold_mirrors(&w.c, true);
+    let restore = w.restore_begun(json!({})).await;
+    let logged = crate::harness::poll::eventually(LONG, "the app is in it", || async {
+        let unused = on.group_out_of_use(next, &w.app).await;
+        (unused == Some(false)).then_some(()).ok_or(unused)
+    });
+    logged.await;
+    assert_eq!(w.group(), now, "root's record is behind");
+    common::egress::hold_mirrors(&w.c, false);
+    let _restored = restore.await.unwrap().unwrap();
 }
 
 /// A leader that has yet to learn of a restore gets no call confirmed by the nodes where its group
