@@ -941,9 +941,7 @@ async fn a_large_app_updates_on_its_own_without_holding_the_others_up() {
     hold_builds(&c, group, false);
     let moved = get_until(&alice, &format!("apps/{large}"), 20, updated).await;
     assert_eq!(moved["lastUpgrade"]["auto"], true, "{moved}");
-    let node = &c.nodes[0].as_ref().unwrap().node;
-    let point = node.sys(|s| s.apps.records[&large].restore_point.clone());
-    assert!(point.is_some_and(|p| p.file.is_some()), "{moved}");
+    assert!(moved["restorePoint"]["file"].is_object(), "{moved}");
 }
 
 /// The same where the system leader hosts none of the app's replicas and the app is written to

@@ -959,8 +959,8 @@ async fn a_run_to_a_release_that_changes_only_compute_code_switches_the_apps_gro
 /// The compute component of `app` as its record names it and as its group runs it, on node 0.
 async fn compute_of(c: &Cluster, app: &str) -> (Option<String>, Option<String>) {
     let node = &c.nodes[0].as_ref().unwrap().node;
-    let group = node.hosted(app).unwrap();
-    let runs = group.read_local(|m, _| m.state.component.head.compute_bundle.clone());
+    let runs = (node.hosted(app))
+        .and_then(|g| g.read_local(|m, _| m.state.component.head.compute_bundle.clone()));
     (node.app(app).await.unwrap().compute_bundle, runs)
 }
 
