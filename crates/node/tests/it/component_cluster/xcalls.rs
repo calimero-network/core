@@ -1611,6 +1611,8 @@ async fn joined_sync_calls_run_at_once_and_a_rerun_replays_them() {
 /// target twice waits for that target's two calls in turn, each of which runs to its own
 /// deadline: twice the budget. The caller does not wait that out (nor `SYNC_XCALL_WAIT`,
 /// 3 s); it ends `TIMEOUT` at its own deadline, as a run that overruns in its own code does.
+/// The node times the run itself, so a slow commit or answer on a loaded machine is not taken
+/// for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_waiting_in_a_host_call_ends_at_its_own_deadline() {
     const WALL: Duration = Duration::from_millis(600);
@@ -1655,8 +1657,9 @@ async fn a_run_waiting_in_a_host_call_ends_at_its_own_deadline() {
         apps.push(app);
     }
     let (source, target) = (&apps[0], &apps[1]);
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let before = node.call_runs().len();
     // Sent once, raw: `apps().call` sends a call again while the node answers `503`.
-    let started = std::time::Instant::now();
     let answer = alice
         .transport()
         .json(
@@ -1666,10 +1669,13 @@ async fn a_run_waiting_in_a_host_call_ends_at_its_own_deadline() {
             })),
         )
         .await;
-    let took = started.elapsed();
-    eprintln!("a {WALL:?} run waiting on two {WALL:?} calls in turn answered after {took:?}");
+    let runs = node.call_runs().split_off(before);
     let e = answer.unwrap_err();
     assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
+    let [took] = runs[..] else {
+        panic!("the caller ran once, not {runs:?}");
+    };
+    eprintln!("a {WALL:?} run waiting on two {WALL:?} calls in turn ran for {took:?}");
     assert!(
         took < WALL + WALL / 2,
         "the run went on {took:?} on a {WALL:?} budget"

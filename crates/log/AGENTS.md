@@ -72,6 +72,10 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   waits for one to answer. Regressions (`tests/pipeline.rs`): `pipelined_increments_lose_none`,
   `an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment`,
   `an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log`.
+- `Proposal::ReplyAfter` is a `Reply` that leaves entries: confirmed as a reply is, then its
+  entries are appended with the proposal lock still held, so its caller does not wait behind the
+  proposals queued after it (the node's calls that timed out: what they used). The answer
+  stands whether or not the entries commit.
 - A stopped Raft core restarts (`supervise`, one task per group, ended with it):
   openraft stops a group's core for good on a storage error, a failed apply or a
   panic, so as it stops `StateMachine::apply` drops what it applied in memory and
@@ -324,7 +328,9 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   (`quiet::ALIVE_GROUP`); a follower that hears nothing from a quiet group's leader for
   `election_max_ms` wakes every group it quieted, and `Alive` carries the sender's start
   time, so a leader that sees a follower restarted wakes the groups they share before its
-  fresh cores campaign. openraft's CheckQuorum refuses a write on a leader whose last quorum
+  fresh cores campaign. A leader knows a follower's start time before it sends it a `Quiet`
+  (it asks with an `Alive` when it does not), so a restart of a quiet group's follower
+  always shows. openraft's CheckQuorum refuses a write on a leader whose last quorum
   acknowledgement is older than `election_timeout_max`, which a silent leader's is, so a
   write or membership change first runs one confirmation round when it lapsed
   (`Group::renew_quorum_if_lapsed`). The ticker also skips every group this node does not
@@ -332,7 +338,9 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `idle_groups_go_quiet_keep_their_leaders_and_wake_on_a_write` (the write failed with
   `NotLeader` before the renewal), `a_silent_leaders_quiet_groups_elect_new_leaders`,
   `a_restarted_follower_does_not_start_elections_in_quiet_groups` (without the restart check
-  the restarted node took a group over). Bench: `HEARTBEAT_QUIET=1` (below).
+  the restarted node took a group over),
+  `a_group_goes_quiet_once_its_followers_starts_are_known`; (`quiet.rs`)
+  `a_follower_that_restarts_while_its_group_waits_for_answers_keeps_it_awake`. Bench: `HEARTBEAT_QUIET=1` (below).
 - Network: `Transport` trait; the node supplies an attested channel, tests an in-memory one.
   openraft takes the sender an RPC names (`vote.leader_id`) on trust and a
   follower accepts an append from any node with a higher term:

@@ -268,7 +268,7 @@ async fn a_snapshot_install_carries_a_components_host_records() {
     let lagging = (leader + 1) % 3;
     let other = (leader + 2) % 3;
     let mut issued = vec![new_id(&alice, &app).await];
-    let lagging_applied = c.applied_on(lagging, &app);
+    let lagging_applied = c.caught_up_on(lagging, &app).await;
     c.stop(lagging).await;
 
     // While it is down: a tick, and enough entries that the leader's log no

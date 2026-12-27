@@ -287,6 +287,12 @@ pub enum Proposal {
     Append(Vec<u8>),
     /// Answer without appending (for example, an idempotent replay).
     Reply(Vec<u8>),
+    /// Answer `output` once `entries` are appended, before the next proposal builds. The
+    /// answer is confirmed as a reply is, and stands whether or not the entries commit.
+    ReplyAfter {
+        output: Vec<u8>,
+        entries: Vec<Vec<u8>>,
+    },
 }
 
 /// One step of a staged build ([`Group::propose_led_staged`]).
@@ -1184,7 +1190,7 @@ impl<M: Machine> Group<M> {
                 )
             })?,
         };
-        if spec.is_some() && matches!(proposal, Proposal::Reply(_)) {
+        if spec.is_some() && !matches!(proposal, Proposal::Append(_)) {
             // A reply may rest on entries in flight: once they commit, build again on the
             // applied state.
             spec = None;
@@ -1203,15 +1209,11 @@ impl<M: Machine> Group<M> {
         }
         let cmd = match proposal {
             Proposal::Append(cmd) => cmd,
-            Proposal::Reply(output) => {
+            reply => {
                 // A read: confirmed as `propose_held` confirms one.
                 let read = by(deadline, LEAD, self.confirm_leader()).await??;
                 if built_at >= read {
-                    return Ok(Proposed {
-                        index: built_at,
-                        output,
-                        appended: false,
-                    });
+                    return self.settle(reply, built_at, deadline).await;
                 }
                 match self.build_with_digest(&mut |stage, digest| {
                     build(
@@ -1224,13 +1226,7 @@ impl<M: Machine> Group<M> {
                     )
                 })? {
                     (Proposal::Append(cmd), _) => cmd,
-                    (Proposal::Reply(output), applied) => {
-                        return Ok(Proposed {
-                            index: applied,
-                            output,
-                            appended: false,
-                        })
-                    }
+                    (reply, applied) => return self.settle(reply, applied, deadline).await,
                 }
             }
         };
@@ -1401,29 +1397,42 @@ impl<M: Machine> Group<M> {
         F: FnMut(Stage<'_, M, P>) -> Staged<P>,
     {
         let (proposal, built_at) = self.build(&mut build)?;
-        let output = match proposal {
-            Proposal::Append(cmd) => return self.append(cmd, deadline).await,
-            Proposal::Reply(output) => output,
-        };
+        if matches!(proposal, Proposal::Append(_)) {
+            return self.settle(proposal, built_at, deadline).await;
+        }
         let read = by(deadline, LEAD, self.confirm_leader()).await??;
         if built_at >= read {
-            return Ok(Proposed {
-                index: built_at,
-                output,
-                appended: false,
-            });
+            return self.settle(proposal, built_at, deadline).await;
         }
         // Entries committed before the confirmation were not applied when the
         // reply was built: build again on the state the confirmation waited for.
         let (proposal, applied) = self.build(&mut build)?;
-        match proposal {
-            Proposal::Append(cmd) => self.append(cmd, deadline).await,
-            Proposal::Reply(output) => Ok(Proposed {
-                index: applied,
-                output,
-                appended: false,
-            }),
+        self.settle(proposal, applied, deadline).await
+    }
+
+    /// What a proposal built at `built_at` comes to, with the proposal lock held: its entry
+    /// appended, or its reply, confirmed already.
+    async fn settle(
+        &self,
+        proposal: Proposal,
+        built_at: u64,
+        deadline: Deadline,
+    ) -> Result<Proposed, WriteError> {
+        let (output, entries) = match proposal {
+            Proposal::Append(cmd) => return self.append(cmd, deadline).await,
+            Proposal::Reply(output) => (output, Vec::new()),
+            Proposal::ReplyAfter { output, entries } => (output, entries),
+        };
+        for entry in entries {
+            if let Err(e) = self.append(entry, deadline).await {
+                tracing::debug!(error = %e, "an entry a reply leaves was not appended");
+            }
         }
+        Ok(Proposed {
+            index: built_at,
+            output,
+            appended: false,
+        })
     }
 
     /// Append a command without reading state first, waiting for its commit until `deadline`

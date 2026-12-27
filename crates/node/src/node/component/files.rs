@@ -163,6 +163,8 @@ pub(crate) struct Probes {
     pub sweep_scans: std::sync::atomic::AtomicU64,
     /// How many runs this node made for entries it was to log.
     pub logged_runs: std::sync::atomic::AtomicU64,
+    /// The wall time of each call run this node finished.
+    pub call_runs: std::sync::Mutex<Vec<std::time::Duration>>,
     /// While set, every run final this node logs conflicts.
     pub conflict_finals: std::sync::atomic::AtomicBool,
     /// Names a bogus source in the next call's publish marks, as a faulty leader would.
@@ -265,6 +267,7 @@ impl Default for Probes {
             conflict_next_call: std::sync::atomic::AtomicBool::new(false),
             sweep_scans: std::sync::atomic::AtomicU64::new(0),
             logged_runs: std::sync::atomic::AtomicU64::new(0),
+            call_runs: std::sync::Mutex::new(Vec::new()),
             conflict_finals: std::sync::atomic::AtomicBool::new(false),
             forge_next_publish: std::sync::atomic::AtomicBool::new(false),
             run_open_cap: std::sync::atomic::AtomicUsize::new(MAX_RUN_OPEN_BYTES),

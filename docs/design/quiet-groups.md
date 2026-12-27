@@ -46,7 +46,9 @@ when the old one dies, and must not elect one while it lives.
   that stopped, lost its leadership or grew its log is woken, and its followers are told
   (`Wake`), so they elect if it does not come back.
 - **A follower that restarts.** Its cores start with elections on and hear no heartbeat, so
-  each would campaign. `Alive` carries the sender's start time; a leader that sees a
+  each would campaign. `Alive` carries the sender's start time, and a leader knows a
+  follower's before it sends it a quiet notice (it asks with an `Alive` when it does not, and
+  the group stays awake until that is answered); a leader that sees a
   follower's start time change sends it the quiet notices again, within a tick, before an
   election timeout (1.2 s) passes. A group that campaigns anyway just wakes and elects:
   safe, at the cost of one election.

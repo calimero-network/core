@@ -139,7 +139,8 @@ A proposal that answers without appending (`Proposal::Reply`: an idempotent
 replay, an xcall already delivered, a read-only member's refused write) is a read,
 so it is confirmed: the leader runs a read-index round (openraft's
 `ensure_linearizable`) before answering, and builds again on the confirmed
-state if entries committed in between. Only a machine that checks the base
+state if entries committed in between. A reply may leave entries of its own
+(`Proposal::ReplyAfter`: what a call that timed out used), appended before the next proposal builds. Only a machine that checks the base
 it was built on may use `propose`; the system group's commands are built on no
 state (`Group::write`) and `apply` judges them.
 
