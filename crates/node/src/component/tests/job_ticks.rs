@@ -4127,6 +4127,7 @@ fn delivering(mut w: World) -> World {
         compute_bundle: None,
         job_delivery: Some("onDelivered".into()),
         base_index: w.last,
+        restore_point: None,
     });
     assert!(a.status == Status::Ok, "{a:?}");
     w

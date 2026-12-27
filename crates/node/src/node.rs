@@ -9113,6 +9113,8 @@ impl Node {
                 conflict: false,
             });
         }
+        let restore_point = (req.args.get("restorePoint"))
+            .and_then(|point| serde_json::from_value(point.clone()).ok());
         let strict = true;
         let judged_on = match req
             .args
@@ -9138,6 +9140,7 @@ impl Node {
             compute_bundle.as_deref(),
             migrate.as_deref(),
             judged_on.as_ref(),
+            restore_point,
         )
         .await
     }

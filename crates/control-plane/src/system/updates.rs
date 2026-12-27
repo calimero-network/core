@@ -51,6 +51,14 @@ const TARGET_OUTSIDE_UNIT: Rejection = Rejection::new(
     "a target is not a member of the app's unit moving along its package",
 );
 
+/// Whether `app` runs a release its record does not name and only a person's upgrade may record
+/// ([`NO_UNDO_LEFT`]): any other upgrade, undo or restore ends that.
+fn waits_for_repair(app: &AppRecord) -> bool {
+    app.last_upgrade
+        .as_ref()
+        .is_some_and(|u| !u.ok && u.error["code"] == NO_UNDO_LEFT && u.error["group"] == app.group)
+}
+
 /// Judge the proof a command of this area carries ([`super::authorize`]).
 pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
     match cmd {
@@ -648,7 +656,7 @@ impl SystemState {
     /// green may still be red for its code: the leader then tries the next one down).
     /// Never the release an update to failed, nor one at or below the release an undo left (the
     /// record names only the last undo): an owner or admin decides on those. An app with no such
-    /// release is left out.
+    /// release is left out, and so is one whose record a person has to repair ([`NO_UNDO_LEFT`]).
     #[must_use]
     pub fn auto_update_candidates(&self, at: u64) -> Vec<(AppRecord, Vec<PackageRef>)> {
         let green = UpgradeClass {
@@ -658,7 +666,7 @@ impl SystemState {
         self.apps
             .records
             .values()
-            .filter(|a| a.restore.is_none())
+            .filter(|a| a.restore.is_none() && !waits_for_repair(a))
             .filter(|a| self.upgrade_policy_of(a).0.auto_apply == AutoApply::NoDestinations)
             .filter_map(|a| {
                 let running = self.running(a)?.clone();

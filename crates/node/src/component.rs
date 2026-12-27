@@ -56,7 +56,7 @@ use crate::component::blobs::{diff_deltas, ref_deltas, BlobTable, MAX_COLLECT_QU
 use crate::component::xcall::{XcallFrom, XcallHead, XcallOut};
 use crate::idempotency;
 use crate::node::Node;
-use crate::types::{AppId, Audience, Caller, EventRecord};
+use crate::types::{AppId, Audience, Caller, EventRecord, RestorePointFile};
 
 pub use calimero_control_plane::secrets::{
     run_secret_values, InstanceSecret, InstanceSecrets, SecretValue, MAX_SECRET_VALUE_BYTES,
@@ -845,6 +845,9 @@ pub enum ComponentCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         job_delivery: Option<String>,
         base_index: u64,
+        /// The restore point taken for it (`Feature::NamedRestorePoints`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restore_point: Option<RestorePointFile>,
     },
     /// An uploaded file (its ciphertext is on the replicas already): the app holds it, idle
     /// until a value refers to it ([`blobs`]). The node's own command, built when a call's body is kept.
@@ -1210,6 +1213,19 @@ const fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 
+/// The last switch of an app's group to other code, kept so that an upgrade whose answer was lost
+/// is recorded later with the restore point taken before it
+/// ([Restore points and undo](https://calimero-network.github.io/core/protocol/upgrades/#restore-points-and-undo)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Switched {
+    /// The code it left.
+    pub bundle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute_bundle: Option<String>,
+    pub restore_point: RestorePointFile,
+}
+
 /// A component's host records, outside the keys the app sees, kept in the group's `Head`,
 /// so a snapshot carries them like every other row.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1249,6 +1265,9 @@ pub struct ComponentHead {
     /// The running bundle's `#[app::job_delivery]` method, set with `bundle` by the same entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_delivery: Option<String>,
+    /// The switch to `bundle`, if it named its restore point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switched: Option<Switched>,
     /// Each timer's last applied slot: a tick for it or an earlier one changes nothing.
     #[serde(default)]
     pub timers: BTreeMap<String, u64>,
@@ -2166,6 +2185,7 @@ impl AppMachine {
                 compute_bundle,
                 job_delivery,
                 base_index,
+                restore_point,
             }) => {
                 let a = self.apply_component_outcome(
                     tx,
@@ -2178,9 +2198,17 @@ impl AppMachine {
                 if !a.conflict {
                     // Taken before `init` applied: the entry names the executor.
                     self.state.executor = Some(crate::types::Executor::Component);
-                    self.state.bundle = Some(bundle);
-                    self.state.component.head.compute_bundle = compute_bundle;
-                    self.state.component.head.job_delivery = job_delivery;
+                    let left = self.state.bundle.replace(bundle);
+                    let head = &mut self.state.component.head;
+                    let left_compute = std::mem::replace(&mut head.compute_bundle, compute_bundle);
+                    head.job_delivery = job_delivery;
+                    head.switched =
+                        left.zip(restore_point)
+                            .map(|(bundle, restore_point)| Switched {
+                                bundle,
+                                compute_bundle: left_compute,
+                                restore_point,
+                            });
                 }
                 a
             }
@@ -5926,6 +5954,45 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_keeps_the_restore_point_its_entry_names_until_the_next() {
+        let point = |name: &str| RestorePointFile {
+            node: 1,
+            group: 7,
+            source: crate::types::RestoreSource {
+                name: name.into(),
+                sha256: "s".into(),
+                index: 3,
+            },
+        };
+        let upgrade = |bundle: &str, base: u64, restore_point| {
+            enc(&ComponentCmd::Upgrade {
+                bundle: bundle.into(),
+                compute_bundle: Some(format!("{bundle}c")),
+                job_delivery: None,
+                base_index: base,
+                restore_point,
+            })
+            .unwrap()
+        };
+        let mut rig = Rig::new();
+        let switched = |rig: &Rig| rig.machine.state.component.head.switched.clone();
+        let _ = rig.apply(1, &upgrade("b1", 0, Some(point("p1"))));
+        assert_eq!(switched(&rig), None, "it left no code");
+        let _ = rig.apply(2, &upgrade("b2", 1, Some(point("p2"))));
+        let left = Switched {
+            bundle: "b1".into(),
+            compute_bundle: Some("b1c".into()),
+            restore_point: point("p2"),
+        };
+        assert_eq!(switched(&rig), Some(left.clone()));
+        let _ = rig.apply(3, &upgrade("b3", 1, Some(point("p3"))));
+        assert_eq!(switched(&rig), Some(left), "that entry switched nothing");
+        let _ = rig.apply(4, &upgrade("b4", 3, None));
+        assert_eq!(rig.machine.state.bundle.as_deref(), Some("b4"));
+        assert_eq!(switched(&rig), None, "an entry of an earlier release");
+    }
+
+    #[test]
     fn the_compute_component_changes_with_the_bundle_in_one_entry() {
         let upgrade = |bundle: &str, compute: Option<&str>, base: u64| {
             enc(&ComponentCmd::Upgrade {
@@ -5933,6 +6000,7 @@ mod tests {
                 compute_bundle: compute.map(str::to_owned),
                 job_delivery: None,
                 base_index: base,
+                restore_point: None,
             })
             .unwrap()
         };
@@ -6408,6 +6476,7 @@ mod tests {
             compute_bundle: None,
             job_delivery: None,
             base_index: 3,
+            restore_point: None,
         });
         let _ = r.apply(4, &upgrade);
         let c = rx.try_recv().expect("an upgrade");

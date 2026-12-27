@@ -2798,3 +2798,260 @@ async fn an_undo_beside_a_move_to_another_organization_is_kept() {
     assert_eq!((Some(record.group), record.restore), (group, None));
     assert_eq!(egress::stream(&w, &w.alice).await.unwrap(), bytes);
 }
+
+/// Upgrades the app to `version` through node 0, which never hears that its group took the code:
+/// the record stays behind. The code before, and the restore point the switch named.
+async fn switched_unanswered(
+    w: &mut egress::World,
+    on: &Client,
+    version: &str,
+) -> (Option<String>, Option<RestorePointFile>) {
+    let was = runs_code(w);
+    for r in w.c.nodes.iter().flatten() {
+        calimero_node::testing::record_wait(&r.node.config.data_dir, Duration::from_secs(1));
+    }
+    node(w, 0).lose_next_switch_answer();
+    let lost = upgrade_as(w, on, json!({ "version": version })).await;
+    assert!(lost.unwrap_err().is_unavailable());
+    let _now = code_after(w, &was).await;
+    let hosted = node(w, 0).hosted(&w.app).unwrap();
+    let head = hosted.read_local(|m, _| m.state.component.head.switched.clone());
+    (was, head.map(|s| s.restore_point))
+}
+
+async fn record(w: &egress::World) -> Value {
+    w.alice.apps().get(&w.app).await.map(wire).unwrap()
+}
+
+/// Makes the restore point `file` look `days` old on node `at` and sweeps: whether it is there still.
+fn stays(w: &egress::World, file: &RestorePointFile, days: f64) -> bool {
+    let at = holder(w, file);
+    let dir = data_dir(w, at).join(calimero_node::node::RESTORE_POINTS_DIR);
+    let path = dir.join(&w.app).join(&file.source.name);
+    let then = std::time::SystemTime::now() - Duration::from_secs_f64(days * 86_400.0);
+    let manifest = path.with_file_name(format!(
+        "{}{}",
+        file.source.name,
+        calimero_node::backup::MANIFEST_SUFFIX
+    ));
+    for path in [&path, &manifest] {
+        let aged = std::fs::File::options().write(true).open(path).unwrap();
+        aged.set_modified(then).unwrap();
+    }
+    node(w, at).sweep_restore_points();
+    path.exists() && manifest.exists()
+}
+
+/// An upgrade whose group switched unheard is recorded by the next try with the restore point taken
+/// before the switch, which stays until then and for the whole window of its undo after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_recorded_late_is_undone_to_before_its_switch() {
+    let mut w = upgradable_in(common::Cluster::start(1).await).await;
+    let on = alice_on(&w, 0).await;
+    let bytes = [5; 70];
+    w.file = put(&w, &bytes).await;
+    let (was, point) = switched_unanswered(&mut w, &on, "1.1.0").await;
+    let point = point.expect("the switch names its restore point");
+    assert_eq!(record(&w).await["release"]["version"], "1.0.0");
+    assert!(stays(&w, &point, 0.1), "past the hour of an unnamed one");
+    // Tries that end before they record anything take newer ones.
+    for i in 0..5 {
+        let _file = put(&w, &[i; 10]).await;
+        let refused = json!({ "version": "1.1.0", "migrate": "none" });
+        let _e = upgrade_as(&mut w, &on, refused).await.unwrap_err();
+    }
+    assert!(stays(&w, &point, 7.0), "beside newer ones");
+
+    let id = json!({ "id": w.file });
+    let forgotten = (w.alice.apps()).call(&w.app, "forgetFile", Some(id), None, None, None);
+    let _forgotten = forgotten.await.unwrap();
+    let _up = upgrade(&mut w, &on).await.unwrap();
+    assert_eq!(restore_point(&w).await, point);
+    assert!(stays(&w, &point, 14.0), "kept from its record on");
+    let plan = w.alice.apps().undo_view(&w.app).await.map(wire).unwrap();
+    let lost = &plan["apps"][0]["lostWrites"];
+    assert_eq!(lost["any"], true, "{plan}");
+    assert!(lost["entriesSince"].as_u64().unwrap() >= 6, "{plan}");
+    undone(&mut w, was, &bytes).await;
+}
+
+/// The restore point of a switch that is never recorded goes after its window, or with its app; a
+/// person's upgrade then repairs the record without an undo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_unrecorded_restore_point_is_not_kept_for_ever() {
+    let mut w = upgradable_in(common::Cluster::start(1).await).await;
+    release(&w, "1.2.0").await;
+    let on = alice_on(&w, 0).await;
+    let (_was, point) = switched_unanswered(&mut w, &on, "1.1.0").await;
+    let point = point.unwrap();
+    assert!(stays(&w, &point, 7.9));
+    assert!(!stays(&w, &point, 8.1));
+    let _up = upgrade(&mut w, &on).await.unwrap();
+    let app = record(&w).await;
+    assert_eq!(app["release"]["version"], "1.1.0", "{app}");
+    assert!(app["restorePoint"].is_null(), "{app}");
+
+    let (_was, point) = switched_unanswered(&mut w, &on, "1.2.0").await;
+    let point = point.unwrap();
+    assert!(stays(&w, &point, 0.1));
+    let _gone = w.alice.apps().delete(&w.app).await.unwrap();
+    poll::until(poll::EVENTUALLY, "the app is gone", || {
+        node(&w, 0).sys(|s| !s.apps.records.contains_key(&w.app))
+    })
+    .await;
+    assert!(!stays(&w, &point, 0.1), "with its app");
+}
+
+/// The restore point of a try that never switched the app is no later try's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_point_of_a_try_that_did_not_run_is_not_recorded() {
+    let mut w = upgradable_in(common::Cluster::start(1).await).await;
+    let on = alice_on(&w, 0).await;
+    let refused = json!({ "version": "1.1.0", "migrate": "none" });
+    let _e = upgrade_as(&mut w, &on, refused).await.unwrap_err();
+    let dir = data_dir(&w, 0).join(calimero_node::node::RESTORE_POINTS_DIR);
+    let files = std::fs::read_dir(dir.join(&w.app)).unwrap();
+    let left: Vec<_> = files
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let bytes = [6; 70];
+    w.file = put(&w, &bytes).await;
+    let (was, point) = switched_unanswered(&mut w, &on, "1.1.0").await;
+    assert!(!left.contains(&point.unwrap().source.name));
+    let _up = upgrade(&mut w, &on).await.unwrap();
+    undone(&mut w, was, &bytes).await;
+}
+
+/// An undo of the upgrade before gives the app a new group while its record is behind: the next
+/// upgrade records a restore point of that group.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_undo_while_the_record_is_behind_leaves_no_stale_restore_point() {
+    let mut w = upgradable_in(common::Cluster::start(1).await).await;
+    release(&w, "1.2.0").await;
+    let on = alice_on(&w, 0).await;
+    let bytes = [7; 70];
+    w.file = put(&w, &bytes).await;
+    let first = runs_code(&w);
+    let _up = upgrade(&mut w, &on).await.unwrap();
+    let (_was, stale) = switched_unanswered(&mut w, &on, "1.2.0").await;
+    undone(&mut w, first.clone(), &bytes).await;
+    let _up = upgrade_as(&mut w, &on, json!({ "version": "1.2.0" })).await;
+    let _up = _up.unwrap();
+    let point = restore_point(&w).await;
+    assert_eq!(point.group, group_of(&w, 0));
+    assert_ne!(point.group, stale.unwrap().group);
+    undone(&mut w, first, &bytes).await;
+}
+
+/// A backup taken while the record is behind, on a node short of disk, restores the app on the code
+/// its group ran, with nothing left of the switch in the group it left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_whose_record_is_behind_is_backed_up_and_restored() {
+    let mut w = upgradable_in(common::Cluster::start(1).await).await;
+    let on = alice_on(&w, 0).await;
+    let bytes = [8; 70];
+    w.file = put(&w, &bytes).await;
+    let (_was, point) = switched_unanswered(&mut w, &on, "1.1.0").await;
+    let point = point.unwrap();
+    let switched = runs_code(&w);
+    calimero_node::testing::low_disk(&data_dir(&w, 0), true);
+    let report = node(&w, 0).backup_everything().await.unwrap();
+    assert!(stays(&w, &point, 0.1), "{report:?}");
+    calimero_node::testing::low_disk(&data_dir(&w, 0), false);
+
+    let ops = w.c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let path = format!("ops/apps/{}/restore", w.app);
+    let _restored = common::ops_signed(&ops, &path, json!({})).await.unwrap();
+    brought_back(&w, 0, &switched, &bytes).await;
+    let app = record(&w).await;
+    assert_eq!(app["bundle"].as_str(), switched.as_deref(), "{app}");
+    assert!(app["restorePoint"].is_null(), "{app}");
+    assert!(!stays(&w, &point, 0.1), "its group is gone");
+}
+
+/// The next try on another node asks the one that holds the restore point: named while it is there,
+/// and no undo once it is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_recorded_late_through_another_node_asks_for_its_restore_point() {
+    let mut w = upgradable().await;
+    release(&w, "1.2.0").await;
+    let on = alice_on(&w, 0).await;
+    let (_was, point) = switched_unanswered(&mut w, &on, "1.1.0").await;
+    let at = holder(&w, point.as_ref().unwrap());
+    let other = alice_on(&w, (at + 1) % 3).await;
+    let _up = upgrade(&mut w, &other).await.unwrap();
+    assert_eq!(Some(restore_point(&w).await), point);
+
+    let (_was, point) = switched_unanswered(&mut w, &on, "1.2.0").await;
+    let at = holder(&w, &point.unwrap());
+    let other = alice_on(&w, (at + 1) % 3).await;
+    let dir = data_dir(&w, at).join(calimero_node::node::RESTORE_POINTS_DIR);
+    std::fs::remove_dir_all(dir.join(&w.app)).unwrap();
+    let _up = upgrade_as(&mut w, &other, json!({ "version": "1.2.0" })).await;
+    let _up = _up.unwrap();
+    let app = record(&w).await;
+    assert_eq!(app["release"]["version"], "1.2.0", "{app}");
+    assert!(app["restorePoint"].is_null(), "{app}");
+}
+
+/// A person's upgrade waits for no node: the record names the restore point of one that is down,
+/// and the undo works once that is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_recorded_late_names_the_restore_point_of_a_node_that_is_down() {
+    let mut w = upgradable().await;
+    let on = alice_on(&w, 0).await;
+    let bytes = [4; 70];
+    w.file = put(&w, &bytes).await;
+    let (_was, point) = switched_unanswered(&mut w, &on, "1.1.0").await;
+    let at = holder(&w, point.as_ref().unwrap());
+    let other = alice_on(&w, (at + 1) % 3).await;
+    w.c.stop(at).await;
+    // The others elect a leader first.
+    for tries in 0.. {
+        match upgrade(&mut w, &other).await {
+            Ok(_) => break,
+            Err(e) => assert!(tries < 40, "{e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let app = other.apps().get(&w.app).await.map(wire).unwrap();
+    assert_eq!(app["release"]["version"], "1.1.0", "{app}");
+    assert_eq!(app["restorePoint"]["file"], json!(point), "{app}");
+}
+
+/// An app moved to another organization while its record is behind keeps its way back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_moved_while_its_record_is_behind_is_recorded_with_its_restore_point() {
+    let mut w = upgradable_in(common::Cluster::start(1).await).await;
+    let on = alice_on(&w, 0).await;
+    let bytes = [9; 70];
+    w.file = put(&w, &bytes).await;
+    let (was, point) = switched_unanswered(&mut w, &on, "1.1.0").await;
+    let to = w.alice.orgs().create("Target", None, None).await;
+    let to = to.map(wire).unwrap()["orgId"].clone();
+    let to = to.as_str().unwrap().to_owned();
+    let moved = (w.alice.apps()).app_move(&w.app, &to, Some(true), Some(&mut w.alice_pk));
+    let _moved = moved.await.unwrap();
+    let _up = upgrade(&mut w, &on).await.unwrap();
+    assert_eq!(Some(restore_point(&w).await), point);
+    undone(&mut w, was, &bytes).await;
+}
+
+/// Below the cluster version that brings it no entry names a restore point, so nothing is recorded
+/// with the later one, which holds the new code's state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_switch_names_no_restore_point_below_the_cluster_version_that_brings_it() {
+    let c = common::Cluster::start_with(1, |cfg| {
+        let below = Some(Feature::PresentSecrets.since());
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, below);
+    });
+    let mut w = upgradable_in(c.await).await;
+    let on = alice_on(&w, 0).await;
+    let (_was, point) = switched_unanswered(&mut w, &on, "1.1.0").await;
+    assert_eq!(point, None);
+    let _up = upgrade(&mut w, &on).await.unwrap();
+    let app = record(&w).await;
+    assert_eq!(app["release"]["version"], "1.1.0", "{app}");
+    assert!(app["restorePoint"].is_null(), "{app}");
+}

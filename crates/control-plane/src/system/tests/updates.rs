@@ -2168,3 +2168,33 @@ fn an_undone_pre_release_leaves_out_what_is_at_or_below_it() {
     undone(&mut m, "q", "9.0.0");
     assert_eq!(on_its_own(&m).len(), 6, "another package's release");
 }
+
+/// An app that runs a release its record cannot name is no candidate for any, until a person's
+/// upgrade or another group ends that.
+#[test]
+fn an_app_with_no_undo_left_waits_for_a_person() {
+    let hold_over = 1000 + 24 * 3600;
+    let mut m = auto_fixture();
+    automatic(&mut m, 24);
+    let candidates = |m: &SystemMachine| m.state.auto_update_candidates(hold_over).len();
+    assert_eq!(candidates(&m), 1);
+    let group = m.state.apps.records["inst"].group;
+    let noted = |version: &str, code: &str| SystemCmd::UpgradeFailed {
+        app_id: "inst".into(),
+        bundle: "b9".into(),
+        by: crate::system::AUTO_UPDATE.into(),
+        at: hold_over,
+        error: json!({ "code": code, "group": group }),
+        run: None,
+        release: Some(
+            serde_json::from_value(json!({ "package": "p", "version": version })).unwrap(),
+        ),
+        from_release: None,
+    };
+    let _ok = m.run_unproven(noted("1.0.1", "UPGRADE_FAILED")).unwrap();
+    assert_eq!(candidates(&m), 1, "another release may still apply");
+    let _ok = (m.run_unproven(noted("1.0.1", crate::system::NO_UNDO_LEFT))).unwrap();
+    assert_eq!(candidates(&m), 0);
+    m.state.apps.records.get_mut("inst").unwrap().group += 1;
+    assert_eq!(candidates(&m), 1, "a restore gave it another group");
+}

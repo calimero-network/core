@@ -304,6 +304,18 @@ impl Node {
         self.probes.upgrade_sent_twice.store(true, Ordering::SeqCst);
     }
 
+    /// Lose the answer of the app's group to the next upgrade this node runs, once the group
+    /// switched. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn lose_next_switch_answer(&self) {
+        (self.probes.switch_answer_lost).store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn loses_switch_answer(&self) -> bool {
+        (self.probes.switch_answer_lost).swap(false, Ordering::SeqCst)
+    }
+
     #[cfg(feature = "testing")]
     pub(crate) fn loses_upgrade_answer(&self) -> bool {
         self.probes

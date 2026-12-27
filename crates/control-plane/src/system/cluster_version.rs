@@ -146,6 +146,9 @@ pub enum Feature {
     /// one logged with no present values kept for it waits, where below it takes the backup's
     /// ([A restore keeps the present values](https://calimero-network.github.io/core/protocol/secrets/#a-restore-keeps-the-present-values)).
     PresentSecrets,
+    /// The entry that switches an app's group to other code names the restore point taken for it,
+    /// and the group keeps it (`ComponentHead::switched`): an older node would drop it.
+    NamedRestorePoints,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -183,6 +186,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::WaitingMoves,
     Feature::WholeUndos,
     Feature::PresentSecrets,
+    Feature::NamedRestorePoints,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -226,6 +230,7 @@ impl Feature {
             Self::WaitingMoves => "waitingMoves",
             Self::WholeUndos => "wholeUndos",
             Self::PresentSecrets => "presentSecrets",
+            Self::NamedRestorePoints => "namedRestorePoints",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -275,6 +280,8 @@ impl Feature {
             Self::WholeUndos => "1.0.11",
             // Above 1.0.11, which builds without `PresentSecrets` advertise.
             Self::PresentSecrets => "1.0.12",
+            // Above 1.0.14, which builds without `NamedRestorePoints` advertise.
+            Self::NamedRestorePoints => "1.0.15",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

@@ -10,8 +10,8 @@
 //! `internal/restore-point`; `UpgradeApp { restore_point }` names it in the log and the
 //! app keeps it as its one undo (`AppRecord::restore_point`). It holds all the app's group had
 //! committed when it was asked for, or it is not taken. A node keeps, per app, the
-//! file the app's record names and any taken in the last [`RESTORE_POINT_GRACE`] (an
-//! upgrade whose record is not logged yet); everything else goes in the sweep, as does
+//! file the app's record names, the one the group's last switch names while the record lags behind
+//! it, and any taken in the last [`RESTORE_POINT_GRACE`]; everything else goes in the sweep, as does
 //! a file past the undo window, so storage stays bounded at about one copy of each
 //! app's state. That copy counts as the app's storage, billed with the rest of its unit.
 //!
@@ -59,6 +59,13 @@ pub const MAX_RESTORE_POINTS_PER_APP: usize = 3;
 
 /// How often a node sweeps its restore points.
 pub const RESTORE_POINT_SWEEP_EVERY: Duration = Duration::from_secs(600);
+
+/// The code of [`unavailable`].
+const UNAVAILABLE: &str = "RESTORE_POINT_UNAVAILABLE";
+
+/// How long the file an app's record names is kept from the upgrade's logged time, and one its
+/// group alone names ([`Node::unrecorded_point`]) from when it was taken.
+const NAMED_POINT_FOR: Duration = Duration::from_secs(UNDO_WINDOW_SECS + 86_400);
 
 /// How often an undo looks whether the app it seeds is still held.
 const HELD_PAUSE: Duration = Duration::from_millis(200);
@@ -193,7 +200,7 @@ pub(crate) const NEVER_STARTED: &str = "neverStarted";
 /// `409 RESTORE_POINT_UNAVAILABLE`: the node that holds the restore point does not
 /// answer, or no longer has it.
 fn unavailable(why: &str) -> ApiError {
-    ApiError::new(409, "RESTORE_POINT_UNAVAILABLE", why)
+    ApiError::new(409, UNAVAILABLE, why)
 }
 
 impl Node {
@@ -380,16 +387,15 @@ impl Node {
     }
 
     /// Drop `app_id`'s files in `app_dir` beyond [`MAX_RESTORE_POINTS_PER_APP`],
-    /// oldest first, never `taken` nor the one its record names.
+    /// oldest first, never `taken`, the one its record names nor [`Self::unrecorded_point`].
     fn keep_newest_restore_points(&self, app_dir: &std::path::Path, app_id: &str, taken: &str) {
-        let named = self.sys(|s| {
-            s.apps
-                .records
-                .get(app_id)
-                .and_then(|a| a.restore_point.as_ref())
-                .and_then(|p| p.file.as_ref())
-                .map(|f| f.source.name.clone())
-        });
+        let app = self.sys(|s| s.apps.records.get(app_id).cloned());
+        let recorded =
+            |a: &AppRecord| Some(a.restore_point.as_ref()?.file.as_ref()?.source.name.clone());
+        let named = [
+            app.as_ref().and_then(recorded),
+            app.as_ref().and_then(|a| self.unrecorded_point(a)),
+        ];
         let Ok(files) = std::fs::read_dir(app_dir) else {
             return;
         };
@@ -406,13 +412,54 @@ impl Node {
         snaps.sort();
         let excess = snaps.len().saturating_sub(MAX_RESTORE_POINTS_PER_APP);
         for (_, name) in snaps.into_iter().take(excess) {
-            if name == taken || named.as_deref() == Some(name.as_str()) {
+            if name == taken || named.iter().flatten().any(|n| *n == name) {
                 continue;
             }
             let _gone = std::fs::remove_file(app_dir.join(&name));
             let _gone = std::fs::remove_file(
                 app_dir.join(format!("{name}{}", crate::backup::MANIFEST_SUFFIX)),
             );
+        }
+    }
+
+    /// The file here that the last switch of `app`'s group names, while the app's record does not
+    /// name the code the group runs: a later try of that upgrade records it.
+    fn unrecorded_point(&self, app: &AppRecord) -> Option<String> {
+        self.hosted(&app.app_id)?.read_local(|m, _| {
+            let head = &m.state.component.head;
+            let point = &head.switched.as_ref()?.restore_point;
+            let recorded = m.state.bundle.as_ref() == Some(&app.bundle)
+                && head.compute_bundle == app.compute_bundle;
+            (!recorded && point.node == self.config.node_id).then(|| point.source.name.clone())
+        })
+    }
+
+    /// Whether the node that took the restore point `file` of `app_id` still has it.
+    ///
+    /// # Errors
+    /// `503` when that node does not answer.
+    pub(crate) async fn has_restore_point(
+        &self,
+        app_id: &str,
+        file: &RestorePointFile,
+    ) -> Result<bool, ApiError> {
+        if file.node == self.config.node_id {
+            let here = || self.point_here(app_id, file, crate::backup::find_unread);
+            return Ok(off_workers(here).is_ok());
+        }
+        let Some(addr) = self.sys(|s| s.replica_node(&file.node).map(|n| n.addr.clone())) else {
+            return Ok(false);
+        };
+        let body = json!({ "app": app_id, "op": "look", "file": file });
+        let silent = "the node that holds the restore point does not answer; try again";
+        let asked = self.peer_post_answer(&addr, "internal/restore-point", &body);
+        let (status, answer) = asked.await.map_err(|_| ApiError::unavailable(silent))?;
+        if status.is_success() {
+            return Ok(true);
+        }
+        match serde_json::from_value::<ApiError>(answer) {
+            Ok(e) if e.code == UNAVAILABLE => Ok(false),
+            _ => Err(ApiError::unavailable(silent)),
         }
     }
 
@@ -997,11 +1044,18 @@ impl Node {
     pub fn sweep_restore_points(&self) {
         self.files_checks()
             .retain(|_, c| c.runs() || c.until > Instant::now());
-        let window = Duration::from_secs(UNDO_WINDOW_SECS + 86_400);
+        let now = crate::types::now_secs();
         self.sweep_states(&self.restore_points_dir(), |app, name| {
-            let point = app.and_then(|a| a.restore_point.as_ref()?.file.as_ref());
-            if point.is_some_and(|f| f.node == self.config.node_id && f.source.name == name) {
-                window
+            let recorded = app.and_then(|a| a.restore_point.as_ref()).filter(|p| {
+                let named =
+                    |f: &RestorePointFile| f.node == self.config.node_id && f.source.name == name;
+                p.file.as_ref().is_some_and(named)
+            });
+            // An upgrade recorded late names a file older than itself.
+            if recorded.is_some_and(|p| now.saturating_sub(p.at) < NAMED_POINT_FOR.as_secs()) {
+                Duration::MAX
+            } else if app.and_then(|a| self.unrecorded_point(a)).as_deref() == Some(name) {
+                NAMED_POINT_FOR
             } else {
                 RESTORE_POINT_GRACE
             }
