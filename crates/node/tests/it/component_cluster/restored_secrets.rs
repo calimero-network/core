@@ -1464,6 +1464,7 @@ async fn seed_stopped_at_its_second_read() -> (World, tokio::time::Instant) {
     hold_undos(&all[seed], None);
     let asked = || calimero_node::testing::left_secrets_wait(&all[seed]);
     crate::harness::poll::until(LONG, "the group left is asked", asked).await;
+    waits_on(&w, &[other], old).await;
 
     // It could be filled from here on.
     let leads = || {
