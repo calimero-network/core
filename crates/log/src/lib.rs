@@ -2567,6 +2567,12 @@ impl<M: Machine> Group<M> {
         }
         self.wait_caught_up(target, m.last_log_index, deadline)
             .await?;
+        // The members may have changed during the wait: only a voter of the present ones is asked.
+        let members = raft.with_raft_state(|st| *st.membership_state.effective().log_id());
+        let members = by(deadline, LEAD, from_core(&raft, members)).await??;
+        if !members.is_ok_and(|now| now == *m.membership_config.log_id()) {
+            return refused("the group's members are changing");
+        }
         self.hand_lead_to(target).await?;
         Ok(m.current_term)
     }

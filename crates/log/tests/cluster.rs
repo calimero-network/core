@@ -4583,6 +4583,32 @@ async fn a_lead_is_not_handed_on_while_the_members_change_or_to_a_learner() {
     assert!(refused.contains("members are changing"), "{refused}");
 }
 
+/// The members change while the leader waits for the voter's log: it asks nobody and leads on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_voter_of_the_present_membership_is_asked_to_lead() {
+    let (c, old, to) = may_hand_on().await;
+    let _behind = c.net.behind.lock().unwrap().insert(to);
+    let _ = put(&c, "k", "v").await;
+    let g = Arc::clone(&c.groups[&old]);
+    let soon = calimero_log::testing::soon();
+    let asking = tokio::spawn({
+        let g = Arc::clone(&g);
+        async move { g.transfer_leader(to, soon).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!asking.is_finished(), "it waits for the voter's log");
+    let voters: BTreeSet<NodeId> = (1..=3).filter(|id| *id != to).collect();
+    let held = g.hold_proposals(soon).await.unwrap();
+    let _held = g.change_voters_held(held, voters, soon).await.unwrap();
+    assert!(c.net.behind.lock().unwrap().remove(&to));
+
+    let refused = asking.await.unwrap().unwrap_err().to_string();
+    assert!(refused.contains("members are changing"), "{refused}");
+    let sent = c.net.transfers.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(sent, 0);
+    assert!(g.status().is_leader);
+}
+
 /// Writes sent while the lead is handed on: every one answered as done is in the new leader's state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_write_answered_during_a_hand_over_is_held_by_the_new_leader() {
