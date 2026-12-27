@@ -12,7 +12,7 @@ use calimero_node::{Node, Running};
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::harness::poll::{until, EVENTUALLY};
+use crate::harness::poll::{eventually, until, EVENTUALLY};
 
 use super::{self as common, code, sha256_hex, signed_up, typed, wire, Cluster};
 
@@ -57,6 +57,26 @@ pub async fn applied_everywhere(c: &Cluster, app: &str, index: u64) {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     panic!("not every replica applied entry {index}");
+}
+
+/// [`common::ops_signed`] for a restore sent right after an undo, sent again while the node that
+/// filled the group still holds the app: it lets go a moment after the undo answers.
+#[allow(
+    clippy::result_large_err,
+    reason = "the client's own error type, as its `post` returns it"
+)]
+pub async fn restore_undone(
+    ops: &Client,
+    path: &str,
+    body: Value,
+) -> Result<Value, calimero_client::Error> {
+    eventually(EVENTUALLY, "the undo let go of the app", || async {
+        match common::ops_signed(ops, path, body.clone()).await {
+            Err(e) if e.code() == Some("MOVE_IN_PROGRESS") => Err(e),
+            answer => Ok(answer),
+        }
+    })
+    .await
 }
 
 /// Makes `who` a member of `org` at `role`, invited by `alice`.

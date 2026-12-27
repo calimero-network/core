@@ -333,6 +333,27 @@ impl Cluster {
     }
 }
 
+/// Hands the lead of organization `org`'s group on where node `i` has it: a write to the group waits
+/// until its leader applied root, so one made while `i` is behind on root must not be `i`'s.
+pub async fn another_leads_org(nodes: &[Option<Running>], i: usize, org: &str) {
+    let node = &nodes[i].as_ref().unwrap().node;
+    poll::eventually(poll::EVENTUALLY, "another node leads the group", || async {
+        // No copy here: one of its holders leads it.
+        let Some(group) = node.tenant_replica(org) else {
+            return Ok(());
+        };
+        let (status, me) = (group.status(), node.config.node_id);
+        if !status.is_leader && status.leader.is_some_and(|l| l != me) {
+            return Ok(());
+        }
+        if let Some(to) = status.voters.iter().find(|v| status.is_leader && **v != me) {
+            group.hand_lead_to(*to).await.map_err(|e| e.to_string())?;
+        }
+        Err(format!("{status:?}"))
+    })
+    .await;
+}
+
 /// The caller's own organization, as a person's was before sign-ups stopped making one:
 /// its only organization, else one made now ("Home").
 #[allow(dead_code, reason = "a helper each test binary uses or not")]

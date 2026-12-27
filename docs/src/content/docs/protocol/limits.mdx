@@ -148,6 +148,7 @@ the same way. Compute runs on job nodes have their own caps
 | Sealed handshakes per node | anonymous 100/s (burst 200); identified 50/s (burst 100), apart | `HANDSHAKES_PER_SECOND`, `IDENTIFIED_HANDSHAKES_PER_SECOND` |
 | Release frontends | 32 open, 4096 releases remembered as shipping none; 4 `.mpk` loads at once, one per release | `CACHED_FRONTENDS`, `CACHED_ABSENT_FRONTENDS`, `FRONTEND_LOADS` |
 | Forward to an app's leader | 5 s, then retry | `FORWARD_TIMEOUT` |
+| Attesting the nodes that call a node | One at a time per node for all who claim to be it, 64 in all, each up to 30 s; a caller waits 5 s, then `503 UNAVAILABLE`. A slow one keeps its place until it ends, so with 64 slow nodes a caller of another one gets `503` at once. A node that comes back at the same address while an old attestation of it is still under way may get `503` for up to 30 s | `CALLER_ATTEST_WAIT`, `CALLER_ATTEST_LIMIT`, `MAX_DETACHED` |
 | A system write | 10 s, then `503 UNAVAILABLE` | `SYSTEM_WRITE_TIMEOUT` |
 | Idempotency records per app | 100 000 (both kinds), at most 4096 dropped per entry | `IDEMPOTENCY_MAX_RECORDS`, `EXPIRY_STEP` |
 | Waiting nodes attested for the cluster key at once | 4 | `MAX_CONCURRENT_KEY_RELEASES` |

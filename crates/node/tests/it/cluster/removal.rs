@@ -2455,8 +2455,9 @@ async fn a_node_registered_again_while_its_removal_is_finished_joins_again() {
         || lead.system.status().learners.contains(&gone),
     )
     .await;
-    let st = lead.system.status();
-    assert!(st.is_leader && st.voters.len() == 3, "{st:?}");
+    // Any of the voters may lead by now.
+    let st = at(&c, system_leader(&c).await as u64 + 1).system.status();
+    assert!(st.voters.len() == 3 && st.learners == [gone], "{st:?}");
 }
 
 /// Register node `id` again at its address, as the operator does.

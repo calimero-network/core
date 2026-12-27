@@ -1128,7 +1128,9 @@ async fn a_restore_says_as_of_when_its_secrets_are_where_they_are_not_read_again
     w.silence(false);
     w.holds("backed up", &SINCE_UPGRADE).await;
 
-    let restored = w.restore(json!({ "useBackupSecrets": true })).await;
+    let path = format!("ops/apps/{}/restore", w.app);
+    let body = json!({ "backup": w.backup, "useBackupSecrets": true });
+    let restored = common::egress::restore_undone(&w.ops().await, &path, body).await;
     assert_eq!(restored.unwrap().get("secretsAsOf"), None);
     assert_eq!(w.record().await.get("secretsAsOf"), None);
 }
@@ -2236,7 +2238,8 @@ async fn an_undo_waits_for_another_try(configure: impl Fn(&mut calimero_node::Co
     common::egress::hold_mirrors(&w.c, true);
     drop(held);
     on.resume_restore_now(&w.app).await.unwrap();
-    let held = on.begin_move(&w.app).unwrap();
+    let free = || on.begin_move(&w.app);
+    let held = crate::harness::poll::found(LONG, "the app is free", free).await;
     let written = crate::harness::poll::eventually(LONG, "the app takes a write", || async {
         let entry = json!({ "key": "k", "value": "since" });
         let set = (w.alice.apps()).call(&w.app, "set", Some(entry), None, None, None);
@@ -2315,7 +2318,6 @@ async fn sent_again(filled: bool, to_another: bool) {
 async fn an_undo_sent_again_says_as_of_when_the_first_read_its_secrets() {
     let mut w = world(|_| {}).await;
     w.upgraded().await;
-    let old = w.group();
     let point = (w.node(0)).sys(|s| s.apps.records[&w.app].restore_point.clone());
     let seed = usize::try_from(point.unwrap().file.unwrap().node).unwrap() - 1;
     let data = w.data(0);
@@ -2328,8 +2330,9 @@ async fn an_undo_sent_again_says_as_of_when_the_first_read_its_secrets() {
     w.set("REPLACED", "newest").await;
     w.silence(true);
     hold_undos(&data, None);
-    let filled = || (w.node(seed).hosted(&w.app)).is_some_and(|g| g.id() != old);
-    crate::harness::poll::until(LONG, "the first filled its group", filled).await;
+    // Only there has it asked in vain: the node may host the new group before.
+    let reached = || calimero_node::testing::seeds_reached(&w.data(seed)) > 0;
+    crate::harness::poll::until(LONG, "the first is at its seed", reached).await;
     w.silence(false);
     past(read).await;
     let again = w.undo_begun().await.await.unwrap().unwrap();

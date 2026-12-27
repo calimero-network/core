@@ -593,7 +593,7 @@ async fn a_node_joins_a_recovered_cluster_with_its_state() {
         c
     };
     calimero_node::testing::cut_founding(dirs[0].path(), Some(("switched in", false)));
-    let founder = calimero_node::run(config(1)).await.unwrap();
+    let founder = waiting_founder(&config(1)).await;
     let url = peers[&1].clone();
     let sent = std::sync::Arc::clone(&lost);
     let recovering = tokio::spawn(async move { sent.recover(&url).await });
