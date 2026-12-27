@@ -5,7 +5,7 @@ merod processes, base against change, while the apps are written to steadily.
 
 - `even`: apps as they are created; each node leads a third.
 - `one-node`: the same apps after a rollout as mdma does it. Each app's leader hands its lead to the
-  new voter furthest along, of equal ones the one with the highest id, so one node leads them all.
+  new voter furthest along, of equal ones the one with the highest id, so one node leads them all, or all but a few.
 
 Each node has one hardware thread of its own, the load the fourth, beside the busiest leader's.
 Writes one report for each run, which `relief_compare.py` judges by the rule in its head.
@@ -36,6 +36,8 @@ PASS_GAP = 10  # seconds without a new backup end a pass; one starts every 60 s
 FIRST_BACKUP = 1  # seconds a pass works before its first backup is there
 METRICS = 50
 SHAPES = ("one-node", "even")
+LED_BY_ONE = 48  # of the apps, at least: a new voter may be behind as its app moves
+BUILDS = 4  # of a cluster until its leads are as the shape has them
 # What a node asks to admit a caller: with each write or none, as the leaders of those groups fall.
 ADMITS = {"/internal/clock", "/internal/read-index", "/internal/system/index", "/internal/tenant/index", "/internal/session/index"}
 
@@ -79,6 +81,10 @@ def latencies(calls, windows):
     return out
 
 
+class OtherLeads(Exception):
+    """The apps' leads are not spread as the shape has them."""
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", type=Path, required=True)
@@ -88,6 +94,7 @@ def main():
     ap.add_argument("--secs", type=int, default=480)
     a = ap.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "crates/node/tests/fault"))
+    os.environ["ROLLOUT_MOVE_JOBS"] = "1"  # as mdma moves them
     import rollout
     import rv2
     from upgrade_path import TO_RELEASE
@@ -200,8 +207,9 @@ def main():
             led = c.led(ids)
             leads = {i: sum(at == i for at, _ in led.values()) for i in c.members}
             busiest = max(leads, key=lambda i: (leads[i], -i))
-            want = {len(ids), 0} if a.shape == "one-node" else {16, 17}
-            assert set(leads.values()) == want, f"{a.shape}: {leads}"
+            as_wanted = leads[busiest] >= LED_BY_ONE if a.shape == "one-node" else set(leads.values()) == {16, 17}
+            if not as_wanted:
+                raise OtherLeads(leads)
             rolled = time.monotonic() - t - filled
             while wrong := misplaced(c.newest(), led, ids, by_follower):
                 assert time.monotonic() - t < SETTLE_LIMIT, f"{len(wrong)} apps have no newest backup where it belongs"
@@ -262,7 +270,12 @@ def main():
         with open(a.out / f"{side}-{name}.vmstat", "w") as stat:
             watch = subprocess.Popen(["vmstat", "-n", "1"], stdout=stat)
             try:
-                return one_run(side, a.secs, FULL_SECS) if name else one_run(side, 65, 20)
+                for _ in range(BUILDS):
+                    try:
+                        return one_run(side, a.secs, FULL_SECS) if name else one_run(side, 65, 20)
+                    except OtherLeads as e:
+                        print(f"pair {name}, {side}: built again, leads {e}", flush=True)
+                raise AssertionError(f"{a.shape}: the leads fell otherwise {BUILDS} times")
             finally:
                 watch.terminate()
                 watch.wait()
