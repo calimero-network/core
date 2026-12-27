@@ -53,7 +53,7 @@ struct Starting {
 impl Cluster {
     /// Start one more node, not a founder: it knows the cluster's addresses
     /// but joins only once the operator registers it (`/ops/nodes`).
-    async fn join(&mut self) -> usize {
+    pub(crate) async fn join(&mut self) -> usize {
         self.join_with(|_| {}).await
     }
 
@@ -153,7 +153,7 @@ impl Cluster {
 
     /// Stop node `i` and start it again on its data directory, as a restart
     /// (or a rolling upgrade of its binary) does.
-    async fn restart(&mut self, i: usize) {
+    pub(crate) async fn restart(&mut self, i: usize) {
         self.stop(i).await;
         self.start_again(i).await;
     }
