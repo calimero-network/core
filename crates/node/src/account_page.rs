@@ -488,7 +488,9 @@ pub fn take_opening(node: &Node, id: &str) -> Result<Opening, ApiError> {
 
 /// `POST /account/requests/{request}/open`: a session whose passkey approved the request's app
 /// opens it, with no page and no passkey (`api::open_app_session`). The app's session
-/// is sealed to the app's key, so the page that asks never reads it.
+/// is sealed to the key the request names, which need not be the app's: a request takes no
+/// session, so code on the opening page can make one of its own. Every app a session may open is
+/// as safe as the opener.
 ///
 /// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
 pub async fn open_app(
@@ -504,27 +506,14 @@ pub async fn open_app(
     if !is_request_id(&id) {
         return Err(unknown_request());
     }
-    // The node a request's id names holds it, as a ceremony's does.
-    let held_by = id
-        .split_once('.')
-        .and_then(|(n, _)| n.parse::<u64>().ok())
-        .ok_or_else(unknown_request)?;
-    let o = if held_by == node.config.node_id {
-        take_opening(&node, &id)?
-    } else {
-        let addr = node
-            .sys(|s| s.replica_node(&held_by).map(|n| n.addr.clone()))
-            .ok_or_else(unknown_request)?;
-        let v = node
-            .peer_post(&addr, "internal/account/take", &json!({ "id": id }))
-            .await
-            .map_err(|e| match e.downcast::<ApiError>() {
-                Ok(api) => api,
-                Err(e) => ApiError::unavailable(&format!(
-                    "the node that holds this request did not answer: {e}"
-                )),
-            })?;
-        serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?
+    // Before the request is taken: a retry, here or on the account's node, still finds it.
+    let opener =
+        crate::api::opener_session(&node, &body.refresh_token, body.holder_proof.as_ref()).await?;
+    let ask = json!({ "id": id });
+    let path = "internal/account/take";
+    let o: Opening = match crate::api::ask_holder(&node, &id, path, &ask, unknown_request).await? {
+        None => take_opening(&node, &id)?,
+        Some(v) => serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?,
     };
     // Judged here again: the origin may have gone since the request was made.
     let (return_to, from) =
@@ -534,13 +523,7 @@ pub async fn open_app(
         holder: o.holder,
         opens: BTreeSet::new(),
     };
-    let answer = crate::api::open_app_session(
-        &node,
-        &body.refresh_token,
-        body.holder_proof.as_ref(),
-        &page,
-    )
-    .await?;
+    let answer = crate::api::open_app_session(&node, &body.refresh_token, &opener, &page).await?;
     let redirect = handoff(
         &node,
         &id,
@@ -941,8 +924,14 @@ fn model(node: &Node, id: &str) -> Result<Value, ApiError> {
         })),
         _ => None,
     };
+    let opens: Vec<Value> = r
+        .opens
+        .iter()
+        .map(|p| json!({ "package": p, "name": crate::consent_page::public_name(node, p) }))
+        .collect();
     Ok(json!({
         "gate": gate,
+        "opens": opens,
         "requestId": id,
         "mode": r.mode,
         "app": {

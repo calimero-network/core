@@ -112,7 +112,8 @@ pub enum Feature {
     /// app's leader refuse until the logged cluster version brings it
     /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
     VisitorBodies,
-    /// `SetAppNames`: names the operator gives packages under the apps domain.
+    /// `SetAppNames`: names the operator gives packages under the apps domain
+    /// ([Named hosts](https://calimero-network.github.io/core/protocol/packages/#named-hosts)).
     AppNames,
     /// `RefreshRecord::opens` and `OpenAppSession`: an older node would drop the packages a
     /// session may open and skip the sessions it opens

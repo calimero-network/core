@@ -87,7 +87,7 @@ pub(crate) use auth::{
     account_name_fits, account_page_add_passkey_begin, account_page_add_passkey_finish,
     account_page_login_begin, account_page_login_finish, account_page_manage_begin,
     account_page_manage_finish, account_page_register_begin, account_page_register_finish,
-    open_app_session, opens_for, refuse_sign_up, remove_passkey, PageBinding,
+    open_app_session, opener_session, opens_for, refuse_sign_up, remove_passkey, PageBinding,
 };
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 pub(crate) mod app_export;
@@ -637,6 +637,37 @@ fn admit_pending(
     Ok(())
 }
 
+/// What the node that holds `id` (`<node>.<random>`: a ceremony, a consent or an account request)
+/// answers to `ask` on its internal route `path`; `None` when this node holds it. An id that names
+/// no replica is `unknown`.
+pub(crate) async fn ask_holder(
+    node: &Node,
+    id: &str,
+    path: &str,
+    ask: &Value,
+    unknown: fn() -> ApiError,
+) -> Result<Option<Value>, ApiError> {
+    let holder = id
+        .split_once('.')
+        .and_then(|(n, _)| n.parse::<u64>().ok())
+        .ok_or_else(unknown)?;
+    if holder == node.config.node_id {
+        return Ok(None);
+    }
+    let addr = node
+        .sys(|s| s.replica_node(&holder).map(|n| n.addr.clone()))
+        .ok_or_else(unknown)?;
+    node.peer_post(&addr, path, ask)
+        .await
+        .map(Some)
+        .map_err(|e| match e.downcast::<ApiError>() {
+            Ok(api) => api,
+            Err(e) => {
+                ApiError::unavailable(&format!("the node that holds this did not answer: {e}"))
+            }
+        })
+}
+
 fn unknown_challenge() -> ApiError {
     ApiError::bad_request(
         "UNKNOWN_CHALLENGE",
@@ -646,26 +677,10 @@ fn unknown_challenge() -> ApiError {
 
 /// The ceremony `id` names, taken from this node or the node that began it.
 async fn take_pending(node: &Node, id: &str) -> Result<Pending, ApiError> {
-    let holder = id
-        .split_once('.')
-        .and_then(|(n, _)| n.parse::<u64>().ok())
-        .ok_or_else(unknown_challenge)?;
-    let p = if holder == node.config.node_id {
-        take_local(node, id)?
-    } else {
-        let addr = node
-            .sys(|s| s.replica_node(&holder).map(|n| n.addr.clone()))
-            .ok_or_else(unknown_challenge)?;
-        let v = node
-            .peer_post(&addr, "internal/challenge/take", &json!({ "id": id }))
-            .await
-            .map_err(|e| match e.downcast::<ApiError>() {
-                Ok(api) => api,
-                Err(e) => ApiError::unavailable(&format!(
-                    "the node that began this ceremony did not answer: {e}"
-                )),
-            })?;
-        serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?
+    let ask = json!({ "id": id });
+    let p = match ask_holder(node, id, "internal/challenge/take", &ask, unknown_challenge).await? {
+        None => take_local(node, id)?,
+        Some(v) => serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?,
     };
     if p.expires() <= now_secs() {
         return Err(ApiError::bad_request(

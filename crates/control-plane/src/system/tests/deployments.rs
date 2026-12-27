@@ -3225,6 +3225,14 @@ fn an_organization_the_secret_is_not_granted_to_keeps_its_use_under_per_org() {
     let used = m.state.secret_use("API_KEY", Some(&org), 202_612);
     assert_eq!(used.units, [("tokens_in:*".to_owned(), 40)].into());
 
+    // A grant of its own that ends leaves the count: a deployment's grant still reaches it.
+    let version = *m.state.deployments.operator_secrets_version;
+    let grant = grant_cmd("API_KEY", org.clone(), version + 1, Value::Null);
+    let _ok = m.run_unproven(grant).unwrap();
+    let revoke = revoke_cmd("API_KEY", org.clone(), version + 2, Value::Null);
+    let _ok = m.run_unproven(revoke).unwrap();
+    assert_eq!(m.state.secret_use("API_KEY", Some(&org), 202_612), used);
+
     let _ok = m
         .run_unproven(SystemCmd::NoteOperatorSecretUse {
             uses: vec![spent(&org, 202_701, 1, &[])],

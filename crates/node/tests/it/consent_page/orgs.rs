@@ -802,3 +802,62 @@ async fn an_apps_frontend_adds_other_apps_on_the_page() {
     let made = in_mail.post("apps", inbox).await.unwrap();
     assert!(made["appId"].is_string(), "{made}");
 }
+
+/// Where one app is only its own people's, an app added is too: nobody else gets it, and the
+/// apps open to everyone stay open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_added_beside_a_closed_one_is_its_own_peoples_and_closes_no_other() {
+    let mut s = Server::start().await;
+    let org = s.org.clone();
+    let (crm, mail) = ("com.test.crm", "com.test.mail");
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[12; 32]);
+    for package in [crm, mail] {
+        let (mpk, _) = release_of(
+            package,
+            "1.0.0",
+            &kv_wasm(),
+            &publisher,
+            &Declares::default(),
+        );
+        let _r = s.alice.packages().upload(mpk, Some(&org)).await.unwrap();
+    }
+    let mut key = SoftAuthenticator::with_key(&s.alice_page, "localhost", ORIGIN);
+    let apps = json!([
+        { "package": PACKAGE, "join": "invite", "keep": [] },
+        { "package": crm, "join": "everyone" },
+    ]);
+    let made = s
+        .alice
+        .post_confirmed(
+            &format!("orgs/{org}/app-teams"),
+            json!({ "apps": apps }),
+            &mut key,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made["mode"], "shared", "{made}");
+    let open = made["teams"][1]["teamId"].as_str().unwrap().to_owned();
+
+    s.alice_page = SoftAuthenticator::with_key(&key, "localhost", &origin(&s.c.urls[1]));
+    let (model, _, result) = approved(
+        &s.c,
+        &s.alice_app,
+        &s.back,
+        "addApps",
+        json!({ "org": org, "packages": [mail] }),
+        &mut s.alice_page,
+    )
+    .await;
+    assert_eq!(result["outcome"]["mode"], "shared", "{result}");
+    let added = result["outcome"]["teams"][0]["teamId"].as_str().unwrap();
+    let o = s.org_until(|o| o["teams"].get(added).is_some()).await;
+    assert_eq!(o["teams"][&open]["join"], "everyone", "{o}");
+    let team = &o["teams"][added];
+    assert_eq!(team["join"], "invite", "{o}");
+    assert_eq!(team["members"], json!({ &s.alice_id: true }), "{o}");
+    assert_eq!(
+        model["points"][1],
+        "You can use each one, and so can whoever gets every app added later. You choose who else does.",
+        "{model}"
+    );
+}

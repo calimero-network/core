@@ -8724,6 +8724,8 @@ pub enum SystemCmd {
     /// The operator sets every name packages are served at under the apps domain
     /// ([`Packages::app_names`], name -> package), signed over `cluster / __app_names /
     /// { names }`: the whole map, so a name left out is gone.
+    ///
+    /// Spec: [Named hosts](https://calimero-network.github.io/core/protocol/packages/#named-hosts)
     SetAppNames {
         names: BTreeMap<String, String>,
         #[serde(default)]

@@ -1573,18 +1573,13 @@ fn not_opened(why: &str) -> ApiError {
     ApiError::new(403, "APP_NOT_APPROVED", why)
 }
 
-/// Open the app `page` binds to for the holder of refresh token `token`, in the token's session:
-/// a session of the app's own, bound to its holder key. The passkey that opened the token's
-/// session approved it ([`RefreshRecord::opens`]), which the log judges again; here, on fresh
-/// system state, that the passkey is still the account's and answers on the app's site, and that
-/// one publisher signs both packages, so no app opens another's. The token is not spent.
-/// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
-pub(crate) async fn open_app_session(
+/// The live session of refresh token `token`, whose holder `holder_proof` proves, on fresh
+/// state: who [`open_app_session`] opens an app for. Spends nothing.
+pub(crate) async fn opener_session(
     node: &Node,
     token: &str,
     holder_proof: Option<&crate::types::HolderProof>,
-    page: &PageBinding,
-) -> Result<Value, ApiError> {
+) -> Result<RefreshRecord, ApiError> {
     let from = b64url(&sha256(token.as_bytes()));
     if let Some(k) = crate::system::shard::refresh_shard(token) {
         node.host_session_now(k).await;
@@ -1612,6 +1607,23 @@ pub(crate) async fn open_app_session(
         return Err(wrong_node());
     }
     check_holder(&rec, &from, holder_proof)?;
+    Ok(rec)
+}
+
+/// Open the app `page` binds to for the holder of refresh token `token`, in the token's session
+/// `rec` ([`opener_session`]):
+/// a session of the app's own, bound to its holder key. The passkey that opened the token's
+/// session approved it ([`RefreshRecord::opens`]), which the log judges again; here, on fresh
+/// system state, that the passkey is still the account's and answers on the app's site, and that
+/// one publisher signs both packages, so no app opens another's. The token is not spent.
+/// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
+pub(crate) async fn open_app_session(
+    node: &Node,
+    token: &str,
+    rec: &RefreshRecord,
+    page: &PageBinding,
+) -> Result<Value, ApiError> {
+    let from = b64url(&sha256(token.as_bytes()));
     let target = &page.from;
     let (Some(opener), true) = (&rec.app, rec.opens.contains(&target.package)) else {
         return Err(not_opened(

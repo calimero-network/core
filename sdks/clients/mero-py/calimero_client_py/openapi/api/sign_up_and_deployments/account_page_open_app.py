@@ -112,12 +112,12 @@ def sync_detailed(
     session whose passkey approved it (`login/begin { opens }`): `refreshToken` is that session's, with
     its `holderProof` as on `/auth/refresh`, and it is not spent (a superseded one is `401`: refresh
     first). Answers `redirect`, the request's `returnTo` with the app's session sealed to the app's
-    `sealKey` in its fragment, as the account page answers, so the caller never reads that session. The
+    `sealKey` in its fragment, as the account page answers, so whoever made the request reads that. The
     app's session is bound to its package and its own holder key and belongs to the same browser
     session: signing out, or removing the passkey, ends both. `403 APP_NOT_APPROVED`: the passkey did
     not approve the package, another publisher signs it, or the passkey was made for another site; the
-    app then signs in itself. Any node takes it. The request is used up whatever this answers, except by
-    one that names no sign-in request.
+    app then signs in itself. Any node takes it. The request is used up unless this refuses the session
+    first, or it names no sign-in request.
 
     **Who:** anyone.
 
@@ -157,12 +157,12 @@ def sync(
     session whose passkey approved it (`login/begin { opens }`): `refreshToken` is that session's, with
     its `holderProof` as on `/auth/refresh`, and it is not spent (a superseded one is `401`: refresh
     first). Answers `redirect`, the request's `returnTo` with the app's session sealed to the app's
-    `sealKey` in its fragment, as the account page answers, so the caller never reads that session. The
+    `sealKey` in its fragment, as the account page answers, so whoever made the request reads that. The
     app's session is bound to its package and its own holder key and belongs to the same browser
     session: signing out, or removing the passkey, ends both. `403 APP_NOT_APPROVED`: the passkey did
     not approve the package, another publisher signs it, or the passkey was made for another site; the
-    app then signs in itself. Any node takes it. The request is used up whatever this answers, except by
-    one that names no sign-in request.
+    app then signs in itself. Any node takes it. The request is used up unless this refuses the session
+    first, or it names no sign-in request.
 
     **Who:** anyone.
 
@@ -197,12 +197,12 @@ async def asyncio_detailed(
     session whose passkey approved it (`login/begin { opens }`): `refreshToken` is that session's, with
     its `holderProof` as on `/auth/refresh`, and it is not spent (a superseded one is `401`: refresh
     first). Answers `redirect`, the request's `returnTo` with the app's session sealed to the app's
-    `sealKey` in its fragment, as the account page answers, so the caller never reads that session. The
+    `sealKey` in its fragment, as the account page answers, so whoever made the request reads that. The
     app's session is bound to its package and its own holder key and belongs to the same browser
     session: signing out, or removing the passkey, ends both. `403 APP_NOT_APPROVED`: the passkey did
     not approve the package, another publisher signs it, or the passkey was made for another site; the
-    app then signs in itself. Any node takes it. The request is used up whatever this answers, except by
-    one that names no sign-in request.
+    app then signs in itself. Any node takes it. The request is used up unless this refuses the session
+    first, or it names no sign-in request.
 
     **Who:** anyone.
 
@@ -240,12 +240,12 @@ async def asyncio(
     session whose passkey approved it (`login/begin { opens }`): `refreshToken` is that session's, with
     its `holderProof` as on `/auth/refresh`, and it is not spent (a superseded one is `401`: refresh
     first). Answers `redirect`, the request's `returnTo` with the app's session sealed to the app's
-    `sealKey` in its fragment, as the account page answers, so the caller never reads that session. The
+    `sealKey` in its fragment, as the account page answers, so whoever made the request reads that. The
     app's session is bound to its package and its own holder key and belongs to the same browser
     session: signing out, or removing the passkey, ends both. `403 APP_NOT_APPROVED`: the passkey did
     not approve the package, another publisher signs it, or the passkey was made for another site; the
-    app then signs in itself. Any node takes it. The request is used up whatever this answers, except by
-    one that names no sign-in request.
+    app then signs in itself. Any node takes it. The request is used up unless this refuses the session
+    first, or it names no sign-in request.
 
     **Who:** anyone.
 

@@ -2030,9 +2030,11 @@ fn change_operator_grant(
     } else {
         secret.grants.remove(&grantee)
     };
+    // Another grant may still reach the organization, and its `perOrg` month goes on.
+    let spent_goes = !grant && !secret.limits.keeps_ungranted(&grantee);
     let out = json!(OperatorSecretView::of(name, secret));
     if changed {
-        if !grant {
+        if spent_goes {
             state.forget_secret_use(name, &grantee);
         }
         *state.deployments.operator_secrets_version += 1;

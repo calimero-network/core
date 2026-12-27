@@ -55,6 +55,8 @@ pub struct Packages {
     /// Names the operator gave packages under the apps domain (`SetAppNames`): name ->
     /// package, whose site `{name}.{apps_domain}` is. Left out when empty, so state from
     /// before reads and writes as it did.
+    ///
+    /// Spec: [Named hosts](https://calimero-network.github.io/core/protocol/packages/#named-hosts)
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub app_names: TrackedMap<String, String>,
 }

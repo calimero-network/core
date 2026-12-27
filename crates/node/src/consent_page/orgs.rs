@@ -1140,8 +1140,10 @@ fn add_apps(
             package,
             name: Some(name),
             instances: None,
-            join: None,
-            keep: None,
+            // Closed on its own (`keep` nobody: its lead and whoever gets every app are in it
+            // anyway), so the step closes no other team.
+            join: shared.then_some(crate::types::TeamJoin::Invite),
+            keep: shared.then(Vec::new),
             child_teams: None,
         });
     }
@@ -1166,7 +1168,7 @@ fn add_apps(
     // The page's main view shows the first two points: every app, and who can use them.
     let mut points = vec![format!("{name} gets {}.", listed.join(", "))];
     points.push(if shared {
-        "You can use each one, and choose who else does.".to_owned()
+        "You can use each one, and so can whoever gets every app added later. You choose who else does.".to_owned()
     } else {
         format!("Everyone in {name} can use them, except its guests.")
     });
@@ -1675,8 +1677,8 @@ pub(super) async fn act(
         }
         OrgAction::Rename { org, name, .. } => rename_org(node, p, org, name, confirm).await?,
         OrgAction::Delete { org, .. } => delete_org(node, p, org, confirm).await?,
-        OrgAction::AddApps { org, apps, shared } => {
-            scope_apps(node, p, org, Some(apps), Some(shared), confirm).await?
+        OrgAction::AddApps { org, apps, .. } => {
+            scope_apps(node, p, org, Some(apps), Some(false), confirm).await?
         }
         OrgAction::SetCapabilities {
             org,

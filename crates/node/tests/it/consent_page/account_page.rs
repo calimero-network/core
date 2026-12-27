@@ -1347,6 +1347,12 @@ async fn one_approval_opens_the_publishers_other_apps() {
     .await
     .unwrap();
     let url = made["url"].as_str().unwrap().to_owned();
+    let model = Page::new(&url).model().await;
+    assert_eq!(
+        model["opens"],
+        json!([{ "package": SISTER, "name": "Notes" }, { "package": STRANGER, "name": "Notes" }]),
+        "the person sees what the passkey approves: {model}"
+    );
     let mut pk = SoftAuthenticator::new("localhost", &origin(&url));
     let (code, done) = sign_up_on_page(&Page::new(&url), &mut pk).await;
     assert_eq!(code, 200, "{done}");
@@ -1390,13 +1396,30 @@ async fn one_approval_opens_the_publishers_other_apps() {
     ] {
         let (e, id) = open(&c, 1, package, &app, token, proof).await.unwrap_err();
         assert!(e.starts_with(why), "{package}: {e}");
-        // Used up, whatever it answered.
-        let again = json!({ "refreshToken": token, "holderProof": keys.proof(token) });
-        let e = post(&c.client(1), &format!("account/requests/{id}/open"), again)
+        // A session refused leaves the request for the retry; an app refused has used it up.
+        let again = json!({ "refreshToken": first.refresh_token, "holderProof": keys.proof(&first.refresh_token) });
+        let again = post(&c.client(1), &format!("account/requests/{id}/open"), again).await;
+        if why.starts_with("401") {
+            assert!(again.unwrap()["redirect"].is_string());
+        } else {
+            let e = again.unwrap_err().to_string();
+            assert!(e.starts_with("404"), "{e}");
+        }
+    }
+
+    // A list of apps to open: names, at most 32, for a session bound to a holder key.
+    let many: Vec<String> = (0..33).map(|i| format!("com.example.app{i}")).collect();
+    for opens in [json!(many), json!([""])] {
+        let e = request(&c, &keys, &back, "signIn", json!({ "opens": opens }))
             .await
             .unwrap_err();
-        assert!(e.to_string().starts_with("404"), "{e}");
+        assert!(e.to_string().starts_with("400 BAD_OPENS"), "{e}");
     }
+    let unheld = json!({ "opens": [SISTER] });
+    let e = post(&c.client(1), "auth/passkey/login/begin", unheld)
+        .await
+        .unwrap_err();
+    assert!(e.to_string().starts_with("400 BAD_OPENS"), "{e}");
 
     // Turned off: the session goes on and opens nothing more, for good.
     let mut token = token;

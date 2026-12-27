@@ -184,10 +184,10 @@ To be opened, an app's page makes a `signIn` account request as it would for
 holder key and seal key, and sends the person to the page that holds the
 session. That page answers the request with its refresh token and holder proof
 (`POST /account/requests/{request}/open`), and the node sends the person back
-with a session of the app's own, sealed to the app's key. So the page that
-opens an app never reads the app's session, and gains nothing on the
-app's data: each session stays
-[bound to its package](#package-bound-sessions).
+with a session of the app's own, [bound to its package](#package-bound-sessions)
+and sealed to the key the request named. The session that opens an app gains
+nothing on that app's data itself. The node's page lists the apps before the
+person approves.
 
 The node opens an app only when
 
@@ -210,10 +210,13 @@ as any other. A session keeps at most 32 live tokens. A refresh that names
 off. Nothing else about the passkey changes: every change that asks for it
 still does.
 
-What it trusts: code running on the page that holds the session can open the
-approved apps while the person uses that page, without another prompt. A
-publisher leaves out of the list an app that should always ask, such as a
-password manager.
+What it trusts: **every app on the list is as safe as the opener**. An account
+request takes no session and the node does not judge which page made it, so code
+running on the page that holds the session can make a request for a listed app
+with keys of its own, open it, and read the app's session. It can then renew
+that session after the page is closed, until the session is ended. One
+publisher signs all of them, and a publisher leaves out of the list an app that
+must not depend on the opener, such as a password manager.
 
 This is the `openApps` feature (1.0.3): below that cluster version a sign-in
 naming `opens` is refused `409 FEATURE_NOT_ACTIVE`, and the client signs in

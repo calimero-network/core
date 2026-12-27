@@ -126,7 +126,7 @@
   }
   function finished() {
     document.querySelector(".sheet").classList.add("finished");
-    ["who", "lede", "name-box", "actions", "meta"].forEach(function (k) { $(k).hidden = true; });
+    ["who", "lede", "opens", "name-box", "actions", "meta"].forEach(function (k) { $(k).hidden = true; });
     $("done").hidden = false;
     $("headline").textContent = signUp() ? "Account created" : "Signed in";
     $("status").textContent = "Returning you to the app…";
@@ -187,7 +187,7 @@
   }
   function offerSetup(body) {
     setup = { key: body.setup.key, redirect: body.redirect };
-    ["lede", "name-box", "actions", "meta"].forEach(function (k) { $(k).hidden = true; });
+    ["lede", "opens", "name-box", "actions", "meta"].forEach(function (k) { $(k).hidden = true; });
     $("headline").textContent = "Account created";
     var name = (model.app && (model.app.name || model.app.package)) || "the app";
     $("lede").textContent = "Before you go back to " + name + ", add a way back into your account. You can do this later too.";
@@ -230,6 +230,12 @@
       $("go-label").textContent = "Sign in with a passkey";
     }
     $("lede").hidden = false;
+    // What the passkey approves with the sign-in: every app, by its package too.
+    var opens = (m.opens || []).map(function (o) { return o.name ? o.name + " (" + o.package + ")" : o.package; });
+    if (opens.length) {
+      $("opens").textContent = name + " can then also open " + opens.join(", ") + " in this browser, without your passkey again.";
+      $("opens").hidden = false;
+    }
     $("returns").textContent = "Returns to " + hostOf(app.returnOrigin);
     var at = new Date(m.expiresAt * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
     $("expires").textContent = "Open until " + at;
