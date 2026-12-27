@@ -1532,6 +1532,67 @@ async fn a_node_that_runs_again_deletes_the_group_an_app_left() {
     w.holds("later", &expected).await;
 }
 
+/// A node that stops before the data of a deleted app's group is gone deletes it once it runs again,
+/// and keeps a stored group that it did not note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_runs_again_deletes_the_group_of_a_deleted_app() {
+    let mut w = world(|_| {}).await;
+    let (old, stops, goes_on) = (w.group(), (w.at + 1) % 3, (w.at + 2) % 3);
+    w.node(stops).stop_move_at(Some("removing"), false);
+    let _deleted = w.alice.apps().delete(&w.app).await.unwrap();
+    let held = || w.node(stops).move_held_at() == Some("removing");
+    crate::harness::poll::until(LONG, "its data is about to go", held).await;
+    assert_eq!(w.node(stops).noted_groups(), [old]);
+    let not_noted = old + 100;
+    let machine = AppMachine::new(w.app.clone());
+    let started = w.node(stops).engine.start_group(not_noted, machine).await;
+    let alone = &w.node(stops).config;
+    let alone = BTreeMap::from([(alone.node_id, alone.public_url.clone())]);
+    started.unwrap().initialize(alone).await.unwrap();
+    assert!(stores(&w, stops, not_noted));
+    gone_from(&w, goes_on, old).await;
+    w.c.stop(stops).await;
+    w.c.restart(stops, |_| {}).await;
+    gone_from(&w, stops, old).await;
+    // Another pass over the notes, which ends the one before.
+    w.node(stops).note_left_group(old, &w.app);
+    gone_from(&w, stops, old).await;
+    assert!(stores(&w, stops, not_noted));
+}
+
+/// A note whose app's organization does not answer keeps no group from its start, and is asked about
+/// for `read_wait` at most.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_note_without_an_answer_holds_up_no_start() {
+    let mut w = world(|_| {}).await;
+    let (at, unused) = (w.at, w.group() + 1);
+    let org = w.node(at).sys(|s| s.apps.records[&w.app].org.clone());
+    let tenant = w.node(at).sys(|s| s.tenant_groups[&org]);
+    w.node(at).hold_confirmed(true);
+    let answer = w.node(at).group_out_of_use(unused, &w.app);
+    let answer = tokio::time::timeout(LONG, answer).await;
+    w.node(at).hold_confirmed(false);
+    assert_eq!(answer, Ok(None));
+
+    let urls: Vec<_> = (w.c.configs.iter()).map(|c| c.public_url.clone()).collect();
+    for url in &urls {
+        calimero_node::testing::silence_raft(url, tenant, true);
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await; // longer than a lease
+    w.node(at).note_left_group(unused, &w.app);
+    let began = tokio::time::Instant::now();
+    w.c.restart(at, |c| c.read_wait = Duration::from_secs(10))
+        .await;
+    let hosts = || w.node(at).hosts_tenant(&org);
+    crate::harness::poll::until(LONG, "the organization's group runs", hosts).await;
+    let took = began.elapsed();
+    assert_eq!(w.node(at).noted_groups(), [unused]);
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    for url in &urls {
+        calimero_node::testing::silence_raft(url, tenant, false);
+    }
+}
+
 /// An undo whose seed stops at its second read ends once that runs again, and says as of when its
 /// values are where the group left was not there to ask. That group goes from the seed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1639,7 +1700,7 @@ async fn only_the_group_left_goes_from_a_node_that_runs_again() {
 /// is no app's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_group_in_use_is_not_one_an_app_left() {
-    let w = world(|_| {}).await;
+    let w = world_of(1, |_| {}).await;
     let (on, now) = (Arc::clone(w.node(w.at)), w.group());
     let next = now + 1; // what a restore gives the app
     assert_eq!(on.group_out_of_use(next, &w.app).await, Some(true));

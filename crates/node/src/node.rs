@@ -6604,7 +6604,6 @@ impl Node {
         }
         self.start_stored_groups().await;
         self.stop_read_groups().await;
-        self.drop_noted_groups().await;
         // Stop groups this node no longer replicates.
         let left = self.app_groups_left(None).await;
         let until = tokio::time::Instant::now() + REMOVE_COPIES_FOR;
@@ -6631,7 +6630,7 @@ impl Node {
                 continue;
             }
             let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
-            let _gone = self.stop_app_group(group, stopped).await;
+            self.drop_left(group, stopped).await;
         }
         self.engines
             .keep_cuts_of(|app| self.hosted_even_empty(app).is_some());
@@ -6692,6 +6691,8 @@ impl Node {
             .await;
         }
         self.prune_deleted_tenants().await;
+        // Last: it asks the organizations' groups, which this pass starts.
+        self.drop_noted_groups().await;
     }
 
     /// Stop hosting the tenant groups of organizations root no longer names (deleted), and

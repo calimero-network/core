@@ -21,7 +21,7 @@ use crate::types::AppId;
 const LEFT_FOR: Duration = Duration::from_secs(10);
 const NOTED: &str = "left-groups"; // the row of this node's store
 
-/// The groups this node took out to wait for a seed, each with its app, until their data is gone.
+/// The groups this node took out as no app uses them, each with its app, until their data is gone.
 type Noted = BTreeMap<GroupId, AppId>;
 
 pub(super) type LeftGroups = Mutex<AllLeft>;
@@ -54,20 +54,20 @@ impl Node {
     }
 
     /// Take `group`, which its app left, out of the app groups and let it wait for the seed of the
-    /// restore the app is under. `false`: there is none; stop it. Noted first, as this node may stop
-    /// before that wait ends ([`Self::drop_noted_groups`]).
+    /// restore the app is under. `false`: there is none; stop it. Noted first either way, as this
+    /// node may stop before its data is gone ([`Self::drop_noted_groups`]).
     pub(super) async fn leave_to_its_seed(&self, group: GroupId) -> bool {
         let of_app = self.sys_machine(|m| m.app_of_group(group).is_some());
         let Some(g) = self.app_group(group).filter(|_| !of_app) else {
             return false;
         };
         let app_id = g.read_local(|m, _| m.app_id.clone());
-        if !self.under_restore(&app_id) {
-            return false;
-        }
         if let Err(e) = self.edit_noted(|noted| drop(noted.insert(group, app_id.clone()))) {
             warn!(group, error = %e, "a group an app left stays: that it was left is not recorded");
             return true;
+        }
+        if !self.under_restore(&app_id) {
+            return false;
         }
         g.end_proposals();
         // In here before it is out of there: the seed may ask in between.
@@ -80,15 +80,15 @@ impl Node {
         let _out = self.apps.write().ok().and_then(|mut a| a.remove(&group));
         g.read_local(|m, _| m.wake_streams());
         if let Some(earlier) = earlier {
-            self.drop_left(earlier.group).await;
+            self.drop_left(earlier.group.id(), Some(earlier.group))
+                .await;
         }
         true
     }
 
-    /// Stop `left` and delete its data, then its note. What fails is done again by a later pass.
-    async fn drop_left(&self, left: Arc<Group<AppMachine>>) {
-        let group = left.id();
-        if self.stop_app_group(group, Some(left)).await {
+    /// Stop `group` and delete its data, then its note. What fails is done again by a later pass.
+    pub(super) async fn drop_left(&self, group: GroupId, left: Option<Arc<Group<AppMachine>>>) {
+        if self.stop_app_group(group, left).await {
             self.forget_noted(group);
         }
     }
@@ -98,8 +98,12 @@ impl Node {
     }
 
     fn edit_noted(&self, edit: impl FnOnce(&mut Noted)) -> eyre::Result<()> {
-        let mut noted = self.noted()?;
+        let before = self.noted()?;
+        let mut noted = before.clone();
         edit(&mut noted);
+        if noted == before {
+            return Ok(());
+        }
         self.disk().put_node_meta(NOTED, &noted)
     }
 
@@ -109,7 +113,7 @@ impl Node {
         }
     }
 
-    /// Delete the groups this node noted as left and does not run: it stopped while they waited.
+    /// Delete the groups this node noted as left and does not run: it stopped before they were gone.
     /// Only once [`Self::out_of_use`] confirms it; the later passes ask again.
     pub(super) async fn drop_noted_groups(&self) {
         let noted = match self.noted() {
@@ -138,12 +142,14 @@ impl Node {
     }
 
     /// Whether no app uses `group`, which `app_id` left, by a confirmed read of root and of the
-    /// app's organization; `None` where one of them does not answer.
+    /// app's organization; `None` where they do not answer within `Config::read_wait`.
     async fn out_of_use(&self, group: GroupId, app_id: &str) -> Option<bool> {
         if !is_app_group(group) {
             return Some(false);
         }
-        let left = match Box::pin(self.app_now(app_id, &[])).await {
+        let now = Box::pin(self.app_now(app_id, &[]));
+        let now = tokio::time::timeout(self.config.read_wait, now).await;
+        let left = match now.ok()? {
             Ok((app, _org)) => app.group != group,
             Err(e) if e.status == 404 => true,
             Err(_) => return None,
@@ -166,7 +172,7 @@ impl Node {
             }
             let left = self.left().waiting.remove(&app_id);
             if let Some(left) = left {
-                self.drop_left(left.group).await;
+                self.drop_left(left.group.id(), Some(left.group)).await;
             }
         }
     }
