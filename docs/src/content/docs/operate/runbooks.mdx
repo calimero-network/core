@@ -443,8 +443,9 @@ If a move of the app is unfinished (`moving` there), [end it](#move-an-apps-repl
    A backup at a later entry that was damaged or removed can keep a restore without a name refused until its node writes another,
    in an idle app until the next write. Naming another good backup gets past this refusal.
 
-   `404 BACKUP_NOT_FOUND` says that this node holds no backup of the app's present group.
-   Another node may hold the newest: `newestBackup` in `ops status` names it, and the message too where the node knows of it.
+   Without `--backup`, `404 BACKUP_NOT_FOUND` says that this node holds no backup of the app's present group.
+   Another node may hold one. The message names the newest where this node knows of it.
+   Otherwise look at `newestBackup` in `ops status` of each node that holds the app, and in their `--backup-dir`, before you name one of an earlier group.
    Right after a restore, or an undo that moved the app, no node has one yet: name one of an earlier group.
 
    While an earlier restore of the app is not done, it takes the backup that restore

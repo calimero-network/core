@@ -658,8 +658,8 @@ pub(super) async fn ops_restore(
                     .and_then(|g| node.app_backup(&g).1)
                     .filter(|b| b.node != me);
                 let elsewhere = newest.map_or_else(
-                    || "another node may hold the app's newest, which `newestBackup` in `ops status` names".into(),
-                    |b| format!("the newest known to be right is {}", b.elsewhere(app.group)),
+                    || "another node may hold one: look at `newestBackup` in `ops status` of each node that holds the app, and in their backup directories".into(),
+                    |b| format!("the newest this node knows to be right is {}", b.elsewhere(app.group)),
                 );
                 BackupError::NotFound(format!(
                     "{of} in its present group {}; {elsewhere}; a backup of an earlier group is \
