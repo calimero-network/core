@@ -1155,7 +1155,10 @@ async fn a_release_that_kept_no_methods_is_judged_by_its_manifest_once_the_featu
         || async {
             let logged = node.sys(|s| s.cluster_version.clone());
             match logged.as_deref() {
-                Some(v) if v >= "1.0.2" => Ok(()),
+                // Numeric, not text: "1.0.13" sorts below "1.0.2" as a string.
+                Some(v) if calimero_control_plane::system::compare_versions(v, "1.0.2").is_ge() => {
+                    Ok(())
+                }
                 _ => Err(logged),
             }
         },
