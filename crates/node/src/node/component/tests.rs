@@ -129,7 +129,7 @@ fn an_app_takes_refs_only_up_to_its_blob_limit() {
 #[test]
 fn bytes_go_only_to_an_app_of_the_organization_the_release_names() {
     let s = sending_state(&[]);
-    assert_eq!(xcall_bytes_refusal(&s, "sender", "peer"), None);
+    assert_eq!(xcall_bytes_refusal(&s, false, "sender", "peer"), None);
     for (to, why) in [
         ("far", "the apps are not in the same organization"),
         (
@@ -139,7 +139,11 @@ fn bytes_go_only_to_an_app_of_the_organization_the_release_names() {
         ("sender", "an app cannot send bytes to itself"),
         ("nobody", "the target app does not exist"),
     ] {
-        assert_eq!(xcall_bytes_refusal(&s, "sender", to), Some(why), "{to}");
+        assert_eq!(
+            xcall_bytes_refusal(&s, false, "sender", to),
+            Some(why),
+            "{to}"
+        );
     }
 }
 
@@ -148,10 +152,13 @@ fn a_receiver_that_declares_egress_takes_bytes_only_from_a_sender_that_declares_
     let both = sending_state(&["sender", "peer"]);
     let only_sender = sending_state(&["sender"]);
     let only_receiver = sending_state(&["peer"]);
-    assert_eq!(xcall_bytes_refusal(&both, "sender", "peer"), None);
-    assert_eq!(xcall_bytes_refusal(&only_sender, "sender", "peer"), None);
+    assert_eq!(xcall_bytes_refusal(&both, false, "sender", "peer"), None);
     assert_eq!(
-        xcall_bytes_refusal(&only_receiver, "sender", "peer"),
+        xcall_bytes_refusal(&only_sender, false, "sender", "peer"),
+        None
+    );
+    assert_eq!(
+        xcall_bytes_refusal(&only_receiver, false, "sender", "peer"),
         Some("the target declares bytes.egress and the sending release does not")
     );
 }

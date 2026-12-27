@@ -40,7 +40,9 @@ use tracing::{info, warn};
 use crate::app::{AppMachine, Status};
 use crate::attest::{kms_report_data, report_data, AttestationDoc};
 use crate::error::ApiError;
-use crate::node::{CallRequest, EventPlace, Issuer, JobAttestError, Node, Releases, ViewRequest};
+use crate::node::{
+    CallRequest, EventPlace, Issuer, JobAttestError, Node, Releases, ViewRequest, SYS_FRESH_RETRY,
+};
 use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};
 use crate::system::{
@@ -869,40 +871,36 @@ impl Principal {
             .ok_or_else(|| ApiError::unauthenticated("sign in first"))
     }
 
-    /// Whether `gate`, which admitted this principal to `app_id` with method `*`, still
+    /// Whether `gate`, which admitted this principal to `app` with method `*`, still
     /// would on `s`, the facts that can change since judged again: the session not ended
     /// and its passkey, origin and issuing release still holding; the API key not revoked
     /// or expired; the account still reaching the app. What cannot change (a signature, the
     /// key's own scope) is not. A visitor opens only an event stream ([`EVENTS_GATE`]), and is
     /// still admitted while its public link admits visitors to `app_id`. A session token's
     /// own expiry does not end a stream: it is a refresh, not a revocation. For a stream,
-    /// through [`still_admitted`].
+    /// through [`still_admitted`]. `app` and `org` are the records the organization's own group
+    /// holds.
     fn admitted_on(
         &self,
-        s: &SystemState,
-        app_id: &str,
-        now: u64,
+        node: &Node,
+        app: &crate::types::AppRecord,
         org: Option<&crate::types::Org>,
     ) -> bool {
-        let Some(app) = s.apps.records.get(app_id) else {
-            return false;
-        };
+        let now = now_secs();
         if let Caller::Visitor { link, .. } = &self.caller {
-            return s
-                .public_link_admits(link, now)
-                .is_some_and(|(a, _)| a.app_id == app_id);
+            return app.access.admitting_link(link, org, now).is_some();
         }
-        let credential = match (&self.session, &self.api_key) {
+        let credential = |s: &SystemState| match (&self.session, &self.api_key) {
             (Some(c), _) => {
                 !s.sessions.is_revoked(&c.session)
                     && c.passkey
                         .as_ref()
                         .is_none_or(|k| s.accounts.credentials.get(k).as_ref() == Some(&c.account))
-                    && self.origin_admits(s, Some(app_id))
+                    && self.origin_admits(s, Some(&app.app_id))
                     && self
                         .issuer_release
                         .as_ref()
-                        .is_none_or(|r| s.release_may_hold(app, Some(r)))
+                        .is_none_or(|r| s.release_may_hold_in(app, Some(r), org))
             }
             (None, Some(k)) => {
                 k.expires_at > now
@@ -913,7 +911,8 @@ impl Principal {
             }
             (None, None) => !matches!(self.caller, Caller::Visitor { .. }),
         };
-        credential && self.reaches(s, app, org)
+        let site = self.site();
+        node.sys(credential) && admitted_by(node, (app, org), self.caller.account(), site.as_ref())
     }
 
     /// Whether this principal reaches `app` on `s`: through a grant to its account, or, a
@@ -1096,7 +1095,9 @@ impl Principal {
         // it may hold the data: a node on an unapproved release cannot mint
         // its way into an app.
         if let Some(release) = &self.issuer_release {
-            if !node.sys(|s| s.release_may_hold(app, Some(release))) {
+            if !node.sys_with_org(&app.org, |s, org| {
+                s.release_may_hold_in(app, Some(release), org)
+            }) {
                 return Err(ApiError::unauthenticated(
                     "this session was signed by a node whose release is not approved for this app; sign in again",
                 ));
@@ -2134,52 +2135,60 @@ fn init_state(state: &crate::app::AppState) -> Option<Result<(), Value>> {
 
 /// Whether `account` holds a read-only row in the team `app` belongs to, as this node
 /// applied it: the caller made it fresh. The record is read again from that state
-/// (`fresh_record`): the one in hand can predate a change of its access or owner.
+/// (`own_record`): the one in hand can predate a change of its access or owner. One that is
+/// gone or in another organization is written by nobody.
 pub fn read_only_in(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
     let Some(a) = account else {
         return false;
     };
-    // The caller's team membership lives in the app's organization on its own
-    // shard (its tenant group), not in this root state, so read it there
-    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    node.sys_with_org(&app.org, |s, org| {
-        let Some(app) = fresh_record(s, app) else {
-            return false;
-        };
-        org.is_some_and(|o| o.only_reads(a, app))
-    })
+    let Some(app) = own_record(node, app) else {
+        return true;
+    };
+    (node.org_of(&app.org)).is_some_and(|o| o.only_reads(a, &app))
 }
 
-/// `app`'s record as `s` holds it. A handler reads the record (`Node::app`) before
-/// `gate` makes the request's read-index round, so on a follower behind, the one in
-/// hand can predate an owner, organization or access change committed through another
-/// node; every check made after `gate` reads it again here. `None`: deleted since.
+/// `app`'s record as its organization's own group holds it now ([`Node::authoritative_app`]),
+/// for every check made after a request's rounds: the one in hand can predate an owner or access
+/// change. `None`: deleted since, or in another organization than the one that was waited for.
 /// Regression: `a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfer`.
-fn fresh_record<'s>(
-    s: &'s SystemState,
+pub(crate) fn own_record(
+    node: &Node,
     app: &crate::types::AppRecord,
-) -> Option<&'s crate::types::AppRecord> {
-    s.apps.records.get(&app.app_id)
+) -> Option<crate::types::AppRecord> {
+    let now = node.authoritative_app(&app.app_id);
+    now.filter(|now| now.org == app.org)
 }
 
-/// Whether `account` may reach `app`, judged on the app's record as applied
-/// now. Handlers read the record before `principal` makes its fresh system
-/// read, so the record in hand can predate a grant or revocation committed
-/// through another node; this reads it again.
-fn reaches(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
-    let org = node.org_of(&app.org);
-    node.sys(|s| fresh_record(s, app).is_some_and(|now| s.may_reach(now, account, org.as_ref())))
-}
-
-/// As [`reaches`], for whoever `p` is: a site session reaches its instance through its site grant.
-fn principal_reaches(node: &Node, app: &crate::types::AppRecord, p: Option<&Principal>) -> bool {
-    let org = node.org_of(&app.org);
-    node.sys(|s| {
-        fresh_record(s, app).is_some_and(|now| match p {
-            Some(p) => p.reaches(s, now, org.as_ref()),
-            None => s.may_reach(now, None, org.as_ref()),
-        })
+/// Whether `account`, or a `site` session, may reach `app`, judged on the app's record as
+/// applied now ([`own_record`]).
+pub(crate) fn reaches(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    account: Option<&str>,
+    site: Option<&crate::origins::SiteSession>,
+) -> bool {
+    own_record(node, app).is_some_and(|app| {
+        let org = node.org_of(&app.org);
+        admitted_by(node, (&app, org.as_ref()), account, site)
     })
+}
+
+/// As [`reaches`], for whoever `p` is: `404` when it does not, `503` once the app left the
+/// organization that was waited for.
+fn require_reached(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    p: Option<&Principal>,
+) -> Result<(), ApiError> {
+    let app = own_record(node, app).ok_or_else(crate::node::not_caught_up)?;
+    let account = p.and_then(|p| p.caller.account());
+    let site = p.and_then(Principal::site);
+    let org = node.org_of(&app.org);
+    if admitted_by(node, (&app, org.as_ref()), account, site.as_ref()) {
+        Ok(())
+    } else {
+        Err(ApiError::not_found("no such app"))
+    }
 }
 
 async fn gate(
@@ -2262,9 +2271,7 @@ async fn gate_once(
     }
     let method = if method == EVENTS_GATE { "*" } else { method };
     p.within(node, app)?;
-    if !principal_reaches(node, app, Some(&p)) {
-        return Err(ApiError::not_found("no such app"));
-    }
+    require_reached(node, app, Some(&p))?;
     // A read-only row refuses what writes: a blob upload here, a call that
     // would write at commit (`Node::call_local`); v1 discarded such writes. Under a lease the
     // row may be gone already: refused here, the check runs again on rounds of its own.
@@ -2506,23 +2513,77 @@ async fn step_up(
 }
 
 /// For a stream `gate` let open: whether `p` would still be admitted to `app_id`
-/// (`Principal::admitted_on`), judged on fresh system state: a read-index round begun
-/// now, applied here ([`Node::sys_caught_up`]), so it holds every system write committed
-/// before what the stream is about to send, a removal or revocation committed through
-/// another node included. False ends the stream, as does a replica that cannot catch up in
-/// `Config::read_wait`; the subscriber opens it again through `gate`. Every stream judges
-/// each batch it sends with it (`local_events` with the same round, the presence stream,
-/// an event stream proxied from another replica), never only
-/// when it opened. Regressions: `a_removed_member_stops_receiving_presence`,
+/// (`Principal::admitted_on`), judged on fresh state ([`fresh_app`]), so it holds every
+/// change to its credential, the app or the organization committed before what the stream is
+/// about to send, a removal or revocation committed through another node included. False ends
+/// the stream, as does a replica that cannot catch up in `Config::read_wait`; the subscriber
+/// opens it again through `gate`. Every stream judges each batch it sends, never only when it
+/// opened: the presence and action streams with this, an event stream with
+/// [`fresh_app_for_events`]. Regressions: `a_removed_member_stops_receiving_presence`,
 /// `a_revoked_key_or_session_stops_its_event_and_presence_streams`,
 /// `a_removed_member_stops_receiving_a_runs_events`.
 pub(crate) async fn still_admitted(node: &Node, p: &Principal, app_id: &str) -> bool {
-    let org = node
-        .sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
-    node.sys_caught_up().await
-        && node.sys(|s| p.admitted_on(s, app_id, now_secs(), org.as_ref()))
-        && session_live(node, p).await
+    matches!(fresh_app(node, Some(p), app_id).await, Ok(Some(_)))
+}
+
+/// What a stream is judged on: the app and its organization.
+type Reached = (crate::types::AppRecord, Option<crate::types::Org>);
+
+/// This node could not judge: it did not catch up in `Config::read_wait`.
+struct Behind;
+
+/// [`fresh_app`] for an event stream, which keeps its place while it waits: a node behind is
+/// asked again until [`EVENTS_JUDGED_WITHIN`], a refusal ends the stream at once.
+async fn fresh_app_for_events(node: &Node, p: Option<&Principal>, app_id: &str) -> Option<Reached> {
+    let judged = async {
+        loop {
+            match fresh_app(node, p, app_id).await {
+                Ok(reached) => return reached,
+                Err(Behind) => tokio::time::sleep(SYS_FRESH_RETRY).await,
+            }
+        }
+    };
+    let limit = node.events_judged_within(EVENTS_JUDGED_WITHIN);
+    tokio::time::timeout(limit, judged).await.ok().flatten()
+}
+
+/// The app and its organization for a stream about to send, on rounds begun now; `None` when the
+/// app is gone or `p` is not admitted to it, [`Behind`] past one `Config::read_wait` for all.
+async fn fresh_app(
+    node: &Node,
+    p: Option<&Principal>,
+    app_id: &str,
+) -> Result<Option<Reached>, Behind> {
+    let judged = async {
+        loop {
+            let session = async {
+                match p {
+                    Some(p) => session_live(node, p).await,
+                    None => true,
+                }
+            };
+            let (session, (caught_up, waited)) =
+                tokio::join!(session, node.caught_up_on(app_id, None, None));
+            if p.is_some_and(|p| session_revoked(node, p)) {
+                return Ok(None);
+            }
+            if !(session && caught_up) {
+                return Err(Behind);
+            }
+            // Moved while the session was waited for: its new organization is waited for too.
+            let app = match node.authoritative_app(app_id) {
+                Some(app) if waited.as_ref() == Some(&app.org) => app,
+                None if node.app_here(app_id).is_none() => return Ok(None),
+                _ => continue,
+            };
+            let org = node.org_of(&app.org);
+            let admitted = p.is_none_or(|p| p.admitted_on(node, &app, org.as_ref()));
+            return Ok(admitted.then_some((app, org)));
+        }
+    };
+    tokio::time::timeout(node.config.read_wait, judged)
+        .await
+        .unwrap_or(Err(Behind))
 }
 
 /// Whether `p`'s session (if it is one) is still unrevoked where its records
@@ -2532,29 +2593,36 @@ pub(crate) async fn session_live(node: &Node, p: &Principal) -> bool {
     let Some(c) = p.session.as_ref() else {
         return true;
     };
-    let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
-    node.session_fresh(&c.session).await
-        && !node.session_sys(&c.session, revoked)
-        && !node.sys(revoked)
+    node.session_fresh(&c.session).await && !session_revoked(node, p)
+}
+
+/// Whether `p`'s session (if it is one) is revoked in what this node applied.
+fn session_revoked(node: &Node, p: &Principal) -> bool {
+    p.session.as_ref().is_some_and(|c| {
+        let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
+        node.session_sys(&c.session, revoked) || node.sys(revoked)
+    })
 }
 
 /// How many events, or presence updates that arrived together, one freshness round
-/// ([`Node::sys_caught_up`]) covers.
+/// (`fresh_app`) covers.
 pub const MAX_EVENT_BATCH: u32 = 256;
+const EVENTS_JUDGED_WITHIN: Duration = Duration::from_secs(10); // longer than most elections last
 
 /// The app's events from `from`, then live, all read from the event ring: a stream keeps its
 /// place in it and reads on when the ring grows, by an entry or a snapshot.
 /// A component's event carries its audience and goes to `subscriber` (`None`: anonymous) only
 /// if the system state says it still reaches the app and is in the audience, so a member removed
 /// from the org or the team stops receiving at once. That state is fresh for each
-/// event: a read-index round begun after the event reached this replica, applied
-/// here ([`Node::sys_caught_up`]), so it holds every system write committed before
-/// the event's entry was, a removal committed on other nodes included, though this
-/// replica's system log lags its app log (the two are different logs). One round
+/// event: read-index rounds on root and the organization's group begun after the event
+/// reached this replica, applied here ([`fresh_app`]), so it holds every change committed
+/// before the event's entry was, a removal committed on other nodes included, though this
+/// replica's copies of those groups lag its app log (they are different logs). One round
 /// covers what the stream reads at once (at most [`MAX_EVENT_BATCH`] and
-/// `app::MAX_EVENTS_READ_BYTES`). When this replica cannot catch up in
-/// `Config::read_wait`, the stream ends: the subscriber resumes from the last id it
-/// got, judged afresh. With `principal` (a stream opened here, not one a peer asks for:
+/// `app::MAX_EVENTS_READ_BYTES`). While this replica cannot catch up the stream sends nothing
+/// and tries again ([`fresh_app_for_events`]); past that it ends, and the subscriber resumes
+/// from the last id it got, judged afresh.
+/// With `principal` (a stream opened here, not one a peer asks for:
 /// that peer judges its own), the same state judges the credential that opened it
 /// ([`still_admitted`]), so a revoked API key or an ended session ends it. An event of an
 /// app on wasmer has no audience and goes out as before. When the ring no longer holds an
@@ -2588,51 +2656,31 @@ async fn local_events(
                 return Some((missing, batch));
             }
             // Every event of the batch is here already: a round begun now names an
-            // index at or past every system write committed before any of them.
-            if !node.sys_caught_up().await {
-                return None;
-            }
-            if let Some(p) = principal.as_ref() {
-                if !session_live(&node, p).await {
-                    return None;
-                }
-            }
-            let org = node
-                .sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()))
-                .and_then(|o| node.org_of(&o));
-            node.sys(|s| {
-                if principal
-                    .as_ref()
-                    .is_some_and(|p| !p.admitted_on(s, &app, now_secs(), org.as_ref()))
-                {
-                    return None;
-                }
-                Some((
-                    missing,
-                    batch
-                        .into_iter()
-                        .filter(|e| match (&e.audience, visitor.as_deref()) {
-                            // A visitor hears only what is addressed to it, or its own run's
-                            // `caller` events; its link is judged above, or by the peer that
-                            // asked.
-                            (None, Some(_)) => false,
-                            (Some(audience), Some(key)) => {
-                                SystemState::visitor_hears(audience, e.visitor.as_deref(), key)
-                            }
-                            (None, None) => true,
-                            // Reach is judged already: above, or by the peer that asked.
-                            (Some(audience), None) => s.apps.records.get(&app).is_some_and(|a| {
-                                let (from, to) = (e.caller.as_deref(), subscriber.as_deref());
-                                if principal.is_some() || peer_judged {
-                                    s.hears(a, audience, from, to, org.as_ref())
-                                } else {
-                                    s.receives(a, audience, from, to, org.as_ref())
-                                }
-                            }),
-                        })
-                        .collect::<Vec<_>>(),
-                ))
-            })
+            // index at or past every change committed before any of them.
+            let (app, org) = fresh_app_for_events(&node, principal.as_ref(), &app).await?;
+            // Reach is judged already: above, or by the peer that asked.
+            let reached = principal.is_some()
+                || peer_judged
+                || admitted_by(&node, (&app, org.as_ref()), subscriber.as_deref(), None);
+            let heard = node.sys(|s| {
+                batch
+                    .into_iter()
+                    .filter(|e| match (&e.audience, visitor.as_deref()) {
+                        // A visitor hears only what is addressed to it, or its own run's `caller`
+                        // events; its link is judged above, or by the peer that asked.
+                        (None, Some(_)) => false,
+                        (Some(audience), Some(key)) => {
+                            SystemState::visitor_hears(audience, e.visitor.as_deref(), key)
+                        }
+                        (None, None) => true,
+                        (Some(audience), None) => {
+                            let (from, to) = (e.caller.as_deref(), subscriber.as_deref());
+                            reached && s.hears(&app, audience, from, to, org.as_ref())
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            });
+            Some((missing, heard))
         }
     });
     let stream = judged
@@ -2853,19 +2901,29 @@ fn grants_admit(
     if !tuned!(node, GRANTS_INSIDE, true) {
         return false;
     }
-    let Some(app) = node.authoritative_app(&app.app_id) else {
-        return false;
-    };
-    let org = node.org_of(&app.org);
-    let account_reaches = match (account, org.as_ref()) {
+    let app = node.authoritative_app(&app.app_id);
+    app.is_some_and(|app| {
+        let org = node.org_of(&app.org);
+        admitted_by(node, (&app, org.as_ref()), account, site)
+    })
+}
+
+/// [`grants_admit`] on the records of an app and its organization the latter's own group holds.
+fn admitted_by(
+    node: &Node,
+    (app, org): (&crate::types::AppRecord, Option<&crate::types::Org>),
+    account: Option<&str>,
+    site: Option<&crate::origins::SiteSession>,
+) -> bool {
+    let account_reaches = match (account, org) {
         (Some(a), Some(o)) if o.role(a).is_none() && !app.access.anyone() => {
-            let holder = guest_holder_of(node, &app);
+            let holder = guest_holder_of(node, app);
             (o.personal && app.access.names(a))
                 || (holder.access.names(a) && node.sys(|s| s.guests_allowed(&holder, Some(o))))
         }
-        _ => node.sys(|s| s.may_reach(&app, account, org.as_ref())),
+        _ => node.sys(|s| s.may_reach(app, account, org)),
     };
-    account_reaches || site.is_some_and(|x| node.sys(|s| s.site_reaches(&app, x)))
+    account_reaches || site.is_some_and(|x| node.sys(|s| s.site_reaches(app, x)))
 }
 
 /// Whether a caller is inside `app` for bytes egress: whoever may handle its files

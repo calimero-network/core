@@ -277,7 +277,7 @@ fn the_run_budget_is_per_second_and_slots_are_shared_by_key() {
     let free = runs.slot(key(None));
     *free.try_lock().unwrap() = Some(Arc::new(SharedRun {
         version: (5, 9),
-        answer: Ok(Value::Null),
+        answer: Arc::new(Ok(Value::Null)),
         read_set: ReadSet::default(),
         last_entry: 5,
         opened: false,
@@ -291,7 +291,7 @@ fn the_run_budget_is_per_second_and_slots_are_shared_by_key() {
 fn a_run_that_opened_files_is_not_taken_by_another_caller() {
     let run = |opened| SharedRun {
         version: (5, 9),
-        answer: Ok(Value::Null),
+        answer: Arc::new(Ok(Value::Null)),
         read_set: ReadSet::default(),
         last_entry: 5,
         opened,

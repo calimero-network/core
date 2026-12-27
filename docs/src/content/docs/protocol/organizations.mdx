@@ -890,7 +890,7 @@ Code: `SystemState::guest_reaches`, `guests_allowed`, `guest_holder`, `is_guest`
 
 ### Public links and visitors
 
-Code: `api/public_links.rs`, `types::Grant::Link`, `types::LinkGrant`, `SystemState::public_link`, `public_link_admits`, `public_link_count`.
+Code: `api/public_links.rs`, `types::Grant::Link`, `types::LinkGrant`, `SystemState::public_link`, `Access::admitting_link`, `public_link_count`.
 
 - A link is added with `Access::with_link`; `SystemState::public_link` finds it by key, called only for a visitor's request and when making one.
 - `SetAccess` keeps links with `Access::keeping_links`, and `check_grants` refuses a link in a list.

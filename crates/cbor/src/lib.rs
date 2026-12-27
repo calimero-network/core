@@ -10,6 +10,7 @@
 //!   written once and stored as written (log entries).
 //! - [`from_slice`] reads the first item of a slice, as ciborium did: tags before a typed
 //!   field skipped, byte strings readable as sequences, bytes after the item not read.
+//! - [`tagged_bytes`] finds the byte strings under one tag without keeping the item.
 //! - [`Value`] is any item, and [`Tagged`] a value under a required tag.
 //!
 //! Spec: [Costs and limits](https://calimero-network.github.io/core/build/collections/#costs-and-limits)
@@ -19,12 +20,14 @@
 mod de;
 mod error;
 mod float;
+mod scan;
 mod ser;
 mod tag;
 mod value;
 mod wire;
 
 pub use error::Error;
+pub use scan::tagged_bytes;
 pub use tag::Tagged;
 pub use value::Value;
 

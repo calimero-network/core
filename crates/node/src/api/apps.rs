@@ -1463,9 +1463,7 @@ async fn app_get(
                 crate::node::require_caught_up(fresh)?;
                 p.within(&node, &app)?;
             }
-            if !principal_reaches(&node, &app, p.as_ref()) {
-                return Err(ApiError::not_found("no such app"));
-            }
+            require_reached(&node, &app, p.as_ref())?;
             Ok((app, p))
         })
         .await?;
@@ -1810,7 +1808,7 @@ pub(crate) fn hidden_from(
     refused: ApiError,
 ) -> ApiError {
     let member = || account.is_some_and(|a| node.member_of_fresh(&app.org, a));
-    if reaches(node, app, account) || (refused.status == 503 && member()) {
+    if reaches(node, app, account, None) || (refused.status == 503 && member()) {
         refused
     } else {
         ApiError::not_found("no such app")
@@ -2509,7 +2507,7 @@ async fn app_delegations(
     let account = p.account()?;
     let source = node.app_caught_up(&source_id, p.sys_index).await?;
     p.within(&node, &source)?;
-    if !reaches(&node, &source, Some(&account)) {
+    if !reaches(&node, &source, Some(&account), None) {
         return Err(ApiError::not_found("no such app"));
     }
     let granted = node.sys(|s| {

@@ -12,6 +12,7 @@ use calimero_log::{
     lease_clock, BoxFuture, Engine, Group, GroupId, LeaseTime, Machine, NodeId, Proposal,
     ReadLease, RpcRequest, RpcResponse, SnapshotLease, Transport, WriteError,
 };
+use calimero_outbound::NoEgress;
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use futures_util::FutureExt as _;
 use serde::{Deserialize, Serialize};
@@ -27,7 +28,9 @@ use crate::error::ApiError;
 use crate::membership::{caught_up, grow_voters, SYSTEM_VOTERS};
 use crate::system::cluster_version::Feature;
 use crate::system::{output, Rejection, SystemCmd, SystemMachine, SystemState};
-use crate::types::{AppRecord, Caller, Executor as Kind, NodeRecord, NodeRole};
+use crate::types::{
+    now_secs, AppRecord, Caller, Executor as Kind, LinkGrant, NodeRecord, NodeRole,
+};
 use crate::usage::{Meter, Usage};
 
 mod auto_updates;
@@ -2981,6 +2984,17 @@ impl Node {
         sys_index: Option<u64>,
         org_index: Option<OrgIndex>,
     ) -> bool {
+        self.caught_up_on(app_id, sys_index, org_index).await.0
+    }
+
+    /// [`Node::caught_up_for`], and the organization it waited for last: the app may move again
+    /// once this answered.
+    pub(crate) async fn caught_up_on(
+        &self,
+        app_id: &str,
+        sys_index: Option<u64>,
+        org_index: Option<OrgIndex>,
+    ) -> (bool, Option<crate::types::OrgId>) {
         let org_now = || self.app_here(app_id).map(|a| a.org);
         let wait = async {
             let root = match sys_index {
@@ -2989,6 +3003,7 @@ impl Node {
             };
             // Read after root's wait: the organization the app is in now.
             let mut org = org_now().filter(|_| root);
+            let mut last = None;
             while let Some(waited) = org {
                 let wait = CatchUp::on(self.tenant_group_of(&waited));
                 let caught_up = match (org_index, self.hosted_tenant(&waited)) {
@@ -3001,16 +3016,17 @@ impl Node {
                     _ => self.org_caught_up(&waited, Duration::ZERO).await,
                 };
                 if !wait.ended(caught_up) {
-                    return false;
+                    return (false, None);
                 }
                 // Moved during the wait: the new organization is waited for too.
                 org = org_now().filter(|now| *now != waited);
+                last = Some(waited);
             }
-            root && !self.left_unseen(app_id)
+            (root && !self.left_unseen(app_id), last)
         };
         tokio::time::timeout(self.config.read_wait, wait)
             .await
-            .unwrap_or(false)
+            .unwrap_or((false, None))
     }
 
     /// Whether a credential is judged on a leased round now, outside any access check: its
@@ -7372,6 +7388,23 @@ impl Node {
         })
     }
 
+    /// Public link `link` of `app` while it admits visitors, on the organization's own record.
+    pub(crate) fn admitting_link(&self, app: &AppRecord, link: &str) -> Option<LinkGrant> {
+        let org = self.org_of(&app.org);
+        (app.access.admitting_link(link, org.as_ref(), now_secs())).cloned()
+    }
+
+    /// Whether an instance here has public link `link`, in root's mirror or, made a moment ago, in
+    /// its organization's own group.
+    pub(crate) fn knows_link(&self, link: &str) -> bool {
+        let has = |s: &SystemState| s.public_link(link).is_some();
+        self.sys(has)
+            || self
+                .family_groups()
+                .iter()
+                .any(|g| g.read_local(|m, _| has(&m.state)))
+    }
+
     /// Whether app `app_id` left the organization root's mirror still names, as this node's copy
     /// of that organization shows: where it is now, this node cannot say yet.
     pub(crate) fn left_unseen(&self, app_id: &str) -> bool {
@@ -7981,6 +8014,46 @@ impl Node {
         Err(ApiError::unavailable("no peer holds the bundle"))
     }
 
+    /// Why nothing leaves the cluster for `app_id` now, if so: its egress is off
+    /// (`SystemState::egress_off`) as root or its organization's own group says here, or this
+    /// node cannot see which organization it is in.
+    pub(crate) fn no_egress(&self, app_id: &str) -> Option<NoEgress> {
+        let Some(app) = self.authoritative_app(app_id) else {
+            return self.app_here(app_id).map(|_| NoEgress::Unplaced);
+        };
+        self.sys(|s| s.egress_off(s.apps.records.get(app_id)?))
+            .or_else(|| self.sys_org(&app.org, |s| s.egress_off(&app)))
+            .map(|by| NoEgress::Off(by.who()))
+    }
+
+    /// The hosts approved now for `app_id`'s `package` signed by `signer`: by the operator, or by
+    /// its organization as both root and the organization's own group say here.
+    fn outbound_approval(
+        &self,
+        app_id: &str,
+        package: &str,
+        signer: &str,
+    ) -> Option<calimero_outbound::Approval> {
+        let (mut approval, operators) = self.sys(|s| {
+            let app = s.apps.records.get(app_id)?;
+            let a = s.outbound_approval(app, (package, signer))?;
+            let approval = calimero_outbound::Approval {
+                prefixes: a.prefixes.clone(),
+                reviewed: a.reviewed.clone(),
+            };
+            Some((approval, s.operator_approves_outbound(package, signer)))
+        })?;
+        if !operators {
+            let org = self.authoritative_app(app_id)?.org;
+            self.sys_org(&org, |s| {
+                let org = s.orgs.records.get(&org);
+                let now = org.and_then(|o| o.outbound_approvals.get(signer));
+                (approval.prefixes).retain(|p| now.is_some_and(|now| now.prefixes.contains(p)));
+            });
+        }
+        Some(approval)
+    }
+
     /// The outbound client for a writing run of `app_id` on `bundle`, or why it has none:
     /// the operator turned outbound off, the bundle is no signed release, or its release
     /// declares no prefix. A declared prefix not approved for the app
@@ -8017,7 +8090,7 @@ impl Node {
             .and_then(|a| self.release_of_app(&a))
             .or_else(|| self.release_of(bundle))
             .ok_or(NoOutbound::NoSignedRelease)?;
-        let (identity, approval) = self
+        let identity = self
             .sys(|s| {
                 let signer = s
                     .packages
@@ -8025,67 +8098,57 @@ impl Node {
                     .get(&release.at.package)?
                     .signer_id
                     .clone();
-                let approval = s.apps.records.get(app_id).and_then(|app| {
-                    s.outbound_approval(app, (&release.at.package, &signer))
-                        .map(|a| calimero_outbound::Approval {
-                            prefixes: a.prefixes.clone(),
-                            reviewed: a.reviewed.clone(),
-                        })
-                });
-                Some((
-                    calimero_outbound::AppIdentity {
-                        package: release.at.package.clone(),
-                        signer: signer.clone(),
-                        // The credentials the release binds: the outbound gate attaches each
-                        // to its host's requests itself; a release binding none sends none.
-                        secrets: release.version.secrets.clone(),
-                        // The owner's own values, then the deployment's (read from this
-                        // node's system state at run time), for names the release still
-                        // binds and no operator's secret covers; the deployment's only for a
-                        // release of a package it offers, whatever the record says it runs.
-                        own: {
-                            let mut own = crate::component::run_secrets(
-                                own,
-                                s.deployment_secrets_of(app_id, &release.at.package),
-                                &release.version.secrets,
-                            );
-                            own.0.retain(|name, _| {
-                                !s.operator_covers(name, (&release.at.package, &signer))
-                            });
-                            own
-                        },
-                        // Then the cluster operator's, for an instance it grants; then this
-                        // node's own operator values.
-                        operator: s
-                            .operator_secrets_for(
-                                app_id,
-                                (release.at.package.as_str(), signer.as_str()),
-                                &release.version.secrets,
-                            )
-                            .map(|(name, o)| {
-                                // Its ceiling, for the grantees it reaches this run through:
-                                // asked before it is attached, told once a request carried it
-                                // ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
-                                // Made whenever the secret has limits, even when no grantee it
-                                // names reached the run (a kind of grant the meter does not
-                                // know): the secret's total still counts it.
-                                let meter = (!o.limits.is_empty()).then(|| {
-                                    let grantees = s.operator_grantees(name, app_id);
-                                    calimero_outbound::SecretMeterRef(Arc::new(
-                                        spend.meter(name, grantees),
-                                    ))
-                                });
-                                let secret = calimero_outbound::Secret {
-                                    value: zeroize::Zeroizing::new(o.value.0.clone()),
-                                    hosts: o.hosts.iter().cloned().collect(),
-                                    meter,
-                                };
-                                (name.clone(), secret)
-                            })
-                            .collect(),
+                Some(calimero_outbound::AppIdentity {
+                    package: release.at.package.clone(),
+                    signer: signer.clone(),
+                    // The credentials the release binds: the outbound gate attaches each
+                    // to its host's requests itself; a release binding none sends none.
+                    secrets: release.version.secrets.clone(),
+                    // The owner's own values, then the deployment's (read from this
+                    // node's system state at run time), for names the release still
+                    // binds and no operator's secret covers; the deployment's only for a
+                    // release of a package it offers, whatever the record says it runs.
+                    own: {
+                        let mut own = crate::component::run_secrets(
+                            own,
+                            s.deployment_secrets_of(app_id, &release.at.package),
+                            &release.version.secrets,
+                        );
+                        own.0.retain(|name, _| {
+                            !s.operator_covers(name, (&release.at.package, &signer))
+                        });
+                        own
                     },
-                    approval,
-                ))
+                    // Then the cluster operator's, for an instance it grants; then this
+                    // node's own operator values.
+                    operator: s
+                        .operator_secrets_for(
+                            app_id,
+                            (release.at.package.as_str(), signer.as_str()),
+                            &release.version.secrets,
+                        )
+                        .map(|(name, o)| {
+                            // Its ceiling, for the grantees it reaches this run through:
+                            // asked before it is attached, told once a request carried it
+                            // ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
+                            // Made whenever the secret has limits, even when no grantee it
+                            // names reached the run (a kind of grant the meter does not
+                            // know): the secret's total still counts it.
+                            let meter = (!o.limits.is_empty()).then(|| {
+                                let grantees = s.operator_grantees(name, app_id);
+                                calimero_outbound::SecretMeterRef(Arc::new(
+                                    spend.meter(name, grantees),
+                                ))
+                            });
+                            let secret = calimero_outbound::Secret {
+                                value: zeroize::Zeroizing::new(o.value.0.clone()),
+                                hosts: o.hosts.iter().cloned().collect(),
+                                meter,
+                            };
+                            (name.clone(), secret)
+                        })
+                        .collect(),
+                })
             })
             .ok_or(NoOutbound::NoSignedRelease)?;
         // The bytes its requests send and receive, billed as the run is (`usage::egress`).
@@ -8101,11 +8164,15 @@ impl Node {
             .map_or_else(Arc::default, |billed| {
                 self.usage.outbound_bytes(app_id, &billed)
             });
+        // Weak: a run holds no node past its stop, and a stopped one sends nothing.
+        let node = (self.shared()).map_or_else(Weak::new, |n| Arc::downgrade(&n));
+        let (asked, app) = (node.clone(), app_id.to_owned());
+        let (package, signer) = (identity.package.clone(), identity.signer.clone());
         let gate = service
             .for_run_metered(
                 identity,
                 release.version.outbound.clone(),
-                approval,
+                Arc::new(move || asked.upgrade()?.outbound_approval(&app, &package, &signer)),
                 app_id.to_owned(),
                 sent,
                 bytes,
@@ -8114,22 +8181,12 @@ impl Node {
                 texts,
             )
             .ok_or(NoOutbound::NoPrefix)?;
-        // The egress switch, asked before each request on this node's system state, so one
+        // The egress switch, asked before each request on this node's copies, so one
         // turned off refuses the next request of a run already going, over every approval.
-        let system = Arc::clone(&self.system);
         let app = app_id.to_owned();
         Ok(calimero_outbound::egress_gated(
             gate,
-            Arc::new(move || {
-                system.read_local(|m, _| {
-                    let s = &m.state;
-                    s.apps
-                        .records
-                        .get(&app)
-                        .and_then(|a| s.egress_off(a))
-                        .map(crate::system::EgressOff::who)
-                })
-            }),
+            Arc::new(move || node.upgrade()?.no_egress(&app)),
             Arc::clone(&self.outbound_audit),
             app_id.to_owned(),
         ))

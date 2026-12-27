@@ -2814,9 +2814,7 @@ async fn readable_app_once(
         crate::node::require_caught_up(fresh)?;
         p.within(node, &app)?;
     }
-    if !principal_reaches(node, &app, p.as_ref()) {
-        return Err(ApiError::not_found("no such app"));
-    }
+    require_reached(node, &app, p.as_ref())?;
     Ok((app, p))
 }
 

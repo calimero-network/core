@@ -213,7 +213,7 @@ The core adds to what the run owes; the engine takes it with `take_host_fuel()` 
 
 ### Blob references
 
-- `storage_put` refuses (`HostDenied("unknown blob")`) a value holding a `BlobRef` (CBOR tag `BLOB_REF_TAG` = 0xCA1B around 32 bytes, found by `blob_refs`) to a file the app does not hold; the node counts the references at apply.
+- `storage_put` refuses (`HostDenied("unknown blob")`) a value holding a `BlobRef` (CBOR tag `BLOB_REF_TAG` = 0xCA1B around 32 bytes, found by `blob_refs`, which reads the value without keeping it) to a file the app does not hold; the node counts the references at apply. A write past a run limit is refused before its value is decoded, and one refused for an unknown blob counts no bytes. Regressions: `a_write_past_a_run_limit_is_refused_before_its_files_are_looked_for`, `a_write_refused_for_an_unknown_file_counts_nothing`.
 
 ### Crypto
 

@@ -117,7 +117,7 @@ pub enum Grant {
     /// A public link: the holders of its token call the instance's
     /// `#[app::public]` methods as anonymous visitors (`Caller::Visitor`), nothing else. It
     /// admits no account ([`crate::system::SystemState::may_reach`]); visitors are judged by
-    /// [`crate::system::SystemState::public_link_admits`]. Made and revoked only with their
+    /// [`Access::admitting_link`]. Made and revoked only with their
     /// own consent (`CreatePublicLink`, `RevokePublicLink`), never by `SetAccess`, which keeps
     /// the instance's links as they are.
     Link(LinkGrant),
@@ -358,6 +358,15 @@ impl Access {
     #[must_use]
     pub fn link(&self, key: &str) -> Option<&LinkGrant> {
         self.links().into_iter().find(|l| l.link == key)
+    }
+
+    /// Its public link under `key` while it admits visitors at `now`: it has not expired, and the
+    /// instance's organization `org` allows them ([`Org::allow_public_links`]).
+    #[must_use]
+    pub fn admitting_link(&self, key: &str, org: Option<&Org>, now: u64) -> Option<&LinkGrant> {
+        self.link(key)
+            .filter(|l| l.expires_at.is_none_or(|at| now < at))
+            .filter(|_| org.is_some_and(|o| o.allow_public_links))
     }
 
     /// This access with `link` added.
@@ -1707,7 +1716,7 @@ pub struct Org {
     #[serde(default = "allowed", skip_serializing_if = "is_allowed")]
     pub allow_guests: bool,
     /// Whether its instances' public links admit visitors
-    /// ([`crate::system::SystemState::public_link_admits`]); off, creating one is refused
+    /// ([`Access::admitting_link`]); off, creating one is refused
     /// and existing ones admit nobody. Set like [`Self::allow_guests`]; left out when
     /// `true` (the default).
     #[serde(default = "allowed", skip_serializing_if = "is_allowed")]
@@ -1716,7 +1725,7 @@ pub struct Org {
     /// them, whatever their releases declare, and over every outbound approval, which it
     /// also refuses to add (`SystemCmd::SetEgress`; `calimero_outbound::EGRESS_OFF`). The
     /// owner's hard guarantee that the apps' code cannot send its data out. Set by its
-    /// owner or an admin; off is instant, on again only through the consent page. Left out
+    /// owner or an admin; on again only through the consent page. Left out
     /// when `false` (egress on, the default), so an organization from before writes as it
     /// did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

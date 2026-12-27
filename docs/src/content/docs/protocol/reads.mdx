@@ -225,11 +225,16 @@ not exist.
 
 The stream's caller is judged as an event stream's is. On every applied system
 entry that may end someone's access (anything but a token refresh, a sign count
-and the like), the node checks the caller again on its own system state; one it
-no longer admits loses every watch at once with `access-lost`. Before each
-batch of frames, the caller and each view's gate are judged again on fresh
-state. A session that ends, a key that is revoked, or a member who leaves stops
-getting answers at once.
+and the like), the node checks the caller again on its own copies. A caller they
+no longer admit is judged on fresh state, and loses every watch with
+`access-lost` if that does not admit them either. Before each
+batch of runs, the caller and each view's gate are judged again on fresh
+state, the organization's own group included, and the caller once more after a
+run, before its frame is sent; views that finish while one such check is under
+way share the next. While the node cannot confirm that
+group, the watch sends nothing and tries again at its next interval. A
+session that ends, a key that is revoked, or a member who leaves stops getting
+answers at once.
 
 ### What protects the node
 
@@ -310,9 +315,9 @@ hosts no replica proxies the stream from one. Inside the sealed channel the stre
 frame like any other response.
 
 - A subscriber receives an event only while it reaches the app and is in the
-  event's **audience** (`SystemState::receives`), judged on the system state as
-  it stands when the event goes out, so a member removed from a team stops
-  receiving that team's events at once. Every audience but `all` needs an
+  event's **audience** (`SystemState::hears`), judged on the system state and the
+  organization's own group as they stand when the event goes out, so a member removed from a
+  team stops receiving that team's events at once. Every audience but `all` needs an
   account, so a subscriber who is not signed in receives only `all` events:
 
   | Audience | Who receives |
@@ -568,7 +573,7 @@ revocation never lags longer than the cluster takes to notice a lost leader, and
 seconds but written in milliseconds is refused rather than taken.
 Regression: `an_access_check_lease_past_the_shortest_election_timeout_is_refused`.
 The owner, admin and read-only checks made after `gate` (`manages_app`, `may_handle_files`,
-`read_only_in`) read the app's record again from that state (`api::fresh_record`), never the one the
+`read_only_in`) read the app's record again from that state (`api::own_record`), never the one the
 handler read before the round, so a transfer or move committed elsewhere holds too.
 A session is judged at its session group's index too: a node that cannot catch up with that group answers `503`, never as a session that may have ended.
 It waits up to `read_wait` each for the group to open, for its index and to apply it, and the last round for the index may end later, within `FORWARD_TIMEOUT` (5 seconds); in an app's gate all of it ends within `Config::gate_wait`.

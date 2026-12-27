@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use calimero_app_host::{
-    parse_blob_id, HostDenied, InvocationKind, MemoryFiles, Status, Usage, MAX_RUN_BYTES,
+    parse_blob_id, HostDenied, InvocationKind, MemoryFiles, RunLimit, RunLimitKind, Status, Usage,
+    MAX_RUN_BYTES, MAX_WRITES,
 };
 
-use crate::common::{base, blob_ref, core_for, inv};
+use crate::common::{base, blob_ref, core_for, empty_host, inv};
 
 #[test]
 fn a_value_may_refer_only_to_the_apps_own_files() {
@@ -49,4 +50,38 @@ fn an_attempt_decodes_no_large_value() {
     assert!(attempt.storage_put(b"past", &past).is_err());
     assert!(host().storage_put(b"past", &past).unwrap().is_err());
     host().storage_put(b"large", &large).unwrap().unwrap();
+}
+
+/// A write past a run limit is answered with the limit before its value is decoded, so a
+/// value that also names an unknown file never gets that far.
+#[test]
+fn a_write_past_a_run_limit_is_refused_before_its_files_are_looked_for() {
+    let mut host = empty_host(&inv(InvocationKind::Call));
+    let mut value = blob_ref([8; 32]);
+    value.resize(MAX_RUN_BYTES, 0);
+    let over = RunLimit {
+        limit: RunLimitKind::Bytes,
+        max: MAX_RUN_BYTES as u64,
+        attempted: MAX_RUN_BYTES as u64 + 1,
+    };
+    assert_eq!(host.storage_put(b"k", &value), Ok(Err(over)));
+
+    for i in 0..MAX_WRITES {
+        host.storage_put(&i.to_be_bytes(), b"v").unwrap().unwrap();
+    }
+    let over = RunLimit {
+        limit: RunLimitKind::Writes,
+        max: u64::from(MAX_WRITES),
+        attempted: u64::from(MAX_WRITES) + 1,
+    };
+    assert_eq!(host.storage_put(b"k", &blob_ref([8; 32])), Ok(Err(over)));
+}
+
+#[test]
+fn a_write_refused_for_an_unknown_file_counts_nothing() {
+    let mut host = empty_host(&inv(InvocationKind::Call));
+    let unknown = Err(HostDenied("unknown blob".to_owned()));
+    assert_eq!(host.storage_put(b"k", &blob_ref([8; 32])), unknown);
+    let fills_the_run = vec![0; MAX_RUN_BYTES - 1];
+    assert_eq!(host.storage_put(b"k", &fills_the_run), Ok(Ok(())));
 }

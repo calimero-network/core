@@ -51,6 +51,7 @@ use calimero_app_host::{
     TimerCtx, TrapKind,
 };
 use calimero_log::{Basis, Group, GroupId, Proposal, Stage, Staged, WriteError};
+use calimero_outbound::NoEgress;
 use serde_json::{json, Value};
 use tracing::debug;
 
@@ -1223,6 +1224,21 @@ impl Node {
     #[must_use]
     pub fn hold_next_file_push(&self) -> files::Hold {
         files::set_hold(&self.probes.push_hold)
+    }
+
+    /// Holds the next xcall whose person this node judges, once the grant was read. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn hold_next_caller(&self) -> files::Hold {
+        files::set_hold(&self.probes.caller_hold)
+    }
+
+    /// Holds the next call this node runs, once it caught up and before it judges the caller.
+    /// Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn hold_next_judgment(&self) -> files::Hold {
+        files::set_hold(&self.probes.judge_hold)
     }
 
     /// Holds the next blob deletion on this node after its checks, before it deletes. Tests only.
@@ -2562,6 +2578,11 @@ impl Node {
             let leader = g.leader().await;
             return Err(WriteError::NotLeader { leader }.into());
         }
+        // A client is told at once; the node's own work is tried again.
+        let behind = || match req.sys_index {
+            Some(_) => LocalError::Refused(crate::node::not_caught_up()),
+            None => WriteError::Unavailable("not caught up to judge this call".into()).into(),
+        };
         // The caller's standing (org role, teams, read-only rows) is read below, from root and
         // from the app's organization, and a run may read anyone's: never from copies older than
         // those its gate judged it on (`CallRequest::sys_index`, `CallRequest::org_index`), nor,
@@ -2570,12 +2591,10 @@ impl Node {
             .caught_up_for(&req.app_id, req.sys_index, req.org_index)
             .await
         {
-            // A client is told at once; the node's own work is tried again.
-            return Err(match req.sys_index {
-                Some(_) => LocalError::Refused(crate::node::not_caught_up()),
-                None => WriteError::Unavailable("not caught up to judge this call".into()).into(),
-            });
+            return Err(behind());
         }
+        #[cfg(feature = "testing")]
+        files::checkpoint(&self.probes.judge_hold).await;
         let app = self.app_here(&req.app_id);
         if self.left_for(&req.app_id, g.id()) {
             return Err(WriteError::Unavailable(crate::node::ANOTHER_GROUP.into()).into());
@@ -2583,26 +2602,23 @@ impl Node {
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
         let visitor_out = match &req.caller {
-            Caller::Visitor { link, .. } => !self.sys(|s| {
-                s.public_link_admits(link, crate::types::now_secs())
-                    .is_some_and(|(app, _)| app.app_id == req.app_id)
-            }),
+            Caller::Visitor { link, .. } => {
+                let app = self.authoritative_app(&req.app_id);
+                app.is_none_or(|a| self.admitting_link(&a, link).is_none())
+            }
             _ => false,
         };
         let reached = match (&app, req.caller.account()) {
             (Some(app), Some(account)) => {
-                let org = self.org_of(&app.org);
-                self.sys(|s| {
-                    s.may_reach(app, Some(account), org.as_ref())
-                        || req
-                            .site
-                            .as_ref()
-                            .is_some_and(|site| s.site_reaches(app, site))
-                })
+                crate::api::reaches(self, app, Some(account), req.site.as_ref())
             }
             _ => true,
         };
         if visitor_out || !reached {
+            // Left its organization since the wait above: not judged yet, so not refused for good.
+            if (app.as_ref()).is_some_and(|a| crate::api::own_record(self, a).is_none()) {
+                return Err(behind());
+            }
             let unreached = Applied::unlogged(
                 g.applied(),
                 Outcome {
@@ -2663,9 +2679,8 @@ impl Node {
             if !self.sys(|s| same_boundary(s, source, &req.app_id)) {
                 return Err(LocalError::Refused(app_refusal("Forbidden")));
             }
-            if let Some(why) = self.sys(|s| egress_refusal(s, source, &req.app_id)) {
-                return Err(LocalError::Refused(ApiError::forbidden(why)));
-            }
+            self.xcall_egress(source, &req.app_id)
+                .map_err(LocalError::Refused)?;
         }
         // A delivery refused below brings no bytes here.
         let refs_held = match &app {
@@ -3651,8 +3666,8 @@ impl Node {
                 "refs come only with a delivery",
             ));
         };
-        if let Some(why) = self.sys(|s| xcall_bytes_refusal(s, &from.source, &req.app_id)) {
-            return Some(ApiError::forbidden(why));
+        if let Err(e) = self.xcall_bytes(&from.source, &req.app_id) {
+            return Some(e);
         }
         let uploader = format!("app:{}", from.source);
         let named = |b: &CallBody| {
@@ -3690,10 +3705,9 @@ impl Node {
                 "this method takes no request body from a visitor",
             ));
         };
-        let link_max = self.sys(|s| {
-            s.public_link_admits(link, crate::types::now_secs())
-                .map_or(0, |(_, l)| l.max_body_bytes)
-        });
+        let app = self.authoritative_app(&req.app_id);
+        let admitting = app.and_then(|a| self.admitting_link(&a, link));
+        let link_max = admitting.map_or(0, |l| l.max_body_bytes);
         if body.mark.size > max.min(link_max) {
             return Err(crate::node::part_too_large());
         }
@@ -4602,6 +4616,31 @@ impl Node {
         }
     }
 
+    /// Whether the egress of an xcall's `source` is off now ([`Node::no_egress`]); `503` while
+    /// this node cannot see where it moved to, so a queued message waits.
+    fn sender_off(&self, source: &str) -> Result<bool, ApiError> {
+        match self.no_egress(source) {
+            Some(NoEgress::Unplaced) => Err(ApiError::unavailable(
+                "this node cannot see yet which organization the sending app moved to",
+            )),
+            off => Ok(off.is_some()),
+        }
+    }
+
+    /// `403` for an xcall from `source` to `target` that [`egress_refusal`] refuses now.
+    fn xcall_egress(&self, source: &str, target: &str) -> Result<(), ApiError> {
+        let off = self.sender_off(source)?;
+        let why = self.sys(|s| egress_refusal(s, off, target));
+        why.map_or(Ok(()), |why| Err(ApiError::forbidden(why)))
+    }
+
+    /// `403` for byte refs from `source` to `target` that [`xcall_bytes_refusal`] refuses now.
+    fn xcall_bytes(&self, source: &str, target: &str) -> Result<(), ApiError> {
+        let off = self.sender_off(source)?;
+        let why = self.sys(|s| xcall_bytes_refusal(s, off, source, target));
+        why.map_or(Ok(()), |why| Err(ApiError::forbidden(why)))
+    }
+
     /// One delivery attempt: `Ok(None)` the target answered (whatever it answered),
     /// `Ok(Some(reason))` it never can (dead letter), `Err` try again later.
     async fn deliver_one(
@@ -4617,8 +4656,10 @@ impl Node {
         if !self.sys(|s| same_boundary(s, source, &target.app_id)) {
             return Ok(Some("the apps are not in the same organization".into()));
         }
-        if let Some(why) = self.sys(|s| egress_refusal(s, source, &target.app_id)) {
-            return Ok(Some(why.into()));
+        match self.xcall_egress(source, &target.app_id) {
+            Ok(()) => {}
+            Err(e) if e.status >= 500 => return Err(e.message),
+            Err(e) => return Ok(Some(e.message)),
         }
         if target.executor != Executor::Component {
             return Ok(Some("the target app is not a component".into()));
@@ -4661,8 +4702,10 @@ impl Node {
         if !refs.is_empty() {
             // The system may have changed since the send: a release or link that no longer
             // lets the bytes through stops them; the target's replicas hold them before it runs.
-            if let Some(why) = self.sys(|s| xcall_bytes_refusal(s, source, &target.app_id)) {
-                return Ok(Some(why.to_owned()));
+            match self.xcall_bytes(source, &target.app_id) {
+                Ok(()) => {}
+                Err(e) if e.status >= 500 => return Err(e.message),
+                Err(e) => return Ok(Some(e.message)),
             }
             match self.push_marks_to(source, &target.app_id, &marks).await {
                 Ok(voters) => refs_on = Some(voters),
@@ -4696,6 +4739,13 @@ impl Node {
             Err(e) if e.status >= 500 => Err(e.message),
             // Bytes the target refused were never received: the sender is told.
             Err(e) if !msg.refs.is_empty() => Ok(Some(format!("{}: {}", e.code, e.message))),
+            // One of the two apps moved after the check above: the next attempt judges that.
+            Err(e)
+                if !self.sys_caught_up().await
+                    || !self.sys(|s| same_boundary(s, source, &target.app_id)) =>
+            {
+                Err(e.message)
+            }
             // A refusal (an unknown method, a method that does not allow the source) is
             // the target's final answer, like an app error.
             Err(_) => Ok(None),
@@ -5192,23 +5242,22 @@ impl Node {
         let Some(person) = person.filter(|p| served(p).is_some()) else {
             return Ok(as_app());
         };
-        let org_id = self.sys(|s| s.apps.records.get(target).map(|t| t.org.clone()));
+        let to = self.app_here(target);
         // The grant, the person's reach and the organization, read as of now.
         let grant = || {
-            let org = org_id.as_deref().and_then(|o| self.org_of(o));
             match person.account() {
                 // An anonymous caller holds no account, so no grant.
                 None => (false, false),
-                Some(account) => self.sys(|s| {
-                    (
-                        s.delegates(account, source, target, method),
-                        s.apps
-                            .records
-                            .get(target)
-                            .is_some_and(|t| s.may_reach(t, Some(account), org.as_ref()))
-                            && key_reaches(s, person, target, method, write),
-                    )
-                }),
+                Some(account) => {
+                    let reaches = (to.as_ref())
+                        .is_some_and(|t| crate::api::reaches(self, t, person.account(), None));
+                    self.sys(|s| {
+                        (
+                            s.delegates(account, source, target, method),
+                            reaches && key_reaches(s, person, target, method, write),
+                        )
+                    })
+                }
             }
         };
         if !self.feature_logged(Feature::DeclaredXcalls) {
@@ -5223,8 +5272,8 @@ impl Node {
         if declared == Some(false) {
             return Ok(as_app());
         }
-        let fresh = match &org_id {
-            Some(id) => self.caught_up_within_read_wait(id).await,
+        let fresh = match &to {
+            Some(t) => self.caught_up_within_read_wait(&t.org).await,
             None => self.sys_fresh().await,
         };
         // Read after the wait, so a grant taken back or a person removed meanwhile is seen.
@@ -5233,6 +5282,11 @@ impl Node {
             Some(declared) => declared,
             None => self.declares(source, target, method).await?,
         };
+        #[cfg(feature = "testing")]
+        files::checkpoint(&self.probes.caller_hold).await;
+        // Moved meanwhile: the round, and what was read after it, are the former organization's.
+        let org = |app: Option<AppRecord>| app.map(|a| a.org);
+        let fresh = fresh && org(self.authoritative_app(target)) == org(to.clone());
         match verdict(delegated && reaches, declared, fresh) {
             Verdict::Person => Ok((person.clone(), Some(source.to_owned()))),
             Verdict::App => Ok(as_app()),
@@ -5585,9 +5639,7 @@ impl NodeXcall {
             // One answer for missing, foreign and wasmer apps: nothing is revealed.
             return Err(xcall_failure("no such app in this organization"));
         }
-        if let Some(why) = self.node.sys(|s| egress_refusal(s, &self.source, &target)) {
-            return Err(xcall_failure(why));
-        }
+        (self.node.xcall_egress(&self.source, &target)).map_err(|e| xcall_failure(&e.message))?;
         Ok(target)
     }
 
@@ -5801,10 +5853,11 @@ fn over_blob_limit(max: usize, held: usize, new: usize) -> bool {
     held.saturating_add(new) > max
 }
 
-/// An early refusal of a send of byte refs from `source` to `target`, at the send and each
-/// delivery: the egress gates, not this, keep received bytes in.
+/// An early refusal of a send of byte refs from `source`, whose egress may be `off`, to `target`,
+/// at the send and each delivery: the egress gates, not this, keep received bytes in.
 pub(crate) fn xcall_bytes_refusal(
     s: &crate::system::SystemState,
+    off: bool,
     source: &str,
     target: &str,
 ) -> Option<&'static str> {
@@ -5827,19 +5880,14 @@ pub(crate) fn xcall_bytes_refusal(
     if declares(b) && !declares(a) {
         return Some("the target declares bytes.egress and the sending release does not");
     }
-    egress_refusal(s, source, target)
+    egress_refusal(s, off, target)
 }
 
-/// Why an xcall from `source` may not reach `target` while `source`'s egress is off: what it
+/// Why an xcall may not reach `target` while its sender's egress is `off`: what it
 /// hands over could leave through `target`, whose egress is on and whose release may send
-/// out ([`crate::system::SystemState::sends_out`]). None while `source`'s egress is on.
-fn egress_refusal(
-    s: &crate::system::SystemState,
-    source: &str,
-    target: &str,
-) -> Option<&'static str> {
-    let (a, b) = (s.apps.records.get(source)?, s.apps.records.get(target)?);
-    (s.egress_off(a).is_some() && s.sends_out(b))
+/// out ([`crate::system::SystemState::sends_out`]). None while the sender's egress is on.
+fn egress_refusal(s: &crate::system::SystemState, off: bool, target: &str) -> Option<&'static str> {
+    (off && s.sends_out(s.apps.records.get(target)?))
         .then_some("the sending app's egress is off and the target app may send data out")
 }
 

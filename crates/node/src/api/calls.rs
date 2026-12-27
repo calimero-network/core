@@ -12,6 +12,7 @@ use crate::component::budget::Units;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
 use crate::idempotency::{FOLLOW_UP_KEY_PREFIX, PAGE_KEY_PREFIX};
+use crate::presence::Frame;
 use crate::system::cluster_version::Feature;
 use crate::system::SystemState;
 use axum::extract::FromRequest;
@@ -26,6 +27,8 @@ fn page_key(node: &Node, key: String) -> String {
     }
 }
 
+const KEEP_ALIVE: &[u8] = b":\n\n"; // what a peer's idle stream writes: it says nothing of the app
+const MAX_RELAYED_BATCH: usize = 32; // chunks of a peer's stream one judgement covers, held in memory meanwhile
 const MAX_STATED_FUEL: u64 = 1_000_000_000_000_000_000; // a call's maxUsage fuel, 20,000 runs at 10^12 and more
 const MAX_STATED_WALL_MS: u64 = 100_000_000_000; // a call's maxUsage wall time, about three years
 /// A request's `args` as the bytes the client sent, read without building a JSON tree: a
@@ -143,9 +146,10 @@ pub(super) fn component_answer(
         Caller::Visitor { key, .. } => Some(key.as_str()),
         _ => None,
     };
-    let org = node
-        .sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
+    let app = node.authoritative_app(app_id);
+    let org = app.as_ref().and_then(|a| node.org_of(&a.org));
+    let site = p.site();
+    let app = app.filter(|a| admitted_by(node, (a, org.as_ref()), account, site.as_ref()));
     let events: Vec<AppEvent> = node.sys(|s| {
         // A visitor's answer carries what its stream would: the events addressed to it and
         // its own run's `caller` events.
@@ -158,12 +162,7 @@ pub(super) fn component_answer(
                 })
                 .collect();
         }
-        let Some(app) = s
-            .apps
-            .records
-            .get(app_id)
-            .filter(|app| p.reaches(s, app, org.as_ref()))
-        else {
+        let Some(app) = &app else {
             return Vec::new();
         };
         a.events
@@ -550,15 +549,13 @@ async fn events(
     .await?;
     // The replica judges each event for the subscriber's account; this node judges the
     // credential that opened the stream before passing on what it sends.
-    let judged = resp
-        .bytes_stream()
-        .then(move |b| {
-            let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
-            // An error carries no data, and a stream that only ends reads as finished.
-            async move { (b.is_err() || still_admitted(&node, &p, &app_id).await).then_some(b) }
-        })
-        .take_while(|b| std::future::ready(b.is_some()))
-        .filter_map(std::future::ready);
+    let judged = passed_on(resp.bytes_stream(), move || {
+        let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
+        async move {
+            let reached = fresh_app_for_events(&node, Some(&p), &app_id).await;
+            reached.is_some()
+        }
+    });
     let body = axum::body::Body::from_stream(judged.map(move |b| {
         let _held = &slot;
         b
@@ -591,6 +588,40 @@ pub(super) async fn relayed_events(
             "the app's node answered {status}; retry shortly"
         ))),
     }
+}
+
+/// What a peer's event or action stream sends, each batch of chunks that is here already once
+/// `judge` admits its reader. Keep-alives and errors carry no data and pass unjudged; the stream
+/// ends at the first batch that is refused, passing on only the error in it.
+pub(super) fn passed_on<E, J: std::future::Future<Output = bool>>(
+    chunks: impl Stream<Item = Result<axum::body::Bytes, E>>,
+    judge: impl Fn() -> J,
+) -> impl Stream<Item = Result<axum::body::Bytes, E>> {
+    chunks
+        .ready_chunks(MAX_RELAYED_BATCH)
+        .then(move |batch| {
+            let no_data = |b: &Result<axum::body::Bytes, E>| {
+                b.as_ref().map_or(true, |c| c[..] == *KEEP_ALIVE)
+            };
+            let judged = (!batch.iter().all(no_data)).then(&judge);
+            async move {
+                let admitted = match judged {
+                    Some(judged) => judged.await,
+                    None => true,
+                };
+                let mut sent: Vec<_> = (batch.into_iter())
+                    .filter(|b| admitted || b.is_err())
+                    .map(Some)
+                    .collect();
+                if !admitted {
+                    sent.push(None);
+                }
+                futures_util::stream::iter(sent)
+            }
+        })
+        .flatten()
+        .take_while(|b| std::future::ready(b.is_some()))
+        .filter_map(std::future::ready)
 }
 
 #[derive(Deserialize)]
@@ -715,19 +746,17 @@ async fn presence_get(
 /// [`public_links::visitor_still_present`].
 async fn still_present(node: &Node, p: &Principal, app_id: &str) -> bool {
     match &p.caller {
-        Caller::Visitor { link, .. } => {
-            public_links::visitor_still_present(node, link, app_id).await
-        }
+        Caller::Visitor { .. } => public_links::visitor_still_present(node, p, app_id).await,
         _ => still_admitted(node, p, app_id).await,
     }
 }
 
 /// Presence as a stream: a `snapshot` event, then a `presence` event per change
-/// (`state: null` when someone left), each as the caller may see it ([`presence_viewer`]: a
-/// visitor sees only what is addressed to it, and an author leave once it no longer is). Each
-/// batch of changes that arrived together (at most [`MAX_EVENT_BATCH`]) is judged again on
-/// fresh state ([`still_present`]): a member removed, a key revoked, or a visitor's link
-/// revoked, since the stream opened ends it.
+/// (`state: null` when someone left), and a `snapshot` again after changes it missed, each as the
+/// caller may see it ([`presence_viewer`]: a visitor sees only what is addressed to it, and an
+/// author leave once it no longer is). Each batch that arrived together (at most
+/// [`MAX_EVENT_BATCH`]) is judged again on fresh state ([`still_present`]): a member removed, a key
+/// revoked, or a visitor's link revoked, since the stream opened ends it.
 async fn presence_stream(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -738,33 +767,33 @@ async fn presence_stream(
     let p = presence_gate(&node, &headers, &app).await?;
     let slot = stream_slot(&node, &p, &app_id)?;
     let (now, rx) = node.presence.subscribe(&app_id, presence_viewer(&p));
-    let first = futures_util::stream::once(async move {
-        Ok::<_, Infallible>(
-            Event::default()
-                .event("snapshot")
-                .data(serde_json::to_string(&now).unwrap_or_default()),
-        )
+    // The snapshot is judged on rounds of its own.
+    if !still_present(&node, &p, &app_id).await {
+        return Err(crate::node::behind());
+    }
+    let first = futures_util::stream::once(std::future::ready(Frame::Snapshot(now)));
+    let source = (Arc::clone(&node), app_id.clone(), p.clone(), rx);
+    let live = futures_util::stream::unfold(source, |(node, app_id, p, mut rx)| async move {
+        let frame = (node.presence.next(&app_id, presence_viewer(&p), &mut rx)).await?;
+        Some((frame, (node, app_id, p, rx)))
     });
-    let viewer = p.clone();
-    let live = tokio_stream::wrappers::BroadcastStream::new(rx)
-        .filter_map(move |r| {
-            let seen = r.ok().and_then(|c| c.seen_by(presence_viewer(&viewer)));
-            async move { seen }
-        })
+    let live = live
         .ready_chunks(MAX_EVENT_BATCH as usize)
         .then(move |batch| {
             let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
             async move { still_present(&node, &p, &app_id).await.then_some(batch) }
         })
         .take_while(|batch| std::future::ready(batch.is_some()))
-        .flat_map(|batch| futures_util::stream::iter(batch.unwrap_or_default()))
-        .map(move |d| {
-            let _held = &slot;
-            Ok(Event::default()
-                .event("presence")
-                .data(serde_json::to_string(&d).unwrap_or_default()))
-        });
-    Ok(Sse::new(first.chain(live))
+        .flat_map(|batch| futures_util::stream::iter(batch.unwrap_or_default()));
+    let events = first.chain(live).map(move |frame| {
+        let _held = &slot;
+        let (kind, data) = match &frame {
+            Frame::Snapshot(now) => ("snapshot", serde_json::to_string(now)),
+            Frame::Change(d) => ("presence", serde_json::to_string(d)),
+        };
+        Ok::<_, Infallible>(Event::default().event(kind).data(data.unwrap_or_default()))
+    });
+    Ok(Sse::new(events)
         .keep_alive(KeepAlive::default())
         .into_response())
 }
@@ -1044,5 +1073,57 @@ mod tests {
             let e = stated_budget(Some(&bad)).unwrap_err();
             assert_eq!((e.status, e.code.as_str()), (400, "BAD_MAX_USAGE"), "{bad}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_keep_alive_of_a_peers_event_stream_passes_unjudged() {
+        let late = futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            Ok::<_, Infallible>(Event::default().data("said"))
+        });
+        let peers = Sse::new(late).keep_alive(KeepAlive::default());
+        let chunks = peers.into_response().into_body().into_data_stream();
+        let mut sent = std::pin::pin!(passed_on(chunks, || async { false }));
+        assert_eq!(sent.next().await.unwrap().unwrap().as_ref(), b":\n\n");
+        assert!(sent.next().await.is_none(), "the event is judged");
+    }
+
+    #[tokio::test]
+    async fn chunks_that_are_here_already_are_judged_together() {
+        let judged = std::cell::Cell::new(0);
+        let said = |text: &'static str| Ok::<_, Infallible>(axum::body::Bytes::from(text));
+        let chunks = futures_util::stream::iter(["a", "b", "c"].map(said));
+        let judge = || {
+            judged.set(judged.get() + 1);
+            std::future::ready(true)
+        };
+        let sent: Vec<_> = passed_on(chunks, judge).map(Result::unwrap).collect().await;
+        assert_eq!((sent.concat(), judged.get()), (b"abc".to_vec(), 1));
+    }
+
+    #[tokio::test]
+    async fn a_refused_batch_passes_on_its_error_and_none_of_its_data() {
+        let said = |text: &'static str| Ok(axum::body::Bytes::from(text));
+        let batch = futures_util::stream::iter([said("a"), Err("cut"), said("b")]);
+        let later = futures_util::stream::once(async {
+            tokio::task::yield_now().await;
+            Err("later")
+        });
+        let sent: Vec<_> = passed_on(batch.chain(later), || async { false })
+            .collect()
+            .await;
+        assert_eq!(sent, [Err("cut")]);
+    }
+
+    #[tokio::test]
+    async fn an_error_of_a_peers_event_stream_passes_unjudged() {
+        let judged = std::cell::Cell::new(0);
+        let chunks = futures_util::stream::iter([Err::<axum::body::Bytes, _>("cut")]);
+        let judge = || {
+            judged.set(judged.get() + 1);
+            std::future::ready(false)
+        };
+        let sent: Vec<_> = passed_on(chunks, judge).collect().await;
+        assert_eq!((sent, judged.get()), (vec![Err("cut")], 0));
     }
 }
