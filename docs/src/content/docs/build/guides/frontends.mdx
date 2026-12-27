@@ -182,6 +182,73 @@ The framed page learns where it is from `/app/{app}/.well-known/calimero.json`:
 the package's well-known file, with `app` and the websites that may frame the
 instance's pages (`embedSites`, left out while none may).
 
+### Embed a page, step by step
+
+1. **Mark the page.** Put `frontend-embed = ["embed.html"]` in the crate's
+   `[package.metadata.calimero]`, and load everything the page needs by
+   relative URL (`<script src="embed.js">`), as the policy above requires.
+   Pack and install the release.
+2. **List the website.** The instance's owner names it:
+   `meroctl instance embed-sites INSTANCE --site https://shop.example.com`
+   (or `PUT /apps/{app}/embed-sites`). `meroctl instance embed-sites INSTANCE`
+   reads the list and the organization's `allowEmbedding` back.
+3. **Frame the instance's URL.** The website points its `<iframe>` at
+   `https://{label}.D/app/{app}/embed.html`, never at `/{version}/...`, which
+   no other website may frame.
+4. **Talk only to the listed websites.** A frame can receive a message from any
+   window, and the browser does not check who sent it. The page answers only its
+   own parent, and only when that parent is on one of the instance's websites,
+   which it reads from the well-known file; it replies to that origin alone:
+
+```js
+// embed.js, beside embed.html
+const app = location.pathname.split('/')[2];
+const sites = fetch(`/app/${app}/.well-known/calimero.json`)
+  .then((r) => r.json())
+  .then((w) => w.embedSites ?? []);
+
+// A site `https://*.example.com` names every subdomain of example.com.
+const listed = (list, origin) =>
+  list.some((s) =>
+    s.startsWith('https://*.') ? origin.startsWith('https://') && origin.endsWith(s.slice(9)) : s === origin,
+  );
+
+window.addEventListener('message', async (e) => {
+  if (e.source !== window.parent || !listed(await sites, e.origin)) return;
+  e.source.postMessage({ got: e.data }, e.origin);
+});
+```
+
+```html
+<!-- on https://shop.example.com -->
+<iframe id="book" src="https://{label}.D/app/{app}/embed.html"></iframe>
+<script>
+  const book = document.getElementById('book');
+  book.onload = () => book.contentWindow.postMessage('hello', 'https://{label}.D');
+  addEventListener('message', (e) => {
+    if (e.source === book.contentWindow && e.origin === 'https://{label}.D') console.log(e.data);
+  });
+</script>
+```
+
+A framed page lives in the other website's corner of the browser: browsers
+partition a frame's storage (`localStorage`, `sessionStorage`, IndexedDB,
+cookies) by the top-level site. What the page keeps while framed on
+`shop.example.com` (a session, the `seed` of a
+[public link](/protocol/organizations/#public-links) visitor) is not what it
+keeps on the app's own host or framed by another website: a visitor is a new
+visitor on each website, and a member signs in once per website. A member signs
+in at the top level, because the node's account and consent pages refuse every
+frame: call `client.openApp({ display: 'popup', ... })` from a click in the
+frame (a redirect would send the frame itself to the node's page, which the
+browser refuses). The popup opens the node's page and comes back to `returnTo`,
+by default the framed page's own URL on the package's origin, where the frame
+reads the return as `openApp` does for any popup, and keeps the session in its
+partitioned storage.
+`crates/node/tests/consent-page/tests/embed.spec.mjs` checks in Chromium that
+the frame loads for the listed website only, with its relative files, and
+answers its messages; it does not sign anyone in from a frame.
+
 <Aside>
   Naming websites and the `allowEmbedding` setting need the cluster version
   1.0.3 or later (`409 FEATURE_NOT_ACTIVE` below it), as does installing a
