@@ -15,6 +15,7 @@ use wasmtime_wasi::WasiView;
 
 use crate::config::WASM_PAGE_BYTES;
 use crate::errors::{GrowFailed, GrowRefused};
+use crate::http::HttpHeld;
 use crate::wasi::{LogPipe, SharedLog};
 use crate::{MAX_INSTANCES, MAX_MEMORIES, MAX_RESOURCES, MAX_TABLES, MAX_TABLE_ELEMENTS};
 
@@ -25,6 +26,8 @@ pub(crate) struct StoreData {
     pub(crate) table: ResourceTable,
     wasi: WasiCtx,
     pub(crate) limits: Limits,
+    /// What the run handed `wasi:http` so far.
+    pub(crate) http: HttpHeld,
 }
 
 impl StoreData {
@@ -55,6 +58,7 @@ impl StoreData {
             table,
             wasi,
             limits: Limits::new(memory_bytes),
+            http: HttpHeld::default(),
         }
     }
 
