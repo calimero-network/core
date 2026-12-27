@@ -1172,8 +1172,8 @@ async fn moved_off(w: &egress::World) -> usize {
     let _moved = common::ops_signed(&ops, &path, json!({ "replicas": to }))
         .await
         .unwrap();
-    poll::until(poll::EVENTUALLY, "the node let go of its replica", || {
-        node(w, out).hosted(&w.app).is_none()
+    poll::until(poll::EVENTUALLY, "the others alone hold a copy", || {
+        (0..4).all(|i| node(w, i).hosted(&w.app).is_some() == (i != out))
     })
     .await;
     assert!(node(w, out).tenant_status(&w.org).is_some());
