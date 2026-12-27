@@ -113,7 +113,7 @@ field or variant, bytes that are no JSON) or a query or path parameter that does
 | 410 | `UNSUPPORTED_ENGINE` | The app is an SDK 0.12 (wasmer) app: listed and deletable, nothing runs. |
 | 412 | `CONFIRM_REQUIRED` | A passkey assertion is needed; `details` carries the challenge. |
 | 428 | `OPERATOR_SIGNATURE_REQUIRED` | An operator decision: `details` names the statement and a nonce; send the request again with `operatorProof`, the operator key's signature over them. |
-| 413 | `TOO_LARGE` | Over a size limit (a bundle over 16 MiB, a log entry over 1 MiB, a JSON body over 4 MiB, any body over 64 MiB). |
+| 413 | `TOO_LARGE` | Over a size limit (a bundle over 16 MiB, a log entry over 1 MiB, a JSON body over 4 MiB or 16,384 values, any body over 64 MiB). |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | A route that reads a JSON body was sent one without `Content-Type: application/json`. |
 | 421 | `NOT_LEADER` | Send it to the leader named in `details.leaderUrl`. |
 | 422 | `INIT_FAILED`, `APP_ERROR`, `UPGRADE_FAILED` | The app's code refused. |
