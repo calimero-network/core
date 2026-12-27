@@ -165,7 +165,8 @@ impl Load {
 }
 
 /// Creates `--apps` apps, the keys of `--api-keys` taking turns, each in its own of `--orgs`, and writes `--bytes` of records
-/// into each, app `i` of kind `i` (one app: every kind in turn), and `--files` files of `--file-bytes` each.
+/// into each, app `i` of kind `i` (one app: every kind in turn), and `--files` files of `--file-bytes` each,
+/// `--at-once` apps at a time (8). One at a time, their first leaders take exact turns over the nodes.
 /// Leaves the app ids in `--out`.
 async fn fill(urls: &[String], policy: &Policy, arg: &dyn Fn(&str) -> Option<String>) {
     let wasm = std::fs::read(arg("--wasm").unwrap()).unwrap();
@@ -187,7 +188,8 @@ async fn fill(urls: &[String], policy: &Policy, arg: &dyn Fn(&str) -> Option<Str
         let bundle = c.packages().bundle_put(wasm.clone()).await.unwrap().hash;
         owners.push((std::sync::Arc::new(c), bundle, org.to_owned()));
     }
-    let places = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+    let at_once = arg("--at-once").map_or(8, |s| s.parse().unwrap());
+    let places = std::sync::Arc::new(tokio::sync::Semaphore::new(at_once));
     let mut filling = Vec::new();
     for i in 0..apps {
         let (c, bundle, org) = owners[i % owners.len()].clone();
@@ -299,6 +301,73 @@ async fn write_records(url: &str, policy: &Policy, arg: &dyn Fn(&str) -> Option<
     std::fs::write(arg("--out").unwrap(), serde_json::to_vec(&report).unwrap()).unwrap();
 }
 
+/// Overwrites records of the apps of `--load` (`[{ app, key, url }]`, app `i` as [`fill`] filled it)
+/// for `--secs`: `--rate` calls a second at fixed times, or with `--writers` that many back to back.
+/// Answers each call's start (Unix ms), its time in microseconds, from when it was due, and whether
+/// it was taken.
+async fn overwrite(policy: &Policy, arg: &dyn Fn(&str) -> Option<String>) {
+    let load: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(arg("--load").unwrap()).unwrap()).unwrap();
+    let secs: f64 = arg("--secs").unwrap().parse().unwrap();
+    let text = |v: &Value, of: &str| v[of].as_str().unwrap().to_owned();
+    let mut apps = Vec::new();
+    for (i, to) in load.iter().enumerate() {
+        let c = Client::connect(&text(to, "url"), policy.clone()).unwrap();
+        c.use_api_key(&text(to, "key")).await;
+        let kind = realistic::APPS[i % realistic::APPS.len()];
+        let mut records = realistic::Records::new(kind, SEED + 1000 + i as u64);
+        let rows: Vec<String> = (0..512).map(|row| records.json(row)).collect();
+        apps.push(std::sync::Arc::new((c, text(to, "app"), rows)));
+    }
+    let apps = std::sync::Arc::new(apps);
+    let one = |n: usize, due: Instant| {
+        let app = std::sync::Arc::clone(&apps[n % apps.len()]);
+        async move {
+            let (c, id, rows) = &*app;
+            let row = n / 7 % rows.len();
+            let args = json!({ "key": format!("r{row}"), "value": rows[row] });
+            let done = c.apps().call(id, "set", Some(args), None, None, None).await;
+            if let Err(e) = &done {
+                eprintln!("write refused: {:?}", e.code());
+            }
+            let took = due.elapsed();
+            let ended = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            let start = ended.unwrap().saturating_sub(took).as_millis() as u64;
+            (start, took.as_micros() as u64, done.is_ok())
+        }
+    };
+    // One each unmeasured: the channel, and the app's code.
+    for n in 0..apps.len() {
+        assert!(one(n, Instant::now()).await.2, "app {n} takes no write");
+    }
+    let began = Instant::now();
+    let mut calls = Vec::new();
+    if let Some(rate) = arg("--rate") {
+        let rate: f64 = rate.parse().unwrap();
+        let mut sent = tokio::task::JoinSet::new();
+        for n in 0..(rate * secs) as usize {
+            let due = began + Duration::from_secs_f64(n as f64 / rate);
+            tokio::time::sleep_until(due.into()).await;
+            let _task = sent.spawn(one(n, due));
+        }
+        calls = sent.join_all().await;
+    } else {
+        let writers: usize = arg("--writers").unwrap().parse().unwrap();
+        let workers = (0..writers).map(|w| async move {
+            let (mut done, mut n) = (Vec::new(), w);
+            while began.elapsed().as_secs_f64() < secs {
+                done.push(one(n, Instant::now()).await);
+                n += writers;
+            }
+            done
+        });
+        for done in futures_util::future::join_all(workers).await {
+            calls.extend(done);
+        }
+    }
+    std::fs::write(arg("--out").unwrap(), serde_json::to_vec(&calls).unwrap()).unwrap();
+}
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -320,6 +389,9 @@ async fn main() {
     };
     if args.iter().any(|a| a == "--fill") {
         return fill(&urls, &mock, &arg).await;
+    }
+    if args.iter().any(|a| a == "--overwrite") {
+        return overwrite(&mock, &arg).await;
     }
     if args.iter().any(|a| a == "--write-records") {
         return write_records(&urls[0], &mock, &arg).await;

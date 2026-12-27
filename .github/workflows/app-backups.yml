@@ -114,11 +114,11 @@ jobs:
     name: ${{ matrix.shape }}, machine ${{ matrix.machine }}
     needs: [nodes, tools]
     runs-on: ubuntu-24.04
-    timeout-minutes: 270
+    timeout-minutes: 340
     strategy:
       fail-fast: false
       matrix:
-        shape: [quiet]
+        shape: [one-node, even]
         machine: ${{ fromJSON(needs.nodes.outputs.machines) }}
     env:
       OUT: results/${{ matrix.shape }}/machine-${{ matrix.machine }}
@@ -150,7 +150,7 @@ jobs:
           mkdir -p /tmp/cores
           sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%E.%p.%s kernel.core_uses_pid=0
           ulimit -c unlimited
-          python3 .github/app-backups/drive.py --bin "$RUNNER_TEMP/bin" --out "$OUT" --shape "$SHAPE" --pairs "$PAIRS" --secs "$SECS"
+          python3 .github/app-backups/relief.py --bin "$RUNNER_TEMP/bin" --out "$OUT" --shape "$SHAPE" --pairs "$PAIRS" --secs "$SECS"
 
       - name: Keep what a crash left
         if: always()
@@ -162,7 +162,7 @@ jobs:
         run: |
           set -euo pipefail
           . .github/app-backups/sides.env
-          python3 .github/app-backups/compare.py machine "$OUT" "$SHAPE" "$PAIRS" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 .github/app-backups/relief_compare.py machine "$OUT" "$SHAPE" "$PAIRS" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Node logs of a failed run
         if: failure()
@@ -209,10 +209,4 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           . .github/app-backups/sides.env
-          failed=0
-          for shape in quiet; do
-            done=(results/"$shape"/machine-*/machine.json)
-            echo "### $shape" | tee -a "$GITHUB_STEP_SUMMARY"
-            python3 .github/app-backups/compare.py verdict "$shape" "$PAIRS" "${done[@]%/machine.json}" | tee -a "$GITHUB_STEP_SUMMARY" || failed=1
-          done
-          exit "$failed"
+          python3 .github/app-backups/relief_compare.py verdict "$PAIRS" results/*/machine-* | tee -a "$GITHUB_STEP_SUMMARY"
