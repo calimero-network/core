@@ -1399,9 +1399,13 @@ refused, and the gate checks root's revocations as well as the group's. A
 refresh token exchanged before the backup and presented again afterwards ends
 its session in the group (`RevokeSession`), as before the backup; the token
 itself stays out of the group, which keeps only so many exchanged tokens of a
-session. Root keeps its copy of a session that moved, and the copy counts, for a
-refresh, the session list and the usage report, only while the group holds
-nothing of the session: no live token, no exchanged one and no end. So before
+session. A session holds a token for each app it opened, and all of them move
+together, the presented one last, so a move that failed is made again. A token
+the group still lacks moves on its own refresh, unless the session ended there
+or the group may have forgotten the token (`Sessions::lacks`). Root keeps its
+copy of a session that moved, and the copy counts, for the session list and the
+usage report, only while the group holds nothing of the session: no live token,
+no exchanged one and no end. So before
 such a session ends, its group takes an exchanged token of it
 (`PutSession { exchanged }`, `Node::note_session_moved`) that lasts longer than
 root's copy by `REVOKED_SESSION_KEEP_SECS`, more than two nodes' clocks differ.

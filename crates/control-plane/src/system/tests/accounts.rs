@@ -1853,6 +1853,36 @@ fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
     assert!(m.state.sessions.revoked_sessions.contains("s1"));
 }
 
+/// A session group lacks a token root holds only while it can tell that it never held it: not
+/// one it knows, nor any of a session that ended or that may have forgotten one.
+#[test]
+fn a_group_lacks_only_a_token_it_never_held() {
+    use super::MAX_ROTATED_PER_SESSION;
+    use crate::system::sessions::MAX_TOKENS_PER_SESSION;
+
+    let with = |live: usize, exchanged: usize| {
+        let mut s = SystemState::default();
+        for i in 0..live {
+            s.sessions.insert(format!("l{i}"), full_record("s1", 9_999));
+        }
+        for i in 0..exchanged {
+            s.note_rotated(format!("x{i}"), full_record("s1", 9_999));
+        }
+        s.sessions
+    };
+    let lacks = |live, exchanged| with(live, exchanged).lacks("new", "s1");
+    assert!(lacks(0, 0), "a session not moved yet");
+    assert!(lacks(1, 0) && lacks(1, 1), "one moved without the token");
+    assert!(!with(1, 1).lacks("l0", "s1") && !with(1, 1).lacks("x0", "s1"));
+    assert!(!lacks(0, 1), "an end forgotten");
+    let (exchanged, live) = (MAX_ROTATED_PER_SESSION, MAX_TOKENS_PER_SESSION);
+    assert!(lacks(1, exchanged - 1) && !lacks(1, exchanged));
+    assert!(lacks(live - 1, 0) && !lacks(live, 0));
+    let mut revoked = with(1, 0);
+    revoked.revoke("s1", 10);
+    assert!(!revoked.lacks("new", "s1"));
+}
+
 /// The `refresh` table's session index holds exactly the live tokens of each session, through
 /// puts, removals and revocations, and revoking one session leaves every other session's tokens.
 #[test]

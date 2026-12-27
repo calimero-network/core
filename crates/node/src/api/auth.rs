@@ -1864,26 +1864,29 @@ async fn rehome_root_session(
     if node.sys(|s| s.sessions.is_revoked(&rec.session)) {
         return Err(ApiError::unauthenticated("session revoked"));
     }
-    let (here, held) = node.session_sys(&rec.session, |s| {
-        (s.sessions.refresh.get(hash), s.sessions.holds(&rec.session))
+    // The token of every app the session opened, so the first to come leaves none behind.
+    let tokens = node.sys(|s| s.sessions.live_of(&rec.session));
+    let (here, missing) = node.session_sys(&rec.session, |s| {
+        let mut missing = tokens;
+        missing.retain(|(token, _)| s.sessions.lacks(token, &rec.session));
+        (s.sessions.refresh.get(hash), missing)
     });
-    if held {
+    if !missing.iter().any(|(token, _)| token == hash) {
         return Ok((here, root_fresh));
     }
-    // The token of every app the session opened: once the group holds one, the rest are unknown.
-    let tokens = node.sys(|s| s.sessions.live_of(&rec.session));
-    let puts = tokens.into_iter().map(|(hash, record)| async move {
+    let put = |(hash, record)| async move {
         let put = SystemCmd::PutSession {
             hash,
             record,
             exchanged: false,
         };
         node.sys_write_by(&put, by).await
-    });
-    let _put = futures_util::future::join_all(puts)
-        .await
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
+    };
+    let (own, others): (Vec<_>, Vec<_>) = missing.into_iter().partition(|(token, _)| token == hash);
+    // This one last: a move that failed for another is made again when it is next presented.
+    for tokens in [others, own] {
+        let _put = futures_util::future::try_join_all(tokens.into_iter().map(put)).await?;
+    }
     let token_shard = crate::system::shard::session_shard(&rec.session);
     let found = node
         .hosted_session(token_shard)

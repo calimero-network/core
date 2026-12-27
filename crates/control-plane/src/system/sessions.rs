@@ -649,6 +649,20 @@ impl Sessions {
             || !self.exchanged_of(session).is_empty()
     }
 
+    /// Whether live token `hash` of `session`, held by root, is one these never held. Not told
+    /// for a session that ended, nor once an exchanged or an evicted token may be forgotten.
+    #[must_use]
+    pub fn lacks(&self, hash: &str, session: &str) -> bool {
+        let live = self.tokens_of(session).len();
+        let exchanged = self.exchanged_of(session).len();
+        // Exchanged tokens and no live one: it ended, though that may be forgotten.
+        let ended = self.is_revoked(session) || (exchanged > 0 && live == 0);
+        !ended
+            && !self.known(hash)
+            && exchanged < MAX_ROTATED_PER_SESSION
+            && live < MAX_TOKENS_PER_SESSION
+    }
+
     /// Put live refresh token `hash` (the table indexes it by account and session).
     pub fn insert(&mut self, hash: String, record: RefreshRecord) {
         let _new = self.refresh.insert(hash, record);
