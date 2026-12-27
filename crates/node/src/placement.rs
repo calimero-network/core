@@ -162,9 +162,8 @@ pub fn family_voters(
 /// rotates. The leader runs this before it records the set in the `CreateApp`
 /// entry, so every node applies the same order and apply does not recompute it —
 /// no node disagrees across a mixed-version rollout. Spreading the initial
-/// leadership is all core does: it hands a caught-up node no leadership later
-/// (`calimero_log::Group::transfer_leader` is not implemented), so evening out leadership after
-/// failovers, or as the fleet grows, is the cluster manager's.
+/// leadership is all core does for an app: evening out leadership after failovers, or as the fleet
+/// grows, is the cluster manager's.
 pub fn order_for_leader(replicas: &mut [NodeId], index: u64) {
     if replicas.is_empty() {
         return;

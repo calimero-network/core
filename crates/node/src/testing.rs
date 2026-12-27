@@ -22,6 +22,37 @@ pub fn identity_keys_derived() -> u64 {
     IDENTITY_KEYS_DERIVED.with(Cell::get)
 }
 
+/// How long the hand-over of a stopping node took, by public URL ([`hand_over_took`]).
+static HAND_OVERS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+pub(crate) fn handed_on(public_url: &str, took: Duration) {
+    if let Ok(mut h) = HAND_OVERS.lock() {
+        h.push((public_url.to_owned(), took));
+    }
+}
+
+/// How long the node at `public_url` took to hand its leads on, the last time it stopped.
+pub fn hand_over_took(public_url: &str) -> Option<Duration> {
+    let h = HAND_OVERS.lock().ok()?;
+    h.iter().rfind(|(u, _)| u == public_url).map(|(_, d)| *d)
+}
+
+/// How many groups a stopping node asks for at once, by public URL ([`ask_at_once`]).
+static ASKED_AT_ONCE: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
+
+/// Have the node at `public_url` hand on `groups` at a time as it stops, so that a few groups are
+/// many more than it asks for at once.
+pub fn ask_at_once(public_url: &str, groups: usize) {
+    if let Ok(mut a) = ASKED_AT_ONCE.lock() {
+        a.push((public_url.to_owned(), groups));
+    }
+}
+
+pub(crate) fn asked_at_once(public_url: &str) -> Option<usize> {
+    let a = ASKED_AT_ONCE.lock().ok()?;
+    a.iter().rfind(|(u, _)| u == public_url).map(|(_, n)| *n)
+}
+
 /// Nodes whose `/attestation` answers late, by public URL.
 static SLOW_ATTESTATION: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
 

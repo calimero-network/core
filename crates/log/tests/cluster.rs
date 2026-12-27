@@ -2842,11 +2842,10 @@ async fn held_proposals_wait_and_the_ones_before_are_applied() {
 }
 
 /// Three nodes whose elections take seconds (`election_min_ms` 4 s), with leader transfer on
-/// or off; the leader votes itself out. How long the two left take to have a leader, if one
-/// comes within 1 s of the removal, and how many transfers were sent.
-async fn removed_leader_hands_off(transfer: bool) -> (Option<Duration>, usize) {
+/// or off.
+async fn slow_cluster(heartbeat_ms: u64, transfer: bool) -> Cluster {
     let slow = Config {
-        heartbeat_ms: 100,
+        heartbeat_ms,
         election_min_ms: 4_000,
         election_max_ms: 5_000,
         ..config()
@@ -2872,7 +2871,13 @@ async fn removed_leader_hands_off(transfer: bool) -> (Option<Duration>, usize) {
     }
     let voters: BTreeMap<NodeId, String> = (1..=3).map(|i| (i, format!("node-{i}"))).collect();
     groups[&1].initialize(voters).await.unwrap();
-    let c = Cluster { net, dirs, groups };
+    Cluster { net, dirs, groups }
+}
+
+/// The leader of a [`slow_cluster`] votes itself out. How long the two left take to have a leader,
+/// if one comes within 1 s of the removal, and how many transfers were sent.
+async fn removed_leader_hands_off(transfer: bool) -> (Option<Duration>, usize) {
+    let c = slow_cluster(100, transfer).await;
     let _ = put(&c, "a", "1").await;
     let old = leader(&c).await;
     let left: BTreeSet<NodeId> = (1..=3).filter(|id| *id != old).collect();
@@ -4519,4 +4524,215 @@ mod slow_installs {
         engine.shutdown().await;
         j.asks_no_more().await;
     }
+}
+
+/// Three nodes that may hand their lead on, one entry written, the leader and a follower.
+async fn may_hand_on() -> (Cluster, NodeId, NodeId) {
+    let c = cluster(3).await;
+    for engine in c.net.engines.read().unwrap().values() {
+        engine.set_transfer_leader(true);
+    }
+    let _ = put(&c, "a", "1").await;
+    let old = leader(&c).await;
+    (c, old, old % 3 + 1)
+}
+
+/// The leader refuses to hand its lead to `to` within `wait`, having asked no node, and leads on.
+async fn leads_on(c: &Cluster, old: NodeId, to: NodeId, wait: Duration) -> String {
+    let (g, term) = (&c.groups[&old], c.groups[&old].status().term);
+    let deadline = tokio::time::Instant::now() + wait;
+    let refused = g.transfer_leader(to, deadline).await.unwrap_err();
+    let sent = c.net.transfers.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(sent, 0, "{refused}");
+    let _ = put(c, "b", "2").await;
+    let now = g.status();
+    assert!(now.is_leader && now.term == term, "{now:?}");
+    refused.to_string()
+}
+
+/// A lead handed on is taken by the voter named, which holds every write answered before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_hands_its_lead_to_the_voter_named() {
+    let (c, old, to) = may_hand_on().await;
+    for (from, to) in [(old, to), (to, old)] {
+        let _ = put(&c, "k", &from.to_string()).await;
+        let g = &c.groups[&from];
+        let soon = calimero_log::testing::soon();
+        let term = g.transfer_leader(to, soon).await.unwrap();
+        assert_eq!(g.led_by_another(term, soon).await.unwrap(), to);
+        let now = c.groups[&to].status();
+        assert!(now.is_leader, "{now:?}");
+        let read = c.groups[&to].read_strong(|m, _| m.map.get("k").cloned());
+        assert_eq!(read.await.unwrap(), Some(from.to_string()));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lead_is_not_handed_to_a_voter_that_is_down() {
+    let (c, old, to) = may_hand_on().await;
+    let _down = c.net.down.lock().unwrap().insert(to);
+    let refused = leads_on(&c, old, to, Duration::from_secs(5)).await;
+    assert!(refused.contains("does not answer"), "{refused}");
+}
+
+/// The wait for a voter that does not answer ends at the deadline, not a heartbeat later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hand_over_waits_no_longer_than_its_deadline() {
+    let c = slow_cluster(2_000, true).await;
+    let old = leader(&c).await;
+    let to = old % 3 + 1;
+    let _down = c.net.down.lock().unwrap().insert(to);
+    let asked = tokio::time::Instant::now();
+    let refused = c.groups[&old].transfer_leader(to, asked + Duration::from_millis(200));
+    let refused = refused.await.unwrap_err();
+    assert!(asked.elapsed() < Duration::from_secs(1), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lead_is_not_handed_to_a_voter_that_is_behind() {
+    let (c, old, to) = may_hand_on().await;
+    let _behind = c.net.behind.lock().unwrap().insert(to);
+    let _ = put(&c, "k", "v").await;
+    let refused = leads_on(&c, old, to, Duration::from_secs(1)).await;
+    assert!(refused.contains("catch up"), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lead_is_not_handed_on_while_the_members_change_or_to_a_learner() {
+    let (mut c, old, to) = may_hand_on().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_e, g4) = start_node(&c.net, 4, &dir).await;
+    let _ = c.groups.insert(4, g4);
+    let g = Arc::clone(&c.groups[&old]);
+    let soon = calimero_log::testing::soon();
+    g.add_learner(4, "node-4".into(), soon).await.unwrap();
+    let wait = Duration::from_secs(5);
+    let refused = leads_on(&c, old, 4, wait).await;
+    assert!(refused.contains("not another voter"), "{refused}");
+    // No majority answers the change, so it is written and does not commit.
+    let others: Vec<NodeId> = (1..=4).filter(|id| *id != old).collect();
+    c.net.behind.lock().unwrap().extend(&others);
+    let changing = tokio::time::Instant::now() + Duration::from_millis(300);
+    let voters = BTreeSet::from([old, to, 4]);
+    let _late = g.change_voters(voters, changing).await.unwrap_err();
+    let refused = g.transfer_leader(to, tokio::time::Instant::now() + wait);
+    let refused = refused.await.unwrap_err().to_string();
+    assert!(refused.contains("members are changing"), "{refused}");
+}
+
+/// The members change while the leader waits for the voter's log: it asks nobody and leads on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_voter_of_the_present_membership_is_asked_to_lead() {
+    let (c, old, to) = may_hand_on().await;
+    let _behind = c.net.behind.lock().unwrap().insert(to);
+    let _ = put(&c, "k", "v").await;
+    let g = Arc::clone(&c.groups[&old]);
+    let soon = calimero_log::testing::soon();
+    let asking = tokio::spawn({
+        let g = Arc::clone(&g);
+        async move { g.transfer_leader(to, soon).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!asking.is_finished(), "it waits for the voter's log");
+    let voters: BTreeSet<NodeId> = (1..=3).filter(|id| *id != to).collect();
+    let held = g.hold_proposals(soon).await.unwrap();
+    let _held = g.change_voters_held(held, voters, soon).await.unwrap();
+    assert!(c.net.behind.lock().unwrap().remove(&to));
+
+    let refused = asking.await.unwrap().unwrap_err().to_string();
+    assert!(refused.contains("members are changing"), "{refused}");
+    let sent = c.net.transfers.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(sent, 0);
+    assert!(g.status().is_leader);
+}
+
+/// Writes sent while the lead is handed on: every one answered as done is in the new leader's state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_answered_during_a_hand_over_is_held_by_the_new_leader() {
+    let (c, old, to) = may_hand_on().await;
+    let g = Arc::clone(&c.groups[&old]);
+    let writer = tokio::spawn({
+        let g = Arc::clone(&g);
+        async move {
+            let (mut done, mut refused) = (Vec::new(), 0);
+            for n in 0.. {
+                let cmd = format!("w{n}=x").into_bytes();
+                let soon = calimero_log::testing::soon();
+                let written = g.propose(|_, _| Proposal::Append(cmd.clone()), soon);
+                match written.await {
+                    Ok(_) => done.push(format!("w{n}")),
+                    Err(_) if refused > 20 => break,
+                    Err(_) => refused += 1,
+                }
+            }
+            done
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let soon = calimero_log::testing::soon();
+    let term = g.transfer_leader(to, soon).await.unwrap();
+    assert_eq!(g.led_by_another(term, soon).await.unwrap(), to);
+    let done = writer.await.unwrap();
+    assert!(!done.is_empty());
+    let held = c.groups[&to].read_strong(|m, _| m.map.clone());
+    let held = held.await.unwrap();
+    for key in done {
+        assert!(held.contains_key(&key), "{key}");
+    }
+}
+
+/// A Raft core that starts on a node about to stop, again or for a group it opens, stands for no
+/// election either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_core_started_on_a_node_about_to_stop_stands_for_no_election() {
+    let (mut c, old, again) = may_hand_on().await;
+    let opened = (1..=3).find(|id| ![old, again].contains(id)).unwrap();
+    let engine = c.net.engines.write().unwrap().remove(&opened).unwrap();
+    engine.shutdown().await;
+    drop((engine, c.groups.remove(&opened)));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let wire = Arc::new(Wire(Arc::clone(&c.net), opened));
+    let dir = c.dirs[opened as usize - 1].path();
+    let engine = Engine::open(opened, dir, &KEY, wire, config()).unwrap();
+    engine.take_no_lead();
+    let group = engine.start_group(1, Kv::default()).await.unwrap();
+    let _prev = c.groups.insert(opened, group);
+    let _prev = c.net.engines.write().unwrap().insert(opened, engine);
+
+    c.net.engines.read().unwrap()[&again].take_no_lead();
+    assert!(c.groups[&again].restart_for_test().await);
+    let _down = c.net.down.lock().unwrap().insert(old);
+    let term = c.groups[&old].status().term;
+    // Longer than two elections.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let now = [again, opened].map(|n| c.groups[&n].status().term);
+    assert_eq!(now, [term; 2], "one of them stood");
+}
+
+/// A node about to stop takes no lead, offered or by election; the others elect a leader.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_about_to_stop_takes_no_lead() {
+    let (c, old, to) = may_hand_on().await;
+    let engine = Arc::clone(&c.net.engines.read().unwrap()[&to]);
+    engine.take_no_lead();
+    let wait = Duration::from_millis(100);
+    assert!(!c.groups[&to].wait_for_leader(wait).await.unwrap());
+    let soon = calimero_log::testing::soon();
+    let term = c.groups[&old].transfer_leader(to, soon).await.unwrap();
+    let next = c.groups[&to].led_by_another(term, soon).await.unwrap();
+    assert_ne!(next, to);
+    let other = (1..=3).find(|id| ![to, next].contains(id)).unwrap();
+    let _heard = c.groups[&other].led_by_another(term, soon).await.unwrap();
+    // The end of a wait for a leader turns its elections on no more.
+    assert!(c.groups[&other].wait_for_leader(wait).await.unwrap());
+    c.net.engines.read().unwrap()[&other].take_no_lead();
+    let _down = c.net.down.lock().unwrap().insert(next);
+    // Longer than two elections: the two that are left would elect one of them if they stood.
+    let watched = std::time::Instant::now();
+    while watched.elapsed() < Duration::from_millis(1_500) {
+        assert!([other, to].iter().all(|n| !c.groups[n].status().is_leader));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(c.net.down.lock().unwrap().remove(&next));
+    let _ = put(&c, "after", "1").await;
 }

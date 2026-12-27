@@ -423,7 +423,7 @@ async fn a_follower_without_a_leader_judges_no_one_and_refuses_as_retryable() {
     assert_eq!(refused.error, json!("no such app"));
     drop(hold);
     for i in (0..3).filter(|i| *i != via) {
-        f.c.stop(i).await;
+        f.c.crash(i).await;
     }
     for call in [strangers, call] {
         let e = f.node(via).call_component(&call).await.unwrap_err();

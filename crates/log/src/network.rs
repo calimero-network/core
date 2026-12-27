@@ -354,6 +354,8 @@ pub struct Batcher {
     /// Whether a leader leaving a group sends [`RpcRequest::TransferLeader`]: only once every
     /// node decodes it (`Engine::set_transfer_leader`).
     pub(crate) transfer: AtomicBool,
+    /// Whether this node is about to stop, and takes no lead (`Engine::take_no_lead`).
+    pub(crate) stopping: AtomicBool,
     /// The snapshots being sent, by a number of their own: one that ends late may overlap the next.
     sending: Mutex<HashMap<u64, Transfer>>,
     transfers: AtomicU64,
@@ -404,6 +406,7 @@ impl Batcher {
             transfers: AtomicU64::new(0),
             #[cfg(feature = "testing")]
             answer_limit: Mutex::default(),
+            stopping: AtomicBool::new(false),
         }
     }
 

@@ -15,6 +15,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Body;
+use axum::extract::State;
+use axum::response::Response;
+use futures_util::StreamExt as _;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -102,12 +106,15 @@ pub struct Running {
 }
 
 impl Running {
-    /// Stop serving and stop every group.
-    /// Open streams (event subscriptions) get two seconds to drain.
+    /// Hand the groups led here to other voters, stop serving and stop every group.
+    /// Event streams are cut then; other open requests get two seconds to finish.
     /// Returns once the node's store is closed (or after [`STOP_WAIT`]): a
     /// task still running then (a reconcile pass, a peer post, a group's Raft
     /// task) holds the store and its lock, which `inspect` or a restart needs.
     pub async fn stop(self) {
+        let began = tokio::time::Instant::now();
+        self.node.hand_leads_on().await;
+        let handed_on = began.elapsed();
         self.shutdown.cancel();
         let mut server = self.server;
         if tokio::time::timeout(Duration::from_secs(2), &mut server)
@@ -116,14 +123,47 @@ impl Running {
         {
             server.abort();
         }
+        let served = began.elapsed();
         self.node.engine.shutdown().await;
+        self.node.groups_stopped.cancel();
+        let groups_ended = began.elapsed();
         let store = self.node.engine.store_watch();
         drop(self.node);
-        let started = tokio::time::Instant::now();
-        while store.is_open() && started.elapsed() < STOP_WAIT {
+        while store.is_open() && began.elapsed() - groups_ended < STOP_WAIT {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        info!(
+            hand_over_ms = handed_on.as_millis(),
+            serving_ms = (served - handed_on).as_millis(),
+            groups_ms = (groups_ended - served).as_millis(),
+            store_ms = (began.elapsed() - groups_ended).as_millis(),
+            store_closed = !store.is_open(),
+            "the node stopped"
+        );
     }
+}
+
+/// An event stream ends with an error when the node stops, as on a lost connection: its reader opens
+/// it again elsewhere and never takes it for finished.
+async fn cut_at_stop(State(stop): State<CancellationToken>, response: Response) -> Response {
+    let kind = response.headers().get(axum::http::header::CONTENT_TYPE);
+    if !kind.is_some_and(|k| k.as_bytes().starts_with(b"text/event-stream")) {
+        return response;
+    }
+    response.map(|body| {
+        let open = (body.into_data_stream(), stop);
+        Body::from_stream(futures_util::stream::unfold(
+            open,
+            |(mut body, stop)| async {
+                let next = tokio::select! {
+                    biased;
+                    () = stop.cancelled() => Err(axum::Error::new("the node is stopping")),
+                    chunk = body.next() => chunk?,
+                };
+                Some((next, (body, stop)))
+            },
+        ))
+    })
 }
 
 /// The configured origins, every package's frontend origin (`app_host`)
@@ -183,7 +223,10 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
             Arc::clone(&node.transport),
             calimero_sealed::intercept,
         ),
-        api::router(Arc::clone(&node)),
+        api::router(Arc::clone(&node)).layer(axum::middleware::map_response_with_state(
+            shutdown.clone(),
+            cut_at_stop,
+        )),
     );
     // Envelope requests timed whole, outside the envelope (`metrics::sealed`).
     let app = tower::Layer::layer(

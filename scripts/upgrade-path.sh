@@ -175,10 +175,13 @@ else
   status=1
 fi
 
-# Snapshots between the two releases, which no step of the roll sends for certain. Once is enough.
+# Snapshots between the two releases, which no step of the roll sends for certain, and a stop beside
+# nodes on the release. Once is enough.
 if [ "$(cat "$BUILD_STATUS" 2>/dev/null)" = 0 ] && [ "${NODES:-3}${GOVERNANCE:-open}" = 3open ]; then
   python3 -I crates/node/tests/fault/upgrade_snapshots.py --from-dir "$FROM_DIR" \
     --to-merod "$TARGET/release/merod" --workdir "$TARGET/upgrade-path/snapshots" || status=1
+  python3 -I crates/node/tests/fault/upgrade_stops.py --from-dir "$FROM_DIR" \
+    --to-merod "$TARGET/release/merod" --workdir "$TARGET/upgrade-path/stops" || status=1
 fi
 
 python3 -I - "$TARGET/upgrade-path.json" "$FROM" >>"$SUMMARY" <<'EOF' || true
