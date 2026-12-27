@@ -900,18 +900,46 @@ pub(crate) fn stale(what: &str) -> ApiError {
 
 // ---------------------------------------------------------------- facts
 
-/// A release's manifest facts, from its verified `.mpk` (cached by hash).
+/// A release's manifest facts, from its verified `.mpk` (cached by hash), with the pages
+/// other websites may frame as the log records them (`PackageVersion::frontend_embed`): the
+/// pages the node frames, and what apply judges an update by. A release an older node
+/// installed is recorded without them, so it reads as marking none here too, and the API
+/// classifies an update from it as apply does
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
 async fn release_facts(
     node: &Node,
     package: &str,
     v: &PackageVersion,
 ) -> Result<Arc<ReleaseFacts>, ApiError> {
-    if let Some(f) = node.consent.cached(&v.mpk) {
-        return Ok(f);
+    let facts = match node.consent.cached(&v.mpk) {
+        Some(f) => f,
+        None => {
+            let mpk = node.release_mpk(package, v).await?;
+            let (bundle, wasm, _recipes) = crate::packages::verify(mpk).await?;
+            remember(node, &v.mpk, &bundle, &wasm)
+        }
+    };
+    Ok(as_recorded(facts, v))
+}
+
+/// `facts` with the frontend's `embed` as release `v`'s record keeps it.
+fn as_recorded(facts: Arc<ReleaseFacts>, v: &PackageVersion) -> Arc<ReleaseFacts> {
+    let Some(frontend) = &facts.manifest.frontend else {
+        return facts;
+    };
+    if frontend.embed == v.frontend_embed {
+        return facts;
     }
-    let mpk = node.release_mpk(package, v).await?;
-    let (bundle, wasm, _recipes) = crate::packages::verify(mpk).await?;
-    Ok(remember(node, &v.mpk, &bundle, &wasm))
+    let mut manifest = facts.manifest.clone();
+    if let Some(f) = manifest.frontend.as_mut() {
+        f.embed.clone_from(&v.frontend_embed);
+    }
+    Arc::new(ReleaseFacts {
+        manifest,
+        manifest_hash: facts.manifest_hash.clone(),
+        signer: facts.signer.clone(),
+        abi: facts.abi.clone(),
+    })
 }
 
 /// Keeps what a verified release's manifest and components say under its `.mpk` hash, so

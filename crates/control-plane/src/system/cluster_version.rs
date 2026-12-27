@@ -114,7 +114,9 @@ pub enum Feature {
     VisitorBodies,
     /// Pages of a release's frontend other websites may frame: an `InstallPackage` whose
     /// release records them (`PackageVersion::frontend_embed`), which an older node drops,
-    /// and an upgrade carrying `Reason::EmbedAdded`, which it cannot decode
+    /// an upgrade carrying `Reason::EmbedAdded`, which it cannot decode, and an
+    /// `ImportHolder` whose slice carries either (a release, an app's last upgrade, an
+    /// organization's pending approval)
     /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
     EmbedPages,
     /// The websites that may frame an instance's marked pages: `SetEmbedSites`, a command an
@@ -220,9 +222,10 @@ impl Feature {
             | Self::JointAccounts
             | Self::VisitorPresence
             | Self::VisitorEvents
-            | Self::VisitorBodies
-            | Self::EmbedPages
-            | Self::EmbedSites => "1.0.3",
+            | Self::VisitorBodies => "1.0.3",
+            // Above 1.0.12, the newest version a feature built beside them already takes, so
+            // no two features share a version that some builds advertise with one alone.
+            Self::EmbedPages | Self::EmbedSites => "1.0.13",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -449,13 +452,19 @@ impl SystemCmd {
             Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
             Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
             Self::HandOverPackage { .. } => vec![Feature::PackageHandover],
-            Self::ImportHolder { slice, .. }
+            Self::ImportHolder { slice, .. } => {
+                let mut out = Vec::new();
                 if slice
                     .packages
                     .values()
-                    .any(PackageRecord::has_handover_state) =>
-            {
-                vec![Feature::PackageHandover]
+                    .any(PackageRecord::has_handover_state)
+                {
+                    out.push(Feature::PackageHandover);
+                }
+                if frames_pages(slice) {
+                    out.push(Feature::EmbedPages);
+                }
+                out
             }
             Self::UpgradeApp {
                 class: Some(class), ..
@@ -525,6 +534,34 @@ impl SystemCmd {
             _ => Vec::new(),
         }
     }
+}
+
+/// Whether an imported `slice` carries what [`Feature::EmbedPages`] brings: a release that
+/// records pages other websites may frame, or an app's last upgrade or an organization's
+/// pending approval whose class says `embedAdded`. An older node drops the first and cannot
+/// decode the others.
+fn frames_pages(slice: &super::HolderSlice) -> bool {
+    use calimero_bundle::update::Reason;
+    let added = |reasons: &[Reason]| {
+        reasons
+            .iter()
+            .any(|r| matches!(r, Reason::EmbedAdded { .. }))
+    };
+    slice
+        .packages
+        .values()
+        .flat_map(|p| p.versions.values())
+        .any(|v| !v.frontend_embed.is_empty())
+        || slice
+            .apps
+            .values()
+            .filter_map(|a| a.last_upgrade.as_ref())
+            .any(|u| added(&u.reasons))
+        || slice
+            .org
+            .iter()
+            .flat_map(|o| o.pending_upgrades.values())
+            .any(|p| added(&p.class.reasons))
 }
 
 /// Whether a node advertising `advertised` may join the system group at the
@@ -693,7 +730,7 @@ mod tests {
         for cmd in [install(json!(["widget/*"])), approval(added)] {
             assert_gated(&cmd, Feature::EmbedPages);
             let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
-            assert_eq!(refused.details()["needs"], "1.0.3");
+            assert_eq!(refused.details()["needs"], "1.0.13");
         }
         assert!(install(json!([])).features().is_empty());
         let pinned = json!([{ "code": "pinsLineage", "member": null, "package": "p" }]);
@@ -725,7 +762,7 @@ mod tests {
         for cmd in [sites, settings(Some(true)), settings(Some(false))] {
             assert_gated(&cmd, Feature::EmbedSites);
             let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
-            assert_eq!(refused.details()["needs"], "1.0.3");
+            assert_eq!(refused.details()["needs"], "1.0.13");
         }
         assert!(settings(None).features().is_empty());
     }

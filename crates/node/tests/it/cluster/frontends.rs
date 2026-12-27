@@ -539,6 +539,111 @@ async fn embed_sites_wait_for_their_cluster_version() {
     assert!(!set.allow_guests);
 }
 
+/// A release an older node installed is recorded without the pages it marks for framing (it
+/// drops `frontendEmbed`), so none of them is framed. An update from it to a release marking
+/// the same pages frames pages that were not: the node shows it red (`embedAdded`) and applies
+/// it as the log judges it, never green from the manifests and then refused
+/// `409 UPGRADE_CLASS_MISMATCH`
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_update_from_a_release_recorded_without_its_framed_pages_is_red() {
+    use sha2::Digest;
+    const PACKAGE: &str = "com.test.embedold";
+    let registry = FakeRegistry::default();
+    let url = registry.serve().await;
+    let c = Cluster::start_with(1, |cfg| {
+        cfg.apps_domain = Some("apps.test".into());
+        cfg.registry = Some(url.clone());
+    })
+    .await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("Alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+    let html: &[u8] = b"<!doctype html><html><body></body></html>";
+    let release = |version: &str| {
+        mpk_edited(
+            PACKAGE,
+            version,
+            &kv_wasm(),
+            &publisher,
+            &[],
+            &[
+                ("frontend/index.html", html),
+                ("frontend/widget/index.html", html),
+            ],
+            |m| {
+                if let Some(f) = m.frontend.as_mut() {
+                    f.embed = vec!["widget/*".into()];
+                }
+            },
+        )
+    };
+    let older = release("0.1.0");
+    registry.publish(PACKAGE, "0.1.0", older.clone());
+    registry.publish(PACKAGE, "0.2.0", release("0.2.0"));
+    let _ = alice
+        .packages()
+        .install(PACKAGE, "0.2.0", None)
+        .await
+        .unwrap();
+    // 0.1.0 as an older node logs it: the same release, without `frontendEmbed`.
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let (signer_id, mut recorded) = node.sys(|s| {
+        let p = &s.packages.records[PACKAGE];
+        (p.signer_id.clone(), p.versions["0.2.0"].clone())
+    });
+    recorded.version = "0.1.0".into();
+    recorded.mpk = hex::encode(sha2::Sha256::digest(&older));
+    recorded.mpk_size = older.len() as u64;
+    recorded.frontend_embed = Vec::new();
+    let _ok = node
+        .sys_write(&calimero_node::system::SystemCmd::InstallPackage {
+            package: PACKAGE.into(),
+            signer_id,
+            release: recorded,
+        })
+        .await
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "old", "package": PACKAGE, "version": "0.1.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let update: Value = alice
+        .transport()
+        .json(Request::new(Method::GET, format!("apps/{app}/update")))
+        .await
+        .unwrap();
+    let available = &update["available"];
+    assert_eq!(available["version"], "0.2.0", "{update}");
+    assert_eq!(available["class"], "red", "{update}");
+    assert_eq!(
+        available["reasons"],
+        json!([{ "code": "embedAdded", "member": null, "package": PACKAGE, "patterns": ["widget/*"] }]),
+        "{update}"
+    );
+    let _ = alice
+        .apps()
+        .upgrade(&app, typed(json!({ "version": "0.2.0" })), Some(&mut pk))
+        .await
+        .unwrap();
+    let last = node.sys(|s| s.apps.records[&app].last_upgrade.clone().unwrap());
+    assert!(last.ok, "{last:?}");
+    assert!(
+        last.reasons
+            .iter()
+            .any(|r| matches!(r, calimero_bundle::update::Reason::EmbedAdded { .. })),
+        "{last:?}"
+    );
+}
+
 /// App frontends: each package's frontend on its own origin (and on its
 /// cluster's host for it, `cluster_label`), served from the
 /// release's verified `.mpk` under a strict CSP, with client routes and deep

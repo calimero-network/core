@@ -599,7 +599,8 @@ not_covered("Packages", "Pages a release's frontend marks as ones other websites
             "`a_marked_page_is_framed_on_its_instance_route_by_the_owners_sites_while_its_org_allows` serves a "
             "marked page, `app_host`'s `only_a_marked_page_on_an_instance_route_is_framed_by_its_owners_sites` "
             "covers the header, `calimero-bundle`'s frontend and update tests the manifest rules and `embedAdded`, "
-            "and `framed_pages_need_embed_pages` the gate on the install")
+            "and `framed_pages_need_embed_pages` and `an_import_carrying_framed_pages_needs_embed_pages` the gate on "
+            "the install and the import")
 
 not_covered("Packages", "One compile running or waiting per account at install and raw bundle upload (`429 TOO_MANY_COMPILES`)",
             "a node-local admission limit that stores nothing and logs nothing, so a roll carries no data of it to read "

@@ -150,7 +150,10 @@ last segment, and at most 256 bytes; a release lists at most 8, and each must
 match a file of the frontend, or `pack` and the node refuse it
 (`FRONTEND_BAD_EMBED`, `FRONTEND_TOO_MANY_EMBED`,
 `FRONTEND_EMBED_MATCHES_NOTHING`). The patterns match the file a request is
-answered with, so a folder's `index.html` is matched by its own path. They are
+answered with, so a folder's `index.html` is matched by its own path. In a
+single-page app the node answers every client route with `index.html`, so
+`widget/*` covers none of those routes, and marking `index.html` marks them all.
+They are
 shown before install, `/.well-known/calimero.json` lists them by release
 (`embed`), and an update that marks a page no earlier pattern covered is red
 (`embedAdded`), so it never applies without a person's approval.
@@ -184,8 +187,11 @@ instance's pages (`embedSites`, left out while none may).
 
 <Aside>
   Naming websites and the `allowEmbedding` setting need the cluster version
-  1.0.3 or later (`409 FEATURE_NOT_ACTIVE` below it), as does installing a
-  release that marks pages; an older node ignores the key.
+  1.0.13 or later (`409 FEATURE_NOT_ACTIVE` below it), as does installing a
+  release that marks pages. An older node ignores the key and records the
+  release without its patterns. Every node takes that record at its word: none
+  of its pages is framed, its card shows none, and an update from it to a
+  release that marks pages is red (`embedAdded`).
 </Aside>
 
 ## Develop it locally
