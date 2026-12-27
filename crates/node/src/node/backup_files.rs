@@ -177,7 +177,7 @@ fn in_turn(waiting: &AllWaiting, last: Option<&str>) -> Vec<(Arc<str>, SegmentHa
 }
 
 /// Whether the disk `at` is on has less than [`LOW_DISK_PERCENT`] free; `false` when it does not say.
-fn disk_is_low(at: &Path) -> bool {
+pub(super) fn disk_is_low(at: &Path) -> bool {
     #[cfg(feature = "testing")]
     if let Some(low) = crate::testing::disk_low(at) {
         return low;

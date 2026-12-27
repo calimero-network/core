@@ -248,8 +248,8 @@ impl Node {
                 continue;
             }
             match tokio::time::timeout(LISTED_WAIT, self.ask_segment(peer, hash)).await {
-                Ok(Some(bytes)) => return self.keep_segment(hash, bytes).await.is_ok(),
-                Ok(None) => {}
+                Ok(Ok(Some(bytes))) => return self.keep_segment(hash, bytes).await.is_ok(),
+                Ok(Ok(None) | Err(_)) => {}
                 Err(_) => {
                     let _new = silent.insert(peer.clone());
                 }
@@ -286,7 +286,8 @@ impl Node {
         self.sweep_segments_at(Instant::now());
     }
 
-    /// Deletes the stored segments no app hosted here lists and nothing pins, once unlisted for
+    /// Deletes the stored segments no app hosted here lists, no undo needs
+    /// (`held_for_undo`) and nothing pins, once unlisted for
     /// [`SEGMENT_GRACE`] since first seen so (the earliest `now` a sweep saw it unlisted at); a pin
     /// restarts that time, and a backup that waits to copy the segment only puts off its deletion.
     pub fn sweep_segments_at(&self, now: Instant) {
@@ -301,6 +302,7 @@ impl Node {
             warn!("the hosted apps could not be read: segments not swept");
             return;
         }
+        let for_undo = self.held_for_undo();
         let mut seen = self
             .segment_sweep
             .lock()
@@ -315,7 +317,7 @@ impl Node {
             let pinned = (self.pinned_segments.lock())
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains_key(hash);
-            if pinned || self.holds_segment(hash) {
+            if pinned || for_undo.contains(hash) || self.holds_segment(hash) {
                 let _gone = seen.unreferenced.remove(hash);
                 continue;
             }
@@ -334,6 +336,16 @@ impl Node {
                 continue;
             }
             if now.saturating_duration_since(first) < SEGMENT_GRACE {
+                continue;
+            }
+            #[cfg(feature = "testing")]
+            if let Some(then) = crate::testing::BEFORE_SEGMENT_DELETION.get(&self.config.data_dir) {
+                then();
+            }
+            // Pinned meanwhile, by an undo's check: it stays, and a pin waits for this deletion.
+            let pins =
+                (self.pinned_segments.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+            if pins.contains_key(hash) {
                 continue;
             }
             match self.disk().delete_segment(hash) {

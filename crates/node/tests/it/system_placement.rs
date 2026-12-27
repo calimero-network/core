@@ -2778,6 +2778,7 @@ async fn a_publishers_run_moves_apps_of_organizations_its_node_holds_no_copy_of(
         "com.test.kv",
         "0.2.0",
         None,
+        None,
         Some(&mut alice_pk),
     );
     let run = harness::wire(run.await.unwrap());

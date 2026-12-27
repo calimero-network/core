@@ -278,8 +278,8 @@ async fn a_local_cluster_with_a_job_node_registers_it_and_holds_its_slots() {
     assert!(refused.is_err(), "job nodes without an operator key");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn every_command_group_works_against_a_cluster() {
+/// Start a cluster of [`NODES`] nodes and run `scenario` against its first.
+async fn on_a_cluster(scenario: fn(&Scene)) {
     let dir = tempfile::tempdir().unwrap();
     let mut attempt = 0;
     let cluster = loop {
@@ -303,34 +303,123 @@ async fn every_command_group_works_against_a_cluster() {
     let root = dir.path().to_path_buf();
 
     // meroctl blocks, so it runs off the runtime the cluster serves on.
-    tokio::task::spawn_blocking(move || scenario(&root, &url))
+    tokio::task::spawn_blocking(move || scenario(&Scene::new(root, url)))
         .await
         .unwrap();
     cluster.stop().await;
 }
 
-#[allow(clippy::too_many_lines)]
-fn scenario(root: &Path, url: &str) {
-    let alice = Meroctl {
-        home: root.join("alice"),
-    };
-    let pk = root.join("alice-passkey.json");
-    let pk = path(&pk);
-    let kv = kv_wasm();
-    let publisher = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
-    let write = |name: &str, bytes: &[u8]| {
-        let p = root.join(name);
+/// What a scenario works with: alice's meroctl and passkey file, and the kv app's releases.
+struct Scene {
+    root: PathBuf,
+    url: String,
+    alice: Meroctl,
+    pk: String,
+    kv: Vec<u8>,
+    publisher: ed25519_dalek::SigningKey,
+}
+
+impl Scene {
+    fn new(root: PathBuf, url: String) -> Self {
+        Self {
+            alice: Meroctl {
+                home: root.join("alice"),
+            },
+            pk: path(&root.join("alice-passkey.json")).to_owned(),
+            kv: kv_wasm(),
+            publisher: ed25519_dalek::SigningKey::from_bytes(&[9; 32]),
+            root,
+            url,
+        }
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let p = self.root.join(name);
         std::fs::write(&p, bytes).unwrap();
         p
-    };
-    let kv_1_0 = write(
-        "kv-1.0.0.mpk",
-        &mpk("com.test.kv", "1.0.0", &kv, &publisher),
-    );
-    let kv_1_1 = write(
-        "kv-1.1.0.mpk",
-        &mpk("com.test.kv", "1.1.0", &variant(&kv, "v11"), &publisher),
-    );
+    }
+
+    /// `com.test.kv` at `version`, with a WASM of its own.
+    fn release(&self, version: &str) -> PathBuf {
+        let wasm = variant(&self.kv, version);
+        self.write(
+            &format!("kv-{version}.mpk"),
+            &mpk("com.test.kv", version, &wasm, &self.publisher),
+        )
+    }
+
+    /// Alice signs up and installs `com.test.kv` 1.0.0 and 1.1.0.
+    fn signs_up_with_kv(&self) {
+        let alice = &self.alice;
+        let _ = alice.run(&["node", "add", "local", &self.url, "--allow-mock"]);
+        let _ = alice.run(&["login", "--dev-passkey", &self.pk, "--name", "alice"]);
+        for version in ["1.0.0", "1.1.0"] {
+            let _ = alice.run(&["package", "install", "--path", path(&self.release(version))]);
+        }
+    }
+
+    /// Alice's instance `name` of `com.test.kv` 1.0.0, by that alias too.
+    fn creates(&self, name: &str) -> String {
+        let created = self.alice.run(&[
+            "instance",
+            "create",
+            "--package",
+            "com.test.kv",
+            "--version",
+            "1.0.0",
+            "--name",
+            name,
+            "--alias",
+            name,
+        ]);
+        s(&created["appId"])
+    }
+}
+
+/// `node`, `login`, `whoami`, `account`, `package` and `logout`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_account_and_package_commands_work_against_a_cluster() {
+    on_a_cluster(account_and_packages).await;
+}
+
+/// `instance` and `call`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_instance_commands_work_against_a_cluster() {
+    on_a_cluster(instances).await;
+}
+
+/// `call --view --watch`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_watched_view_is_printed_again_once_it_changed() {
+    on_a_cluster(watched_view).await;
+}
+
+/// `app export`, `app egress`, and calls that take and answer bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_file_commands_work_against_a_cluster() {
+    on_a_cluster(files).await;
+}
+
+/// `instance update`, `dev watch` and `account api-key`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_update_and_api_key_commands_work_against_a_cluster() {
+    on_a_cluster(updates_and_api_keys).await;
+}
+
+/// `org`, `team`, and an instance that moves into an organization, with its public links.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_organization_commands_work_against_a_cluster() {
+    on_a_cluster(organizations).await;
+}
+
+/// `ops`, `network`, `attest`, `app release` and `deployment`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_operator_and_deployment_commands_work_against_a_cluster() {
+    on_a_cluster(operator_and_deployments).await;
+}
+
+fn account_and_packages(scene: &Scene) {
+    let (alice, url, pk) = (&scene.alice, scene.url.as_str(), scene.pk.as_str());
 
     // Saved nodes. A client that trusts only real quotes refuses the dev cluster.
     let refused = alice.try_run(&["--api", url, "whoami"]).unwrap_err();
@@ -345,7 +434,6 @@ fn scenario(root: &Path, url: &str) {
     assert_eq!(first["accountId"], again["accountId"]);
     let me = alice.run(&["whoami"]);
     assert_eq!(me["accountId"], first["accountId"]);
-    let alice_id = s(&me["accountId"]);
 
     // account: devices, labels, usage.
     let devices = alice.run(&["account", "device", "list"]);
@@ -387,14 +475,19 @@ fn scenario(root: &Path, url: &str) {
     );
 
     // package: v1's applications are signed packages, installed on the cluster.
-    let installed = alice.run(&["package", "install", "--path", path(&kv_1_0)]);
+    let installed = alice.run(&[
+        "package",
+        "install",
+        "--path",
+        path(&scene.release("1.0.0")),
+    ]);
     assert_eq!(installed["package"], "com.test.kv");
     assert!(alice
         .run(&["package", "list"])
         .to_string()
         .contains("com.test.kv"));
     // `app install`, from before `package`, still installs.
-    let _ = alice.run(&["app", "install", "--path", path(&kv_1_1)]);
+    let _ = alice.run(&["app", "install", "--path", path(&scene.release("1.1.0"))]);
     let versions = alice.run(&["package", "versions", "com.test.kv"]);
     assert_eq!(versions["versions"].as_array().unwrap().len(), 2);
     // Each release says its kind: an upload is private, here to its installer alone.
@@ -462,20 +555,23 @@ fn scenario(root: &Path, url: &str) {
         json!([])
     );
 
+    // Logout forgets the session.
+    let _ = alice.run(&["logout"]);
+    assert!(alice.try_run(&["whoami"]).is_err());
+    let _ = alice.run(&["node", "remove", "local"]);
+    assert!(alice
+        .try_run(&["whoami"])
+        .unwrap_err()
+        .contains("which node"));
+}
+
+#[allow(clippy::too_many_lines)]
+fn instances(scene: &Scene) {
+    let alice = &scene.alice;
+    scene.signs_up_with_kv();
+
     // instance: a running copy of a package, named by an alias.
-    let created = alice.run(&[
-        "instance",
-        "create",
-        "--package",
-        "com.test.kv",
-        "--version",
-        "1.0.0",
-        "--name",
-        "notes",
-        "--alias",
-        "notes",
-    ]);
-    let notes = s(&created["appId"]);
+    let notes = scene.creates("notes");
     let call = alice.run(&[
         "call",
         "--instance",
@@ -495,49 +591,6 @@ fn scenario(root: &Path, url: &str) {
         "--view",
     ]);
     assert_eq!(view["result"], "1");
-    // `--watch`: the view now, then once more after a write to what it read.
-    let watcher = alice
-        .cmd()
-        .args([
-            "call",
-            "--instance",
-            "notes",
-            "get",
-            "--args",
-            r#"{"key":"a"}"#,
-            "--view",
-            "--watch",
-            "--limit",
-            "1",
-        ])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(3));
-    let _ = alice.run(&[
-        "call",
-        "--instance",
-        "notes",
-        "set",
-        "--args",
-        r#"{"key":"a","value":"2"}"#,
-    ]);
-    let out = watcher.wait_with_output().unwrap();
-    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert_eq!(lines[0]["result"], "1");
-    assert_eq!(lines[1]["result"], "2");
-    let _ = alice.run(&[
-        "call",
-        "--instance",
-        "notes",
-        "set",
-        "--args",
-        r#"{"key":"a","value":"1"}"#,
-    ]);
     // An app's refusal names the app's own error, not only `422 APP_ERROR`.
     let refused = alice
         .try_run(&[
@@ -612,6 +665,59 @@ fn scenario(root: &Path, url: &str) {
         assert!(gone.contains("unrecognized subcommand"), "{gone}");
     }
 
+    let _ = alice.run(&["instance", "alias", "remove", "notes"]);
+}
+
+fn watched_view(scene: &Scene) {
+    let alice = &scene.alice;
+    scene.signs_up_with_kv();
+    let _notes = scene.creates("notes");
+    let args = r#"{"key":"a","value":"1"}"#;
+    let _ = alice.run(&["call", "--instance", "notes", "set", "--args", args]);
+
+    // `--watch`: the view now, then once more after a write to what it read.
+    let watcher = alice
+        .cmd()
+        .args([
+            "call",
+            "--instance",
+            "notes",
+            "get",
+            "--args",
+            r#"{"key":"a"}"#,
+            "--view",
+            "--watch",
+            "--limit",
+            "1",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let _ = alice.run(&[
+        "call",
+        "--instance",
+        "notes",
+        "set",
+        "--args",
+        r#"{"key":"a","value":"2"}"#,
+    ]);
+    let out = watcher.wait_with_output().unwrap();
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["result"], "1");
+    assert_eq!(lines[1]["result"], "2");
+}
+
+fn files(scene: &Scene) {
+    let (alice, pk) = (&scene.alice, scene.pk.as_str());
+    let root = scene.root.as_path();
+    scene.signs_up_with_kv();
+    let _notes = scene.creates("notes");
+
     // export: a file the app does not hold is not found, and the whole app exports complete.
     let back = root.join("sealed.out");
     let missing = alice
@@ -659,7 +765,17 @@ fn scenario(root: &Path, url: &str) {
     let off = alice.run(&["app", "egress", "notes", "off", "--dev-passkey", pk]);
     assert!(off["index"].as_u64().unwrap() > 0, "{off}");
 
-    byte_calls(root, &alice, &publisher);
+    byte_calls(root, alice, &scene.publisher);
+}
+
+#[allow(clippy::too_many_lines)]
+fn updates_and_api_keys(scene: &Scene) {
+    let (alice, url, pk) = (&scene.alice, scene.url.as_str(), scene.pk.as_str());
+    let (root, kv) = (scene.root.as_path(), scene.kv.as_slice());
+    scene.signs_up_with_kv();
+    let notes = scene.creates("notes");
+    let args = r#"{"key":"a","value":"1"}"#;
+    let _ = alice.run(&["call", "--instance", "notes", "set", "--args", args]);
 
     // context update: to the next release, approved with the owner's passkey.
     let _ = alice.run(&[
@@ -687,7 +803,7 @@ fn scenario(root: &Path, url: &str) {
     assert_eq!(view["result"], "1", "the context keeps its state");
 
     // dev: a raw .wasm context, and a rebuilt .wasm pushed to it.
-    let raw_wasm = write("kv.wasm", &kv);
+    let raw_wasm = scene.write("kv.wasm", kv);
     let raw = alice.run(&[
         "instance",
         "create",
@@ -697,7 +813,7 @@ fn scenario(root: &Path, url: &str) {
         "raw",
     ]);
     let raw = s(&raw["appId"]);
-    let rebuilt = write("kv-rebuilt.wasm", &variant(&kv, "rebuilt"));
+    let rebuilt = scene.write("kv-rebuilt.wasm", &variant(kv, "rebuilt"));
     let before = alice.run(&["instance", "get", &raw])["bundle"].clone();
     let out = alice
         .cmd()
@@ -762,10 +878,7 @@ fn scenario(root: &Path, url: &str) {
 
     // account api-key --upgrades: CI upgrades its context with the key alone
     // and can do nothing else with it.
-    let kv_1_2 = write(
-        "kv-1.2.0.mpk",
-        &mpk("com.test.kv", "1.2.0", &variant(&kv, "v12"), &publisher),
-    );
+    let kv_1_2 = scene.release("1.2.0");
     let _ = alice.run(&["package", "install", "--path", path(&kv_1_2)]);
     let ci_key = alice.run(&[
         "account",
@@ -802,6 +915,16 @@ fn scenario(root: &Path, url: &str) {
         .try_run(&["--api-key", &ci_key, "whoami"])
         .unwrap_err();
     assert!(refused.contains("UPGRADE_KEY_ONLY"), "{refused}");
+
+    let _ = alice.run(&["instance", "delete", &raw]);
+}
+
+#[allow(clippy::too_many_lines)]
+fn organizations(scene: &Scene) {
+    let (alice, url, pk) = (&scene.alice, scene.url.as_str(), scene.pk.as_str());
+    let root = scene.root.as_path();
+    scene.signs_up_with_kv();
+    let _notes = scene.creates("notes");
 
     // namespace and group: an organization, its teams, members, metadata.
     let org = alice.run(&["org", "create", "acme"]);
@@ -933,7 +1056,42 @@ fn scenario(root: &Path, url: &str) {
         "{finished}"
     );
 
-    // ops: the operator's commands, only with the token.
+    // A personal context moves into an organization its owner administers,
+    // with the owner's passkey; the node asks for it first.
+    let asked = alice
+        .try_run(&["instance", "move", "notes", &org])
+        .unwrap_err();
+    assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
+    let moved = alice.run(&["instance", "move", "notes", &org, "--dev-passkey", pk]);
+    assert_eq!(moved["org"], org, "{moved}");
+    assert_eq!(alice.run(&["instance", "get", "notes"])["org"], org);
+
+    public_links(alice, &org, pk);
+
+    // Clean up: an organization goes with its contexts.
+    // Without a file passkey the request still goes out: the node asks for the
+    // owner's approval, which on a real cluster is given in the console.
+    let me = alice.run(&["whoami"])["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let asked = alice
+        .try_run(&["instance", "transfer", "notes", &me])
+        .unwrap_err();
+    assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
+    let asked = alice.try_run(&["org", "delete", &org]).unwrap_err();
+    assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
+    let _ = alice.run(&["org", "delete", &org, "--dev-passkey", pk]);
+}
+
+#[allow(clippy::too_many_lines)]
+fn operator_and_deployments(scene: &Scene) {
+    let (alice, pk) = (&scene.alice, scene.pk.as_str());
+    scene.signs_up_with_kv();
+    let notes = scene.creates("notes");
+    let _more = scene.creates("more");
+
+    // Only with the token.
     let no_token = alice.try_run(&["ops", "status"]).unwrap_err();
     assert!(no_token.contains("--ops-token"), "{no_token}");
     let ops = |args: &[&str]| {
@@ -941,7 +1099,7 @@ fn scenario(root: &Path, url: &str) {
         a.extend_from_slice(args);
         alice.run(&a)
     };
-    assert_eq!(ops(&["status"])["apps"], 3);
+    assert_eq!(ops(&["status"])["apps"], 2);
     let cluster = ops(&["cluster"]);
     assert_eq!(
         cluster["identity"].as_str().map(str::len),
@@ -952,7 +1110,7 @@ fn scenario(root: &Path, url: &str) {
     let placement = ops(&["placement"]);
     assert_eq!(
         placement["apps"].as_array().map(Vec::len),
-        Some(3),
+        Some(2),
         "{placement}"
     );
     assert!(
@@ -966,7 +1124,10 @@ fn scenario(root: &Path, url: &str) {
     );
     // The operator lists only what it installed, never an account's.
     assert!(!ops(&["packages"]).to_string().contains("com.test.kv"));
-    let ops_pkg = write("ops.mpk", &mpk("com.test.ops", "1.0.0", &kv, &publisher));
+    let ops_pkg = scene.write(
+        "ops.mpk",
+        &mpk("com.test.ops", "1.0.0", &scene.kv, &scene.publisher),
+    );
     assert_eq!(
         ops(&["install", "--path", path(&ops_pkg)])["package"],
         "com.test.ops"
@@ -983,7 +1144,7 @@ fn scenario(root: &Path, url: &str) {
             "upgrade",
             &notes,
             "--version",
-            "1.0.0",
+            "1.1.0",
         ])
         .unwrap_err();
     assert!(refused.contains("owner"), "{refused}");
@@ -1056,8 +1217,6 @@ fn scenario(root: &Path, url: &str) {
         "{unknown}"
     );
 
-    deployments(root, url, &alice, pk, &kv);
-
     // network, attest.
     assert_eq!(alice.run(&["network", "status"])["ok"], true);
     let proven = alice.run(&["attest", "app", "notes"]);
@@ -1067,42 +1226,8 @@ fn scenario(root: &Path, url: &str) {
     );
     assert_eq!(proven["governance"]["appUpgrades"], "owner");
 
-    // A personal context moves into an organization its owner administers,
-    // with the owner's passkey; the node asks for it first.
-    let asked = alice
-        .try_run(&["instance", "move", "notes", &org])
-        .unwrap_err();
-    assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
-    let moved = alice.run(&["instance", "move", "notes", &org, "--dev-passkey", pk]);
-    assert_eq!(moved["org"], org, "{moved}");
-    assert_eq!(alice.run(&["instance", "get", "notes"])["org"], org);
-
-    public_links(&alice, &org, pk);
-
-    // Clean up: an organization goes with its contexts; logout forgets the session.
-    // Without a file passkey the request still goes out: the node asks for the
-    // owner's approval, which on a real cluster is given in the console.
-    let me = alice.run(&["whoami"])["accountId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let asked = alice
-        .try_run(&["instance", "transfer", "notes", &me])
-        .unwrap_err();
-    assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
-    let asked = alice.try_run(&["org", "delete", &org]).unwrap_err();
-    assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
-    let _ = alice.run(&["org", "delete", &org, "--dev-passkey", pk]);
-    let _ = alice.run(&["instance", "delete", &raw]);
-    let _ = alice.run(&["instance", "alias", "remove", "notes"]);
-    let _ = alice.run(&["logout"]);
-    assert!(alice.try_run(&["whoami"]).is_err());
-    let _ = alice.run(&["node", "remove", "local"]);
-    assert!(alice
-        .try_run(&["whoami"])
-        .unwrap_err()
-        .contains("which node"));
-    let _ = alice_id;
+    let _ = alice.run(&["org", "create", "acme"]);
+    deployments(&scene.root, &scene.url, alice, pk, &scene.kv);
 }
 
 /// `call --body` sends a file as the byte body and `call --view -o` writes a streamed answer

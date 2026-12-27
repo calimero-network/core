@@ -4267,7 +4267,7 @@ async fn act(
             if &plan.adds != adds {
                 return Err(stale("the apps the upgrade would create"));
             }
-            boxed(|| crate::api::upgrade_unit(node, &p, app, version, confirm)).await?
+            boxed(|| crate::api::upgrade_unit(node, &p, app, version, false, confirm)).await?
         }
         Action::Delegate {
             source,

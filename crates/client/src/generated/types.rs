@@ -218,6 +218,9 @@ pub struct OrgUpgradeBody {
     #[serde(rename = "operatorProof")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_proof: Option<OperatorProof>,
+    #[serde(rename = "withoutRestorePoint")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_restore_point: Option<bool>,
 }
 
 /// The request body of `POST /orgs/{org}/publishers`.
@@ -253,6 +256,9 @@ pub struct PublisherUpgradeBody {
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
+    #[serde(rename = "withoutRestorePoint")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_restore_point: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<Confirm>,
 }
@@ -1834,13 +1840,27 @@ pub struct SystemRecovered {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, and each app reverted.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UndoDoneKeptItem {
+    pub app: String,
+    pub node: u64,
+    pub backup: String,
+    pub index: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, each app reverted, `overtaken: true` where a later undo or restore gave an app another group since, and the newest state each had (`kept`): for a week an operator can restore it by its name `backup` on node `node`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UndoDone {
     pub app: String,
     pub groups: BTreeMap<String, Option<u64>>,
     pub restored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overtaken: Option<bool>,
     pub apps: Vec<UndoPart>,
+    pub kept: Vec<UndoDoneKeptItem>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5498,7 +5518,67 @@ pub struct UndoPartUnavailable {
     pub extra: Map<String, Value>,
 }
 
-/// One app an undo reverts: the release it leaves (`from`) and returns to (`to`, `toBundle`), when it was upgraded and by whom (`auto`: on its own), until when it may be undone, its restore point, and what the undo loses (`lostWrites`: the app group's entries since the restore point, its last write, and `any`: whether it wrote since the upgrade, read from a majority of the replicas the app is on now, the furthest counting, never from the restore point's node alone; each of them `null` when nobody can say, never `false` for writes it cannot see; `lostWrites` itself `null` while the restore point's node does not answer, which `unavailable` then says).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum UndoPartFilesState {
+    /// `notChecked`.
+    NotChecked,
+    /// `waiting`.
+    Waiting,
+    /// `reading`.
+    Reading,
+    /// `checked`.
+    Checked,
+    /// `missing`.
+    Missing,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl UndoPartFilesState {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::NotChecked => "notChecked",
+            Self::Waiting => "waiting",
+            Self::Reading => "reading",
+            Self::Checked => "checked",
+            Self::Missing => "missing",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for UndoPartFilesState {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for UndoPartFilesState {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "notChecked" => Self::NotChecked,
+            "waiting" => Self::Waiting,
+            "reading" => Self::Reading,
+            "checked" => Self::Checked,
+            "missing" => Self::Missing,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UndoPartFiles {
+    pub state: UndoPartFilesState,
+    pub read: u64,
+    pub of: Option<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One app an undo reverts: the release it leaves (`from`) and returns to (`to`, `toBundle`), when it was upgraded and by whom (`auto`: on its own), until when it may be undone, its restore point, and what the undo may lose (`lostWrites`: the app group's entries since the restore point, its last write, and `any`: whether it may have written since the upgrade, as a change of the group's leader counts too, so only `false` is exact; read from a majority of the replicas the app is on now, the furthest counting, never from the restore point's node alone; each of them `null` when nobody can say, never `false` for writes it cannot see; `lostWrites` itself `null` while the restore point's node does not answer, which `unavailable` then says), and how far the check of the restore point's files is (`files`: `read` of its `of` segments, `waiting` while its node checks those of other apps; an undo starts it, and only it finds one `missing`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UndoPart {
     pub app: String,
@@ -5520,6 +5600,8 @@ pub struct UndoPart {
     #[serde(rename = "lostWrites")]
     pub lost_writes: Option<UndoPartLostWrites>,
     pub unavailable: Option<UndoPartUnavailable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<UndoPartFiles>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6500,7 +6582,17 @@ impl<'de> Deserialize<'de> for UpgradeClass {
     }
 }
 
-/// The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpgradeAfterUndo {
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<PackageRef>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone). `afterUndo`: on an upgrade that failed after an undo, when that was and the release undone.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Upgrade {
     pub from: String,
@@ -6537,6 +6629,9 @@ pub struct Upgrade {
     pub auto: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<bool>,
+    #[serde(rename = "afterUndo")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_undo: Option<UpgradeAfterUndo>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -8010,6 +8105,9 @@ pub struct AppUpgradeRequest {
     #[serde(rename = "moveLineage")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_lineage: Option<bool>,
+    #[serde(rename = "withoutRestorePoint")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_restore_point: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -8838,6 +8936,9 @@ pub struct OpsUpgradeRequest {
     pub service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
+    #[serde(rename = "withoutRestorePoint")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_restore_point: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -8891,6 +8992,9 @@ pub struct OpsOrgUpgradeRequest {
     pub migrate: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<Confirm>,
+    #[serde(rename = "withoutRestorePoint")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_restore_point: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -9157,6 +9261,9 @@ pub struct OrgUpgradeRequest {
     pub cascade: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
+    #[serde(rename = "withoutRestorePoint")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_restore_point: Option<bool>,
     #[serde(rename = "operatorProof")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_proof: Option<OperatorProof>,

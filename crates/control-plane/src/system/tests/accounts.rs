@@ -1459,6 +1459,7 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
             class: None,
             auto: false,
             restore_point: None,
+            group: None,
         }
     };
     let e = m.run(upgrade("b2", 10, "cal_other")).unwrap_err();

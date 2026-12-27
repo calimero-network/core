@@ -839,7 +839,14 @@ async fn a_publisher_package_is_upgraded_by_its_customers_owner_and_admins() {
     // The publisher's run moves its own organization's instance, never the customer's.
     let run = pam
         .orgs()
-        .publisher_upgrade(&publisher, "com.test.pub", "1.1.0", None, Some(&mut pam_pk))
+        .publisher_upgrade(
+            &publisher,
+            "com.test.pub",
+            "1.1.0",
+            None,
+            None,
+            Some(&mut pam_pk),
+        )
         .await
         .map(wire)
         .unwrap();
@@ -946,7 +953,14 @@ async fn a_publisher_run_never_moves_another_orgs_app_onto_a_release_it_may_not_
 
     let run = pam
         .orgs()
-        .publisher_upgrade(&publisher, "com.test.pub", "1.1.0", None, Some(&mut pam_pk))
+        .publisher_upgrade(
+            &publisher,
+            "com.test.pub",
+            "1.1.0",
+            None,
+            None,
+            Some(&mut pam_pk),
+        )
         .await
         .map(wire)
         .unwrap();

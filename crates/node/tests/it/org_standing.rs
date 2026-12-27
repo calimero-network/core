@@ -1119,7 +1119,14 @@ async fn run_beside_own(
     let held = p.hold_org(p.behind);
     p.unrelated_change("Late").await;
     let orgs = at.orgs();
-    let run = orgs.publisher_upgrade(&publisher, "com.test.kv", "0.2.0", None, Some(&mut p.a));
+    let run = orgs.publisher_upgrade(
+        &publisher,
+        "com.test.kv",
+        "0.2.0",
+        None,
+        None,
+        Some(&mut p.a),
+    );
     let run = id_of(&run.await.map(wire).unwrap(), "runId");
     let _own = run_when(p, &publisher, &run, "the publisher's own app moved", |r| {
         r.done.contains(&own)

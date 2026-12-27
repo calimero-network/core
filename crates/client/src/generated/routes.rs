@@ -1026,8 +1026,15 @@ impl Apps<'_> {
     /// `POST /apps/{app}/undo` (`app_undo`). Who: an account holder (a passkey session not bound to an app's frontend).
     ///
     /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
-    pub async fn undo(self, app: &str, passkey: Option<&mut dyn Passkey>) -> Result<UndoDone> {
-        let body = Value::Object(Map::new());
+    pub async fn undo(
+        self,
+        app: &str,
+        without_kept_state: Option<bool>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<UndoDone> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "withoutKeptState", without_kept_state)?;
+        let body = Value::Object(fields);
         let req =
             Request::new(Method::POST, format!("apps/{}/undo", route::segment(app))).json(body);
         route::json(self.client.transport(), req, passkey, None, false).await
@@ -1102,10 +1109,12 @@ impl Apps<'_> {
         self,
         app: &str,
         version: &str,
+        without_restore_point: Option<bool>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<UpgradeRunPage> {
         let mut fields = Map::new();
         route::put(&mut fields, "version", &version)?;
+        route::put_some(&mut fields, "withoutRestorePoint", without_restore_point)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
@@ -3843,11 +3852,13 @@ impl Orgs<'_> {
         package: &str,
         version: &str,
         migrate: Option<&str>,
+        without_restore_point: Option<bool>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<UpgradeRunPage> {
         let mut fields = Map::new();
         route::put(&mut fields, "version", &version)?;
         route::put_some(&mut fields, "migrate", migrate)?;
+        route::put_some(&mut fields, "withoutRestorePoint", without_restore_point)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

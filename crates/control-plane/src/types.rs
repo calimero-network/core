@@ -578,6 +578,10 @@ pub struct AppRecord {
     /// writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_point: Option<RestorePoint>,
+    /// The unit `restore_point`'s upgrade was for, where a unit's run moved this member: set and
+    /// dropped with it ([`Self::set_restore_point`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_with: Option<UnitMove>,
     /// The instance's own egress switch, off: no outbound request leaves the cluster for
     /// it, whatever its release declares and whatever its organization approved
     /// (`SystemCmd::SetEgress` naming the app; [`Org::egress_off`] turns off every app of
@@ -598,6 +602,24 @@ pub struct AppRecord {
     /// record its writer read. Left out at zero.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub replicas_epoch: u64,
+}
+
+impl AppRecord {
+    /// Replace the app's one undo and, with it, the unit its upgrade was for.
+    pub fn set_restore_point(&mut self, point: Option<RestorePoint>, unit: Option<UnitMove>) {
+        self.moved_with = unit.filter(|_| point.is_some());
+        self.restore_point = point;
+    }
+}
+
+/// The unit a run moved a member for ([`AppRecord::moved_with`]): its instance and the release
+/// the run moves that to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitMove {
+    pub instance: AppId,
+    pub package: String,
+    pub version: String,
 }
 
 /// What a pinned instance stays on ([`AppRecord::lineage`]).
@@ -748,6 +770,36 @@ pub struct UpgradeRecord {
     /// release undone, `to_release` the one restored. Left out when `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undo: bool,
+    /// On a failed upgrade, the undo the app's record named before it. Only from
+    /// `Feature::WholeUndos` on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_undo: Option<UndoneUpgrade>,
+}
+
+/// An undo as an app's later failed upgrade goes on naming it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoneUpgrade {
+    /// Unix seconds.
+    pub at: u64,
+    /// The release it undid; absent for a raw upload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<crate::system::PackageRef>,
+}
+
+impl UpgradeRecord {
+    /// The undo no upgrade of the app went through since: this record's own, or the one a
+    /// failed upgrade came after.
+    #[must_use]
+    pub fn last_undo(&self) -> Option<UndoneUpgrade> {
+        if self.undo {
+            return Some(UndoneUpgrade {
+                at: self.at,
+                release: self.from_release.clone(),
+            });
+        }
+        self.after_undo.clone()
+    }
 }
 
 /// How long after an upgrade its owner or an admin may undo it
@@ -771,7 +823,7 @@ pub struct RestorePointFile {
 
 /// The restore point an upgrade took before it ran (`UpgradeApp::restore_point`): the
 /// app group's snapshot (`file`), or none for a move that runs nothing on the group (a
-/// release with the app's own bundle, a compute-only app), which an undo reverts in the
+/// release with the app's own code, a compute-only app), which an undo reverts in the
 /// directory alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

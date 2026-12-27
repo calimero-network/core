@@ -137,6 +137,11 @@ pub enum Feature {
     /// (`MoveApp::waits`, `ReleaseApp::judged`, `KeepApp`, `LandApp`): an older node would put
     /// the app in the target at once.
     WaitingMoves,
+    /// An upgrade recorded a second time keeps the app's restore point, an update on its own that
+    /// changes only the compute component needs a restore point with a file, and an undo of a unit
+    /// takes back the members in its instance's organization that a later run moved to the
+    /// instance's release. An upgrade's record names the group it ran on (`UpgradeApp`'s `group`).
+    WholeUndos,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -172,6 +177,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::TenantLeaderBackups,
     Feature::CarriedStandings,
     Feature::WaitingMoves,
+    Feature::WholeUndos,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -213,6 +219,7 @@ impl Feature {
             Self::TenantLeaderBackups => "tenantLeaderBackups",
             Self::CarriedStandings => "carriedStandings",
             Self::WaitingMoves => "waitingMoves",
+            Self::WholeUndos => "wholeUndos",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -258,6 +265,8 @@ impl Feature {
             Self::ReplicaMoveSteps => "1.0.9",
             // Above 1.0.9, which builds without `WaitingMoves` advertise.
             Self::WaitingMoves => "1.0.10",
+            // Above 1.0.10, which builds without `WholeUndos` advertise.
+            Self::WholeUndos => "1.0.11",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -522,15 +531,14 @@ impl SystemCmd {
             Self::SeedTenant { moved_in, .. } if !moved_in.is_empty() => {
                 vec![Feature::WaitingMoves]
             }
-            Self::UpgradeApp {
-                class: Some(class), ..
+            Self::UpgradeApp { class, group, .. } => {
+                let moves =
+                    (class.as_ref().is_some_and(moves_lineage)).then_some(Feature::LineageMove);
+                (moves.into_iter())
+                    .chain(group.map(|_| Feature::WholeUndos))
+                    .collect()
             }
-            | Self::ApproveUpgrade { class, .. }
-                if class
-                    .reasons
-                    .iter()
-                    .any(|r| matches!(r, calimero_bundle::update::Reason::MovesLineage { .. })) =>
-            {
+            Self::ApproveUpgrade { class, .. } if moves_lineage(class) => {
                 vec![Feature::LineageMove]
             }
             Self::GrantOperatorSecret {
@@ -599,6 +607,11 @@ impl SystemCmd {
             _ => Vec::new(),
         }
     }
+}
+
+fn moves_lineage(class: &crate::types::UpgradeClass) -> bool {
+    use calimero_bundle::update::Reason;
+    (class.reasons.iter()).any(|r| matches!(r, Reason::MovesLineage { .. }))
 }
 
 /// Whether a node advertising `advertised` may join the system group at the

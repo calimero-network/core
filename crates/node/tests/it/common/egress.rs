@@ -310,7 +310,7 @@ pub async fn open_with(declared: bool, configure: impl Fn(&mut calimero_node::Co
     open_in(Cluster::start_with(3, configure).await, declared).await
 }
 
-/// [`open`] on cluster `c`, which has at least three nodes.
+/// [`open`] on cluster `c`; on one of fewer than three nodes some of the accounts share a node.
 pub async fn open_in(c: Cluster, declared: bool) -> World {
     let mut w = open_inside_in(c, declared).await;
     w.outside_grants();
@@ -340,11 +340,11 @@ async fn open_inside_in(c: Cluster, declared: bool) -> World {
         activate(&c).await;
     }
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
-    let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
-    let (carol0, mut carol_pk) = signed_up(&c, 2, "carol").await;
+    let (bob, mut bob_pk) = signed_up(&c, 1 % c.nodes.len(), "bob").await;
+    let (carol0, mut carol_pk) = signed_up(&c, 2 % c.nodes.len(), "carol").await;
     let mut carol = vec![];
     for i in 0..2 {
-        let client = c.client(i);
+        let client = c.client(i % c.nodes.len());
         let _s = client.sign_in(&mut carol_pk).await;
         carol.push(client);
     }

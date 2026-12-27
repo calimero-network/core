@@ -75,6 +75,7 @@ fn check(g: &Governance) {
         class: None,
         auto: false,
         restore_point: None,
+        group: None,
     };
     let by_operator = m.run_authorized(upgrade(true, "")).is_ok();
     let by_owner = m.run_authorized(upgrade(false, "alice")).is_ok();

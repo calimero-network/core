@@ -362,9 +362,10 @@ class OpsFacade internal constructor(
         team: kotlin.String? = null,
         cascade: kotlin.Boolean? = null,
         migrate: kotlin.String? = null,
+        withoutRestorePoint: kotlin.Boolean? = null,
         operator: DeviceSigner? = null,
     ): UpgradeRunPage =
-        api(null, operator, emptySet()).ops.opsOrgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate))
+        api(null, operator, emptySet()).ops.opsOrgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate, withoutRestorePoint = withoutRestorePoint))
 
     /**
      * An operator's upgrade run's progress
@@ -1141,7 +1142,7 @@ class OpsFacade internal constructor(
     /**
      * Upgrade an app as the operator
      *
-     * To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own.
+     * To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -1158,7 +1159,8 @@ class OpsFacade internal constructor(
         version: kotlin.String? = null,
         service: kotlin.String? = null,
         migrate: kotlin.String? = null,
+        withoutRestorePoint: kotlin.Boolean? = null,
         operator: DeviceSigner? = null,
     ): UpgradeApplied =
-        api(null, operator, emptySet()).ops.opsUpgrade(app = app, opsUpgradeRequest = OpsUpgradeRequest(bundle = bundle, `package` = `package`, version = version, service = service, migrate = migrate))
+        api(null, operator, emptySet()).ops.opsUpgrade(app = app, opsUpgradeRequest = OpsUpgradeRequest(bundle = bundle, `package` = `package`, version = version, service = service, migrate = migrate, withoutRestorePoint = withoutRestorePoint))
 }

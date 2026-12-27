@@ -785,6 +785,7 @@ async fn create_instance(
                 links,
                 attached: BTreeMap::new(),
                 restore_point: None,
+                moved_with: None,
                 egress_off: false,
                 lineage: None,
                 moving: None,
@@ -1103,6 +1104,7 @@ fn candidate_record(
         last_upgrade: None,
         restore: None,
         restore_point: None,
+        moved_with: None,
         lineage: None,
         ..instance.clone()
     })
@@ -1501,6 +1503,9 @@ async fn app_get(
     if let Some(grants) = shown {
         v["grants"] = json!(grants);
     }
+    if let Some(o) = v.as_object_mut() {
+        o.retain(|field, _| !INTERNAL_APP_FIELDS.contains(&field.as_str()));
+    }
     // The arguments `init` ran with are its managers' to read: an owner may have set them
     // to anything, a key or a partner's name among them.
     if !manages {
@@ -1510,6 +1515,9 @@ async fn app_get(
     }
     Ok(Json(v))
 }
+
+/// The fields of an app's record no answer holds, kept out of `#App` too.
+pub(super) const INTERNAL_APP_FIELDS: &[&str] = &["movedWith"];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

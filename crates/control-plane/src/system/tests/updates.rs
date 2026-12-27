@@ -2,6 +2,10 @@
 //! [`super::super::updates`] area.
 
 use super::*;
+use crate::system::cluster_version::Feature;
+
+/// The cluster version the rules of whole undos hold from.
+const WHOLE_UNDOS: &str = Feature::WholeUndos.since();
 
 /// An update's class is judged again where it applies: a move the log shows adds a
 /// destination is never applied as green (nor as red leaving that destination out, nor
@@ -507,6 +511,38 @@ fn a_green_update_applies_on_its_own_after_its_hold_under_the_policy() {
     );
 }
 
+/// An update on its own that changes only the compute component runs on the app's group: from
+/// cluster version [`WHOLE_UNDOS`] it needs a restore point with a file, which every version takes.
+#[test]
+fn an_update_of_the_compute_component_alone_needs_a_restore_point() {
+    use super::RESTORE_POINT_REQUIRED;
+    let hold_over = 1000 + 24 * 3600;
+    let updated = |version: &str, taken| {
+        let mut m = auto_fixture();
+        *m.state.cluster_version = Some(version.into());
+        automatic(&mut m, 24);
+        let p = m.state.packages.records.get_mut("p").unwrap();
+        let to = p.versions.get_mut("1.0.1").unwrap();
+        let _prev = to.services.insert(String::new(), "b1".into());
+        let _prev = to.compute.insert(String::new(), "j2".into());
+        let mut cmd = auto_upgrade("1.0.1", "b1", Some(green()), hold_over, Some(taken));
+        if let SystemCmd::UpgradeApp { compute_bundle, .. } = &mut cmd {
+            *compute_bundle = Some("j2".into());
+        }
+        m.run(cmd)
+    };
+    let none = crate::types::TakenRestorePoint::default;
+    assert_eq!(updated("1.0.9", none()), Ok(Value::Null));
+    assert_eq!(updated(WHOLE_UNDOS, none()), Err(RESTORE_POINT_REQUIRED));
+    for version in ["1.0.9", WHOLE_UNDOS] {
+        assert_eq!(
+            updated(version, taken_on(1, 7)),
+            Ok(Value::Null),
+            "{version}"
+        );
+    }
+}
+
 /// An update applies on its own only to a release the app's owner may use: a stranger to
 /// the organization a private release was installed for never moves onto it, from a public
 /// one or any other.
@@ -738,6 +774,64 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
     // A state from before restore points reads with none and writes as it did.
     let shown = serde_json::to_value(&m.state.apps.records["rawapp"]).unwrap();
     assert!(shown.get("restorePoint").is_none(), "{shown}");
+}
+
+/// From cluster version [`WHOLE_UNDOS`] a second record of the upgrade the app's record names already keeps
+/// the restore point of the first, and is the app's last upgrade as before. A move to another
+/// release of the same code, and the same upgrade after an undo, take their own.
+#[test]
+fn an_upgrade_recorded_twice_keeps_its_first_restore_point() {
+    let up = |version: &str, taken| {
+        let mut cmd = classified_upgrade("cora", version, Some(green()), 50);
+        if let SystemCmd::UpgradeApp {
+            bundle,
+            restore_point,
+            ..
+        } = &mut cmd
+        {
+            *bundle = "b3".into();
+            *restore_point = taken;
+        }
+        cmd
+    };
+    let none = crate::types::TakenRestorePoint::default;
+    for (version, keeps) in [("1.0.9", false), (WHOLE_UNDOS, true)] {
+        let mut m = auto_fixture();
+        *m.state.cluster_version = Some(version.into());
+        let inst = |m: &SystemMachine| m.state.apps.records["inst"].clone();
+        let _ok = (m.run_unproven(up("1.0.1", Some(taken_on(1, 3))))).unwrap();
+        let first = inst(&m).restore_point;
+        for taken in [Some(none()), None] {
+            let _ok = m.run_unproven(up("1.0.1", taken)).unwrap();
+            let app = inst(&m);
+            assert_eq!(app.restore_point == first, keeps, "{version}: {app:?}");
+            let from = app.last_upgrade.unwrap().from_release.unwrap();
+            assert_eq!(from.version, "1.0.1", "{version}");
+        }
+        let _ok = m.run_unproven(up("1.0.2", Some(none()))).unwrap();
+        let from = inst(&m).restore_point.unwrap().from_release.unwrap();
+        assert_eq!(from.version, "1.0.1", "{version}");
+
+        let mut m = auto_fixture();
+        *m.state.cluster_version = Some(version.into());
+        let _ok = (m.run_unproven(up("1.0.1", Some(taken_on(1, 3))))).unwrap();
+        let _ok = m
+            .run_unproven(SystemCmd::UndoUpgrade {
+                app_id: "inst".into(),
+                apps: serde_json::from_value(json!({ "inst": [1, 2] })).unwrap(),
+                actor: "cora".into(),
+                at: 60,
+                consent: Value::Null,
+                standing: None,
+            })
+            .unwrap();
+        let (app_id, group) = ("inst".into(), inst(&m).group);
+        let _ok = (m.run_unproven(SystemCmd::FinishRestore { app_id, group })).unwrap();
+        let _ok = (m.run_unproven(up("1.0.1", Some(taken_on(2, 9))))).unwrap();
+        let again = inst(&m).restore_point.unwrap();
+        assert_eq!(again.file, taken_on(2, 9).file, "{version}");
+        assert_eq!(again.from_release.unwrap().version, "1.0.0", "{version}");
+    }
 }
 
 /// An undo goes back only to a release that is still installed: a developer who
@@ -1123,6 +1217,192 @@ fn a_units_run_is_judged_once_under_its_instances_policy() {
     assert_eq!(alone.run_unproven(cmd), Err(SECOND_APPROVAL_REQUIRED));
 }
 
+/// `app`'s upgrade to `version` at `time`, by run `by_run` or, without one, by a person.
+fn moved(app: &str, version: &str, by_run: Option<&str>, time: u64) -> SystemCmd {
+    let bundle = if version == "1.1.0" { "b2" } else { "b1" };
+    let mut cmd = upgrade_to(app, "cora", bundle, Some(("p", version)));
+    if let SystemCmd::UpgradeApp {
+        run,
+        at,
+        restore_point,
+        ..
+    } = &mut cmd
+    {
+        *run = by_run.map(str::to_owned);
+        *at = time;
+        *restore_point = Some(taken_on(1, time));
+    }
+    cmd
+}
+
+/// `inst` and its member `mem` in a cluster at `cluster`, with the unit's runs `first` and `late`
+/// to `inst`'s 1.0.1, as `edit` leaves the late one.
+fn unit_and_runs(cluster: &str, edit: impl FnOnce(&mut crate::types::UpgradeRun)) -> SystemMachine {
+    let mut m = classified();
+    register(&mut m, 1, "replica");
+    *m.state.cluster_version = Some(cluster.into());
+    let release = json!({ "package": "p", "version": "1.0.0" });
+    instance_of(&mut m, "mem", "b1", release);
+    let inst = m.state.apps.records.get_mut("inst").unwrap();
+    let _prev = inst.links.insert("store".into(), "mem".into());
+    let to = json!({ "package": "p", "version": "1.0.1" });
+    let run = |id: &str| -> crate::types::UpgradeRun {
+        let run = json!({
+            "runId": id, "package": "p", "version": "1.0.1", "by": "cora", "startedAt": 9,
+            "apps": ["inst", "mem"], "done": [], "failed": {}, "finished": false,
+            "targets": { "mem": to },
+        });
+        serde_json::from_value(run).unwrap()
+    };
+    let mut late = run("late");
+    edit(&mut late);
+    let org = m.state.orgs.records.get_mut("cust").unwrap();
+    for run in [run("first"), late] {
+        let _prev = org.upgrade_runs.insert(run.run_id.clone(), run);
+    }
+    m
+}
+
+/// [`unit_and_runs`] with `inst` moved by run `first` (`None`: by a person), then `mem` by `late`.
+fn unit_in_two(
+    cluster: &str,
+    first: Option<&str>,
+    edit: impl FnOnce(&mut crate::types::UpgradeRun),
+) -> SystemMachine {
+    let mut m = unit_and_runs(cluster, edit);
+    for (app, run, time) in [("inst", first, 10), ("mem", Some("late"), 20)] {
+        let _ok = m.run_unproven(moved(app, "1.0.1", run, time)).unwrap();
+    }
+    m
+}
+
+/// The apps an undo of `inst` reverts.
+fn undone_with_inst(m: &SystemMachine) -> Vec<String> {
+    m.state.undo_set("inst").unwrap().into_iter().collect()
+}
+
+fn undo_unit(apps: Value) -> SystemCmd {
+    SystemCmd::UndoUpgrade {
+        app_id: "inst".into(),
+        apps: serde_json::from_value(apps).unwrap(),
+        actor: "cora".into(),
+        at: 60,
+        consent: Value::Null,
+        standing: None,
+    }
+}
+
+/// From cluster version [`WHOLE_UNDOS`] an undo of an instance takes back the members a later run of its unit
+/// moved to the release it runs, whether a run or a person moved the instance; not a member moved
+/// on since, nor one from before.
+#[test]
+fn an_undo_takes_back_the_members_a_later_run_of_the_unit_moved() {
+    for first in [Some("first"), None] {
+        let before = undone_with_inst(&unit_in_two("1.0.9", first, |_| {}));
+        assert_eq!(before, ["inst"], "{first:?}");
+        let mut m = unit_in_two(WHOLE_UNDOS, first, |_| {});
+        *m.state.cluster_version = Some("1.0.9".into());
+        assert_eq!(undone_with_inst(&m), ["inst"], "{first:?}: judged by it");
+        *m.state.cluster_version = Some(WHOLE_UNDOS.into());
+        assert_eq!(undone_with_inst(&m), ["inst", "mem"], "{first:?}");
+        for app in ["inst", "mem"] {
+            m.state.apps.records.get_mut(app).unwrap().moving = Some("a move under way".into());
+        }
+        let undo = undo_unit(json!({ "inst": [1], "mem": [1] }));
+        let _ok = m.run_unproven(undo.clone()).unwrap();
+        for app in ["inst", "mem"] {
+            let record = m.state.apps.records[app].clone();
+            assert_eq!(record.release.unwrap().version, "1.0.0", "{first:?}: {app}");
+            assert_eq!(record.moving, None, "{first:?}: the undo ends {app}'s move");
+        }
+        let _again = m.run_unproven(undo).unwrap();
+
+        let mut m = unit_in_two(WHOLE_UNDOS, first, |_| {});
+        let _ok = m.run_unproven(moved("mem", "1.1.0", None, 30)).unwrap();
+        assert_eq!(undone_with_inst(&m), ["inst"], "{first:?}: moved on since");
+        let mut m = unit_in_two(WHOLE_UNDOS, first, |_| {});
+        let mem = m.state.apps.records.get_mut("mem").unwrap();
+        mem.restore_point.as_mut().unwrap().at = 9;
+        assert_eq!(undone_with_inst(&m), ["inst"], "{first:?}: from before");
+    }
+}
+
+/// ... nor one a run moved for another instance, or for another release or package.
+#[test]
+fn an_undo_leaves_the_members_a_run_moved_for_another_unit() {
+    type Edit = fn(&mut crate::types::UpgradeRun);
+    let apart: [(&str, Edit); 3] = [
+        ("instance", |r| r.apps = vec!["rawapp".into(), "mem".into()]),
+        ("release", |r| r.version = "1.1.0".into()),
+        ("package", |r| r.package = "q".into()),
+    ];
+    for (what, edit) in apart {
+        let m = unit_in_two(WHOLE_UNDOS, Some("first"), edit);
+        assert_eq!(undone_with_inst(&m), ["inst"], "another {what}");
+    }
+}
+
+/// The members of the instance's own run go back with it at every cluster version.
+#[test]
+fn an_undo_takes_back_the_members_of_the_same_run() {
+    for cluster in ["1.0.9", WHOLE_UNDOS] {
+        let mut m = unit_and_runs(cluster, |_| {});
+        for (app, time) in [("inst", 10), ("mem", 20)] {
+            let cmd = moved(app, "1.0.1", Some("first"), time);
+            let _ok = m.run_unproven(cmd).unwrap();
+        }
+        assert_eq!(undone_with_inst(&m), ["inst", "mem"], "{cluster}");
+    }
+}
+
+/// An organization keeps its newest runs only; an undo needs none of them.
+#[test]
+fn an_undo_takes_back_a_units_members_once_their_run_is_forgotten() {
+    let mut m = unit_in_two(WHOLE_UNDOS, Some("first"), |_| {});
+    for n in 0..crate::types::UPGRADE_RUNS_KEPT {
+        let run = json!({
+            "runId": format!("next-{n}"), "package": "p", "version": "1.1.0", "by": "cora",
+            "startedAt": 30 + n, "apps": [], "done": [], "failed": {}, "finished": false,
+        });
+        let start = SystemCmd::StartUpgradeRun {
+            org: "cust".into(),
+            run: Box::new(serde_json::from_value(run).unwrap()),
+            consent: Value::Null,
+            published: None,
+        };
+        let _ok = m.run_unproven(start).unwrap();
+    }
+    assert!(!m.state.orgs.records["cust"]
+        .upgrade_runs
+        .contains_key("late"));
+    assert_eq!(undone_with_inst(&m), ["inst", "mem"]);
+}
+
+/// Once an instance moved to another organization, an undo reverts it alone, as the state that
+/// holds every organization and the one that holds only its new one say alike.
+#[test]
+fn an_undo_leaves_the_members_in_another_organization() {
+    use super::UNDO_NOT_AS_NAMED;
+    for by in ["first", "late"] {
+        let mut m = unit_and_runs(WHOLE_UNDOS, |_| {});
+        for (app, run, time) in [("inst", "first", 10), ("mem", by, 20)] {
+            let _ok = m
+                .run_unproven(moved(app, "1.0.1", Some(run), time))
+                .unwrap();
+        }
+        assert_eq!(undone_with_inst(&m), ["inst", "mem"], "{by}");
+        m.state.apps.records.get_mut("inst").unwrap().org = "pub".into();
+        assert_eq!(undone_with_inst(&m), ["inst"], "{by}: every organization");
+        let alone = m.state.undo_set("mem").unwrap();
+        assert_eq!(Vec::from_iter(alone), ["mem"], "{by}: the member alone");
+        *m.state.cluster_version = Some("1.0.9".into());
+        assert_eq!(m.state.undo_set("mem"), Err(UNDO_NOT_AS_NAMED), "{by}");
+        *m.state.cluster_version = Some(WHOLE_UNDOS.into());
+        let _mem = m.state.apps.records.remove("mem");
+        assert_eq!(undone_with_inst(&m), ["inst"], "{by}: its own alone");
+    }
+}
+
 /// Units nest: a parent unit's first approval may cover a member that is itself the
 /// instance of a unit. A live first approval of exactly that member's unit (the same
 /// targets) still lets its run through, whichever approval sorts first.
@@ -1491,4 +1771,344 @@ fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
             hold_over,
         )
         .unwrap();
+}
+
+/// An upgrade's record that names a group, its own or its restore point's, is refused where that is
+/// not the app's, or a restore still fills it, and changes nothing. One who may not upgrade the app
+/// learns only that. It needs `WholeUndos`; one that names none is as it was.
+#[test]
+fn an_upgrades_record_is_of_the_apps_present_group() {
+    let up = |named: Option<u64>, taken_of: u64| {
+        let mut cmd = classified_upgrade("cora", "1.0.1", Some(green()), 50);
+        if let SystemCmd::UpgradeApp {
+            bundle,
+            restore_point,
+            group,
+            ..
+        } = &mut cmd
+        {
+            *bundle = "b3".into();
+            let mut taken = taken_on(1, 3);
+            taken.file.as_mut().unwrap().group = taken_of;
+            *restore_point = Some(taken);
+            *group = named;
+        }
+        cmd
+    };
+    let mut m = auto_fixture();
+    let before = m.state.apps.records["inst"].clone();
+    let (ours, other) = (before.group, before.group + 1);
+    for cmd in [up(Some(other), ours), up(Some(ours), other)] {
+        assert_eq!(
+            cmd.features(),
+            vec![crate::system::cluster_version::Feature::WholeUndos]
+        );
+        assert_eq!(m.run_unproven(cmd), Err(UPGRADED_GROUP_GONE));
+        assert_eq!(json!(m.state.apps.records["inst"]), json!(before));
+    }
+    let mut outsiders = up(Some(other), ours);
+    if let SystemCmd::UpgradeApp { actor, .. } = &mut outsiders {
+        *actor = "zed".into();
+    }
+    assert_eq!(
+        m.run_unproven(outsiders),
+        Err(NOT_AN_UPGRADE_APPROVER.into())
+    );
+    let filling = crate::types::PendingRestore {
+        seed: Some(1),
+        source: None,
+    };
+    m.state.apps.records.get_mut("inst").unwrap().restore = Some(filling);
+    assert_eq!(
+        m.run_unproven(up(Some(ours), ours)),
+        Err(UPGRADED_GROUP_GONE)
+    );
+    m.state.apps.records.get_mut("inst").unwrap().restore = None;
+    let _ok = m.run_unproven(up(Some(ours), ours)).unwrap();
+    assert_eq!(m.state.apps.records["inst"].bundle, "b3");
+    let mut m = auto_fixture();
+    assert!(up(None, other).features().is_empty());
+    let _ok = m.run_unproven(up(None, other)).unwrap();
+}
+
+/// `inst` upgraded to 1.0.1 and taken back at 100, on a cluster of `version`.
+fn undone_at_100(version: &str) -> SystemMachine {
+    let mut m = auto_fixture();
+    automatic(&mut m, 24);
+    *m.state.cluster_version = Some(version.into());
+    upgraded_and_undone(&mut m, "1.0.1", 50);
+    m
+}
+
+/// Upgrades `inst` to `to` at `at` and takes it back 50 seconds later.
+fn upgraded_and_undone(m: &mut SystemMachine, to: &str, at: u64) {
+    let mut up = classified_upgrade("cora", to, Some(green()), at);
+    let mut taken = taken_on(1, 3);
+    taken.file.as_mut().unwrap().group = m.state.apps.records["inst"].group;
+    if let SystemCmd::UpgradeApp {
+        bundle,
+        restore_point,
+        ..
+    } = &mut up
+    {
+        *bundle = "b3".into();
+        *restore_point = Some(taken);
+    }
+    let _ok = m.run_unproven(up).unwrap();
+    let undo = SystemCmd::UndoUpgrade {
+        app_id: "inst".into(),
+        apps: serde_json::from_value(json!({ "inst": [1, 2] })).unwrap(),
+        actor: "cora".into(),
+        at: at + 50,
+        consent: Value::Null,
+        standing: None,
+    };
+    let _ok = m.run_unproven(undo).unwrap();
+    let group = m.state.apps.records["inst"].group;
+    let app_id = "inst".into();
+    let _ok = (m.run_unproven(SystemCmd::FinishRestore { app_id, group })).unwrap();
+}
+
+/// `cust`'s run `r` of `inst` to 1.0.2, begun at `started_at`.
+fn run_begun_at(m: &mut SystemMachine, started_at: u64) {
+    let run = json!({
+        "runId": "r", "package": "p", "version": "1.0.2", "by": "cora", "startedAt": started_at,
+        "apps": ["inst"], "done": [], "failed": {}, "finished": false,
+    });
+    let org = m.state.orgs.records.get_mut("cust").unwrap();
+    let run = serde_json::from_value(run).unwrap();
+    let _prev = org.upgrade_runs.insert("r".into(), run);
+}
+
+fn failed_to(version: &str, by: &str, run: Option<&str>) -> SystemCmd {
+    SystemCmd::UpgradeFailed {
+        app_id: "inst".into(),
+        bundle: "b3".into(),
+        by: by.into(),
+        at: 300,
+        error: json!("trap"),
+        run: run.map(Into::into),
+        release: serde_json::from_value(json!({ "package": "p", "version": version })).unwrap(),
+        from_release: serde_json::from_value(json!({ "package": "p", "version": "1.0.0" }))
+            .unwrap(),
+    }
+}
+
+/// The releases `inst` could move to on its own.
+fn on_its_own(m: &SystemMachine) -> Vec<String> {
+    let found = m.state.auto_update_candidates(100_000);
+    let to = found.into_iter().filter(|(a, _)| a.app_id == "inst");
+    to.flat_map(|(_, to)| to).map(|to| to.version).collect()
+}
+
+/// From cluster version [`WHOLE_UNDOS`] a run's failure on an app whose last upgrade is an undo is the run's
+/// alone: the app's record goes on naming the undo, and the undone release stays out.
+#[test]
+fn a_runs_failure_leaves_an_undo_the_apps_last_upgrade() {
+    for (version, keeps) in [("1.0.9", false), (WHOLE_UNDOS, true)] {
+        let mut m = undone_at_100(version);
+        run_begun_at(&mut m, 200);
+        let before = m.state.apps.records["inst"].last_upgrade.clone();
+        let _ok = (m.run_unproven(failed_to("1.0.2", "cora", Some("r")))).unwrap();
+        let after = m.state.apps.records["inst"].last_upgrade.clone();
+        assert_eq!(after == before, keeps, "{version}: {after:?}");
+        let run = &m.state.orgs.records["cust"].upgrade_runs["r"];
+        assert_eq!(run.failed["inst"], json!("trap"), "{version}");
+        let left: &[&str] = if keeps { &["1.0.2"] } else { &["1.0.1"] };
+        assert_eq!(on_its_own(&m), left, "{version}");
+    }
+}
+
+/// From cluster version [`WHOLE_UNDOS`] the record of an upgrade that failed after an undo names both
+/// releases, so neither applies on its own; it does so through later failures too.
+#[test]
+fn an_upgrade_that_failed_after_an_undo_keeps_the_undone_release_out() {
+    for by in [super::AUTO_UPDATE, "cora"] {
+        for (version, keeps) in [("1.0.9", false), (WHOLE_UNDOS, true)] {
+            let mut m = undone_at_100(version);
+            assert_eq!(on_its_own(&m), ["1.0.2"], "{version}: {by}");
+            for _ in 0..2 {
+                let _ok = m.run_unproven(failed_to("1.0.2", by, None)).unwrap();
+                let left: &[&str] = if keeps { &[] } else { &["1.0.1"] };
+                assert_eq!(on_its_own(&m), left, "{version}: {by}");
+            }
+            let last = json!(m.state.apps.records["inst"].last_upgrade);
+            assert_eq!(last["ok"], false, "{last}");
+            assert_eq!(last.get("afterUndo").is_some(), keeps, "{last}");
+        }
+    }
+}
+
+/// From cluster version [`WHOLE_UNDOS`] a run moves no app an undo took back since the run began, also where
+/// another upgrade failed in between; that failure stays the app's. A later run moves it.
+#[test]
+fn an_undo_wins_over_a_run_that_began_before_it() {
+    use super::RUN_UNDONE;
+    let up = || {
+        let mut cmd = classified_upgrade("cora", "1.0.2", Some(green()), 250);
+        if let SystemCmd::UpgradeApp { bundle, run, .. } = &mut cmd {
+            *bundle = "b3".into();
+            *run = Some("r".into());
+        }
+        cmd
+    };
+    for (version, began, moves) in [
+        ("1.0.9", 99, true),
+        (WHOLE_UNDOS, 99, false),
+        (WHOLE_UNDOS, 100, false),
+        (WHOLE_UNDOS, 101, true),
+    ] {
+        for failed_since in [false, true] {
+            let mut m = undone_at_100(version);
+            run_begun_at(&mut m, began);
+            if failed_since {
+                let _ok = m.run_unproven(failed_to("1.1.0", "cora", None)).unwrap();
+            }
+            let before = m.state.apps.records["inst"].last_upgrade.clone();
+            let ran = m.run_unproven(up()).map(drop);
+            let want = if moves {
+                Ok(())
+            } else {
+                Err(RUN_UNDONE.into())
+            };
+            assert_eq!(ran, want, "{version}: begun at {began}");
+            if moves {
+                continue;
+            }
+            let _ok = (m.run_unproven(failed_to("1.0.2", "cora", Some("r")))).unwrap();
+            assert_eq!(m.state.apps.records["inst"].last_upgrade, before);
+            let run = &m.state.orgs.records["cust"].upgrade_runs["r"];
+            assert!(run.failed.contains_key("inst"), "{run:?}");
+        }
+    }
+}
+
+/// A run's record of code the app's present group runs already is taken though an undo took the app
+/// back since the run began, with its restore point. One of the same code, one that names no group
+/// and one of an app without an app component moved nothing there, and are refused.
+#[test]
+fn a_runs_record_follows_the_code_the_apps_group_runs() {
+    use super::RUN_UNDONE;
+    let compute_only = |m: &mut SystemMachine| {
+        let only = crate::types::Components::ComputeOnly;
+        m.state.apps.records.get_mut("inst").unwrap().components = only;
+        let package = m.state.packages.records.get_mut("p").unwrap();
+        for release in package.versions.values_mut() {
+            release.components = only;
+            release.compute = std::mem::take(&mut release.services);
+        }
+    };
+    let same_code = |m: &mut SystemMachine| {
+        m.state.apps.records.get_mut("inst").unwrap().bundle = "b3".into();
+    };
+    type Edit<'a> = &'a dyn Fn(&mut SystemMachine);
+    let cases: [(&str, bool, Edit<'_>, bool); 4] = [
+        ("other code", true, &|_| {}, true),
+        ("no group named", false, &|_| {}, false),
+        ("the same code", true, &same_code, false),
+        ("no app component", true, &compute_only, false),
+    ];
+    for (what, names_group, edit, taken) in cases {
+        let mut m = undone_at_100(WHOLE_UNDOS);
+        run_begun_at(&mut m, 99);
+        edit(&mut m);
+        let now = m.state.apps.records["inst"].clone();
+        let mut up = classified_upgrade("cora", "1.0.2", Some(green()), 98);
+        if let SystemCmd::UpgradeApp {
+            bundle,
+            run,
+            group,
+            restore_point,
+            ..
+        } = &mut up
+        {
+            *bundle = "b3".into();
+            *run = Some("r".into());
+            *group = names_group.then_some(now.group);
+            let mut point = taken_on(1, 9);
+            point.file.as_mut().unwrap().group = now.group;
+            *restore_point = Some(point);
+        }
+        let ran = m.run_unproven(up).map(drop);
+        let want = if taken {
+            Ok(())
+        } else {
+            Err(RUN_UNDONE.into())
+        };
+        assert_eq!(ran, want, "{what}");
+        let after = &m.state.apps.records["inst"];
+        if !taken {
+            assert_eq!(json!(after), json!(now), "{what}");
+            continue;
+        }
+        assert_eq!(after.bundle, "b3");
+        let last = after.last_upgrade.as_ref().unwrap();
+        assert!(last.ok && !last.undo && last.run.as_deref() == Some("r"));
+        let back = after.restore_point.as_ref().unwrap();
+        assert_eq!(back.from_release.as_ref().unwrap().version, "1.0.0");
+        assert!(back.file.is_some(), "{back:?}");
+    }
+}
+
+/// After an undo no release at or below the undone one applies on its own: neither an older one
+/// nor one undone before it.
+#[test]
+fn no_release_at_or_below_an_undone_one_applies_on_its_own() {
+    let mut m = undone_at_100(WHOLE_UNDOS);
+    assert_eq!(on_its_own(&m), ["1.0.2"]);
+    upgraded_and_undone(&mut m, "1.0.2", 200);
+    assert!(on_its_own(&m).is_empty(), "undone one after the other");
+    let mut m = auto_fixture();
+    automatic(&mut m, 24);
+    upgraded_and_undone(&mut m, "1.0.2", 50);
+    assert!(on_its_own(&m).is_empty(), "1.0.1 is below it");
+}
+
+/// Adds `version` to `inst`'s package, as 1.0.2 is.
+fn also_released(m: &mut SystemMachine, version: &str) {
+    let p = m.state.packages.records.get_mut("p").unwrap();
+    let mut v = p.versions["1.0.2"].clone();
+    v.version = version.into();
+    let _new = p.versions.insert(version.into(), v);
+}
+
+/// An upgrade that fails between two undos, or after them, brings no undone release back.
+#[test]
+fn a_failure_between_two_undos_leaves_the_undone_releases_out() {
+    for by in [super::AUTO_UPDATE, "cora"] {
+        let mut m = undone_at_100(WHOLE_UNDOS);
+        let _ok = m.run_unproven(failed_to("1.0.2", by, None)).unwrap();
+        assert!(on_its_own(&m).is_empty());
+        upgraded_and_undone(&mut m, "1.0.2", 400);
+        assert!(on_its_own(&m).is_empty());
+        let _ok = m.run_unproven(failed_to("1.0.2", by, None)).unwrap();
+        assert!(on_its_own(&m).is_empty());
+        also_released(&mut m, "1.0.3");
+        assert_eq!(on_its_own(&m), ["1.0.3"], "a newer one still applies");
+    }
+}
+
+/// "At or below the undone release" is the order of versions, a pre-release below its release, and
+/// only within the undone release's package.
+#[test]
+fn an_undone_pre_release_leaves_out_what_is_at_or_below_it() {
+    let mut m = undone_at_100(WHOLE_UNDOS);
+    for v in ["1.0.1-rc.1", "1.0.3-rc.1", "1.0.3-rc.2", "1.0.3"] {
+        also_released(&mut m, v);
+    }
+    let newer = ["1.0.3", "1.0.3-rc.2", "1.0.3-rc.1", "1.0.2"];
+    assert_eq!(on_its_own(&m), newer);
+    let undone = |m: &mut SystemMachine, package: &str, v: &str| {
+        let app = m.state.apps.records.get_mut("inst").unwrap();
+        let last = app.last_upgrade.as_mut().unwrap();
+        let from = last.from_release.as_mut().unwrap();
+        from.package = package.into();
+        from.version = v.into();
+    };
+    undone(&mut m, "p", "1.0.3-rc.2");
+    assert_eq!(on_its_own(&m), ["1.0.3"]);
+    undone(&mut m, "p", "1.0.3");
+    assert!(on_its_own(&m).is_empty());
+    undone(&mut m, "q", "9.0.0");
+    assert_eq!(on_its_own(&m).len(), 6, "another package's release");
 }

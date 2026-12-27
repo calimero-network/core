@@ -124,7 +124,7 @@ _ = try await client.orgs.policySet(org: org,
 // or client.apps.policySet(app:policy:passkey:) for one app (Operations.AppPolicySet…PolicyPayload)
 _ = try await client.apps.approveUpgrade(app: app, version: "1.1.0", passkey: passkey)   // the first of two
 _ = try await other.apps.upgrade(app: app, version: "1.1.0", passkey: otherPasskey)      // another owner or admin
-let undo = try await client.apps.undoView(app: app)   // available, reason, apps (what each part loses)
+let undo = try await client.apps.undoView(app: app)   // available, reason, apps (what each part may lose)
 _ = try await client.apps.undo(app: app, passkey: passkey)
 let waiting = try await client.orgs.updates(org: org) // every app with an update or an approval waiting
 ```

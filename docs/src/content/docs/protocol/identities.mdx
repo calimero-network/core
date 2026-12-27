@@ -783,6 +783,7 @@ Everything else an owner does stops working, until joint accounts can approve it
 - Nobody adds people, changes teams or access, or makes private channels under
   the app's team.
 - Updates never apply on their own, and the operator cannot restore its apps.
+- An upgrade of its apps cannot be undone (`POST /apps/{app}/undo` takes one person's passkey, and nobody alone may).
 - Its apps get no new [recovery files](/protocol/storage/#recovery-files). The
   handover removes the organization's backup key, which is the earlier owner's
   and would open everything to one person. Files written before are not deleted,

@@ -1896,25 +1896,32 @@ class Apps(Group):
             None,
         )
 
-    def undo(self, *, app, confirm=None):
+    def undo(self, *, app, without_kept_state=UNSET, confirm=None):
         """Undo an app's last upgrade (`POST /apps/{app}/undo`, `app_undo`).
 
-        An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (`apps[].lostWrites`, as `GET` showed it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
+        An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             app: path
+            without_kept_state: body `withoutKeptState`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UndoDone
         """
-        return self._run(_APP_UNDO, (app,), {}, {}, confirm=confirm)
+        return self._run(
+            _APP_UNDO,
+            (app,),
+            {},
+            {"withoutKeptState": without_kept_state},
+            confirm=confirm,
+        )
 
     def undo_view(self, *, app):
         """The upgrade an app may undo (`GET /apps/{app}/undo`, `app_undo_view`).
 
-        `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+        `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering, and no check having found a file of it missing); else `reason` says why. It reads no file: each app's `files` says how far the check is that an undo starts, and only `checked` that all are there. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo may lose: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1974,12 +1981,13 @@ class Apps(Group):
         service=UNSET,
         migrate=UNSET,
         move_lineage=UNSET,
+        without_restore_point=UNSET,
         joint_account=UNSET,
         confirm=None,
     ):
         """Upgrade an app instance (`POST /apps/{app}/upgrade`, `app_upgrade`).
 
-        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
+        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one. With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1991,6 +1999,7 @@ class Apps(Group):
             service: body `service`
             migrate: body `migrate`
             move_lineage: body `moveLineage`
+            without_restore_point: body `withoutRestorePoint`
             joint_account: body `jointAccount`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
@@ -2007,12 +2016,13 @@ class Apps(Group):
                 "service": service,
                 "migrate": migrate,
                 "moveLineage": move_lineage,
+                "withoutRestorePoint": without_restore_point,
                 "jointAccount": joint_account,
             },
             confirm=confirm,
         )
 
-    def upgrade_unit(self, *, app, version, confirm=None):
+    def upgrade_unit(self, *, app, version, without_restore_point=UNSET, confirm=None):
         """Upgrade an app and the apps it created, in one consent (`POST /apps/{app}/upgrade-unit`, `app_upgrade_unit`).
 
         An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
@@ -2022,12 +2032,17 @@ class Apps(Group):
         Args:
             app: path
             version: body `version`
+            without_restore_point: body `withoutRestorePoint`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeRunPage
         """
         return self._run(
-            _APP_UPGRADE_UNIT, (app,), {}, {"version": version}, confirm=confirm
+            _APP_UPGRADE_UNIT,
+            (app,),
+            {},
+            {"version": version, "withoutRestorePoint": without_restore_point},
+            confirm=confirm,
         )
 
     def usage(self, *, app):
@@ -4366,6 +4381,7 @@ class Ops(Group):
         team=UNSET,
         cascade=UNSET,
         migrate=UNSET,
+        without_restore_point=UNSET,
         operator_proof=None,
     ):
         """An operator's upgrade run (`POST /ops/orgs/{org}/upgrade`, `ops_org_upgrade`).
@@ -4381,6 +4397,7 @@ class Ops(Group):
             team: body `team`
             cascade: body `cascade`
             migrate: body `migrate`
+            without_restore_point: body `withoutRestorePoint`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: UpgradeRunPage
@@ -4395,6 +4412,7 @@ class Ops(Group):
                 "team": team,
                 "cascade": cascade,
                 "migrate": migrate,
+                "withoutRestorePoint": without_restore_point,
             },
             operator_proof=operator_proof,
         )
@@ -5273,11 +5291,12 @@ class Ops(Group):
         version=UNSET,
         service=UNSET,
         migrate=UNSET,
+        without_restore_point=UNSET,
         operator_proof=None,
     ):
         """Upgrade an app as the operator (`POST /ops/apps/{app}/upgrade`, `ops_upgrade`).
 
-        To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own.
+        To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -5288,6 +5307,7 @@ class Ops(Group):
             version: body `version`
             service: body `service`
             migrate: body `migrate`
+            without_restore_point: body `withoutRestorePoint`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: UpgradeApplied
@@ -5302,6 +5322,7 @@ class Ops(Group):
                 "version": version,
                 "service": service,
                 "migrate": migrate,
+                "withoutRestorePoint": without_restore_point,
             },
             operator_proof=operator_proof,
         )
@@ -6035,7 +6056,16 @@ class Orgs(Group):
             confirm=confirm,
         )
 
-    def publisher_upgrade(self, *, org, package, version, migrate=UNSET, confirm=None):
+    def publisher_upgrade(
+        self,
+        *,
+        org,
+        package,
+        version,
+        migrate=UNSET,
+        without_restore_point=UNSET,
+        confirm=None,
+    ):
         """Upgrade every instance of a publisher's package (`POST /orgs/{org}/packages/{package}/upgrade`, `publisher_upgrade`).
 
         An upgrade run, by an owner or admin of the publisher organization, over the apps that run the package in the organizations they are an owner or admin of (the publisher's own included), never another organization's: those are upgraded by their own owner and admins.
@@ -6047,6 +6077,7 @@ class Orgs(Group):
             package: path
             version: body `version`
             migrate: body `migrate`
+            without_restore_point: body `withoutRestorePoint`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeRunPage
@@ -6058,7 +6089,11 @@ class Orgs(Group):
                 package,
             ),
             {},
-            {"version": version, "migrate": migrate},
+            {
+                "version": version,
+                "migrate": migrate,
+                "withoutRestorePoint": without_restore_point,
+            },
             confirm=confirm,
         )
 
@@ -6449,6 +6484,7 @@ class Orgs(Group):
         team=UNSET,
         cascade=UNSET,
         migrate=UNSET,
+        without_restore_point=UNSET,
         confirm=None,
     ):
         """Start an upgrade run (`POST /orgs/{org}/upgrade`, `org_upgrade`).
@@ -6464,6 +6500,7 @@ class Orgs(Group):
             team: body `team`
             cascade: body `cascade`
             migrate: body `migrate`
+            without_restore_point: body `withoutRestorePoint`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeRunPage
@@ -6478,6 +6515,7 @@ class Orgs(Group):
                 "team": team,
                 "cascade": cascade,
                 "migrate": migrate,
+                "withoutRestorePoint": without_restore_point,
             },
             confirm=confirm,
         )

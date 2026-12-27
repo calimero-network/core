@@ -1,30 +1,37 @@
 //! The API's routes for undoing an upgrade from its restore point
 //! (`SystemCmd::UndoUpgrade`, `crate::node::restore_points`).
 
+use super::*;
 #[allow(
     clippy::wildcard_imports,
     reason = "the handlers read `api.rs`'s items, as every area's module does"
 )]
-use super::*;
+use futures_util::future::{join_all, try_join_all};
 
-use crate::types::{AppRecord, RestorePoint, UNDO_WINDOW_SECS};
+use crate::node::FilesState;
+use crate::types::{AppId, AppRecord, RestorePoint, UNDO_WINDOW_SECS};
 
 /// How long `POST /apps/{app}/undo` waits for the restored groups to take calls before it
 /// answers `restored: false` (the restore goes on; `GET /apps/{app}/undo` follows it).
 pub const UNDO_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+const UPGRADE_ENTRIES: u64 = 1; // what the upgrade itself adds to the app's log
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct UndoBody {
     #[serde(default)]
     confirm: Option<ConfirmBody>,
+    /// Undo even where the newest state cannot be kept first: it is lost for good then.
+    #[serde(default)]
+    without_kept_state: bool,
 }
 
 /// One app an undo reverts, as the routes answer it: the release it leaves and the one
-/// it returns to, when, and what is lost ([`lost_writes`]).
-async fn part_json(node: &Node, a: &AppRecord, p: &RestorePoint) -> UndoPart {
+/// it returns to, when, and what is lost ([`lost_writes`]); `check`: once its files were read.
+async fn part_json(node: &Node, a: &AppRecord, p: &RestorePoint, check: bool) -> UndoPart {
     let status = match &p.file {
-        Some(f) => Some(node.restore_point_status(&a.app_id, f).await),
+        Some(f) => Some(node.restore_point_status(&a.app_id, f, check).await),
         None => None,
     };
     let (lost, available) = match (&status, &p.file) {
@@ -32,7 +39,11 @@ async fn part_json(node: &Node, a: &AppRecord, p: &RestorePoint) -> UndoPart {
             // What the app wrote since is its replicas' to say, a majority of them, whether
             // or not the restore point's node still hosts it: that node may be behind.
             let progress = node.group_progress(a).await;
-            (Some(lost_writes(v, f.source.index, progress)), None)
+            let missing = v["missing"].as_str().map(|why| Refusal {
+                code: "RESTORE_POINT_UNAVAILABLE".to_owned(),
+                message: why.to_owned(),
+            });
+            (Some(lost_writes(v, f.source.index, progress)), missing)
         }
         (Some(Err(e)), _) => (
             None,
@@ -50,6 +61,7 @@ async fn part_json(node: &Node, a: &AppRecord, p: &RestorePoint) -> UndoPart {
             None,
         ),
     };
+    let files = (status.and_then(Result::ok)).map(|v| v["files"].clone());
     UndoPart {
         app: a.app_id.clone(),
         from: p.to_release.clone(),
@@ -67,6 +79,7 @@ async fn part_json(node: &Node, a: &AppRecord, p: &RestorePoint) -> UndoPart {
         undone_at: p.undone_at,
         lost_writes: lost,
         unavailable: available,
+        files: files.and_then(|v| serde_json::from_value(v).ok()),
     }
 }
 
@@ -89,6 +102,9 @@ pub(super) struct UndoPart {
     undone_at: Option<u64>,
     lost_writes: Option<LostWrites>,
     unavailable: Option<Refusal>,
+    /// How far the check of the restore point's files is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<FilesState>,
 }
 
 /// Where a restore point is: its node, the app log's index it was taken at, its SHA-256.
@@ -136,14 +152,29 @@ pub(super) struct UndoDone {
     app: String,
     groups: serde_json::Map<String, Value>,
     restored: bool,
+    /// A later undo or restore gave an app another group than this one did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    overtaken: bool,
     apps: Vec<UndoPart>,
+    kept: Vec<KeptState>,
+}
+
+/// The newest state of an app its undo took back: the node that keeps it for a week
+/// (`node::KEPT_STATE_FOR`) and the name an operator restores it by there.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct KeptState {
+    app: String,
+    node: u64,
+    backup: String,
+    index: u64,
 }
 
 /// What an undo loses (`lostWrites`): the app group's entries since the restore point
 /// (`entriesSince`, taken at `index`), its last write (`lastWriteAt`, Unix seconds), and
-/// `any` when it wrote after the restore point was taken (`holder`'s `takenAt`), which the
-/// restore takes back too. Read from `progress`, the furthest of a majority of the app's
-/// current replicas ([`Node::group_progress`]; `None` when no majority answered), never
+/// `any` when the log holds more since than the upgrade itself, or it wrote after the restore
+/// point was taken (`holder`'s `takenAt`), which the restore takes back too. Read from
+/// `progress`, the furthest of a majority of the app's current replicas
+/// ([`Node::group_progress`]; `None` when no majority answered), never
 /// from the restore point's node alone, which may be behind its group even while it hosts
 /// the app. Only an applied index at or past `index` counts entries or says no write is
 /// lost: a replica behind the restore point has not seen what came after it. What nobody
@@ -170,21 +201,32 @@ fn lost_writes(
     }
     // Past `index`, or a write after the restore point seen even so: a write since is a
     // write lost, whoever saw it, and none is said only by a replica past `index`.
+    let entries_since = r.applied.filter(|_| caught_up).map(|i| i - index);
     LostWrites {
-        entries_since: r.applied.filter(|_| caught_up).map(|i| i - index),
+        entries_since,
         last_write_at: r.last_write_ms.map(|ms| ms / 1000),
-        any: Some(wrote),
+        any: Some(wrote || entries_since.is_some_and(|n| n > UPGRADE_ENTRIES)),
     }
 }
 
+/// Whether an undo of `p` would leave the app's group on the compute component `app` runs now:
+/// the upgrade changed it and took no file. Not judged for a run's point, whose group may run the
+/// component before it still: there the undo makes the record name what the group runs.
+fn group_keeps_new_compute(app: &AppRecord, p: &RestorePoint) -> bool {
+    app.components.is_app()
+        && p.run.is_none()
+        && p.file.is_none()
+        && p.from_compute != app.compute_bundle
+}
+
 /// What an undo of `app` would revert at `now`, and whether it may: `Ok` with each
-/// part, or the refusal `UndoUpgrade` would answer.
+/// part, or the refusal `UndoUpgrade` would answer, or that of [`group_keeps_new_compute`].
 async fn plan(
     node: &Node,
     app: &AppRecord,
     now: u64,
 ) -> Result<Vec<(AppRecord, RestorePoint)>, ApiError> {
-    node.sys(|s| {
+    let parts = node.sys(|s| {
         let set = s.undo_set(&app.app_id)?;
         set.iter()
             .map(|id| {
@@ -199,14 +241,29 @@ async fn plan(
                 Ok((a.clone(), p.clone()))
             })
             .collect::<Result<Vec<_>, crate::system::Rejection>>()
-    })
-    .map_err(crate::node::rejected)
+    });
+    let parts = parts.map_err(crate::node::rejected)?;
+    if parts.iter().any(|(a, p)| group_keeps_new_compute(a, p)) {
+        return Err(ApiError::new(
+            409,
+            "RESTORE_POINT_UNAVAILABLE",
+            "the upgrade changed the compute component of the app and kept no file to go back to, \
+             so it cannot be undone; the app can still be upgraded to another release",
+        ));
+    }
+    Ok(parts)
+}
+
+/// Until when all of `points` may be undone together, as the first of them ends.
+fn undo_until<'a>(points: impl Iterator<Item = &'a RestorePoint>) -> Option<u64> {
+    (points.map(|p| p.at).min()).map(|at| at.saturating_add(UNDO_WINDOW_SECS))
 }
 
 /// `GET /apps/{app}/undo`: the upgrade an owner or admin may undo now, for whoever
 /// `GET /apps/{app}` admits: `{ app, available, reason, undoUntil, apps }`, each part
 /// as [`part_json`] answers it. `available: false` with the refusal's `reason` when there
-/// is nothing to undo, the window passed or the app moved on since.
+/// is nothing to undo, the window passed or the app moved on since, or a check found a file of the
+/// restore point lost. It starts no such check: an undo does.
 async fn app_undo_view(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -229,10 +286,7 @@ async fn app_undo_view(
             }))
         }
     };
-    let mut apps = Vec::new();
-    for (a, p) in &parts {
-        apps.push(part_json(&node, a, p).await);
-    }
+    let apps = join_all(parts.iter().map(|(a, p)| part_json(&node, a, p, false))).await;
     let reason = apps.iter().find_map(|a| {
         a.unavailable.as_ref().map(|r| Refusal {
             code: r.code.clone(),
@@ -243,11 +297,16 @@ async fn app_undo_view(
         app: app.app_id,
         available: reason.is_none(),
         reason,
-        undo_until: parts
-            .first()
-            .map(|(_, p)| p.at.saturating_add(UNDO_WINDOW_SECS)),
+        undo_until: undo_until(parts.iter().map(|(_, p)| p)),
         apps,
     }))
+}
+
+/// Whether a later undo, restore or move between organizations gave an app its group `now`, after
+/// the undo that took it from `from` to `made`. Each organization numbers its own groups, so a
+/// later one may be lower.
+const fn overtaken(now: u64, from: u64, made: u64) -> bool {
+    now != made && now != from
 }
 
 /// `POST /apps/{app}/undo`: undo the app's last upgrade within a week of it, with an
@@ -275,8 +334,8 @@ async fn app_undo(
     // restored state may hold the app, before the passkey is asked for.
     let mut apps = BTreeMap::new();
     let mut shown = Vec::new();
-    for (a, rp) in &parts {
-        let part = part_json(&node, a, rp).await;
+    let checked = join_all(parts.iter().map(|(a, p)| part_json(&node, a, p, true))).await;
+    for ((a, rp), part) in parts.iter().zip(checked) {
         if let Some(why) = &part.unavailable {
             return Err(ApiError::new(
                 409,
@@ -322,42 +381,161 @@ async fn app_undo(
         body.confirm,
     )
     .await?;
+    let kept = if body.without_kept_state {
+        Vec::new()
+    } else {
+        keep_states(&node, &parts).await?
+    };
+    #[cfg(feature = "testing")]
+    crate::testing::undo_held(&node.config.data_dir, crate::testing::UndoStep::Write).await;
     let standing = node.standing(&app.org, &[&actor]).await?;
-    let out = node
-        .sys_write(&SystemCmd::UndoUpgrade {
-            app_id: app.app_id.clone(),
-            apps: apps.clone(),
-            actor,
-            at: now,
-            consent,
-            standing,
-        })
-        .await?;
+    // Taken again: a run may have begun during the passkey check and the copies, and the undo wins.
+    let now = super::command_time(&node);
+    let undo = SystemCmd::UndoUpgrade {
+        app_id: app.app_id.clone(),
+        apps: apps.clone(),
+        actor: actor.clone(),
+        at: now,
+        consent,
+        standing,
+    };
+    let groups = match node.sys_write(&undo).await {
+        Ok(out) => out["groups"].as_object().cloned().unwrap_or_default(),
+        // Its answer lost, as where the organization's group got another leader, the undo is sent
+        // there again and refused though it is logged.
+        Err(e) => match logged_undo(&node, &parts, &actor, now).await {
+            Some(groups) => groups,
+            None => return Err(e),
+        },
+    };
+    #[cfg(feature = "testing")]
+    if node.loses_upgrade_answer() {
+        return Err(ApiError::unavailable("the answer was lost"));
+    }
+    #[cfg(feature = "testing")]
+    crate::testing::undo_held(&node.config.data_dir, crate::testing::UndoStep::Seed).await;
+    let made = |id: &AppId| groups.get(id).and_then(Value::as_u64);
     // Each restored group seeded by its restore point's holder, then waited for.
     for (id, replicas) in &apps {
-        let (Some(group), Some(seed)) = (out["groups"][id].as_u64(), replicas.first()) else {
+        let (Some(group), Some(seed)) = (made(id), replicas.first()) else {
             continue;
         };
-        node.seed_undo(id, group, *seed).await?;
+        // The undo is logged: its new group's leader takes up a seeding that did not begin.
+        if let Err(e) = node.seed_undo(id, group, *seed).await {
+            warn!(app = %id, group, status = e.status, code = %e.code, "an undo's group is not being filled yet; it is taken up again later");
+        }
     }
     let deadline = tokio::time::Instant::now() + UNDO_WAIT;
-    let restored = loop {
-        let _caught_up = node.sys_fresh().await;
-        let done = node.sys(|s| {
-            apps.keys()
-                .all(|id| s.apps.records.get(id).is_none_or(|a| a.restore.is_none()))
-        });
-        if done || tokio::time::Instant::now() >= deadline {
-            break done;
+    // `None` while the groups are filled; whether they are this undo's, once that ended.
+    let ended = |s: &crate::system::SystemState| {
+        let now = |id: &AppId| Some((s.apps.records.get(id)?, made(id)));
+        let mut all = (parts.iter()).filter_map(|(a, _)| Some((a.group, now(&a.app_id)?)));
+        if all.any(|(from, (a, made))| made.is_some_and(|made| overtaken(a.group, from, made))) {
+            return Some(false);
+        }
+        let there = |(a, group): (&AppRecord, Option<u64>)| {
+            a.restore.is_none() && group.is_none_or(|group| a.group == group)
+        };
+        apps.keys().filter_map(now).all(there).then_some(true)
+    };
+    let ended = loop {
+        let mut ended = if node.sys_fresh().await {
+            node.sys(ended)
+        } else {
+            None
+        };
+        // Root's record may be of an undo before this one.
+        if ended == Some(false) && !overtaken_now(&node, &parts, &groups).await {
+            ended = None;
+        }
+        if ended.is_some() || tokio::time::Instant::now() >= deadline {
+            break ended;
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     };
     Ok(Json(json!(UndoDone {
         app: app.app_id,
-        groups: out["groups"].as_object().cloned().unwrap_or_default(),
-        restored,
+        groups,
+        restored: ended == Some(true),
+        overtaken: ended == Some(false),
         apps: shown,
+        kept,
     })))
+}
+
+/// Whether an app of `parts` left the group in `groups` this undo gave it, as its organization's own
+/// group has it now.
+async fn overtaken_now(
+    node: &Node,
+    parts: &[(AppRecord, RestorePoint)],
+    groups: &serde_json::Map<String, Value>,
+) -> bool {
+    let left = join_all(parts.iter().map(|(a, _)| async move {
+        let made = groups.get(&a.app_id).and_then(Value::as_u64)?;
+        let now = node.app_now(&a.app_id, &[]).await.ok()?.0;
+        Some(overtaken(now.group, a.group, made))
+    }));
+    left.await.contains(&Some(true))
+}
+
+/// The new group of each app of `parts` where the undo `actor` made at `at` is the last move of
+/// every one, as its organization's own group has it now.
+async fn logged_undo(
+    node: &Node,
+    parts: &[(AppRecord, RestorePoint)],
+    actor: &str,
+    at: u64,
+) -> Option<serde_json::Map<String, Value>> {
+    let logged = join_all(parts.iter().map(|(a, p)| async move {
+        let now = node.app_now(&a.app_id, &[]).await.ok()?.0;
+        let last = now.last_upgrade?;
+        let ours = last.undo && last.by == actor && last.at == at;
+        let group = p.file.as_ref().map(|_| now.group);
+        let moved = group.is_none_or(|group| group != a.group);
+        (ours && moved).then(|| (a.app_id.clone(), json!(group)))
+    }));
+    logged.await.into_iter().collect()
+}
+
+/// Keep the newest state of each app of `parts` whose group an undo replaces; none of an undo
+/// sent again, whose group is replaced already. `409 NEWEST_STATE_NOT_KEPT` when one cannot be.
+async fn keep_states(
+    node: &Node,
+    parts: &[(AppRecord, RestorePoint)],
+) -> Result<Vec<KeptState>, ApiError> {
+    #[cfg(feature = "testing")]
+    crate::testing::undo_held(&node.config.data_dir, crate::testing::UndoStep::Keep).await;
+    let replaced = (parts.iter()).filter(|(_, p)| p.file.is_some() && p.undone_at.is_none());
+    try_join_all(replaced.map(|(a, _)| async move {
+        let kept = node.keep_state(a).await;
+        crate::node::require_caught_up(node.sys_fresh().await)?;
+        let moved = |s: &crate::system::SystemState| {
+            (s.apps.records.get(&a.app_id)).is_some_and(|now| now.group != a.group)
+        };
+        if node.sys(moved) {
+            return Err(ApiError::unavailable(
+                "the app was moved to a new group meanwhile; try again",
+            ));
+        }
+        let file = kept.map_err(|e| {
+            ApiError::new(
+                409,
+                "NEWEST_STATE_NOT_KEPT",
+                &format!(
+                    "the app's newest state could not be kept, so nothing was undone: {}. Try \
+                     again, or send withoutKeptState to undo and lose it for good",
+                    e.message
+                ),
+            )
+        })?;
+        Ok(KeptState {
+            app: a.app_id.clone(),
+            node: file.node,
+            backup: file.source.name,
+            index: file.source.index,
+        })
+    }))
+    .await
 }
 
 pub(super) fn routes() -> Router<Arc<Node>> {
@@ -368,6 +546,47 @@ pub(super) fn routes() -> Router<Arc<Node>> {
 mod tests {
     use super::*;
     use crate::node::ReplicaProgress;
+
+    #[test]
+    fn an_undo_is_overtaken_by_any_other_group_than_its_own() {
+        let (from, made) = (20, 21);
+        assert!(overtaken(22, from, made) && overtaken(3, from, made));
+        assert!(!overtaken(made, from, made));
+        assert!(!overtaken(from, from, made), "not applied here yet");
+    }
+
+    #[test]
+    fn several_apps_are_undone_until_the_first_of_their_windows_ends() {
+        let point = |at: u64| -> RestorePoint {
+            let point = json!({ "fromBundle": "a", "toBundle": "b", "at": at, "by": "o" });
+            serde_json::from_value(point).unwrap()
+        };
+        let points = [point(30), point(10), point(20)];
+        assert_eq!(undo_until(points.iter()), Some(10 + UNDO_WINDOW_SECS));
+    }
+
+    #[test]
+    fn a_changed_compute_component_without_a_file_is_undone_only_where_a_run_recorded_it() {
+        let undoable = |components: &str, runs: &str, run: Value, file: Value| {
+            let app = json!({
+                "appId": "a", "name": "a", "group": 3, "bundle": "b", "owner": "o", "org": "g",
+                "replicas": [1], "createdAt": 0, "computeBundle": runs, "components": components,
+            });
+            let point = json!({
+                "fromBundle": "b", "fromCompute": "j1", "toBundle": "b", "at": 1, "by": "o",
+                "run": run, "file": file,
+            });
+            let (app, point) = (serde_json::from_value(app), serde_json::from_value(point));
+            !group_keeps_new_compute(&app.unwrap(), &point.unwrap())
+        };
+        let source = json!({ "name": "s", "sha256": "ab", "index": 1 });
+        let file = json!({ "node": 1, "group": 3, "source": source });
+        assert!(!undoable("app", "j2", Value::Null, Value::Null));
+        assert!(undoable("app", "j2", json!("run"), Value::Null), "a run's");
+        assert!(undoable("app", "j2", Value::Null, file), "with a file");
+        assert!(undoable("app", "j1", Value::Null, Value::Null), "same code");
+        assert!(undoable("computeOnly", "j2", Value::Null, Value::Null));
+    }
 
     /// What [`super::lost_writes`] answers, as the JSON the routes write.
     fn lost_writes(holder: &Value, index: u64, progress: Option<ReplicaProgress>) -> Value {
@@ -453,6 +672,18 @@ mod tests {
             none,
             json!({ "entriesSince": 0, "lastWriteAt": 50, "any": false })
         );
+        // The upgrade's own entry is no write; one more is, though its time is from before the
+        // restore point was written.
+        for (applied, any) in [(4, false), (5, true)] {
+            let earlier = Some(ReplicaProgress {
+                applied: Some(applied),
+                last_write_ms: Some(50_000),
+            });
+            assert_eq!(
+                lost_writes(&holder, 3, earlier),
+                json!({ "entriesSince": applied - 3, "lastWriteAt": 50, "any": any })
+            );
+        }
         // The holder hosting the app but behind its group: its own count is never read; the
         // majority's furthest is.
         let hosted = json!({

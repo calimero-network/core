@@ -78,11 +78,24 @@ async fn carol(p: &Placed, i: usize) -> (Client, SoftAuthenticator, String) {
     (carol, pk, id)
 }
 
-/// A run judges and moves each app as it is when its turn comes, not as it was when the run
-/// began: one undone meanwhile runs the release's code again.
+/// A run judges each app as it is when its turn comes, not as it was when the run began: below
+/// the cluster version of whole undos one undone meanwhile runs the release's code again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_moves_an_app_undone_before_its_turn_again() {
-    let brief = |cfg: &mut calimero_node::Config| cfg.read_wait = Duration::from_secs(1);
+    run_over_an_app_undone_before_its_turn("1.0.9", true).await;
+}
+
+/// ... and from it one undone meanwhile stays on its old code, and failed in the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_leaves_an_app_undone_before_its_turn() {
+    run_over_an_app_undone_before_its_turn(Feature::WholeUndos.since(), false).await;
+}
+
+async fn run_over_an_app_undone_before_its_turn(version: &str, moves: bool) {
+    let brief = |cfg: &mut calimero_node::Config| {
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(version));
+        cfg.read_wait = Duration::from_secs(1);
+    };
     let mut p = Placed::start_with(brief, 0, "fixture-kv", Reach::Org, "member").await;
     let publisher = shared_org(&p.alice, &mut p.a, &p.bob).await;
     for (version, org) in [
@@ -108,21 +121,34 @@ async fn a_run_moves_an_app_undone_before_its_turn_again() {
     let held = p.hold_org(p.behind);
     p.unrelated_change("Late").await;
     let orgs = at.orgs();
-    let run = orgs.publisher_upgrade(&publisher, "com.test.kv", "0.3.0", None, Some(&mut p.a));
+    let run = orgs.publisher_upgrade(
+        &publisher,
+        "com.test.kv",
+        "0.3.0",
+        None,
+        None,
+        Some(&mut p.a),
+    );
     let run = id_of(&run.await.map(wire).unwrap(), "runId");
     until(EVENTUALLY, "a pass found this node behind", || {
         p.node(p.behind).run_passes() > 0
     })
     .await;
-    let _undo = p.alice.apps().undo(&undone, Some(&mut p.a)).await.unwrap();
+    let _undo = p
+        .alice
+        .apps()
+        .undo(&undone, None, Some(&mut p.a))
+        .await
+        .unwrap();
     until(EVENTUALLY, "the app is back on its old code", || {
         p.runs_code(&undone) == old
     })
     .await;
     drop(held);
     let run = run_when(&p, &publisher, &run, "the run finished", |r| r.finished).await;
-    assert!(run.done.contains(&undone), "{run:?}");
-    assert_eq!(p.runs_code(&undone), new, "moved in the directory alone");
+    assert_eq!(run.done.contains(&undone), moves, "{run:?}");
+    assert_eq!(run.failed.contains_key(&undone), !moves, "{run:?}");
+    assert_eq!(p.runs_code(&undone), if moves { new } else { old });
 }
 
 /// The same of an app given away meanwhile: one whose new owner may not use the release never
@@ -730,7 +756,10 @@ async fn a_units_run_moves_no_later_app_first() {
 
     let at = p.alice_at(p.behind).await;
     p.node(p.behind).lag_next_standing();
-    let run = at.apps().upgrade_unit(&app, "1.1.0", Some(&mut p.a)).await;
+    let run = at
+        .apps()
+        .upgrade_unit(&app, "1.1.0", None, Some(&mut p.a))
+        .await;
     let run = id_of(&run.map(wire).unwrap(), "runId");
     let org = p.org.clone();
     let done = run_when(&p, &org, &run, "the run finished", |r| r.finished).await;
@@ -751,15 +780,90 @@ async fn a_run_moves_an_app_once_though_the_answer_was_lost() {
     let at = p.alice_at(p.behind).await;
     p.node(p.behind).lose_next_upgrade_answer();
     let orgs = at.orgs();
-    let run = orgs.publisher_upgrade(&publisher, "com.test.kv", "0.2.0", None, Some(&mut p.a));
+    let run = orgs.publisher_upgrade(
+        &publisher,
+        "com.test.kv",
+        "0.2.0",
+        None,
+        None,
+        Some(&mut p.a),
+    );
     let run = id_of(&run.await.map(wire).unwrap(), "runId");
     let run = run_when(&p, &publisher, &run, "the run finished", |r| r.finished).await;
     assert_eq!(run.done, std::slice::from_ref(&app), "{run:?}");
-    let _undo = p.alice.apps().undo(&app, Some(&mut p.a)).await.unwrap();
+    let _undo = p
+        .alice
+        .apps()
+        .undo(&app, None, Some(&mut p.a))
+        .await
+        .unwrap();
     until(EVENTUALLY, "the app runs its old code", || {
         p.runs_code(&app) == old
     })
     .await;
+}
+
+/// A publisher's run upgrades the apps of an organization that the node it runs on holds no copy
+/// of, each with an undo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_upgrades_apps_of_an_organization_its_node_does_not_hold() {
+    let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
+    let publisher = shared_org(&p.alice, &mut p.a, &p.bob).await;
+    for version in ["0.1.0", "0.2.0"] {
+        for org in [&publisher, &p.org] {
+            let up = p.alice.packages().upload(release(version), Some(org));
+            let _package = up.await.unwrap();
+        }
+    }
+    let app = p.app_of("0.1.0", &p.org).await;
+    bind_publisher(&p.alice, &mut p.a, &publisher).await;
+    let at = p.alice_at(p.behind).await;
+    let _held = p.hold_org(p.behind);
+    p.node(p.behind).read_org_remotely(&p.org, true);
+    let orgs = at.orgs();
+    let run = orgs.publisher_upgrade(
+        &publisher,
+        "com.test.kv",
+        "0.2.0",
+        None,
+        None,
+        Some(&mut p.a),
+    );
+    let run = id_of(&run.await.map(wire).unwrap(), "runId");
+    let run = run_when(&p, &publisher, &run, "the run finished", |r| r.finished).await;
+    assert_eq!(run.done, std::slice::from_ref(&app), "{run:?}");
+    let view = p.alice.apps().undo_view(&app).await.map(wire).unwrap();
+    assert_eq!(view["available"], true, "{view}");
+}
+
+/// A release that shares the code is an upgrade of its own; sent again, or by a run after it, it
+/// changes nothing, and an undo still goes back to the release before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_repeated_upgrade_to_a_release_of_the_same_code_keeps_its_undo() {
+    let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
+    for version in ["0.2.0", "0.3.0"] {
+        let up = p.alice.packages();
+        let up = up.upload(same_code_release(version), Some(&p.org));
+        let _package = up.await.unwrap();
+    }
+    let app = p.app_of("0.2.0", &p.org).await;
+    let to = || typed(json!({ "version": "0.3.0" }));
+    for _ in 0..2 {
+        let _up = (p.alice.apps().upgrade(&app, to(), Some(&mut p.a)).await).unwrap();
+    }
+    let body = typed(json!({ "package": "com.test.kv", "version": "0.3.0" }));
+    let run = p.alice.orgs().upgrade(&p.org, body, Some(&mut p.a)).await;
+    let run = id_of(&run.map(wire).unwrap(), "runId");
+    let org = p.org.clone();
+    let run = run_when(&p, &org, &run, "the run finished", |r| r.finished).await;
+    assert_eq!(run.done, std::slice::from_ref(&app), "{run:?}");
+    let root = p.node(p.c.system_leader());
+    let (now, undo) = root.sys(|s| {
+        let a = &s.apps.records[&app];
+        (a.release.clone(), a.restore_point.clone().unwrap())
+    });
+    assert_eq!(now.unwrap().version, "0.3.0");
+    assert_eq!(undo.from_release.unwrap().version, "0.2.0");
 }
 
 /// `count` apps of the organization on release 0.1.0, upgraded to 0.2.0 by a publisher's run on a
@@ -782,7 +886,14 @@ async fn run_behind(
     let held = p.hold_org(p.behind);
     p.unrelated_change("Late").await;
     let orgs = at.orgs();
-    let run = orgs.publisher_upgrade(&publisher, "com.test.kv", "0.2.0", None, Some(&mut p.a));
+    let run = orgs.publisher_upgrade(
+        &publisher,
+        "com.test.kv",
+        "0.2.0",
+        None,
+        None,
+        Some(&mut p.a),
+    );
     let run = id_of(&run.await.map(wire).unwrap(), "runId");
     (apps, publisher, run, held)
 }
@@ -853,7 +964,8 @@ async fn a_persons_change_between_passes_stays(does: Meanwhile, publisher: bool,
     let run = if publisher {
         bind_publisher(&p.alice, &mut p.a, &runs_in).await;
         let orgs = at.orgs();
-        let run = orgs.publisher_upgrade(&runs_in, "com.test.kv", "0.2.0", None, Some(&mut p.a));
+        let run =
+            orgs.publisher_upgrade(&runs_in, "com.test.kv", "0.2.0", None, None, Some(&mut p.a));
         run.await.map(wire).unwrap()
     } else {
         let body = typed(json!({ "package": "com.test.kv", "version": "0.2.0" }));
@@ -870,7 +982,12 @@ async fn a_persons_change_between_passes_stays(does: Meanwhile, publisher: bool,
     until(EVENTUALLY, "the run moved the app", moved_in).await;
     let moved = p.runs_code(&app);
     if does != Meanwhile::Upgrade {
-        let _undo = p.alice.apps().undo(&app, Some(&mut p.a)).await.unwrap();
+        let _undo = p
+            .alice
+            .apps()
+            .undo(&app, None, Some(&mut p.a))
+            .await
+            .unwrap();
     }
     if does != Meanwhile::Undo {
         let version = if does == Meanwhile::Upgrade {
@@ -951,7 +1068,8 @@ async fn a_runs_upgrade_sent_again_is_done(version: &str, publisher: bool) {
     let run = if publisher {
         bind_publisher(&p.alice, &mut p.a, &runs_in).await;
         let orgs = at.orgs();
-        let run = orgs.publisher_upgrade(&runs_in, "com.test.kv", "0.2.0", None, Some(&mut p.a));
+        let run =
+            orgs.publisher_upgrade(&runs_in, "com.test.kv", "0.2.0", None, None, Some(&mut p.a));
         run.await.map(wire).unwrap()
     } else {
         let body = typed(json!({ "package": "com.test.kv", "version": "0.2.0" }));
@@ -1018,7 +1136,14 @@ async fn a_sync_worked_out_before_a_move_keeps_it() {
     p.node(p.behind).lose_next_upgrade_answer();
     p.node(p.behind).hold_runs(true);
     let orgs = at.orgs();
-    let run = orgs.publisher_upgrade(&publisher, "com.test.kv", "0.2.0", None, Some(&mut p.a));
+    let run = orgs.publisher_upgrade(
+        &publisher,
+        "com.test.kv",
+        "0.2.0",
+        None,
+        None,
+        Some(&mut p.a),
+    );
     let run = id_of(&run.await.map(wire).unwrap(), "runId");
     let mut nodes = p.c.nodes.iter().map(|r| &r.node);
     let leader = nodes.find(|n| n.leads_org(&p.org)).unwrap();
@@ -1084,6 +1209,7 @@ async fn a_sync_written_while_a_move_is_not_applied_keeps_it() {
             class: None,
             auto: false,
             restore_point: None,
+            group: None,
         }
     });
 
@@ -1185,7 +1311,14 @@ async fn an_app_on_the_move_holds_up_no_other_of_its_organization() {
     node.hold_runs(true);
     p.unrelated_change("Late").await;
     let orgs = at.orgs();
-    let run = orgs.publisher_upgrade(&publisher, "com.test.kv", "0.2.0", None, Some(&mut p.a));
+    let run = orgs.publisher_upgrade(
+        &publisher,
+        "com.test.kv",
+        "0.2.0",
+        None,
+        None,
+        Some(&mut p.a),
+    );
     let run = id_of(&run.await.map(wire).unwrap(), "runId");
     let _started = run_when(&p, &publisher, &run, "root has the run", |_| true).await;
     p.app.clone_from(&first);

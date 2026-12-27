@@ -21,11 +21,13 @@ class AppUpgradeUnitBody:
     """
     Attributes:
         version (str):
+        without_restore_point (Union[Unset, bool]):
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
     """
 
     version: str
+    without_restore_point: Union[Unset, bool] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -33,6 +35,8 @@ class AppUpgradeUnitBody:
         from ..models.confirm import Confirm
 
         version = self.version
+
+        without_restore_point = self.without_restore_point
 
         confirm: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.confirm, Unset):
@@ -45,6 +49,8 @@ class AppUpgradeUnitBody:
                 "version": version,
             }
         )
+        if without_restore_point is not UNSET:
+            field_dict["withoutRestorePoint"] = without_restore_point
         if confirm is not UNSET:
             field_dict["confirm"] = confirm
 
@@ -57,6 +63,8 @@ class AppUpgradeUnitBody:
         d = dict(src_dict)
         version = d.pop("version")
 
+        without_restore_point = d.pop("withoutRestorePoint", UNSET)
+
         _confirm = d.pop("confirm", UNSET)
         confirm: Union[Unset, Confirm]
         if isinstance(_confirm, Unset):
@@ -66,6 +74,7 @@ class AppUpgradeUnitBody:
 
         app_upgrade_unit_body = cls(
             version=version,
+            without_restore_point=without_restore_point,
             confirm=confirm,
         )
 

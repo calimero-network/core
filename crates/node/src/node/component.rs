@@ -4832,7 +4832,11 @@ impl Node {
                     }
                     return Proposal::Reply(crate::app::applied_bytes(done.index, &done));
                 }
-                if judged_on.is_some_and(|j| runs.is_some() && !j.is(runs, runs_compute)) {
+                // A group that runs nothing yet takes any code but the one it is asked whether
+                // it runs already.
+                let asked = judged_on.is_some_and(|j| j.is(Some(bundle), compute_bundle));
+                let elsewhere = judged_on.is_some_and(|j| !j.is(runs, runs_compute));
+                if elsewhere && (runs.is_some() || asked) {
                     let mut refused = crate::component::host_answer(m.state.last_index, false, "");
                     refused.error = json!({
                         "code": "BundleMoved",

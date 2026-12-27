@@ -338,7 +338,7 @@ async fn a_restore_is_never_filled_from_the_group_it_fills() {
     };
     calimero_log::read_snapshot_file(&key, newest.group, &newest.snapshot_id, &newest.path, row)
         .unwrap();
-    let plant = |group: u64| {
+    let plant = |dir: &std::path::Path, group: u64| {
         let snap = dir.join("source.snap");
         calimero_log::write_snapshot_file(&key, group, "9-1-a", &snap, &rows).unwrap();
         let manifest = calimero_node::backup::Manifest {
@@ -348,15 +348,23 @@ async fn a_restore_is_never_filled_from_the_group_it_fills() {
             written_at: calimero_node::types::now_secs(),
             ..newest.manifest.clone().unwrap()
         };
-        assert!(calimero_node::backup::write(&dir, &key, &snap, &manifest).unwrap());
+        assert!(calimero_node::backup::write(dir, &key, &snap, &manifest).unwrap());
         let of_group = |g, _: &str| g == group;
-        let found = calimero_node::backup::find_newest(&dir, &key, &w.app, of_group);
+        let found = calimero_node::backup::find_newest(dir, &key, &w.app, of_group);
         found.unwrap().name
     };
-    let e = restore(json!({ "backup": plant(filling()) }))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("BAD_BACKUP"), "{e}");
+    let kept_states = node(at)
+        .config
+        .data_dir
+        .join(calimero_node::node::KEPT_STATES_DIR);
+    std::fs::create_dir_all(&kept_states).unwrap();
+    // A state an undo kept is held to the same. It is looked for first, so it is planted last.
+    for dir in [&dir, &kept_states] {
+        let e = restore(json!({ "backup": plant(dir, filling()) }))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("BAD_BACKUP"), "{}: {e}", dir.display());
+    }
     accept(true);
     let out = restore(json!({})).await.unwrap();
     assert_eq!(out["backup"]["name"], json!(older.name), "{out}");
@@ -364,7 +372,7 @@ async fn a_restore_is_never_filled_from_the_group_it_fills() {
     // What a restore is filled from stays its source where a founding gave its group's number out
     // again.
     let again = filling() + 1;
-    let source = plant(again);
+    let source = plant(&dir, again);
     accept(false);
     let e = restore(json!({ "backup": source })).await.unwrap_err();
     assert!(e.is_unavailable(), "{e}");
@@ -2192,6 +2200,34 @@ async fn a_restore_takes_the_place_of_a_move_cut_short() {
     let index = set(&alice, &kv, "b", "2").await;
     let restored = on_replica(&c, at, &alice, &kv, "a", index).await;
     assert_eq!(restored, json!("1"));
+}
+
+/// A restore through a node that still joins the app's group, whose copy is empty, ends with what
+/// the backup there holds on every replica.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_through_a_node_that_still_joins_the_app_ends() {
+    let c = Cluster::start_dense(4).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (kv, at, name, on) = cut_a_move_short(&c, &alice).await;
+    let joins = (0..4).find(|i| !on.contains(&(*i as u64 + 1))).unwrap();
+    let node = &c.nodes[joins].as_ref().unwrap().node;
+    let empty = || (node.hosted_even_empty(&kv)).is_some_and(|g| g.applied() == 0);
+    crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "it joins", empty).await;
+    let to = backup_dir(&c, joins).join(&kv);
+    std::fs::create_dir_all(&to).unwrap();
+    for file in [name.clone(), format!("{name}.manifest")] {
+        let from = backup_dir(&c, at).join(&kv).join(&file);
+        let _bytes = std::fs::copy(from, to.join(file)).unwrap();
+    }
+
+    let _restored = restore(&c, joins, &kv, json!({})).await.unwrap();
+    let app = node.sys(|s| s.apps.records[&kv].clone());
+    assert_eq!((app.moving, app.restore), (None, None));
+    let index = set(&alice, &kv, "b", "2").await;
+    for i in 0..4 {
+        let restored = on_replica(&c, i, &alice, &kv, "a", index).await;
+        assert_eq!(restored, json!("1"), "node {i}");
+    }
 }
 
 /// A restore waits for every node the app's record names; a move onto the ones that run takes a

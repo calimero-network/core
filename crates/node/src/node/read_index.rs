@@ -272,7 +272,7 @@ impl Node {
         }
     }
 
-    /// Lose the answer of the next app upgrade this node writes, once it committed. Tests only.
+    /// Lose the answer of the next app upgrade or undo this node writes, once it committed. Tests only.
     #[cfg(feature = "testing")]
     pub fn lose_next_upgrade_answer(&self) {
         self.probes

@@ -509,6 +509,12 @@ pub const UNDO_STALE: Rejection = Rejection::new(
     RejectionKind::UndoStale,
     "UNDO_STALE: the app no longer runs the release its last upgrade moved it to",
 );
+/// The apply error for an upgrade that ran on, or took its restore point of, a group the app is
+/// no longer in, or one a restore still fills: an undo or a restore gave it that one meanwhile.
+pub const UPGRADED_GROUP_GONE: Rejection = Rejection::new(
+    RejectionKind::UpgradedGroupGone,
+    "an undo or a restore moved the app to a new group while it was upgraded: nothing was recorded",
+);
 /// The apply error for an undo whose apps or new groups are not those its instance's
 /// restore points name (the instance and the members its unit's upgrade moved).
 pub const UNDO_NOT_AS_NAMED: Rejection =
@@ -4189,8 +4195,8 @@ impl SystemState {
     /// the run's version or a newer one.
     ///
     /// # Errors
-    /// Why it may not: [`NOT_IN_RUN`], [`RUN_MOVED_APP`],
-    /// [`RUN_OTHER_PACKAGE`] or [`RUN_OLDER_RELEASE`].
+    /// Why it may not: [`NOT_IN_RUN`], [`RUN_MOVED_APP`], [`RUN_OTHER_PACKAGE`],
+    /// [`RUN_OLDER_RELEASE`] or, where nothing else is against it, [`RUN_UNDONE`].
     pub fn run_may_move(
         &self,
         r: &crate::types::UpgradeRun,
@@ -4209,7 +4215,24 @@ impl SystemState {
         if compare_versions(version, &at.version) == std::cmp::Ordering::Less {
             return Err(RUN_OLDER_RELEASE);
         }
+        // Last: an entry whose code runs already passes it alone.
+        if self.undone_since(Some(&r.run_id), app) {
+            return Err(RUN_UNDONE);
+        }
         Ok(())
+    }
+
+    /// Whether an undo took `app` back since run `run` began, or in the same second: the run then
+    /// moves it no more. Only from `Feature::WholeUndos` on.
+    #[must_use]
+    pub fn undone_since(&self, run: Option<&str>, app: &AppRecord) -> bool {
+        let undo = app.last_upgrade.as_ref().and_then(|u| u.last_undo());
+        let (Some(undo), Some(run)) = (undo, run) else {
+            return false;
+        };
+        let mut orgs = self.orgs.records.values();
+        self.cluster_brings(cluster_version::Feature::WholeUndos)
+            && (orgs.find_map(|o| o.upgrade_runs.get(run))).is_some_and(|r| undo.at >= r.started_at)
     }
 
     /// The rules this cluster was deployed with.
@@ -7243,6 +7266,8 @@ pub const NOT_AN_UPGRADE_APPROVER: &str =
 pub const NOT_IN_RUN: &str = "the upgrade is not one its run names";
 /// An `UpgradeApp { run }` for an app the run already moved or failed.
 pub const RUN_MOVED_APP: &str = "the run has upgraded this app already";
+/// An `UpgradeApp { run }` for an app an undo took back since the run began.
+pub const RUN_UNDONE: &str = "an undo took the app back since the run began";
 /// An `UpgradeApp { run }` for an app that no longer runs the run's package.
 pub const RUN_OTHER_PACKAGE: &str = "the app no longer runs the run's package";
 /// An `UpgradeApp { run }` that would move an app to an older release.
@@ -7559,6 +7584,12 @@ pub enum SystemCmd {
         /// after it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restore_point: Option<crate::types::TakenRestorePoint>,
+        /// The app's group that runs `bundle` now: refused once the app is in another one
+        /// ([`UPGRADED_GROUP_GONE`]). Only from [`cluster_version::Feature::WholeUndos`] on. A node
+        /// that does not know yet that it is active leaves it out, and its entry is recorded though
+        /// the app's present group may not run `bundle`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<u64>,
     },
     /// Set the update policy of an organization (`app` absent) or of one of its apps, or
     /// drop it (`policy` absent: an app then follows its organization's, an organization

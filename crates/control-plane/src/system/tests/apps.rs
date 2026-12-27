@@ -33,6 +33,7 @@ fn an_upgrade_names_its_consent_or_its_run() {
         class: None,
         auto: false,
         restore_point: None,
+        group: None,
     };
     assert!(super::authorize(&m.state, &upgrade(serde_json::Value::Null, None)).is_err());
     let c = consent(
@@ -151,6 +152,7 @@ fn an_upgrade_run_covers_what_its_consent_covers_and_moves_each_app_once() {
         class: None,
         auto: false,
         restore_point: None,
+        group: None,
     };
 
     m.index = 11;

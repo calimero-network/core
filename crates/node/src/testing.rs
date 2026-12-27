@@ -636,6 +636,47 @@ pub fn slow_segment_reads(public_url: &str, delay: Duration) {
     }
 }
 
+/// How long a node waits for another one to serve a segment that a restore or an undo needs.
+pub(crate) static SEGMENT_WAIT: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` wait `wait` for such a segment.
+pub fn segment_wait(data_dir: &std::path::Path, wait: Duration) {
+    SEGMENT_WAIT.set(data_dir, wait);
+}
+
+/// Nodes that keep no segment they fetch.
+pub(crate) static SEGMENTS_NOT_KEPT: PerNode<bool> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` fail to store a segment, as on a full disk.
+pub fn keep_no_segments(data_dir: &std::path::Path, on: bool) {
+    SEGMENTS_NOT_KEPT.set(data_dir, on);
+}
+
+/// How long what a check of a restore point's files found is known, by node.
+pub(crate) static CHECKED_HOLD: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` know for `hold` what such a check found.
+pub fn checked_hold(data_dir: &std::path::Path, hold: Duration) {
+    CHECKED_HOLD.set(data_dir, hold);
+}
+
+/// How long an undo's check may take for all the files, by node.
+pub(crate) static FILES_WAIT: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` end an undo's check of the files after `wait`.
+pub fn files_wait(data_dir: &std::path::Path, wait: Duration) {
+    FILES_WAIT.set(data_dir, wait);
+}
+
+/// How long a node's own read of a segment takes at least.
+pub(crate) static DISK_WAIT: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` read each segment it has for `wait`, as from a
+/// slow disk: the thread that reads does nothing else meanwhile.
+pub fn slow_disk(data_dir: &std::path::Path, wait: Duration) {
+    DISK_WAIT.set(data_dir, wait);
+}
+
 /// The delay [`slow_segment_reads`] set for the node at `public_url`.
 pub(crate) fn segment_read_delay(public_url: &str) -> Option<Duration> {
     SLOW_SEGMENT_READS
@@ -688,6 +729,164 @@ pub(crate) static FOUNDING_WARNING: PerNode<String> = PerNode::new();
 /// The last warning the node on `data_dir` gave that its cluster is not founded yet.
 pub fn founding_warning(data_dir: &std::path::Path) -> Option<String> {
     FOUNDING_WARNING.get(data_dir)
+}
+
+/// How long a node waits for a snapshot to take a restore point of, by node.
+pub(crate) static RESTORE_POINT_WAIT: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` give up on a restore point after `wait`
+/// instead of what `node::RESTORE_POINT_WAIT` leaves it.
+pub fn restore_point_wait(data_dir: &std::path::Path, wait: Duration) {
+    RESTORE_POINT_WAIT.set(data_dir, wait);
+}
+
+/// How long a restore point somebody waits for may take, by node.
+pub(crate) static SHORT_RESTORE_POINT_WAIT: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` wait `wait` where it would wait
+/// `node::RESTORE_POINT_WAIT` or less; an update on its own keeps its longer wait.
+pub fn short_restore_point_wait(data_dir: &std::path::Path, wait: Duration) {
+    SHORT_RESTORE_POINT_WAIT.set(data_dir, wait);
+}
+
+/// How long a pass waits for an update before it goes on beside it, by node.
+pub(crate) static AUTO_UPDATE_TURN: PerNode<Duration> = PerNode::new();
+
+/// Make a pass on the node whose data directory is `data_dir` wait `turn` for each update.
+pub fn auto_update_turn(data_dir: &std::path::Path, turn: Duration) {
+    AUTO_UPDATE_TURN.set(data_dir, turn);
+}
+
+/// How long an upgrade waits for the record of the one that switched its app, by node.
+pub(crate) static RECORD_WAIT: PerNode<Duration> = PerNode::new();
+
+/// Make an upgrade on the node whose data directory is `data_dir` that finds its app switched
+/// already wait `wait` for that record instead of `RECORD_WAIT` in `api/upgrades.rs`.
+pub fn record_wait(data_dir: &std::path::Path, wait: Duration) {
+    RECORD_WAIT.set(data_dir, wait);
+}
+
+/// The most updates that apply on their own a node runs at once, where a test set it.
+pub(crate) static MOST_AUTO_UPDATES: PerNode<usize> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` run at most `most` updates that apply on
+/// their own at once instead of `node::MAX_AUTO_UPDATES_PER_PASS`.
+pub fn most_auto_updates(data_dir: &std::path::Path, most: usize) {
+    MOST_AUTO_UPDATES.set(data_dir, most);
+}
+
+/// Nodes that answer a peer's request for a restore point with their state before the first entry.
+static STARTING_RESTORE_POINTS: PerNode<bool> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` answer a peer that asks it for a restore point
+/// with index 0, as a replica that has no snapshot yet may.
+pub fn answer_starting_restore_points(data_dir: &std::path::Path) {
+    STARTING_RESTORE_POINTS.set(data_dir, true);
+}
+
+pub(crate) fn starting_restore_point(data_dir: &std::path::Path) -> bool {
+    STARTING_RESTORE_POINTS.get(data_dir) == Some(true)
+}
+
+/// Nodes that answer a peer's request for a restore point with one of another group.
+static OTHER_GROUPS_RESTORE_POINTS: PerNode<bool> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` answer a peer that asks it for a restore point
+/// with one of a group the app is not in, as a replica behind on the directory may.
+pub fn answer_other_groups_restore_points(data_dir: &std::path::Path) {
+    OTHER_GROUPS_RESTORE_POINTS.set(data_dir, true);
+}
+
+pub(crate) fn other_groups_restore_point(data_dir: &std::path::Path) -> bool {
+    OTHER_GROUPS_RESTORE_POINTS.get(data_dir) == Some(true)
+}
+
+/// What an undo is about to do: keep the newest states, write its record, answer that
+/// it is written (on the organization's leader), or seed its groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoStep {
+    Keep,
+    Write,
+    Answer,
+    Seed,
+}
+
+/// Nodes that hold an undo before a step, and whether one waits.
+static HELD_UNDOS: PerNode<(Option<UndoStep>, bool)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` hold each undo before `step`, until `None`.
+pub fn hold_undos(data_dir: &std::path::Path, step: Option<UndoStep>) {
+    HELD_UNDOS.set(data_dir, (step, false));
+}
+
+/// Whether an undo waits for [`hold_undos`] on the node whose data directory is `data_dir`.
+#[must_use]
+pub fn undo_waits(data_dir: &std::path::Path) -> bool {
+    HELD_UNDOS.get(data_dir).is_some_and(|(_, waits)| waits)
+}
+
+pub(crate) async fn undo_held(data_dir: &std::path::Path, step: UndoStep) {
+    let held = |h: &mut (Option<UndoStep>, bool)| {
+        let here = h.0 == Some(step);
+        h.1 |= here;
+        here
+    };
+    while HELD_UNDOS.update(data_dir, held) == Some(true) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// What a test runs in a node's segment sweep, before each deletion it has decided on.
+pub(crate) static BEFORE_SEGMENT_DELETION: PerNode<std::sync::Arc<dyn Fn() + Send + Sync>> =
+    PerNode::new();
+
+/// Make the node whose data directory is `data_dir` run `then` in its segment sweep between
+/// finding a segment unpinned and deleting it, so a test pins it meanwhile.
+pub fn before_segment_deletion(
+    data_dir: &std::path::Path,
+    then: std::sync::Arc<dyn Fn() + Send + Sync>,
+) {
+    BEFORE_SEGMENT_DELETION.set(data_dir, then);
+}
+
+/// Nodes that hold the record of an upgrade its app's group already ran.
+static HELD_UPGRADE_RECORDS: PerNode<bool> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` hold each `UpgradeApp` it would write once
+/// the app's group switched, while `hold`, so a test runs another upgrade in between.
+pub fn hold_upgrade_records(data_dir: &std::path::Path, hold: bool) {
+    HELD_UPGRADE_RECORDS.set(data_dir, hold);
+}
+
+pub(crate) async fn upgrade_record_held(data_dir: &std::path::Path) {
+    while HELD_UPGRADE_RECORDS.get(data_dir) == Some(true) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Nodes that hold an upgrade before it is judged first, and whether one waits.
+static HELD_UPGRADES: PerNode<(bool, bool)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` hold each upgrade of an app its route let
+/// through before it is judged again, while `hold`, so a test runs another one in between.
+pub fn hold_upgrades(data_dir: &std::path::Path, hold: bool) {
+    HELD_UPGRADES.set(data_dir, (hold, false));
+}
+
+/// Whether an upgrade waits for [`hold_upgrades`] on the node whose data directory is `data_dir`.
+#[must_use]
+pub fn upgrade_waits(data_dir: &std::path::Path) -> bool {
+    HELD_UPGRADES.get(data_dir) == Some((true, true))
+}
+
+pub(crate) async fn upgrade_held(data_dir: &std::path::Path) {
+    let held = |h: &mut (bool, bool)| {
+        h.1 = h.0;
+        h.0
+    };
+    while HELD_UPGRADES.update(data_dir, held) == Some(true) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// The time nodes give a whole-app export to find its files' segments.
@@ -1062,35 +1261,35 @@ pub(crate) fn init_broken(package: &str) -> bool {
         .is_ok_and(|b| b.iter().any(|p| p == package))
 }
 
-/// How many of the automatic-update passes in this process run now, and the most that
-/// ever ran at once ([`most_auto_update_passes_at_once`]).
-static AUTO_UPDATE_PASSES: Mutex<(usize, usize)> = Mutex::new((0, 0));
+/// How many of a node's automatic-update passes run now, and the most that ever ran at once.
+static AUTO_UPDATE_PASSES: PerNode<(usize, usize)> = PerNode::new();
 
-/// The most automatic-update passes (`Node::auto_update_once`) that ran at once in this
-/// process, so a test sees whether a pass ever overlaps another.
+/// The most automatic-update passes (`Node::auto_update_once`) that ran at once on the node whose
+/// data directory is `data_dir`, so a test sees whether a pass ever overlaps another.
 #[must_use]
-pub fn most_auto_update_passes_at_once() -> usize {
-    AUTO_UPDATE_PASSES.lock().map_or(0, |p| p.1)
+pub fn most_auto_update_passes_at_once(data_dir: &std::path::Path) -> usize {
+    AUTO_UPDATE_PASSES.get(data_dir).map_or(0, |p| p.1)
 }
 
-/// Counts an automatic-update pass from its start until it is dropped.
-pub(crate) struct AutoUpdatePass;
+/// Counts an automatic-update pass of a node from its start until it is dropped.
+pub(crate) struct AutoUpdatePass(std::path::PathBuf);
 
 impl AutoUpdatePass {
-    pub(crate) fn start() -> Self {
-        if let Ok(mut p) = AUTO_UPDATE_PASSES.lock() {
+    pub(crate) fn start(data_dir: &std::path::Path) -> Self {
+        let counted = AUTO_UPDATE_PASSES.update(data_dir, |p| {
             p.0 += 1;
             p.1 = p.1.max(p.0);
+        });
+        if counted.is_none() {
+            AUTO_UPDATE_PASSES.set(data_dir, (1, 1));
         }
-        Self
+        Self(data_dir.to_owned())
     }
 }
 
 impl Drop for AutoUpdatePass {
     fn drop(&mut self) {
-        if let Ok(mut p) = AUTO_UPDATE_PASSES.lock() {
-            p.0 = p.0.saturating_sub(1);
-        }
+        let _r = AUTO_UPDATE_PASSES.update(&self.0, |p| p.0 = p.0.saturating_sub(1));
     }
 }
 

@@ -1416,6 +1416,7 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         class,
         auto,
         restore_point,
+        group,
     } = cmd
     else {
         // SAFETY: `apply` sends only an `UpgradeApp` here.
@@ -1439,7 +1440,7 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         state.auto_update_gate(
             app,
             release.as_ref(),
-            &bundle,
+            (&bundle, compute_bundle.as_deref()),
             class.as_ref(),
             at,
             restore_point.as_ref(),
@@ -1458,6 +1459,15 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
     };
     if !allowed {
         return Err(NOT_AN_UPGRADE_APPROVER.into());
+    }
+    if let (Some(ran_on), Some(app)) = (group, state.apps.records.get(&app_id)) {
+        let taken_of = (restore_point.as_ref()).and_then(|p| Some(p.file.as_ref()?.group));
+        if ran_on != app.group
+            || app.restore.is_some()
+            || taken_of.is_some_and(|of| of != app.group)
+        {
+            return Err(UPGRADED_GROUP_GONE);
+        }
     }
     // Only a deployment's managers decide which release its instances
     // run: an owner, an organization's or publisher's run and a unit's
@@ -1506,7 +1516,14 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
             .find_map(|o| o.upgrade_runs.get(run_id))
             .ok_or(NO_SUCH_UPGRADE_RUN)?;
         let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
-        state.run_may_move(upgrade_run, app)?;
+        // The app's present group, checked above, runs this other code already: the record follows.
+        let runs_there = group.is_some()
+            && app.components.is_app()
+            && (bundle != app.bundle || compute_bundle != app.compute_bundle);
+        match state.run_may_move(upgrade_run, app) {
+            Err(RUN_UNDONE) if runs_there => {}
+            judged => judged?,
+        }
     }
     // A run moves an app only to a release its owner may use.
     if run.is_some() {
@@ -1561,7 +1578,11 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         .as_ref()
         .and_then(|r| state.packages.records.get(&r.package))
         .map(|p| p.signer_id.clone());
+    let keeps_point = state.cluster_brings(super::cluster_version::Feature::WholeUndos);
+    let unit = (state.unit_of_member(run.as_deref(), &app_id)).filter(|_| keeps_point);
     if let Some(app) = state.apps.records.get_mut(&app_id) {
+        let recorded =
+            app.bundle == bundle && app.compute_bundle == compute_bundle && app.release == release;
         if person_saw && handed_over.is_some() {
             app.owner_seen_at = Some(at);
         }
@@ -1583,21 +1604,26 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
             approved_by,
             auto,
             undo: false,
+            after_undo: None,
         });
         // The restore point it took is the app's one undo, replacing any before;
-        // without one, the app keeps none (an undo would skip this upgrade).
-        app.restore_point = restore_point.map(|taken| crate::types::RestorePoint {
-            from_bundle: app.bundle.clone(),
-            from_compute: app.compute_bundle.clone(),
-            from_release: app.release.clone(),
-            to_bundle: bundle.clone(),
-            to_release: release.clone(),
-            at,
-            by,
-            run: run.clone(),
-            file: taken.file,
-            undone_at: None,
-        });
+        // without one, the app keeps none (an undo would skip this upgrade). Recorded a second
+        // time, as through two nodes at once, the upgrade keeps the one it has.
+        if !(keeps_point && recorded) {
+            let point = restore_point.map(|taken| crate::types::RestorePoint {
+                from_bundle: app.bundle.clone(),
+                from_compute: app.compute_bundle.clone(),
+                from_release: app.release.clone(),
+                to_bundle: bundle.clone(),
+                to_release: release.clone(),
+                at,
+                by,
+                run: run.clone(),
+                file: taken.file,
+                undone_at: None,
+            });
+            app.set_restore_point(point, unit);
+        }
         if moved_to.is_some() {
             app.lineage = moved_to;
         } else if let (Some(l), Some(to)) = (app.lineage.as_mut(), release.as_ref()) {
@@ -1653,7 +1679,8 @@ fn check_upgrade_authority(
 }
 
 /// Record an upgrade that failed, unless it was an update on its own that
-/// another move of the app made stale.
+/// another move of the app made stale. A run's failure on an app an undo took back is noted
+/// on the run alone.
 fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejection> {
     let SystemCmd::UpgradeFailed {
         app_id,
@@ -1688,6 +1715,15 @@ fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Reje
     if run.as_deref().is_some_and(|r| state.run_did(r, &app_id)) {
         return Ok(json!({ "stale": true }));
     }
+    let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
+    let whole_undos = state.cluster_brings(super::cluster_version::Feature::WholeUndos);
+    let last = app.last_upgrade.as_ref().filter(|_| whole_undos);
+    let undone = last.is_some_and(|u| u.undo) || state.undone_since(run.as_deref(), app);
+    if run.is_some() && undone {
+        state.note_run(run.as_deref(), &app_id, Some(error));
+        return Ok(Value::Null);
+    }
+    let after_undo = last.and_then(crate::types::UpgradeRecord::last_undo);
     let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     app.last_upgrade = Some(crate::types::UpgradeRecord {
         from_release: app.release.clone(),
@@ -1705,6 +1741,7 @@ fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Reje
         approved_by: None,
         auto: false,
         undo: false,
+        after_undo,
     });
     state.note_run(run.as_deref(), &app_id, Some(error));
     Ok(Value::Null)
@@ -1995,7 +2032,7 @@ fn restore_app(
     app.replicas = replicas;
     app.moving = None;
     // The operator's restore replaces the state an undo would go back from.
-    app.restore_point = None;
+    app.set_restore_point(None, None);
     app.restore = Some(crate::types::PendingRestore {
         seed: Some(seed),
         source: Some(source),
@@ -2017,7 +2054,7 @@ fn finish_restore(state: &mut SystemState, app_id: AppId, group: u64) -> Result<
         p.undone_at.is_some() && p.file.as_ref().map(|f| &f.source) == source.as_ref()
     });
     if spent {
-        app.restore_point = None;
+        app.set_restore_point(None, None);
     }
     Ok(Value::Null)
 }

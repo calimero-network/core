@@ -33,6 +33,7 @@ import kotlinx.serialization.Contextual
  * 
  *
  * @param version 
+ * @param withoutRestorePoint 
  * @param confirm 
  */
 @Serializable
@@ -41,6 +42,9 @@ data class AppUpgradeUnitRequest (
 
     @SerialName(value = "version")
     val version: kotlin.String,
+
+    @SerialName(value = "withoutRestorePoint")
+    val withoutRestorePoint: kotlin.Boolean? = null,
 
     @SerialName(value = "confirm")
     val confirm: Confirm? = null
