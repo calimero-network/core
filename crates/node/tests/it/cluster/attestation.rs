@@ -548,8 +548,9 @@ impl Guest {
     }
 
     async fn remove(&self) {
-        let sign = Some(&harness::operator_sign as _);
-        let _removed = self.ops.ops().remove_node("9", sign).await.unwrap();
+        // Refused while a copy has yet to learn its group's voters.
+        let leader = system_leader(&self.c).await as u64 + 1;
+        super::removal::remove(&self.c, leader, 9).await.unwrap();
     }
 
     fn hold_checks(&self, hold: bool) {
