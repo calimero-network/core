@@ -2783,7 +2783,7 @@ async fn alias_set(
     p.within(&node, &rec)?;
     // An alias opens nothing, so this copy may allow it; it refuses only as of now, as the
     // access may be a moment old.
-    if !reaches(&node, &rec, Some(&account)) {
+    if !reaches(&node, &rec, Some(&account), None) {
         let now = node.app_now(&app, &[&account]).await;
         let (now, org) =
             now.map_err(|e| super::apps::hidden_from(&node, &rec, Some(&account), e))?;

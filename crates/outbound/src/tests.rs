@@ -858,7 +858,7 @@ fn a_metered_run_counts_the_body_bytes_it_sent_and_received() {
             .for_run_metered(
                 forms(),
                 vec![VERIFY.to_owned()],
-                Some(approving(&declared())),
+                Arc::new(|| Some(approving(&declared()))),
                 "ctx".to_owned(),
                 Arc::default(),
                 Arc::clone(&bytes),
@@ -1408,7 +1408,10 @@ fn egress_off_refuses_every_request_whatever_was_approved_until_it_is_on_again()
     let audit = Arc::new(OutboundAudit::default());
     let gated = egress_gated(
         run,
-        Arc::new(move || switch.load(Ordering::SeqCst).then_some("its organization")),
+        Arc::new(move || {
+            let off = switch.load(Ordering::SeqCst);
+            off.then_some(NoEgress::Off("its organization"))
+        }),
         Arc::clone(&audit),
         "ctx".to_owned(),
     );
@@ -1439,6 +1442,39 @@ fn egress_off_refuses_every_request_whatever_was_approved_until_it_is_on_again()
     off.store(false, Ordering::SeqCst);
     let _answer = gated.send(&request).expect("egress is on");
     assert_eq!(fake.0.lock().unwrap().len(), 1);
+}
+
+/// An app whose organization the node cannot see yet sends nothing, and is not told that its
+/// egress is off.
+#[test]
+fn an_unplaced_app_sends_nothing_and_may_send_again() {
+    let fake = Arc::new(Fake::default());
+    let run = service(&fake)
+        .for_run(
+            forms(),
+            vec![VERIFY.to_owned()],
+            Some(approving(&declared())),
+            "ctx".to_owned(),
+        )
+        .expect("the app declares a URL");
+    let audit = Arc::new(OutboundAudit::default());
+    let gated = egress_gated(
+        run,
+        Arc::new(|| Some(NoEgress::Unplaced)),
+        Arc::clone(&audit),
+        "ctx".to_owned(),
+    );
+    let request = borsh::to_vec(&post(VERIFY, "response=tok")).unwrap();
+
+    let refused = gated.send(&request).expect_err("the app is not placed");
+    assert_eq!(refused, APP_UNPLACED);
+    assert_eq!(
+        calimero_primitives::outbound::OutboundRefusal::of(&refused),
+        None
+    );
+    assert!(fake.0.lock().unwrap().is_empty(), "nothing went out");
+    let failed = audit.entries("ctx")[0].failure;
+    assert_eq!(failed, Some(AuditFailure::Refused));
 }
 
 /// A secret with bytes every encoding below changes: `/`, `+`, `=`, a quote, a
@@ -1822,7 +1858,7 @@ fn a_streamed_answer_counts_every_byte_the_host_sent() {
         .for_run_metered(
             streaming_app(&[]),
             vec![STREAM_URL.to_owned()],
-            Some(approving(&BTreeSet::from([STREAM_URL.to_owned()]))),
+            Arc::new(|| Some(approving(&BTreeSet::from([STREAM_URL.to_owned()])))),
             "ctx".to_owned(),
             Arc::default(),
             Arc::clone(&bytes),
@@ -1876,7 +1912,7 @@ fn a_streamed_answer_cut_off_counts_what_came_by_its_status() {
     .for_run_metered(
         streaming_app(&[]),
         vec![STREAM_URL.to_owned()],
-        Some(approving(&BTreeSet::from([STREAM_URL.to_owned()]))),
+        Arc::new(|| Some(approving(&BTreeSet::from([STREAM_URL.to_owned()])))),
         "ctx".to_owned(),
         Arc::default(),
         Arc::clone(&bytes),

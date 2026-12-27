@@ -120,8 +120,8 @@ pub struct OutboundResponse {
 
 /// A refusal an app can act on, read from the reason an outbound request
 /// returns. Every other refusal (a host the operator does not allow, a URL
-/// outside the manifest, a bound) is a bug in the app or its deployment, and
-/// reads as `None`.
+/// outside the manifest, a bound) reads as `None`: it is a bug in the app or its
+/// deployment, or temporary where its reason asks to send the request again.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutboundRefusal {
     /// Whoever holds outbound approvals has not approved the URL's prefix for

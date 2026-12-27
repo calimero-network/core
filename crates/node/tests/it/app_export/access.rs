@@ -161,12 +161,14 @@ async fn a_removed_admin_gets_nothing_from_a_node_behind_the_removal() {
         .unwrap();
     let fresh = tempfile::tempdir().unwrap();
     let whole = export_whole(&dave, &w.app, fresh.path(), Some(&mut dave_pk)).await;
-    let one = export_ref(&dave, &w.app, &w.file).await;
+    // Sent once: `export_ref` asks again for some seconds while a node answers 503.
+    let path = format!("apps/{}/export/{}", w.app, w.file);
+    let one = Request::new(Method::POST, path);
+    let one = dave.transport().send(one).await.unwrap();
     calimero_log::testing::release_apply(&data, tenant);
-    for (what, got) in [("whole", whole.map(|_| ())), ("ref", one.map(|_| ()))] {
-        let e = got.expect_err(what);
-        assert_eq!(code(&e).0, 503, "{what}: {e}");
-    }
+    let e = whole.expect_err("whole");
+    assert_eq!(code(&e).0, 503, "whole: {e}");
+    assert_eq!(one.status().as_u16(), 503, "ref");
 }
 
 /// A ref the app does not hold, a malformed one and a ref only another app holds are refused.

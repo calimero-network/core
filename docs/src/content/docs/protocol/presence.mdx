@@ -45,6 +45,7 @@ seconds later, so it never goes into a log (`crates/node/src/presence.rs`).
 - `GET /apps/{app}/presence` returns who is present now.
   `GET /apps/{app}/presence/stream` is a server-sent event stream: a `snapshot`
   event, then a `presence` event per change (`state: null` when someone left).
+  A stream that missed changes gets a `snapshot` again.
   It counts against the node's stream limit.
 
 ## Rules

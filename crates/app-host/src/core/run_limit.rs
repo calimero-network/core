@@ -96,6 +96,12 @@ impl HostCore {
     /// Counts `bytes` against [`MAX_RUN_BYTES`] before they are kept; past it the call is
     /// refused with the run's total and nothing is counted.
     pub(super) fn charge(&mut self, bytes: usize) -> Result<(), RunLimit> {
+        self.run_bytes = self.total_with(bytes)?;
+        Ok(())
+    }
+
+    /// The run's bytes with `bytes` more, not counted yet; refused as [`Self::charge`] is.
+    pub(super) fn total_with(&self, bytes: usize) -> Result<usize, RunLimit> {
         let total = self.run_bytes.saturating_add(bytes);
         if total > MAX_RUN_BYTES {
             return Err(RunLimit {
@@ -104,7 +110,6 @@ impl HostCore {
                 attempted: total as u64,
             });
         }
-        self.run_bytes = total;
-        Ok(())
+        Ok(total)
     }
 }

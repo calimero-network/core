@@ -603,7 +603,7 @@ pub struct Watches {
 pub struct SharedRun {
     /// `(the app's last entry, the system's applied index)` before the run started.
     pub version: (u64, u64),
-    pub answer: Result<Value, Value>,
+    pub answer: Arc<Result<Value, Value>>,
     pub read_set: ReadSet,
     /// The app's last entry in the state the view read.
     pub last_entry: u64,

@@ -17,12 +17,14 @@
 //! (see `harness/cluster.rs`).
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy};
 use calimero_identity::testing::SoftAuthenticator;
-use calimero_node::node::{CallRequest, NOT_REACHED};
+use calimero_node::node::{CallRequest, NOT_REACHED, SYSTEM_GROUP};
 use calimero_node::system::shard::{refresh_shard, session_group};
 use calimero_node::types::Caller;
 use calimero_node::Running;
@@ -33,10 +35,20 @@ use tokio::sync::watch;
 
 use crate::harness;
 
-use harness::{cluster_name, free_port, kv_wasm, node_config, typed, wire, ORIGIN};
+use harness::{cluster_name, free_port, kv_wasm, node_config, poll, typed, wire, ORIGIN};
 
 const ELECTION_MIN_MS: u64 = 5_000; // long enough that a held follower never starts an election
 const ELECTION_MAX_MS: u64 = 6_000;
+const LEASE_MS: u64 = 2_000; // the shortest election timeout of `leased`
+const LEASE: Duration = Duration::from_millis(LEASE_MS);
+const LEASED_TRIES: u32 = 3; // each sets the case up again after a lease that ran out
+
+/// The longest lease a node takes, with elections as short: no test that uses it holds a follower.
+fn leased(cfg: &mut calimero_node::Config) {
+    cfg.raft.election_min_ms = LEASE_MS;
+    cfg.raft.election_max_ms = LEASE_MS + 400;
+    cfg.sys_read_lease = LEASE;
+}
 
 /// Forward `listen` to `upstream`; while `held` is true, bytes towards
 /// `upstream` wait. Answers flow back freely.
@@ -265,6 +277,44 @@ impl ProxiedCluster {
         )
         .await;
         found.expect("a node that leads neither")
+    }
+
+    /// The answer to `ask` on node `at`, which applies nothing of `groups` from before `change`
+    /// until the request takes a round of its own; `None` when the lease had run out by then.
+    async fn asked_under_a_lease<C, F, T>(
+        &self,
+        at: usize,
+        groups: &[u64],
+        primed: Instant,
+        change: impl Future<Output = C>,
+        ask: impl FnOnce(C) -> F,
+    ) -> Option<T>
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let node = &self.nodes[at].node;
+        let dir = &node.config.data_dir;
+        let count = |of: &AtomicU64| of.load(Ordering::SeqCst);
+        for g in groups {
+            calimero_log::testing::hold_apply(dir, *g);
+        }
+        let changed = change.await;
+        let (checks, rounds) = (count(&node.sys_checks), count(&node.sys_rounds));
+        let asked = tokio::spawn(ask(changed));
+        let leased = || primed.elapsed() < LEASE;
+        poll::until(poll::EVENTUALLY, "the request is judged again", || {
+            // The leased check runs no round, the one after it does.
+            let judged = count(&node.sys_checks) >= checks + 2 || !leased();
+            asked.is_finished() || (judged && count(&node.sys_rounds) > rounds)
+        })
+        .await;
+        let leased = leased();
+        for g in groups {
+            calimero_log::testing::release_apply(dir, *g);
+        }
+        let answer = asked.await.unwrap();
+        leased.then_some(answer)
     }
 }
 
@@ -1586,17 +1636,14 @@ async fn a_credential_that_cannot_be_valid_costs_no_system_read_round() {
     }
 }
 
-/// Under a read-index lease (`Config::sys_read_lease`), a grant committed
-/// through the leader is honoured at once by a follower whose leased index
-/// predates it: the follower ran a round a moment before, and a refusal judged
-/// on that leased index is judged again on a round of its own. Without that,
-/// the lease would refuse a just-granted account until it lapsed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once() {
-    let c = ProxiedCluster::start_with(|cfg| {
-        cfg.sys_read_lease = Duration::from_millis(500);
-    })
-    .await;
+/// The answer to `ask`, sent by Bob through a follower whose lease predates the grant that lets
+/// him reach the app: refused on the leased round, then judged on a round of its own.
+async fn asked_once_granted<F, T>(ask: impl Fn(Client, String) -> F) -> T
+where
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let c = ProxiedCluster::start_with(leased).await;
     let leader = c.system_leader();
     let (alice, mut a) = signed_up(&c, leader, "alice").await;
     let (bob, mut b) = signed_up(&c, leader, "bob").await;
@@ -1623,131 +1670,57 @@ async fn under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once() {
         .map(wire)
         .unwrap();
     let app = created["appId"].as_str().unwrap().to_owned();
-    let follower_node = &c.nodes[follower].node;
-    let _record = follower_node.app(&app).await.unwrap();
+    let node = &c.nodes[follower].node;
+    let _record = node.app(&app).await.unwrap();
+    let groups = [SYSTEM_GROUP, node.sys(|s| s.tenant_groups[&org])];
+    let session = bob.session().await.unwrap();
 
-    // Hold the leader's appends to the follower; Bob's view of the app through
-    // it now, refused before the grant, confirms root's and the organization's
-    // rounds, which the lease lets the next checks reuse.
-    c.sign_in_apart(follower, &alice, &mut a).await;
-    c.hold[follower].send_replace(true);
-    let refused = bob
-        .apps()
-        .view(
-            &app,
-            "get",
-            Some(json!({ "key": "k" })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .expect_err("Bob has no grant yet");
-    assert!(refused.to_string().starts_with("404"), "{refused}");
-    let _ok = alice
-        .apps()
-        .access(
-            &app,
-            vec![typed(json!({ "kind": "account", "account": bob_id }))],
-        )
-        .await
-        .unwrap();
-
-    let call = tokio::spawn({
-        let app = app.clone();
-        async move {
-            bob.apps()
-                .view(
-                    &app,
-                    "get",
-                    Some(json!({ "key": "k" })),
-                    Some(ViewsRequestConsistency::Strong),
-                    None,
-                )
-                .await
+    for attempt in 1..=LEASED_TRIES {
+        let _none = alice.apps().access(&app, vec![]).await.unwrap();
+        let primed = Instant::now();
+        // A refusal takes rounds of its own on both groups, which begins their leases.
+        let refused = read_k(&bob, &app).await.expect_err("Bob has no grant");
+        assert!(refused.starts_with("404"), "{refused}");
+        let grant = async {
+            let bob = typed(json!({ "kind": "account", "account": bob_id }));
+            alice.apps().access(&app, vec![bob]).await.unwrap()
+        };
+        let asking = c.client(follower);
+        asking.use_session(session.clone()).await;
+        let answer = c
+            .asked_under_a_lease(follower, &groups, primed, grant, |_granted| {
+                ask(asking, app.clone())
+            })
+            .await;
+        if let Some(answer) = answer {
+            eprintln!("judged under the lease on try {attempt}");
+            return answer;
         }
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    c.hold[follower].send_replace(false);
-    let read = call.await.unwrap();
+    }
+    panic!("the lease ran out before the request {LEASED_TRIES} times");
+}
+
+/// Under a read-index lease (`Config::sys_read_lease`), a grant committed
+/// through the leader is honoured at once by a follower whose leased index
+/// predates it: a refusal judged on that index is judged again on a round of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once() {
+    let read = asked_once_granted(|bob, app| async move { read_k(&bob, &app).await }).await;
     assert!(
         read.is_ok(),
-        "a grant committed within the lease must be honoured: {:?}",
-        read.err()
+        "a grant committed within the lease must be honoured: {read:?}"
     );
 }
 
 /// Under a read-index lease, `GET /apps/{app}` honours a grant committed through the leader
 /// at once on a follower whose leased state predates it, as `gate` does: a refusal is
-/// judged again on rounds of its own ([`Node::leased`]). Without that it answered `404`
-/// until the lease lapsed.
+/// judged again on rounds of its own ([`Node::leased`]).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn under_a_lease_an_app_granted_elsewhere_is_readable_at_once() {
-    let c = ProxiedCluster::start_with(|cfg| {
-        cfg.sys_read_lease = Duration::from_millis(500);
+    let read = asked_once_granted(|bob, app| async move {
+        bob.apps().get(&app).await.map_err(|e| e.to_string())
     })
     .await;
-    let leader = c.system_leader();
-    let (alice, mut a) = signed_up(&c, leader, "alice").await;
-    let (bob, mut b) = signed_up(&c, leader, "bob").await;
-    let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let org = shared_org(&alice, &mut a, &bob).await;
-    let follower = c.follower_of(&org).await;
-    let bob = c.client(follower);
-    let _s = bob.sign_in(&mut b).await.unwrap();
-    let bundle = alice
-        .packages()
-        .bundle_put(kv_wasm())
-        .await
-        .map(|b| b.hash)
-        .unwrap();
-    let created = alice
-        .apps()
-        .create(typed(json!({
-            "name": "kv", "bundle": bundle, "org": org, "grants": [],
-        })))
-        .await
-        .map(wire)
-        .unwrap();
-    let app = created["appId"].as_str().unwrap().to_owned();
-    let follower_node = &c.nodes[follower].node;
-    let _record = follower_node.app(&app).await.unwrap();
-
-    // Hold the leader's appends to the follower; Bob's view of the app through
-    // it now, refused before the grant, confirms root's and the organization's
-    // rounds, which the lease lets the next checks reuse.
-    c.sign_in_apart(follower, &alice, &mut a).await;
-    c.hold[follower].send_replace(true);
-    let refused = bob
-        .apps()
-        .view(
-            &app,
-            "get",
-            Some(json!({ "key": "k" })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .expect_err("Bob has no grant yet");
-    assert!(refused.to_string().starts_with("404"), "{refused}");
-    let _ok = alice
-        .apps()
-        .access(
-            &app,
-            vec![typed(json!({ "kind": "account", "account": bob_id }))],
-        )
-        .await
-        .unwrap();
-
-    let call = tokio::spawn({
-        let app = app.clone();
-        async move { bob.apps().get(&app).await }
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    c.hold[follower].send_replace(false);
-    let read = call.await.unwrap();
     assert!(
         read.is_ok(),
         "an app granted within the lease must be readable: {:?}",
@@ -1785,10 +1758,7 @@ async fn under_a_lease_a_fresh_read_outside_an_access_check_takes_its_own_round(
 /// (60 s) on that node, far past the lease.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn under_a_lease_a_key_made_elsewhere_is_accepted_at_once() {
-    let c = ProxiedCluster::start_with(|cfg| {
-        cfg.sys_read_lease = Duration::from_millis(500);
-    })
-    .await;
+    let c = ProxiedCluster::start_with(leased).await;
     let leader = c.system_leader();
     let (alice, mut pk) = signed_up(&c, leader, "alice").await;
     // Making the key reads alice's session on its group's leader: holding that leader
@@ -1796,36 +1766,38 @@ async fn under_a_lease_a_key_made_elsewhere_is_accepted_at_once() {
     let follower = c
         .follower_of_session(&alice.session().await.unwrap().refresh_token)
         .await;
-    let warm = c.client(follower);
-    let _s = warm.sign_in(&mut pk).await.unwrap();
 
-    c.sign_in_apart(follower, &alice, &mut pk).await;
-    c.hold[follower].send_replace(true);
-    warm.auth().me().await.unwrap();
-    let key = alice
-        .auth()
-        .apikey_create(typed(json!({ "label": "ci" })), Some(&mut pk))
-        .await
-        .map(|k| k.key)
-        .unwrap();
-    let keyed = c.client(follower);
-    keyed.use_api_key(&key).await;
-    let me = tokio::spawn(async move {
-        let first = keyed.auth().me().await.map(|_| ());
-        let again = keyed.auth().me().await.map(|_| ());
-        (first, again)
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    c.hold[follower].send_replace(false);
-    let (first, again) = me.await.unwrap();
-    assert!(
-        first.is_ok(),
-        "a key made within the lease must be accepted: {:?}",
-        first.err()
-    );
-    assert!(
-        again.is_ok(),
-        "and not remembered as unknown: {:?}",
-        again.err()
-    );
+    for attempt in 1..=LEASED_TRIES {
+        let primed = Instant::now();
+        assert!(c.nodes[follower].node.sys_fresh().await);
+        let key = async {
+            let label = typed(json!({ "label": "ci" }));
+            let made = alice.auth().apikey_create(label, Some(&mut pk)).await;
+            made.unwrap().key
+        };
+        let keyed = c.client(follower);
+        let answers = c
+            .asked_under_a_lease(follower, &[SYSTEM_GROUP], primed, key, |key| async move {
+                keyed.use_api_key(&key).await;
+                let first = keyed.auth().me().await.map(|_| ());
+                (first, keyed.auth().me().await.map(|_| ()))
+            })
+            .await;
+        let Some((first, again)) = answers else {
+            continue;
+        };
+        eprintln!("judged under the lease on try {attempt}");
+        assert!(
+            first.is_ok(),
+            "a key made within the lease must be accepted: {:?}",
+            first.err()
+        );
+        assert!(
+            again.is_ok(),
+            "and not remembered as unknown: {:?}",
+            again.err()
+        );
+        return;
+    }
+    panic!("the lease ran out before the request {LEASED_TRIES} times");
 }

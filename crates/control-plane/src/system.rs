@@ -3990,9 +3990,7 @@ impl SystemState {
         app: &AppRecord,
         (package, signer): (&str, &str),
     ) -> Option<&crate::types::OutboundApproval> {
-        if self.governance().outbound == Authority::Operator
-            || self.operator_manages(package, signer)
-        {
+        if self.operator_approves_outbound(package, signer) {
             return self.approvals.operator_outbound.get(signer);
         }
         self.orgs
@@ -4000,6 +3998,13 @@ impl SystemState {
             .get(&app.org)?
             .outbound_approvals
             .get(signer)
+    }
+
+    /// Whether the operator's approval, not an organization's, lets apps of `package` signed by
+    /// `signer` call out.
+    #[must_use]
+    pub fn operator_approves_outbound(&self, package: &str, signer: &str) -> bool {
+        self.governance().outbound == Authority::Operator || self.operator_manages(package, signer)
     }
 
     /// Whether the operator manages `package` signed by `signer`
@@ -5352,27 +5357,6 @@ impl SystemState {
             .find_map(|a| a.access.link(link_key).map(|l| (a, l)))
     }
 
-    /// The public link under `link_key`, with its instance, while it admits visitors at
-    /// `now`: its instance holds it, it has not expired and the instance's organization
-    /// allows them
-    /// ([`crate::types::Org::allow_public_links`]).
-    #[must_use]
-    pub fn public_link_admits(
-        &self,
-        link_key: &str,
-        now: u64,
-    ) -> Option<(&AppRecord, &crate::types::LinkGrant)> {
-        let (app, link) = self.public_link(link_key)?;
-        if link.expires_at.is_some_and(|at| at <= now) {
-            return None;
-        }
-        self.orgs
-            .records
-            .get(&app.org)
-            .is_some_and(|o| o.allow_public_links)
-            .then_some((app, link))
-    }
-
     /// Whether `actor` may change `app`'s grants (who it names, its invites): whoever may
     /// change its access ([`Self::owner_acts`], or [`Self::may_set_access`] keeping its member
     /// grants: a team's leads on their team's instance, else who manages the organization's
@@ -6176,10 +6160,31 @@ impl SystemState {
     /// whose release is not known yet, which may not.
     #[must_use]
     pub fn release_may_hold(&self, app: &AppRecord, release: Option<&str>) -> bool {
-        match self.approved_releases(app) {
-            None => true,
-            Some(set) => release.is_some_and(|r| set.contains(r)),
-        }
+        self.release_may_hold_in(app, release, self.orgs.records.get(&app.org))
+    }
+
+    /// [`Self::release_may_hold`] with the app's organization `org` as its shard holds it. A
+    /// publisher that approves for it and is another organization is read here.
+    #[must_use]
+    pub fn release_may_hold_in(
+        &self,
+        app: &AppRecord,
+        release: Option<&str>,
+        org: Option<&Org>,
+    ) -> bool {
+        let publisher = self.publisher_of(self.governing_release(app));
+        let governance = self.governance().releases;
+        let approver = match publisher {
+            Some(p) if governance == Authority::Owner => p,
+            _ => &app.org,
+        };
+        let approved = if governance != Authority::Operator && *approver == app.org {
+            org.map(|o| &o.approved_releases)
+                .filter(|set| !set.is_empty())
+        } else {
+            self.approved_for(approver)
+        };
+        approved.is_none_or(|set| release.is_some_and(|r| set.contains(r)))
     }
 
     /// Whether a node on `release` may be given the cluster key, which opens

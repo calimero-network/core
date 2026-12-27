@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
+use tokio::sync::broadcast::{self, error::RecvError};
 
 /// An entry not refreshed for this long is gone.
 pub const PRESENCE_TTL_MS: u64 = 7_000;
@@ -145,6 +145,14 @@ impl Change {
             was_to: slot.to,
         }
     }
+}
+
+/// What a presence stream sends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Frame {
+    /// Everyone present now, in place of all the stream sent before.
+    Snapshot(Vec<PresenceDiff>),
+    Change(PresenceDiff),
 }
 
 #[derive(Clone, Debug)]
@@ -313,6 +321,31 @@ impl Presence {
         (snapshot_of(a, viewer), a.tx.subscribe())
     }
 
+    /// The next frame `viewer` sees of a stream of `app` that reads `rx`; a stream that missed
+    /// changes gets everyone present again and goes on from there.
+    pub async fn next(
+        &self,
+        app: &str,
+        viewer: Viewer<'_>,
+        rx: &mut broadcast::Receiver<Change>,
+    ) -> Option<Frame> {
+        loop {
+            match rx.recv().await {
+                Ok(change) => {
+                    if let Some(seen) = change.seen_by(viewer) {
+                        return Some(Frame::Change(seen));
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    let (now, fresh) = self.subscribe(app, viewer);
+                    *rx = fresh;
+                    return Some(Frame::Snapshot(now));
+                }
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    }
+
     /// Who in `app` is present to `viewer` now.
     pub fn snapshot(&self, app: &str, viewer: Viewer<'_>) -> Vec<PresenceDiff> {
         let apps = self
@@ -425,6 +458,24 @@ mod tests {
             seen.push((d.account, d.state));
         }
         assert!(seen.contains(&("a".to_owned(), None)), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_missed_changes_gets_everyone_present_then_only_what_is_new() {
+        let p = Presence::default();
+        let _set = p.apply(&up("gone", "d", 1, Some("01")), 0);
+        let (_now, mut rx) = p.subscribe("app", Viewer::Member);
+        let _left = p.apply(&up("gone", "d", 2, None), 0);
+        for seq in 0..300 {
+            let _set = p.apply(&up("busy", "d", seq, Some("02")), 0);
+        }
+        let everyone = Frame::Snapshot(p.snapshot("app", Viewer::Member));
+        assert_eq!(p.next("app", Viewer::Member, &mut rx).await, Some(everyone));
+        let _set = p.apply(&up("new", "d", 1, Some("03")), 0);
+        let Some(Frame::Change(change)) = p.next("app", Viewer::Member, &mut rx).await else {
+            panic!("a change follows");
+        };
+        assert_eq!(change.account, "new");
     }
 
     #[test]

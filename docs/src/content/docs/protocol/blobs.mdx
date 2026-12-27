@@ -184,6 +184,7 @@ It is still `404` while egress is closed for an app the bytes were received from
 The check runs when the stream starts, after the view answered and before any byte is sent.
 A stream to an outside caller asks again every 250 ms, without slowing what it sends, and ends without its trailer once the switch is off.
 A stream to an inside owner or member off the app's pages is never asked, and one to any other inside caller asks only about the origins of its files, so a guest taken off the list while it runs finishes its stream, as a removed member's does.
+A visitor's [public link](/protocol/organizations/#public-links) is judged when the stream starts: one that runs goes on to its last byte, unless the switch is turned off, it reaches its time limit or its reader takes nothing for 30 s.
 An ask that gets no answer (a leader election, a node behind) is not an off: the stream goes on and ends only if no answer has confirmed the switch for 5 s.
 The switch is read from the app's leader, so turning it off stops the next egress stream, and the next read of a call or view, on every node.
 A call's reads are decided by its leader, and followers apply what the leader logged, so no node judges a read on its own.

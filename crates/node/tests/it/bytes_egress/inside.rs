@@ -115,7 +115,12 @@ async fn a_guest_taken_off_the_list_is_outside_before_roots_mirror_has_it() {
         .access(&w.app, typed(json!([])))
         .await
         .unwrap();
-    not_found(stream(&w, &gus).await, "taken off, mirror behind");
+    let e = stream(&w, &gus).await.unwrap_err();
+    assert_eq!(code(&e), (404, "NOT_FOUND".to_owned()), "{e}");
+    assert!(
+        e.to_string().contains("no such app"),
+        "refused at the gate: {e}"
+    );
     hold_mirrors(&w.c, false);
 }
 

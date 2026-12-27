@@ -950,6 +950,26 @@ impl Kv {
         Ok(())
     }
 
+    /// Starts the `enrichSlowly` action for `key`; returns its key.
+    pub fn start_enrich_slowly(&mut self, key: String) -> app::Result<String> {
+        env::start_action("enrichSlowly", &KeyArg { key: &key })
+    }
+
+    /// An action: eight requests to the echo host, each about two seconds long, then writes
+    /// `sent` for `key`. The first one refused fails it.
+    #[app::action(wall_secs = 60)]
+    pub fn enrich_slowly(ctx: &mut ActionCtx, key: String) -> app::Result<()> {
+        for _ in 0..8 {
+            let url = "https://echo.outbound.test/v1/stream?chunk=1&pace_ms=250";
+            let request = Request::post(url, "{\"a\":1}")
+                .header("content-type", "application/json")
+                .header("calimero-stream", "sse");
+            let _answer = ctx.fetch(&request)?;
+        }
+        ctx.call::<(), _>("applyEnrichment", &SetArgs { key: &key, value: "sent" })?;
+        Ok(())
+    }
+
     /// Asks app `app`, through a delivered xcall, to start its action `method`.
     pub fn relay_start(&mut self, app: String, method: String) -> app::Result<()> {
         env::xcall(&app, "startFromApp", &MethodArg { method: &method })?;
@@ -1130,6 +1150,13 @@ impl Kv {
     #[app::view(subscribable(interval = "250ms"))]
     pub fn get(&self, key: String) -> app::Result<Option<String>> {
         Ok(self.entries.get(&key)?.map(|e| e.value))
+    }
+
+    /// [`Self::get`] as a public view: a visitor through a link reads and watches it.
+    #[app::view(subscribable(interval = "250ms"))]
+    #[app::public]
+    pub fn get_public(&self, key: String) -> app::Result<Option<String>> {
+        self.get(key)
     }
 
     /// The value of `key`; `NotFound` when absent.
