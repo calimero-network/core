@@ -318,8 +318,7 @@ class BackupWriter(DeepCase):
     def populate(self, w):
         nora = person(w, "nora")
         s = {"app": nora.deploy(kv_wasm(w, self.since), "backup-writer")}
-        nora.call(s["app"], "set", {"key": "k", "value": "backed up by a follower"})
-        self._until_backed_up(w, s, by_a_follower=True)
+        self._until_a_follower_backs_up(w, s, "backed up by a follower")
         return s
 
     def _hosted(self, w, s, node):
@@ -346,16 +345,20 @@ class BackupWriter(DeepCase):
         newest = self._hosted(w, s, writer).get("newestBackup") or {}
         eq(newest.get("node"), writer, "the node with the app's newest backup")
 
-    def _until_backed_up(self, w, s, by_a_follower):
-        # The leader stands in for a node that restarted until that one's backup is there.
-        until("a node backs the app up", lambda: self._backed_up(w, s, by_a_follower), 240, 5)
+    def _until_a_follower_backs_up(self, w, s, value):
+        def written():
+            # Another case's `?all=true` has the leader hold all of the app, and be named, until the next write.
+            person(w, "nora").call(s["app"], "set", {"key": "k", "value": value})
+            self._backed_up(w, s, by_a_follower=True)
+
+        until("a follower backs the app up", written, 240, 5)
 
     def check(self, w, s):
-        self._until_backed_up(w, s, by_a_follower=False)
+        # The leader stands in for a node that restarted until that one's backup is there.
+        until("a node backs the app up", lambda: self._backed_up(w, s, by_a_follower=False), 240, 5)
 
     def exercise(self, w, s):
-        person(w, "nora").call(s["app"], "set", {"key": "k", "value": "written again"})
-        self._until_backed_up(w, s, by_a_follower=True)
+        self._until_a_follower_backs_up(w, s, "written again")
 
 
 @case
