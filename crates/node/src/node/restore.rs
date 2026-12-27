@@ -997,6 +997,7 @@ impl Node {
         } else {
             #[cfg(feature = "testing")]
             tokio::select! {
+                biased;
                 () = crate::testing::seed_held(&self.config.data_dir) => {}
                 () = self.stopping.cancelled() => {
                     return Err(ApiError::unavailable("the node is shutting down"));

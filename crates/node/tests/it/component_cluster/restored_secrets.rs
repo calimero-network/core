@@ -1465,9 +1465,18 @@ async fn seed_stopped_at_its_second_read() -> (World, tokio::time::Instant) {
     let asked = || calimero_node::testing::left_secrets_wait(&all[seed]);
     crate::harness::poll::until(LONG, "the group left is asked", asked).await;
 
+    // It could be filled from here on.
+    let leads = || {
+        let new = w.node(seed).hosted_even_empty(&w.app);
+        new.is_some_and(|g| g.id() != old && g.status().is_leader)
+    };
+    crate::harness::poll::until(LONG, "the seed leads the new group", leads).await;
+
     let began = tokio::time::Instant::now();
     w.c.stop(seed).await;
     let took = began.elapsed();
+    let reached = calimero_node::testing::seeds_reached(&all[seed]);
+    assert_eq!(reached, 0, "the restore went on to fill the new group");
     // A stop that waits for the read lasts 12 s, one that does not a few milliseconds.
     assert!(took < Duration::from_secs(9), "{took:?}");
     let _cut = restore.await.unwrap().unwrap_err();
