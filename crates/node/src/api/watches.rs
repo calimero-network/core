@@ -393,7 +393,7 @@ async fn flush(node: &Arc<Node>, stream: &Arc<WatchStream>) -> Option<std::time:
 struct Ran {
     sub: String,
     index: u64,
-    answer: Option<Arc<SharedRun>>, // none over MAX_PUSHED_ANSWER_BYTES: the client reads it
+    answer: Option<Arc<Result<Value, Value>>>, // none over MAX_PUSHED_ANSWER_BYTES: the client reads it
 }
 
 enum Access {
@@ -510,7 +510,10 @@ async fn refresh(
                     stream.defer(&d.sub, d.index);
                     return None;
                 }
-                let run = run_view(node, &g, stream, out, &d, version).await?;
+                let run = match run_view(node, &g, stream, out, &d, version).await {
+                    Ok(run) => run,
+                    Err(refused) => return refused,
+                };
                 // An answer too large to push is not kept for others: each client reads
                 // it itself, and the node holds no copy of it.
                 let keep = answer_bytes(&run.answer) <= MAX_PUSHED_ANSWER_BYTES;
@@ -539,7 +542,8 @@ async fn refresh(
     Some(Ran {
         index: run.last_entry.max(d.index),
         sub: d.sub,
-        answer: (answer_bytes(&run.answer) <= MAX_PUSHED_ANSWER_BYTES).then_some(run),
+        answer: (answer_bytes(&run.answer) <= MAX_PUSHED_ANSWER_BYTES)
+            .then(|| Arc::clone(&run.answer)),
     })
 }
 
@@ -567,11 +571,11 @@ async fn send_judged(
         let (again, seq) = (sub.clone(), stream.next_seq());
         let notice = match answer {
             None => Notice::Changed { sub, index, seq },
-            Some(run) => Notice::Result {
+            Some(answer) => Notice::Result {
                 sub,
                 index,
                 seq,
-                answer: run.answer.clone(),
+                answer: Result::clone(&answer),
             },
         };
         if out.try_send(notice).is_err() {
@@ -587,8 +591,9 @@ fn answer_bytes(answer: &Result<Value, Value>) -> usize {
     }
 }
 
-/// Runs the view for watch `d` within the node's concurrent runs; `None` once it has dealt
-/// with an outcome no other watch may share (the watch ended or was marked again).
+/// Runs the view for watch `d` within the node's concurrent runs; an error once it has dealt
+/// with an outcome no other watch may share (the watch ended or was marked again), with what is
+/// left to tell the watcher.
 async fn run_view(
     node: &Arc<Node>,
     g: &calimero_log::Group<AppMachine>,
@@ -596,7 +601,7 @@ async fn run_view(
     out: &mpsc::Sender<Notice>,
     d: &Due,
     version: (u64, u64),
-) -> Option<Arc<SharedRun>> {
+) -> Result<Arc<SharedRun>, Option<Ran>> {
     let req = ViewRequest {
         strong: false,
         ..ViewRequest::new(
@@ -607,7 +612,13 @@ async fn run_view(
         )
     };
     let run = {
-        let _permit = node.watches.runs.permits.acquire().await.ok()?;
+        let _permit = node
+            .watches
+            .runs
+            .permits
+            .acquire()
+            .await
+            .map_err(|_| None)?;
         let _ = node
             .watches
             .runs
@@ -621,11 +632,11 @@ async fn run_view(
         Ok(run) => run,
         Err(e) if refuses(&e) => {
             end(node, stream, out, d.sub.clone(), EndReason::ViewRefused);
-            return None;
+            return Err(None);
         }
         Err(_) => {
             stream.remark(&d.sub, d.index, false);
-            return None;
+            return Err(None);
         }
     };
     let held = &stream.holder;
@@ -638,20 +649,19 @@ async fn run_view(
     ))
     .await;
     if let Err(e) = logged {
-        refused_refresh(stream, out, d, &e);
-        return None;
+        return Err(refused_refresh(stream, d, &e));
     }
     let answer = match run.answer.status {
         Status::Ok => Ok(run.answer.result),
         Status::AppError => Err(run.answer.error),
         _ => {
             stream.remark(&d.sub, d.index, false);
-            return None;
+            return Err(None);
         }
     };
     let Some(read_set) = run.read_set else {
         stream.remark(&d.sub, d.index, false);
-        return None;
+        return Err(None);
     };
     if read_set.unbounded().is_some() {
         end(
@@ -661,11 +671,11 @@ async fn run_view(
             d.sub.clone(),
             EndReason::ReadSetUnbounded,
         );
-        return None;
+        return Err(None);
     }
-    Some(Arc::new(SharedRun {
+    Ok(Arc::new(SharedRun {
         version,
-        answer,
+        answer: Arc::new(answer),
         read_set,
         last_entry: run.last_entry,
         opened: !run.answer.opened.is_empty(),
@@ -678,27 +688,16 @@ fn told(e: &ApiError) -> bool {
     matches!(e.status, 404 | 429)
 }
 
-/// A refresh the egress log refused is told to the watcher as an error answer, once; the watch
-/// tries again after its interval.
-fn refused_refresh(stream: &WatchStream, out: &mpsc::Sender<Notice>, d: &Due, e: &ApiError) {
+/// A refresh the egress log refused, for the watcher as an error answer, once; the watch tries
+/// again after its interval.
+fn refused_refresh(stream: &WatchStream, d: &Due, e: &ApiError) -> Option<Ran> {
     stream.remark(&d.sub, d.index, false);
-    if !told(e) {
-        return;
-    }
     let answer = Err(json!({ "code": e.code, "message": e.message }));
-    if !stream.answer_changed(&d.sub, &answer) {
-        return;
-    }
-    let (sub, index, seq) = (d.sub.clone(), d.index, stream.next_seq());
-    let notice = Notice::Result {
-        sub,
-        index,
-        seq,
-        answer,
-    };
-    if out.try_send(notice).is_err() {
-        stream.remark(&d.sub, index, true);
-    }
+    (told(e) && stream.answer_changed(&d.sub, &answer)).then(|| Ran {
+        sub: d.sub.clone(),
+        index: d.index,
+        answer: Some(Arc::new(answer)),
+    })
 }
 
 /// Forgets a watch and tells the client (if it is still there to hear it).
