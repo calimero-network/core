@@ -32,6 +32,7 @@ fn end(n: u8) -> End {
         state_bytes: 10,
         state_rows: 2,
         at: APPLIED,
+        guessed: false,
     }
 }
 
@@ -73,6 +74,7 @@ fn app<'a>(name: &str, committed: u64, piece: Option<PieceOf<'a>>) -> RowOf<'a> 
         committed: Some(id(committed)),
         complete: true,
         at: Some(APPLIED),
+        guessed: false,
         confirmed_at: Some(CONFIRMED),
         proving: Proving::NotYet,
         proof: None,
@@ -115,8 +117,10 @@ fn pack() -> Vec<u8> {
     w.app(idle).unwrap();
     let mut of_b = piece(Some(id(16)), &two, &[]);
     of_b.end.digest_before = Some(digest(3));
+    of_b.end.guessed = true;
     let behind = RowOf {
         complete: false,
+        guessed: true,
         confirmed_at: None,
         proving: Proving::Differ,
         ..app("b", 25, Some(of_b))
@@ -323,6 +327,7 @@ fn the_names_in_the_table_are_these() {
         stateBytes: u64,
         stateRows: u64,
         at: u64,
+        guessed: bool,
     }
     #[derive(Serialize)]
     struct ThePiece {
@@ -342,6 +347,7 @@ fn the_names_in_the_table_are_these() {
         committed: LogId,
         complete: bool,
         at: u64,
+        guessed: bool,
         confirmedAt: u64,
         proving: &'static str,
         proof: TheProof,
@@ -354,6 +360,7 @@ fn the_names_in_the_table_are_these() {
         committed: Some(id(20)),
         complete: true,
         at: Some(APPLIED),
+        guessed: true,
         confirmed_at: Some(CONFIRMED),
         proving: Proving::Proven,
         proof: Some(Proof {
@@ -371,6 +378,7 @@ fn the_names_in_the_table_are_these() {
             last: id(20),
             end: End {
                 digest_before: Some(digest(3)),
+                guessed: true,
                 ..end(1)
             },
         }],
@@ -389,6 +397,7 @@ fn the_names_in_the_table_are_these() {
         committed: id(20),
         complete: true,
         at: 1_783_200_000,
+        guessed: true,
         confirmedAt: 1_783_200_030,
         proving: "proven",
         proof: TheProof {
@@ -419,6 +428,7 @@ fn the_names_in_the_table_are_these() {
                 stateBytes: 10,
                 stateRows: 2,
                 at: 1_783_200_000,
+                guessed: true,
             },
         }],
     };
@@ -606,6 +616,7 @@ fn times_or_a_proof_that_do_not_fit_are_neither_written_nor_read() {
         w.app(RowOf {
             complete,
             at,
+            guessed: false,
             confirmed_at,
             proving,
             ..app("a", 9, Some(piece(None, &of, &[])))
@@ -662,6 +673,24 @@ fn times_or_a_proof_that_do_not_fit_are_neither_written_nor_read() {
         ..app("idle", 9, None)
     };
     assert!(w.app(idle).is_err());
+    // A guess is one of a time, and of the same one as its piece's.
+    let guess = |at, complete, confirmed_at, piece| {
+        let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
+        w.app(RowOf {
+            at,
+            complete,
+            confirmed_at,
+            guessed: true,
+            ..app("a", 9, piece)
+        })
+    };
+    guess(at, true, whole, None).unwrap();
+    assert!(guess(None, false, None, None).is_err());
+    assert!(guess(at, true, whole, Some(piece(None, &of, &[]))).is_err());
+    let e = all(&by_hand(&[three_entries()], |from, n| {
+        vec![head(&[], 1), row(from, n, |r| r.guessed = true)]
+    }));
+    assert!(e.unwrap_err().to_string().contains("the times"));
 }
 
 #[test]
@@ -850,6 +879,7 @@ pub(crate) fn with_a_later_row(key: &[u8; 32], name: &str, of: History) -> Vec<u
         committed: None,
         complete: false,
         at: None,
+        guessed: false,
         confirmed_at: None,
         proving: Proving::NotYet,
         proof: None,
@@ -892,6 +922,7 @@ fn row(from: FrameAt, frames: u64, edit: impl FnOnce(&mut Row)) -> Vec<u8> {
         committed: Some(id(9)),
         complete: true,
         at: Some(APPLIED),
+        guessed: false,
         confirmed_at: Some(CONFIRMED),
         proving: Proving::NotYet,
         proof: None,

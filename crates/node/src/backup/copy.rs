@@ -71,9 +71,12 @@ pub struct CopyManifest {
     pub digest_version: u32,
     pub state_bytes: u64,
     pub state_rows: u64,
-    /// When the writer's replica applied `last`, by its own clock, Unix seconds; when it does not
-    /// know, as after a start, when it read the state: too late, never too early.
+    /// When the writer's replica applied `last`, by its own clock, Unix seconds.
     pub at: u64,
+    /// The writer does not know that time, as after a start: `at` was taken once it had read the
+    /// state, so it is too late, never too early.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guessed: bool,
     /// Up to when nothing came after `last`, by the same clock: taken before the writer asked for
     /// the log's end. `None`: it did not learn whether `last` was the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,6 +430,7 @@ mod tests {
             state_bytes: 0,
             state_rows: 0,
             at: 9,
+            guessed: true,
             confirmed_at: Some(8),
             file_bytes: 0,
             sha256: String::new(),

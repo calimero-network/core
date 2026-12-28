@@ -45,7 +45,9 @@ pub(crate) struct StateBuilt {
     /// Why it is not proven, if it is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     not_proven: Option<Unproven>,
+    /// The newest minute of a pack that opened, and the last in which each node's name the app's log.
     newest_minute: u64,
+    named_until: BTreeMap<u64, u64>,
     hole_after: bool,
     /// The nodes whose packs of the minute were at hand, and the voters its proof names.
     packs_from: BTreeSet<u64>,
@@ -56,6 +58,27 @@ pub(crate) struct StateBuilt {
     /// its backup directory, and how many more are.
     missing_segments: Vec<String>,
     more_missing: usize,
+    /// The build's time was over before they were looked for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    segments_unchecked: bool,
+}
+
+impl StateBuilt {
+    /// It, with the segments that `looked` found missing. The state is written by now, so that a
+    /// build whose time is over only leaves them out.
+    fn with_segments(mut self, looked: Result<Vec<String>, ApiError>) -> Result<Self, ApiError> {
+        let mut missing = match looked {
+            Err(e) if e.code == BuildError::TooLong.code() => {
+                self.segments_unchecked = true;
+                Vec::new()
+            }
+            looked => looked?,
+        };
+        self.more_missing = missing.len().saturating_sub(MISSING_NAMED);
+        missing.truncate(MISSING_NAMED);
+        self.missing_segments = missing;
+        Ok(self)
+    }
 }
 
 /// A backup file that could not be used, and why.
@@ -82,6 +105,7 @@ impl From<Built> for StateBuilt {
             proven: b.proven,
             not_proven: b.not_proven,
             newest_minute: b.newest,
+            named_until: b.named,
             hole_after: b.hole_after,
             packs_from: b.packs_of,
             voters: b.voters,
@@ -94,6 +118,7 @@ impl From<Built> for StateBuilt {
             more_unread: b.unread.more,
             missing_segments: Vec::new(),
             more_missing: 0,
+            segments_unchecked: false,
         }
     }
 }
@@ -282,7 +307,7 @@ impl Node {
     fn with_missing(
         &self,
         app: &str,
-        mut built: StateBuilt,
+        built: StateBuilt,
         until: Instant,
     ) -> Result<StateBuilt, ApiError> {
         let found = (self.built_state(app, &built.name))
@@ -292,11 +317,7 @@ impl Node {
             () if Instant::now() >= until => Err(BuildError::TooLong.into()),
             () => Ok(()),
         };
-        let mut missing = self.segments_not_here(app, &found, go_on)?;
-        built.more_missing = missing.len().saturating_sub(MISSING_NAMED);
-        missing.truncate(MISSING_NAMED);
-        built.missing_segments = missing;
-        Ok(built)
+        built.with_segments(self.segments_not_here(app, &found, go_on))
     }
 
     /// How the last build of `app` on this node went; `None`: none was asked for in the last day.
@@ -499,6 +520,30 @@ mod tests {
                 (500, "INTERNAL", &none),
             ]
         );
+    }
+
+    #[test]
+    fn a_state_that_was_written_is_answered_also_when_the_time_is_over() {
+        let built = || {
+            serde_json::from_value::<StateBuilt>(json!({
+                "name": "n", "sha256": "s", "minute": 1, "founding": "f", "group": 5, "term": 1,
+                "index": 9, "at": 70, "asOf": 100, "proven": true, "newestMinute": 2,
+                "namedUntil": { "1": 2 }, "holeAfter": false, "packsFrom": [1], "voters": [1],
+                "unread": [], "moreUnread": 0, "missingSegments": [], "moreMissing": 0,
+            }))
+            .unwrap()
+        };
+        let late = built().with_segments(Err(BuildError::TooLong.into()));
+        let late = json!(late.unwrap());
+        assert_eq!(late["segmentsUnchecked"], true);
+        assert_eq!(late["missingSegments"], json!([]));
+        let whole = json!(built().with_segments(Ok(vec!["a".into()])).unwrap());
+        assert_eq!(
+            (&whole["missingSegments"], whole.get("segmentsUnchecked")),
+            (&json!(["a"]), None)
+        );
+        let e = built().with_segments(Err(BuildError::Stopping.into()));
+        assert_eq!(e.unwrap_err().code, "NODE_STOPPING");
     }
 
     #[test]
