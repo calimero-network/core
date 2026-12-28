@@ -71,6 +71,12 @@ pub fn cluster_identity_key(cluster_key: &[u8; 32]) -> ed25519_dalek::SigningKey
     ed25519_dalek::SigningKey::from_bytes(&tag(cluster_key, "calimero.cluster-identity.v1"))
 }
 
+/// The id of a cluster's first founding, for logs of a cluster never founded again: 16 bytes, hex.
+#[must_use]
+pub fn first_founding(cluster_key: &[u8; 32]) -> String {
+    hex::encode(&tag(cluster_key, "calimero.backup.first-founding.v1")[..16])
+}
+
 /// `HMAC-SHA256(key, label)`: every key this node derives from another is one.
 pub(crate) fn tag(key: &[u8; 32], label: impl AsRef<[u8]>) -> [u8; 32] {
     let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), label.as_ref());
@@ -1973,6 +1979,12 @@ pub(crate) mod tests {
 
     /// For a search that every backup counts in.
     const ANY: fn(u64, &str) -> bool = |_, _| true;
+
+    /// The logs of a cluster never founded again name this id: another would lose them.
+    #[test]
+    fn the_first_foundings_id_is_made_from_the_cluster_key() {
+        assert_eq!(first_founding(&[7; 32]), "aaec6e7c4048158df57a87398f9692b6");
+    }
 
     #[test]
     fn the_app_mac_key_is_fixed_and_differs_per_app_and_cluster() {

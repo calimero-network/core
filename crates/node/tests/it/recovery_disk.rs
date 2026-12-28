@@ -307,6 +307,13 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     let (out, ()) = tokio::join!(recovering, building);
     let out = out.map(wire).unwrap();
     assert_eq!(out["apps"], 1, "{out}");
+    let first = calimero_node::backup::first_founding(founder.node.cluster_key());
+    crate::harness::poll::until(
+        Duration::from_secs(30),
+        "the founding answers an id of its own",
+        || founder.node.founding_id() != first,
+    )
+    .await;
     let full = founder.node.backup_everything().await.unwrap();
     assert!(full.written > 0, "{full:?}");
     let founded = calimero_node::backup::find_newest(

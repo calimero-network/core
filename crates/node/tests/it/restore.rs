@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Passkey, Request};
+use calimero_control_plane::system::cluster_version::Feature;
 use calimero_control_plane::system::shard::{SYSTEM_GROUP, TENANT_GROUP_BASE};
 use calimero_control_plane::system::{MoveStep, SystemCmd};
 use calimero_log::testing::{hold_build, release_build, BuildPoint};
@@ -1121,7 +1122,89 @@ async fn a_cluster_is_founded_again_from_its_backups() {
         own.index < ahead.index,
         "the new cluster's own system backup"
     );
+    let founding = founder.founding_id();
     alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1"), ("b", "2")]).await;
+    for r in new.nodes.iter().flatten() {
+        assert_eq!(r.node.founding_id(), founding, "an app's restore keeps it");
+    }
+}
+
+/// Wait until `founder` seeded the system group and its log holds the cluster version that brings
+/// founding ids.
+async fn brings_founding_ids(founder: &calimero_node::Node) {
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the cluster is founded at the version that brings founding ids",
+        || {
+            founder
+                .sys(|s| !s.accounts.records.is_empty() && s.cluster_brings(Feature::ProvenHistory))
+        },
+    )
+    .await;
+}
+
+/// A one-node cluster with one account, and the id of its founding.
+async fn first_founded(configure: impl Fn(&mut calimero_node::Config)) -> (Cluster, String) {
+    let old = Cluster::start_with(1, configure).await;
+    let _account = signed_up(&old, 0, "alice").await;
+    let founding = old.nodes[0].as_ref().unwrap().node.founding_id();
+    (old, founding)
+}
+
+/// Each founding from one backup has an id of its own, which a restart keeps; the first founding's
+/// is made from the cluster key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn each_founding_of_a_cluster_has_an_id_of_its_own() {
+    let (mut old, first) = first_founded(|_| {}).await;
+    let (name, store) = backed_up_and_stopped(&mut old).await;
+    let key = old_key(store.path());
+    assert_eq!(first, calimero_node::backup::first_founding(&key));
+    let mut ids = vec![first];
+    for _ in 0..2 {
+        let data = tempfile::tempdir().unwrap();
+        let mut config = founder_config(&name, store.path(), data.path());
+        config.backup_dir = None;
+        let founder = calimero_node::run(config.clone()).await.unwrap();
+        brings_founding_ids(&founder.node).await;
+        let id = founder.node.founding_id();
+        assert_eq!(id.len(), 32, "{id}");
+        assert!(!ids.contains(&id), "{id} is another founding's: {ids:?}");
+        founder.stop().await;
+        config.bootstrap = false;
+        config.restore_from = None;
+        let again = calimero_node::run(config).await.unwrap();
+        assert_eq!(again.node.founding_id(), id, "a restart keeps it");
+        again.stop().await;
+        ids.push(id);
+    }
+}
+
+/// Below the cluster version that brings them a cluster founded again answers its first
+/// founding's id, and the one it drew once that version is logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_founding_answers_its_own_id_from_its_cluster_version_on() {
+    use calimero_node::testing::advertise_cluster_version;
+    let below = |config: &mut calimero_node::Config| {
+        advertise_cluster_version(&config.public_url, Some("1.0.15"));
+    };
+    let (mut old, first) = first_founded(below).await;
+    let (name, store) = backed_up_and_stopped(&mut old).await;
+    let data = tempfile::tempdir().unwrap();
+    let mut config = founder_config(&name, store.path(), data.path());
+    config.backup_dir = None;
+    below(&mut config);
+    let founder = calimero_node::run(config.clone()).await.unwrap();
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the cluster is founded again",
+        || !account_names(&founder.node).is_empty(),
+    )
+    .await;
+    assert_eq!(founder.node.founding_id(), first);
+    advertise_cluster_version(&config.public_url, None);
+    brings_founding_ids(&founder.node).await;
+    assert_ne!(founder.node.founding_id(), first);
+    founder.stop().await;
 }
 
 /// After a founding an app is restored while others still wait for their backups, one of them in

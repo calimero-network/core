@@ -821,6 +821,19 @@ fn the_remaining_areas_read_back_from_json() {
     assert_eq!(restored.fleet.node_epoch.get(&7), Some(&2));
 }
 
+/// The id a founding drew is a row of its own; a cluster never founded again writes none, so its
+/// state reads and writes as one from before.
+#[test]
+fn a_foundings_id_reads_back() {
+    round_trip(
+        |s| *s.founding_id = Some("00ff".into()),
+        |s| s.founding_id.clone(),
+        &Some("00ff".to_owned()),
+    );
+    let plain = serde_json::to_value(SystemState::default()).unwrap();
+    assert!(plain.get("foundingId").is_none(), "{plain}");
+}
+
 /// A decision on a difference is a row of its own, named as an app's, and reads back whole; a
 /// state without one writes no row, so it reads and writes as one from before.
 #[test]
