@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use openraft::{Instant as _, ServerState};
@@ -268,10 +269,15 @@ impl<M: Machine> Group<M> {
     }
 
     /// Remember that a majority of the voters had this state at `at`, until another state takes its
-    /// place. Nothing is kept where this state is not known to have had that digest there.
+    /// place. Nothing is kept where this state is not known to have had that digest there, nor of a
+    /// group removed meanwhile.
     pub fn note_proven(&self, at: DigestAt) -> eyre::Result<()> {
         crate::store::wait_off_workers(|| {
             let mut st = (self.shared.write()).unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Set under this lock: the rows are gone, and may be of the group started again since.
+            if self.state.flags.removed.load(Ordering::Acquire) {
+                return Ok(());
+            }
             let had = st.digest_at() == at || st.recorded.has(at);
             let from = st.installed.filter(|from| from.proven < Some(at.index));
             let Some(from) = from.filter(|_| had) else {
