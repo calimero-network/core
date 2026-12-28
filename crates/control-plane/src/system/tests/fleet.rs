@@ -333,6 +333,14 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     s.formed_groups.insert(902);
     s.founding.insert(901, vec![2, 4]);
     s.group_voters.insert(902, vec![1, 2, 4]);
+    let decided = crate::system::DifferenceDecision {
+        group: 2,
+        index: 9,
+        right: 1,
+        wrong: [3].into(),
+        left: Default::default(),
+    };
+    let _new = s.apps.difference_decisions.insert("app".into(), decided);
     super::refound(&mut s, &[node(1), node(5)], 3);
     assert!(
         s.fleet.draining_nodes.is_empty(),
@@ -343,6 +351,7 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
         s.founding.is_empty() && s.group_voters.is_empty(),
         "its groups vote on its own nodes"
     );
+    assert!(s.apps.difference_decisions.is_empty());
     let ids: Vec<u64> = s.fleet.nodes.keys().copied().collect();
     assert_eq!(ids, [1, 5, 9]);
     assert_eq!(s.fleet.nodes[&1].addr, "http://new1/");

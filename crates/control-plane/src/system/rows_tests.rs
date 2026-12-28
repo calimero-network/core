@@ -821,6 +821,31 @@ fn the_remaining_areas_read_back_from_json() {
     assert_eq!(restored.fleet.node_epoch.get(&7), Some(&2));
 }
 
+/// A decision on a difference is a row of its own, named as an app's, and reads back whole; a
+/// state without one writes no row, so it reads and writes as one from before.
+#[test]
+fn a_decision_on_a_difference_reads_back() {
+    let decision = super::DifferenceDecision {
+        group: 3,
+        index: 9,
+        right: 1,
+        wrong: [2, 4].into(),
+        left: [4].into(),
+    };
+    round_trip(
+        |s| {
+            let _new = s
+                .apps
+                .difference_decisions
+                .insert("app".into(), decision.clone());
+        },
+        |s| s.apps.difference_decisions.get("app").cloned(),
+        &Some(decision.clone()),
+    );
+    let plain = serde_json::to_value(SystemState::default()).unwrap();
+    assert!(plain.get("differenceDecisions").is_none(), "{plain}");
+}
+
 /// The rows of the families that ranges split are led by their owner's hash
 /// ([`shard::owner_hash`]): an account's record and activity, the account index of its
 /// passkeys, a session's revocation and the session index of its tokens, an organization's

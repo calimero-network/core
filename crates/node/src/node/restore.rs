@@ -1265,8 +1265,8 @@ impl Node {
         named.truncate(MISSING_NAMED);
         // The backups to take instead of a state built here lie where it was built from.
         let mut near = found.clone();
-        if let Some(dir) = (self.config.backup_dir.as_ref())
-            .filter(|_| found.path.starts_with(self.built_dir()))
+        if let Some(dir) =
+            (self.config.backup_dir.as_ref()).filter(|_| found.path.starts_with(self.built_dir()))
         {
             near.path = dir.join(app_id).join(&found.name);
         }

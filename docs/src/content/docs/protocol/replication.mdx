@@ -248,6 +248,16 @@ same index hold the same digest exactly when they hold the same rows.
   any index. A learner does not count, nor does a replica whose state came from a
   snapshot taken after the last proven index, or from one it does not know of,
   unless every voter answered with the same digest.
+- **Kept until the operator decides.** The leader stores each app's difference
+  (the index and each replica's digest there) in its own store and tells the
+  app's other replicas, which store it too (`POST /internal/difference`), so it
+  outlasts a restart, a change of leader and a later agreement. `GET /ops/status`
+  names the app and which nodes agree. The operator's signed decision
+  (`POST /ops/apps/{app}/digest-difference`) is logged in the root group
+  (`DecideDifference`), and every node lets go of the difference it covers. It
+  names the wrong replicas, so those are not reported anew while the operator
+  moves the app off them; it proves no state. Deleting the app or restoring it
+  into a new group ends the difference too.
 - **Across releases**: replicas compare only digests of the same
   `DIGEST_VERSION`, raised with any change to a row's stored shape; a peer on a
   release before digests answers `404` and is not compared.
@@ -802,3 +812,14 @@ The voters are those named in the logs that end there.
 A leader that asked another node to take the lead no longer says what is committed in that term.
 It wakes no group.
 A release before these fields answers the latest digests alone, and the rest reads as not known.
+
+A difference in an app group is kept (`node/difference.rs`): `Node::note_difference` writes it to
+the node's own row `differences` (`Engine::put_node_meta`, which a release that does not know the
+name never reads, so the store's format is unchanged), and `Node::differs` answers whether one waits
+for a decision. After a comparison that found one, the leader asks the replicas for their digests
+again and takes the index at which most of them are known, since a comparison names two nodes.
+It tells the other members each minute (`POST /internal/difference`, `DifferencesTold`); a
+receiver stores only what a fellow member of the group says. The decision is
+`system::DifferenceDecision`, in root's `difference_decisions`; `covers` judges a stored difference
+by it, and root notes on it which of the wrong nodes left the app since, as the app's record is
+mirrored.

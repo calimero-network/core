@@ -1536,6 +1536,8 @@ pub struct OpsStatusItemsItem {
     pub status: GroupStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<GroupBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difference: Option<AppDifference>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1552,7 +1554,7 @@ pub struct OpsStatusOutbound {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up.
+/// `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. An item's `difference` says that the app's replicas' states differed and the operator has not decided which is right (`POST /ops/apps/{app}/digest-difference`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpsStatus {
     pub node: u64,
@@ -1593,6 +1595,25 @@ pub struct BackupsStatus {
     pub key_copy: Option<BackupsStatusKeyCopy>,
     pub groups: u64,
     pub good: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppDifferenceSidesItem {
+    pub digest: String,
+    pub nodes: Vec<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The log index an app's replicas had different states at, and the nodes that agreed with each other there with their state digest (hex), the largest side first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppDifference {
+    pub index: u64,
+    pub sides: Vec<AppDifferenceSidesItem>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1789,6 +1810,20 @@ pub type ReleaseRecipes = BTreeMap<String, ReleaseRecipe>;
 pub struct ReplicasSet {
     pub status: GroupStatus,
     pub unchanged: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `POST /ops/apps/{app}/digest-difference` answers: the log index of the difference, the node taken for right, the replicas whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DifferenceDecided {
+    pub app: String,
+    pub index: u64,
+    pub right: u64,
+    pub replace: Vec<u64>,
+    pub proven: bool,
+    pub next: String,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

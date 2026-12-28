@@ -74,6 +74,7 @@ A few series keep conventional names (`http_requests_total`,
 | `calimero_group_diverged` | `group`, `peer` | On an app group's leader: present only while the latest comparison found the replica `peer` (a node id) holding a different state at the same log index; the value is that index. The leader compares every minute ([State digests](/protocol/replication/#state-digests)). Anything here is a bug or a disk fault: [A replica's state differs](/operate/runbooks/#a-replicas-state-differs). |
 | `calimero_group_divergences_total` | | Counter: times a leader found a replica's state newly different from its own. |
 | `calimero_group_digest_comparisons_total` | `group` | Counter, on an app group's leader: comparisons with a replica that agreed or differed. Zero while `calimero_group_diverged` is absent means no comparison ran, not that the replicas agree. |
+| `calimero_apps_differing` | | Apps this node keeps a replica of whose replicas' states differed at the same log index. Unlike `calimero_group_diverged` it is set on every replica and stays through a restart and a later agreement, until the operator decides which replica is right ([runbook](/operate/runbooks/#a-replicas-state-differs)) or the app is gone. |
 | `calimero_group_applied` | `group` | An app group's applied index here, per hosted group (the label is the group number, not the app's name). |
 | `calimero_build_info` | `release` | Always `1`; `release` is this node's release. |
 | `calimero_group_term` | `group` | The group's Raft term here; `group` is `system` or an app group's number. A change is an election; [Elections](#elections) counts them. |
@@ -403,6 +404,7 @@ prints the text, or mdma's `OpsClient` (`mdma_common.cloud_v2`).
 | `calimero_backup_segments_held` | near 0 | rising: bytes of deleted files stay on the data disk, because no backup pass has copied them |
 | `calimero_backup_segments_lost_total` | not rising | any rise: bytes were gone before a backup had them, so the backups that list them do not restore |
 | `calimero_group_diverged` | absent | any series: a replica applied differently from its leader ([runbook](/operate/runbooks/#a-replicas-state-differs)) |
+| `calimero_apps_differing` | `0` | above `0`: a difference between an app's replicas waits for the operator's decision ([runbook](/operate/runbooks/#a-replicas-state-differs)) |
 | `rollbackEpoch` in `/health` | unchanged | a rise: some node was started with `--accept-rollback` ([Rollback](/operate/security/#rollback)) |
 | the `recovery disk` warnings below | absent | apps not covered by a backup key, or a disk that cannot be written |
 

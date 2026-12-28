@@ -1204,6 +1204,17 @@ fn operator_and_deployments(scene: &Scene) {
         ])
         .unwrap_err();
     assert!(refused.contains("POOL_FOR_JOB_NODES"), "{refused}");
+    // A decision on a difference is the leader's to answer where no node knows of one: sent to
+    // each node, it gets there.
+    let nodes = ops(&["status"])["nodes"].clone();
+    for node in nodes.as_array().unwrap() {
+        let addr = s(&node["addr"]);
+        let decide = ["ops", "digest-difference", &notes, "--right", "1"];
+        let mut args = vec!["--ops-token", "ops-token", "--allow-mock", "--api", &addr];
+        args.extend(decide);
+        let refused = alice.try_run(&args).unwrap_err();
+        assert!(refused.contains("NO_DIFFERENCE"), "{addr}: {refused}");
+    }
     // A node no context lives on, and one that does not exist.
     let unknown = alice
         .try_run(&["--ops-token", "ops-token", "ops", "remove-node", "99"])

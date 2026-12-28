@@ -175,9 +175,8 @@ impl Node {
 
     /// The state of `app_id` that was built here as `name`.
     pub(crate) fn built_state(&self, app_id: &str, name: &str) -> Result<Found, BackupError> {
-        let found = off_workers(|| {
-            crate::backup::find(&self.built_dir(), &self.cluster_key, app_id, name)
-        });
+        let found =
+            off_workers(|| crate::backup::find(&self.built_dir(), &self.cluster_key, app_id, name));
         found.map_err(|e| match e {
             BackupError::NotFound(of) => BackupError::NotFound(format!(
                 "{of} among the states built on this node, which are kept for a day; build it again"
