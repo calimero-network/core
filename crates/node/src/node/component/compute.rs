@@ -2023,6 +2023,11 @@ impl Node {
         g: &Group<AppMachine>,
         req: &crate::node::CallRequest,
     ) -> Result<crate::app::Applied, crate::node::WriteError> {
+        let too_long = |job: &str| job.len() > calimero_app_host::MAX_JOB_ID_BYTES;
+        if req.args["job"].as_str().is_some_and(too_long) {
+            let refused = crate::component::host_answer(0, false, calimero_app_host::NO_SUCH_JOB);
+            return Ok(super::to_host_applied(refused));
+        }
         let p = g
             .propose_led(
                 |m, _, _| {

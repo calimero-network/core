@@ -57,7 +57,7 @@ impl<T: Serialize + DeserializeOwned, H: ContentHash<T>, S: Store + Default> Fro
 impl<T: Serialize + DeserializeOwned, H: ContentHash<T>, S: Store> Frozen<T, H, S> {
     /// A frozen store on a given store.
     pub fn with_store(name: impl Into<String>, store: S) -> Self {
-        Self::at(KeyPath::root(name), store)
+        Self::at(KeyPath::on::<S>(name), store)
     }
 
     fn storage_key(&self, hash: [u8; 32]) -> Result<Vec<u8>, StorageError> {
