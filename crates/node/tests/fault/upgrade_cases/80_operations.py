@@ -1157,3 +1157,8 @@ not_covered("Ops", "A granted run receiving the operator's secret value across t
             "echo host to receive one; `ops-operator-secrets` carries the secret, its scope and its grant across the "
             "roll, and `an_operator_secret_reaches_the_instances_its_grants_name` (`component_cluster/secrets.rs`) "
             "covers the value reaching a granted run on one build")
+
+not_covered("Operations", "From which entry on a replica's state came from its log (the group's meta row `installed`)",
+            "nothing a client sees shows it, and a store of an earlier release says it is not known until the next "
+            "install. `a_store_an_earlier_release_ran_on_does_not_say_where_its_state_came_from` "
+            "(`crates/log/src/machine/installed.rs`) reads such a store on one build")

@@ -306,29 +306,47 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
 - The log is cut by its bytes (`cut.rs`), by each replica for itself, in the same 1 s loop
   (`RpcTarget::cut_log`); openraft's own purge is off (`max_in_snapshot_log_to_keep`). `cut::decide`
   is the whole rule: the budget, the cap, and the `Hold`s, which are the reasons to keep entries
-  longer (`Group::next_cut` lists them). The leader, whose snapshot writes a file, takes one for a
-  cut only once the log since the last outgrew the state (`file_bytes`). A new reason is one more
-  `Hold`. A follower is sent no file with more than a budget of log after it (`cut::fresh_from`):
-  the leader seals a new one first, unless its disk is nearly full
-  (`an_old_file_is_sent_while_a_new_one_leaves_the_log_no_room`). `trigger().purge_log` goes no
-  further than the snapshot openraft knows. Regressions: `cut::tests`,
-  `followers_are_sent_one_new_file_in_place_of_an_old_one`,
-  `a_file_with_over_a_budget_of_log_after_it_is_sealed_anew`, and in
+  longer (`Group::next_cut` lists them), each up to its own size of the log. The leader, whose
+  snapshot writes a file, takes one for a cut only once the log since the last outgrew the state
+  (`file_bytes`). A new reason is one more `Hold`. A follower is sent no file with more than a
+  budget of log after it (`cut::fresh_from`): the leader seals a new one first, unless its disk is
+  nearly full (`an_old_file_is_sent_while_a_new_one_leaves_the_log_no_room`).
+  A backup's hold (`Engine::hold_log`, read with `Engine::applied_entries`) also ends by the
+  node's limits (`backup_holds.rs`), checked in the same loop, and alone counts while a size is being
+  counted (`cut::decide_uncounted`): a held log is counted there and then
+  (`Group::count_held_log`), so its limit always applies. It puts no snapshot off. The read answers
+  `LogRead::Cut`, never no entries, where the state here did not come from the entries asked for:
+  they are cut, or the `installed` row is after them, missing or of another generation. It answers
+  `LogRead::Behind` where nothing is applied, or not as far as the reader is; and the last applied
+  index with the entries, which tells a page from the end. A state that a release without the row left
+  counts from where it was found at the first start (`machine::load_installed`). `trigger().purge_log`
+  goes no further than the snapshot openraft knows. Regressions: `cut::tests`,
+  `followers_are_sent_one_new_file_in_place_of_an_old_one`, in `sizes::tests`
+  `a_file_with_over_a_budget_of_log_after_it_is_sealed_anew` and
+  `a_held_log_is_counted_ahead_of_its_turn_and_cut_at_its_limit`, and in
   `tests/cluster.rs` `every_replica_cuts_its_log_when_the_cadence_is_size_aware`,
   `a_leader_writes_no_file_for_less_log_than_its_state`,
   `a_transfer_holds_the_log_past_its_budget`,
   `a_slow_transfer_holds_the_log_by_the_pieces_answered`, `a_node_joins_though_writes_outrun_its_first_transfer`,
-  `a_slow_follower_holds_the_log_until_the_cap`, `a_follower_that_is_down_does_not_hold_the_log`.
+  `a_slow_follower_holds_the_log_until_the_cap`, `a_follower_that_is_down_does_not_hold_the_log`,
+  `a_held_log_stays_readable_until_it_is_let_go`,
+  `entries_under_a_state_put_in_place_are_not_read`.
 - State digests (`digest.rs`): a disk machine's state has a digest, the sum mod 2^256 of
-  `SHA-256(label ‖ len(key) ‖ key ‖ value)` over its rows (`StateDigest`), so it depends on
-  the rows alone. `StateTx::put`/`delete` move it by the row written less the row replaced
-  (`StateTx::replaced`, a failed read fails the batch); `apply` records it after every entry
-  at a multiple of `DIGEST_EVERY` (`Applied::recorded`, the last `DIGEST_KEPT`) and commits it
-  with the applied index (meta row `digest`, `DigestAt`). `StateMachine::open` takes it again
-  from the rows when the stored one is not at the applied index (`StateTx::commit` drops it);
-  installs and `replace_state*` sum the rows they write. `Group::digests` answers them (none
-  for an in-memory machine) and `Digests::compare` finds the latest index two replicas share.
-  The node compares them across replicas. Tests: `digest::tests`,
+  `SHA-256(label ‖ len(key) ‖ key ‖ value)` over its rows (`StateDigest`), so it depends on the
+  rows alone. `StateTx::put`/`delete` move it by the row written less the row replaced
+  (`StateTx::replaced`, a failed read fails the batch); `apply` records it after every entry at a
+  multiple of `DIGEST_EVERY` (`Applied::recorded`: `DIGEST_KEPT_FOR`, 3 minutes, of them, at least
+  `DIGEST_KEPT` and at most `DIGEST_KEPT_MOST`, in memory only) and commits it with the applied
+  index (meta row `digest`, `DigestAt`). `StateMachine::open` takes it again from the rows when the
+  stored one is not at the applied index (`StateTx::commit` drops it); installs and
+  `replace_state*` sum the rows they write. `Group::digests` answers them (the latest
+  `DIGEST_KEPT`, none for an in-memory machine) and `Digests::compare` finds the latest index two
+  replicas share. `Group::digests_after` answers all it keeps after an index and `installed`, the
+  snapshot the state came from (meta row `installed`, 0: every entry applied here; written by an
+  install and `replace_state*` with the generation they switch to, so a release without the row
+  leaves one that no longer counts). `Group::log_end` answers the last entry of this replica's log
+  and, on a leader a majority just answered, the last committed one, without a message. The node
+  compares the digests across replicas. Tests: `digest::tests`,
   `replicas_that_applied_the_same_entries_hold_the_same_digest`,
   `a_replica_that_applied_differently_is_told_apart`,
   `a_row_changed_under_a_replica_shows_once_an_entry_rewrites_it`.

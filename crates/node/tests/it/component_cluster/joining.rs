@@ -1,11 +1,13 @@
 //! Requests through a replica that is still getting its copy of an app go on to one that has it
 //! ([Replica moves](https://calimero-network.github.io/core/protocol/replication/#replica-moves)).
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use calimero_node::app::Status;
 use calimero_node::backup;
 use calimero_node::error::ApiError;
+use calimero_node::node::digests::DigestsAsk;
 use calimero_node::node::{CallRequest, Node, ViewRequest, FORWARD_TIMEOUT, SEGMENT_GRACE};
 use calimero_node::recovery_disk;
 use calimero_node::system::{Authority, BackupHolder};
@@ -1128,7 +1130,13 @@ pub(super) async fn no_pass_waits(c: &Cluster, i: usize, app: &str) {
     let (n, group) = (Arc::clone(&node), g.id());
     at_once("comparing digests", async move {
         let _compared = n.compare_digests().await;
-        let _answer = n.digests_for(1, &[group]);
+        for after in [BTreeMap::new(), [(group, 0)].into()] {
+            let ask = DigestsAsk {
+                groups: vec![group],
+                after,
+            };
+            let _answer = n.digests_for(1, &ask).await;
+        }
     })
     .await;
     let n = Arc::clone(&node);

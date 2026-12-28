@@ -546,7 +546,21 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
     ) -> eyre::Result<Value> {
-        let (status, _applied, v) = self.peer_answer(addr, path, body, None).await?;
+        let (status, _applied, v) = self.peer_answer(addr, path, body, None, None).await?;
+        answered(status, v)
+    }
+
+    /// [`Self::peer_post`] of an answer that is no longer than `most` bytes: one that is, is an error,
+    /// and no more of it is read.
+    pub async fn peer_post_at_most(
+        &self,
+        addr: &str,
+        path: &str,
+        body: &(impl Serialize + ?Sized),
+        most: usize,
+    ) -> eyre::Result<Value> {
+        let answer = self.peer_answer(addr, path, body, None, Some(most));
+        let (status, _applied, v) = answer.await?;
         answered(status, v)
     }
 
@@ -560,7 +574,9 @@ impl Node {
         body: &(impl Serialize + ?Sized),
         deadline: tokio::time::Instant,
     ) -> eyre::Result<(Value, Option<(GroupId, u64)>)> {
-        let (status, applied, v) = self.peer_answer(addr, path, body, Some(deadline)).await?;
+        let (status, applied, v) = self
+            .peer_answer(addr, path, body, Some(deadline), None)
+            .await?;
         Ok((answered(status, v)?, applied))
     }
 
@@ -573,7 +589,7 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
     ) -> eyre::Result<(reqwest::StatusCode, Value)> {
-        let (status, _applied, v) = self.peer_answer(addr, path, body, None).await?;
+        let (status, _applied, v) = self.peer_answer(addr, path, body, None, None).await?;
         Ok((status, v))
     }
 
@@ -585,6 +601,7 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
         deadline: Option<tokio::time::Instant>,
+        most: Option<usize>,
     ) -> eyre::Result<(reqwest::StatusCode, Option<(GroupId, u64)>, Value)> {
         let peer = self.connected(addr).await?;
         #[cfg(feature = "testing")]
@@ -608,7 +625,12 @@ impl Node {
                 .and_then(|h| h.parse::<u64>().ok())
         };
         let applied = number(APPLIED_GROUP_HEADER).zip(number(APPLIED_INDEX_HEADER));
-        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        let v: Value = if let Some(most) = most {
+            let bytes = calimero_sealed::client::read_body_capped(resp, most).await?;
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        } else {
+            resp.json().await.unwrap_or(Value::Null)
+        };
         self.heed_removal(status, &v)?;
         Ok((status, applied, v))
     }

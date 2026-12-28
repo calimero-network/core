@@ -53,6 +53,7 @@ use rocksdb::{
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+use crate::digest::{Installed, INSTALLED_META};
 use crate::sizes::{row_change, LogBytesAt, StateBytesAt, Tally, LOG_BYTES_META, STATE_BYTES_META};
 use crate::types::{Entry, GroupId, LogId, StorageError, TypeConfig, Vote};
 
@@ -230,6 +231,18 @@ pub struct DbMemory {
     pub table_readers_bytes: u64,
     /// The write-ahead log files' size, the part of the disk the memtables are replayed from.
     pub wal_bytes: u64,
+}
+
+/// What [`crate::Engine::applied_entries`] read.
+#[derive(Clone, Debug)]
+pub enum LogRead {
+    /// In order and without a hole. `applied` is the last entry applied here: where `entries` end
+    /// before it, there are more to read.
+    Entries { entries: Vec<Entry>, applied: u64 },
+    /// Nothing is applied here, or not as far as `after`: whether anything newer is, is not known.
+    Behind,
+    /// The entry after `after` is not here, or the state here did not come from it.
+    Cut,
 }
 
 /// Values of the `blobs` column from this size up go to blob files, out of the LSM tree.
@@ -1238,6 +1251,58 @@ impl Db {
             Ok(true)
         })?;
         Ok(out)
+    }
+
+    /// See [`crate::Engine::applied_entries`].
+    pub(crate) fn applied_entries(
+        &self,
+        group: GroupId,
+        after: Option<u64>,
+        max_bytes: usize,
+    ) -> eyre::Result<LogRead> {
+        self.applied_entries_with(group, after, max_bytes, &|| {})
+    }
+
+    /// [`Self::applied_entries`], with `between` run between any two of its reads.
+    fn applied_entries_with(
+        &self,
+        group: GroupId,
+        after: Option<u64>,
+        max_bytes: usize,
+        between: &dyn Fn(),
+    ) -> eyre::Result<LogRead> {
+        let first = after.map_or(0, |at| at.saturating_add(1));
+        let Some(applied) = crate::machine::last_applied(self, group)? else {
+            return Ok(LogRead::Behind);
+        };
+        between();
+        let entries = if applied.index >= first {
+            // Under a snapshot just installed may lie entries never applied: the log is the applied
+            // one only if it holds the last applied entry.
+            let last = self.range(group, applied.index, applied.index, 0)?;
+            between();
+            let entries = self.range(group, first, applied.index, max_bytes)?;
+            between();
+            let whole = (entries.iter().zip(first..)).all(|(e, at)| e.log_id.index == at);
+            if entries.is_empty() || !whole || last.iter().all(|e| e.log_id != applied) {
+                return Ok(LogRead::Cut);
+            }
+            entries
+        } else if after == Some(applied.index) {
+            Vec::new()
+        } else {
+            return Ok(LogRead::Behind);
+        };
+        // Asked last, the generation first: a state put in place since did not come from them.
+        let generation = load_generation(self, group)?;
+        between();
+        let from = self.get_meta::<Installed>(group, INSTALLED_META)?;
+        let from = from.filter(|from| from.generation == generation);
+        if from.is_none_or(|from| from.index > after.unwrap_or(0)) {
+            return Ok(LogRead::Cut);
+        }
+        let applied = applied.index;
+        Ok(LogRead::Entries { entries, applied })
     }
 
     fn last(&self, group: GroupId) -> eyre::Result<Option<Entry>> {
@@ -2650,6 +2715,258 @@ mod append_size {
             log_id: LogId::new(leader, index),
             payload: openraft::EntryPayload::Normal(Bytes(vec![7; bytes])),
         }
+    }
+
+    fn applied(db: &Db, at: LogId) {
+        let membership = crate::types::StoredMembership::default();
+        let row = serde_json::json!({ "last_applied": at, "membership": membership });
+        db.put_meta(1, "applied", &row).unwrap();
+        came_from(db, 0, 0);
+    }
+
+    fn came_from(db: &Db, index: u64, generation: u32) {
+        let from = Installed::new(index, generation);
+        db.put_meta(1, INSTALLED_META, &from).unwrap();
+    }
+
+    /// The indexes [`Db::applied_entries`] answers; `None` for a cut.
+    fn read(db: &Db, after: impl Into<Option<u64>>, max_bytes: usize) -> Option<Vec<u64>> {
+        indexes(&db.applied_entries(1, after.into(), max_bytes).unwrap())
+    }
+
+    fn indexes(read: &LogRead) -> Option<Vec<u64>> {
+        match read {
+            LogRead::Entries { entries, .. } => {
+                Some(entries.iter().map(|e| e.log_id.index).collect())
+            }
+            LogRead::Cut => None,
+            LogRead::Behind => panic!("not applied here"),
+        }
+    }
+
+    /// A group whose log has the entries `0..=6`, of which 6 is not applied.
+    fn applied_through_5(dir: &Path) -> (Arc<Db>, LogStore) {
+        let db = Db::open(dir, &[1; 32]).unwrap();
+        let entries: Vec<_> = (0..=6).map(|i| entry(i, 100)).collect();
+        let log = LogStore::open(&GroupState::new(Arc::clone(&db), 1, 0)).unwrap();
+        log.put_entries(&entries).unwrap();
+        applied(&db, entries[5].log_id);
+        (db, log)
+    }
+
+    #[tokio::test]
+    async fn a_new_groups_log_is_read_from_its_first_entry_until_that_is_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, mut log) = applied_through_5(dir.path());
+        assert_eq!(read(&db, None, usize::MAX), Some(vec![0, 1, 2, 3, 4, 5]));
+        assert_eq!(read(&db, 0, usize::MAX), Some(vec![1, 2, 3, 4, 5]));
+        log.purge(entry(0, 0).log_id).await.unwrap();
+        assert_eq!(read(&db, None, usize::MAX), None, "the first is cut");
+        assert_eq!(read(&db, 0, usize::MAX), Some(vec![1, 2, 3, 4, 5]));
+    }
+
+    #[test]
+    fn entries_a_state_did_not_come_from_are_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _log) = applied_through_5(dir.path());
+        for (from, whole) in [(0, true), (1, false), (3, false)] {
+            came_from(&db, from, 0);
+            assert_eq!(read(&db, None, usize::MAX).is_some(), whole, "{from}");
+            assert!(read(&db, from, usize::MAX).is_some(), "{from}");
+        }
+        assert_eq!(read(&db, 2, usize::MAX), None);
+        came_from(&db, 6, 0);
+        assert_eq!(read(&db, 5, usize::MAX), None, "nor is there nothing newer");
+        came_from(&db, 0, 1);
+        for after in [None, Some(0), Some(2), Some(5)] {
+            assert_eq!(read(&db, after, usize::MAX), None, "of another generation");
+        }
+        db.drop_meta(1, INSTALLED_META).unwrap();
+        for after in [None, Some(0), Some(2), Some(5)] {
+            assert_eq!(read(&db, after, usize::MAX), None, "not known");
+        }
+    }
+
+    #[test]
+    fn a_replica_that_is_behind_does_not_say_that_nothing_is_newer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _log) = applied_through_5(dir.path());
+        let read = |after| db.applied_entries(1, after, usize::MAX).unwrap();
+        let nothing_newer =
+            |read| matches!(read, LogRead::Entries { entries, applied: 5 } if entries.is_empty());
+        assert!(nothing_newer(read(Some(5))));
+        assert!(matches!(read(Some(6)), LogRead::Behind));
+        db.drop_group(1).unwrap();
+        for after in [None, Some(0), Some(5)] {
+            assert!(matches!(read(after), LogRead::Behind), "{after:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_of_a_log_says_that_there_is_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _log) = applied_through_5(dir.path());
+        let (mut after, mut pages) = (None, Vec::new());
+        loop {
+            let read = db.applied_entries(1, after, 1).unwrap();
+            let LogRead::Entries { entries, applied } = read else {
+                panic!("{read:?}");
+            };
+            assert_eq!(applied, 5);
+            after = entries.last().map(|e| e.log_id.index);
+            pages.push(entries.len());
+            if after == Some(applied) {
+                break;
+            }
+        }
+        assert_eq!(pages, [1; 6]);
+    }
+
+    /// What may happen to a group's log and state while it is read.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Meanwhile {
+        Cut,
+        Installed,
+        Replaced,
+    }
+
+    impl Meanwhile {
+        fn run(self, db: &Db, log: &LogStore) {
+            let switch = |from: u64| {
+                let mut tx = Transaction::default();
+                db.stage_meta(&mut tx, 1, "generation", &1_u32).unwrap();
+                let from = Installed::new(from, 1);
+                db.stage_meta(&mut tx, 1, INSTALLED_META, &from).unwrap();
+                db.commit(&tx, true).unwrap();
+            };
+            match self {
+                Self::Cut => log.drop_through(entry(4, 0).log_id).unwrap(),
+                Self::Installed => {
+                    let membership = crate::types::StoredMembership::default();
+                    let at = entry(9, 0).log_id;
+                    let row = serde_json::json!({ "last_applied": at, "membership": membership });
+                    db.put_meta(1, "applied", &row).unwrap();
+                    switch(9);
+                    log.drop_through(at).unwrap();
+                }
+                Self::Replaced => switch(6),
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_or_another_state_between_two_reads_leaves_no_wrong_answer() {
+        for change in [Meanwhile::Cut, Meanwhile::Installed, Meanwhile::Replaced] {
+            for (after, whole) in [(None, 0..6), (Some(2), 3..6), (Some(5), 6..6)] {
+                let mut steps = 0;
+                for at in 1.. {
+                    let dir = tempfile::tempdir().unwrap();
+                    let (db, log) = applied_through_5(dir.path());
+                    let step = std::cell::Cell::new(0);
+                    let between = || {
+                        step.set(step.get() + 1);
+                        if step.get() == at {
+                            change.run(&db, &log);
+                        }
+                    };
+                    let read = db.applied_entries_with(1, after, usize::MAX, &between);
+                    if step.get() < at {
+                        break;
+                    }
+                    steps = at;
+                    let got = indexes(&read.unwrap());
+                    let cut = change == Meanwhile::Cut;
+                    let right = got
+                        .as_ref()
+                        .is_none_or(|got| cut && got.iter().copied().eq(whole.clone()));
+                    assert!(right, "{change:?} at {at}, after {after:?}: {got:?}");
+                }
+                assert_eq!(steps, if after == Some(5) { 2 } else { 4 });
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_applied_entries_are_read_in_pages_and_without_a_hole() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        let entries: Vec<_> = (1..=6).map(|i| entry(i, 100)).collect();
+        let mut log = LogStore::open(&GroupState::new(Arc::clone(&db), 1, 0)).unwrap();
+        log.put_entries(&entries).unwrap();
+        applied(&db, entries[4].log_id);
+        let one = calimero_cbor::to_vec(&entries[0]).unwrap().len();
+        assert_eq!(
+            read(&db, 0, usize::MAX),
+            Some(vec![1, 2, 3, 4, 5]),
+            "6 is not applied"
+        );
+        assert_eq!(
+            read(&db, 1, 2 * one),
+            Some(vec![2, 3]),
+            "exactly at the limit"
+        );
+        assert_eq!(read(&db, 1, 2 * one - 1), Some(vec![2]));
+        assert_eq!(read(&db, 1, one - 1), Some(vec![2]), "the first one always");
+        assert_eq!(read(&db, 5, usize::MAX), Some(vec![]));
+
+        log.purge(entries[1].log_id).await.unwrap();
+        assert_eq!(read(&db, 1, usize::MAX), None);
+        assert_eq!(read(&db, 2, usize::MAX), Some(vec![3, 4, 5]));
+        let mut hole = Transaction::default();
+        hole.raw_delete(Column::Log, log_key(1, 4).to_vec());
+        db.write(&hole, true).unwrap();
+        assert_eq!(read(&db, 2, usize::MAX), None);
+    }
+
+    /// The snapshot was installed, and what lay in the log is not purged yet: never applied.
+    #[test]
+    fn a_log_under_a_snapshot_just_installed_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        let log = LogStore::open(&GroupState::new(Arc::clone(&db), 1, 0)).unwrap();
+        let entries: Vec<_> = (1..=6).map(|i| entry(i, 100)).collect();
+        log.put_entries(&entries).unwrap();
+        let newer = LeaderId {
+            term: 2,
+            node_id: 2,
+        };
+        applied(&db, LogId::new(newer, 9));
+        assert_eq!(read(&db, 3, usize::MAX), None);
+        applied(&db, LogId::new(newer, 5));
+        assert_eq!(read(&db, 3, usize::MAX), None);
+        applied(&db, entries[4].log_id);
+        assert_eq!(read(&db, 3, usize::MAX), Some(vec![4, 5]));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_during_cuts_has_no_hole() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        let mut log = LogStore::open(&GroupState::new(Arc::clone(&db), 1, 0)).unwrap();
+        let entries: Vec<_> = (1..=400).map(|i| entry(i, 100)).collect();
+        log.put_entries(&entries).unwrap();
+        applied(&db, entries[399].log_id);
+        let cuts = tokio::spawn(async move {
+            for e in &entries[..300] {
+                log.purge(e.log_id).await.unwrap();
+            }
+        });
+        let (mut whole, mut cut) = (0, 0);
+        while !cuts.is_finished() || cut == 0 {
+            for after in [100, 200, 300] {
+                match read(&db, after, usize::MAX) {
+                    Some(got) => {
+                        assert!(got.into_iter().eq(after + 1..=400));
+                        whole += 1;
+                    }
+                    None => cut += 1,
+                }
+            }
+        }
+        cuts.await.unwrap();
+        assert!(whole > 0);
+        assert_eq!(read(&db, 299, usize::MAX), None);
+        assert!(read(&db, 300, usize::MAX).is_some());
     }
 
     #[tokio::test]

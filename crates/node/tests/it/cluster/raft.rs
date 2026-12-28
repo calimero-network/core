@@ -1,6 +1,9 @@
 //! Raft between nodes: quiet groups, misaddressed messages, batched heartbeats,
 //! slow attestations and replicas whose state differs.
 
+use calimero_node::node::digests::DigestsAsk;
+use calimero_node::node::proof::Outcome;
+
 use super::*;
 
 /// Idle groups go quiet: an organization's
@@ -33,6 +36,33 @@ async fn idle_groups_go_quiet_and_a_write_still_commits() {
     .await;
     let led = |g: u64| (0..3).find_map(|i| node(i).engine.lead_term(g).map(|term| (i, term)));
     let before = (led(tenant), led(app_group));
+
+    // Where a quiet group's log ends is known on every node, though its leader hears from none.
+    let ask = DigestsAsk {
+        groups: vec![app_group],
+        after: [(app_group, 0)].into(),
+    };
+    let leader = led(app_group).unwrap().0;
+    harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "its leader hears from none",
+        || async {
+            let id = node(leader).config.node_id;
+            let said = node(leader).digests_for(id, &ask).await;
+            match said.groups[&app_group].committed {
+                None => Ok(()),
+                committed => Err(committed),
+            }
+        },
+    )
+    .await;
+    let last = node(leader).hosted(&app).unwrap().status().last_log;
+    for i in 0..3 {
+        let end = node(i).ends_of(&[app_group]).await[&app_group];
+        assert_eq!(end.map(|l| l.index), last, "node {i}");
+        assert!(quiet(app_group), "asking woke the group");
+    }
+    assert_eq!(node(leader).hosted(&app).unwrap().status().last_log, last);
 
     let _ok = alice
         .orgs()
@@ -360,8 +390,22 @@ async fn a_replica_whose_state_differs_from_its_leaders_is_reported() {
     assert!(!metrics.contains(&format!(
         "calimero_group_diverged{{group=\"{id}\",peer=\"{other}\"}}"
     )));
-    // A peer that is not a member of the group is told nothing of it.
+    // The two that agree do not prove their state while the third has another.
     let node = &c.nodes[leader].as_ref().unwrap().node;
-    assert!(node.digests_for(99, &[id]).groups.is_empty());
-    assert!(!node.digests_for(peer, &[id]).groups.is_empty());
+    let outcome = node.prove_groups(&[(id, None)]).await.remove(&id);
+    let Some(Outcome::Differ { digests, .. }) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let agree = digests.iter().filter(|(n, _)| **n != peer);
+    assert!(agree.clone().count() > 0);
+    assert!(agree.clone().all(|(_, d)| *d != digests[&peer]));
+    // A peer that is not a member of the group is told nothing of it.
+    for after in [BTreeMap::new(), [(id, 0)].into()] {
+        let ask = DigestsAsk {
+            groups: vec![id],
+            after,
+        };
+        assert!(node.digests_for(99, &ask).await.groups.is_empty());
+        assert!(!node.digests_for(peer, &ask).await.groups.is_empty());
+    }
 }

@@ -34,6 +34,7 @@ mod packages;
 mod placement;
 mod presence;
 mod private_releases;
+mod proof;
 mod raft;
 mod release_approvals;
 mod removal;
