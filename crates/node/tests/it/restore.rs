@@ -3524,7 +3524,7 @@ async fn a_newer_releases_backup_is_refused_and_no_older_one_taken_for_it() {
 async fn a_cluster_founded_again_forms_every_group_on_its_own_nodes() {
     let of_old_nodes = vec![2, 8, 9];
     let mut old = Cluster::start_with(3, |config| {
-        testing::advertise_cluster_version(&config.public_url, Some("1.0.4"));
+        testing::advertise_cluster_version(&config.public_url, Some("1.0.13"));
     })
     .await;
     let (alice, _pk) = signed_up(&old, 0, "alice").await;
@@ -4006,7 +4006,7 @@ enum Leaves {
 
 /// Hold a replica move at `point`, one that adds a node and takes `leaves` out, and let its app go
 /// to another organization with the record from before the move: the node that joins keeps its
-/// copy, and the move ends on its target. A cluster held at 1.0.9 is raised between the two writes of
+/// copy, and the move ends on its target. A cluster held at 1.0.13 is raised between the two writes of
 /// the app's move; one at this build's version (`None`) refuses such a record, and the app stays.
 async fn a_move_whose_app_leaves_ends(
     point: &'static str,
@@ -4078,7 +4078,7 @@ async fn a_move_whose_app_leaves_ends(
         }
     });
     until(EVENTUALLY, point, || node(at).move_held_at() == Some(point)).await;
-    let raised = version == Some("1.0.9");
+    let raised = version == Some("1.0.13");
     for dir in &dirs {
         hold_org_moves(dir, 1, raised);
         hold_org_moves(dir, 0, false);
@@ -4131,22 +4131,22 @@ async fn a_move_whose_app_leaves_ends(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_ends_though_its_app_went_to_another_organization_after_its_voter_change() {
-    a_move_whose_app_leaves_ends("voted", Leaves::AFollower, Some("1.0.9")).await;
+    a_move_whose_app_leaves_ends("voted", Leaves::AFollower, Some("1.0.13")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_ends_though_its_app_went_to_another_organization_before_its_voter_change() {
-    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, Some("1.0.9")).await;
+    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, Some("1.0.13")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_that_adds_a_node_ends_though_its_app_went_to_another_organization() {
-    a_move_whose_app_leaves_ends("voted", Leaves::Nobody, Some("1.0.9")).await;
+    a_move_whose_app_leaves_ends("voted", Leaves::Nobody, Some("1.0.13")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_that_votes_its_leader_out_ends_though_its_app_went_to_another_organization() {
-    a_move_whose_app_leaves_ends("voted", Leaves::ItsLeader, Some("1.0.9")).await;
+    a_move_whose_app_leaves_ends("voted", Leaves::ItsLeader, Some("1.0.13")).await;
 }
 
 /// Below the cluster version that names moves too, where such a move writes the record once.

@@ -273,7 +273,7 @@ it (`member_child_teams`).
 - A member may join an open team they already reach as a plain member row, or
   leave any team themselves. A read-only row stays until someone who manages the
   team changes it, or the person leaves and an invite names the team (from
-  [cluster version](/protocol/upgrades/#the-cluster-version) 1.0.10).
+  [cluster version](/protocol/upgrades/#the-cluster-version) 1.0.14).
 - One account's rows in several teams of the organization are set in one log
   entry with one passkey approval (`POST /orgs/{org}/members/{account}/teams
   { teams: [{ team, role?, capabilities? }] }`, `SystemCmd::SetTeamMembers`,

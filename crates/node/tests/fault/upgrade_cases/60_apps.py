@@ -175,7 +175,7 @@ class RingReplay(NodeKeyReplay):
         return super().populate(w)
 
 
-EVENT_BYTES = "1.0.4"  # the cluster version that brings `Feature::EventByteBudget`
+EVENT_BYTES = "1.0.14"  # the cluster version that brings `Feature::EventByteBudget`
 EVENT_LIMIT = 8 * 1024 * 1024
 
 
@@ -949,7 +949,7 @@ class Usage(DeepCase):
         subset(una.result(s["app"], "len"), 10, "the metered app")
 
 
-CALL_UNITS = "1.0.4"  # the cluster version that brings `Feature::CallUnits`
+CALL_UNITS = "1.0.14"  # the cluster version that brings `Feature::CallUnits`
 
 
 @case

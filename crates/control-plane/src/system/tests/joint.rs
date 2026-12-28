@@ -1830,9 +1830,9 @@ fn with_deployments(state: &mut SystemState) {
 #[test]
 fn a_standing_read_before_the_handover_gives_nobody_a_joint_owners_powers() {
     for (handed, version, applies) in [
-        (true, "1.0.8", false),
-        (true, "1.0.7", true),
-        (false, "1.0.8", true),
+        (true, "1.0.14", false),
+        (true, "1.0.13", true),
+        (false, "1.0.14", true),
     ] {
         for at in 0..changes_carrying(None).len() {
             let mut r = Room::made();

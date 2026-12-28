@@ -532,9 +532,9 @@ fn an_update_of_the_compute_component_alone_needs_a_restore_point() {
         m.run(cmd)
     };
     let none = crate::types::TakenRestorePoint::default;
-    assert_eq!(updated("1.0.9", none()), Ok(Value::Null));
+    assert_eq!(updated("1.0.13", none()), Ok(Value::Null));
     assert_eq!(updated(WHOLE_UNDOS, none()), Err(RESTORE_POINT_REQUIRED));
-    for version in ["1.0.9", WHOLE_UNDOS] {
+    for version in ["1.0.13", WHOLE_UNDOS] {
         assert_eq!(
             updated(version, taken_on(1, 7)),
             Ok(Value::Null),
@@ -798,7 +798,7 @@ fn an_upgrade_recorded_twice_keeps_its_first_restore_point() {
         cmd
     };
     let none = crate::types::TakenRestorePoint::default;
-    for (version, keeps) in [("1.0.9", false), (WHOLE_UNDOS, true)] {
+    for (version, keeps) in [("1.0.13", false), (WHOLE_UNDOS, true)] {
         let mut m = auto_fixture();
         *m.state.cluster_version = Some(version.into());
         let inst = |m: &SystemMachine| m.state.apps.records["inst"].clone();
@@ -1347,10 +1347,10 @@ fn undo_unit(apps: Value) -> SystemCmd {
 #[test]
 fn an_undo_takes_back_the_members_a_later_run_of_the_unit_moved() {
     for first in [Some("first"), None] {
-        let before = undone_with_inst(&unit_in_two("1.0.9", first, |_| {}));
+        let before = undone_with_inst(&unit_in_two("1.0.13", first, |_| {}));
         assert_eq!(before, ["inst"], "{first:?}");
         let mut m = unit_in_two(WHOLE_UNDOS, first, |_| {});
-        *m.state.cluster_version = Some("1.0.9".into());
+        *m.state.cluster_version = Some("1.0.13".into());
         assert_eq!(undone_with_inst(&m), ["inst"], "{first:?}: judged by it");
         *m.state.cluster_version = Some(WHOLE_UNDOS.into());
         assert_eq!(undone_with_inst(&m), ["inst", "mem"], "{first:?}");
@@ -1394,7 +1394,7 @@ fn an_undo_leaves_the_members_a_run_moved_for_another_unit() {
 /// The members of the instance's own run go back with it at every cluster version.
 #[test]
 fn an_undo_takes_back_the_members_of_the_same_run() {
-    for cluster in ["1.0.9", WHOLE_UNDOS] {
+    for cluster in ["1.0.13", WHOLE_UNDOS] {
         let mut m = unit_and_runs(cluster, |_| {});
         for (app, time) in [("inst", 10), ("mem", 20)] {
             let cmd = moved(app, "1.0.1", Some("first"), time);
@@ -1444,7 +1444,7 @@ fn an_undo_leaves_the_members_in_another_organization() {
         assert_eq!(undone_with_inst(&m), ["inst"], "{by}: every organization");
         let alone = m.state.undo_set("mem").unwrap();
         assert_eq!(Vec::from_iter(alone), ["mem"], "{by}: the member alone");
-        *m.state.cluster_version = Some("1.0.9".into());
+        *m.state.cluster_version = Some("1.0.13".into());
         assert_eq!(m.state.undo_set("mem"), Err(UNDO_NOT_AS_NAMED), "{by}");
         *m.state.cluster_version = Some(WHOLE_UNDOS.into());
         let _mem = m.state.apps.records.remove("mem");
@@ -2014,7 +2014,7 @@ fn on_its_own(m: &SystemMachine) -> Vec<String> {
 /// alone: the app's record goes on naming the undo, and the undone release stays out.
 #[test]
 fn a_runs_failure_leaves_an_undo_the_apps_last_upgrade() {
-    for (version, keeps) in [("1.0.9", false), (WHOLE_UNDOS, true)] {
+    for (version, keeps) in [("1.0.13", false), (WHOLE_UNDOS, true)] {
         let mut m = undone_at_100(version);
         run_begun_at(&mut m, 200);
         let before = m.state.apps.records["inst"].last_upgrade.clone();
@@ -2033,7 +2033,7 @@ fn a_runs_failure_leaves_an_undo_the_apps_last_upgrade() {
 #[test]
 fn an_upgrade_that_failed_after_an_undo_keeps_the_undone_release_out() {
     for by in [super::AUTO_UPDATE, "cora"] {
-        for (version, keeps) in [("1.0.9", false), (WHOLE_UNDOS, true)] {
+        for (version, keeps) in [("1.0.13", false), (WHOLE_UNDOS, true)] {
             let mut m = undone_at_100(version);
             assert_eq!(on_its_own(&m), ["1.0.2"], "{version}: {by}");
             for _ in 0..2 {
@@ -2062,7 +2062,7 @@ fn an_undo_wins_over_a_run_that_began_before_it() {
         cmd
     };
     for (version, began, moves) in [
-        ("1.0.9", 99, true),
+        ("1.0.13", 99, true),
         (WHOLE_UNDOS, 99, false),
         (WHOLE_UNDOS, 100, false),
         (WHOLE_UNDOS, 101, true),

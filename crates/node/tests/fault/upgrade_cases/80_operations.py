@@ -266,7 +266,7 @@ class BackupReport(DeepCase):
 class BackupStatus(DeepCase):
     name = "ops-backup-status"
     area = "Ops"
-    since = "1.0.0-rc.48"
+    since = "1.0.0-rc.49"
     seeds = "an app, then a backup of every group on each node (`POST /ops/backup?all=true`)"
     verifies = ("`GET /ops/status` on each node after such a backup says the cluster key's copy for its release opens, "
                 "and so does the newest backup of every group it covered, and some node reports the app's")
@@ -344,7 +344,7 @@ class BackupFiles(BackupStatus):
 class UploadedBackups(DeepCase):
     name = "ops-uploaded-backups"
     area = "Ops"
-    since = "1.0.0-rc.48"
+    since = "1.0.0-rc.49"
     seeds = ("an app backed up twice on every node, then an uploader's state file (`MEROD_BACKUP_UPLOAD_STATE`) that "
              "names the app's backups written until then as uploaded")
     verifies = ("a later backup deletes the app's uploaded backups and keeps the newest one, which is good, "
@@ -653,7 +653,7 @@ class BackupKeys(DeepCase):
         subset(scrub(rae.get(f"orgs/{s['org']}/backup-key")), s["org_key"], "the organization's backup key")
 
 
-CARRIED_STANDINGS = "1.0.8"  # the cluster version that brings `Feature::CarriedStandings`
+CARRIED_STANDINGS = "1.0.14"  # the cluster version that brings `Feature::CarriedStandings`
 
 
 def _standings_carried(w):
@@ -843,7 +843,7 @@ class StateDigests(DeepCase):
         self.check(w, s)
 
 
-MOVE_STEPS = "1.0.9"  # the cluster version that brings `Feature::ReplicaMoveSteps`
+MOVE_STEPS = "1.0.14"  # the cluster version that brings `Feature::ReplicaMoveSteps`
 
 
 @case

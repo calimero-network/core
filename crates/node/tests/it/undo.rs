@@ -843,7 +843,7 @@ async fn a_check_beside_a_fill_that_failed_does_not_pass() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_look_from_another_node_checks_below_the_cluster_version_that_brings_it() {
     let c = common::Cluster::start_with(3, |cfg| {
-        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.9"));
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.13"));
     });
     let mut w = upgradable_in(c.await).await;
     let on = alice_on(&w, 0).await;
@@ -2515,7 +2515,7 @@ async fn an_undo_overtaken_after_its_commit_says_so() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_undo_is_not_overtaken_by_the_one_before_it() {
     let before_present_secrets = |config: &mut calimero_node::Config| {
-        let version = Some(Feature::WholeUndos.since());
+        let version = Some("1.0.13");
         calimero_node::testing::advertise_cluster_version(&config.public_url, version);
     };
     let c = common::Cluster::start_with(3, before_present_secrets).await;

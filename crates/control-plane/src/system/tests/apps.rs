@@ -186,11 +186,11 @@ fn an_upgrade_run_covers_what_its_consent_covers_and_moves_each_app_once() {
     );
 }
 
-/// From cluster version 1.0.8 a failure of a run noted for an app that run moved already changes
+/// From `Feature::CarriedStandings` on a failure of a run noted for an app that run moved already changes
 /// neither the run nor the app's last upgrade; one of an app it did not move is noted.
 #[test]
 fn a_run_that_moved_an_app_notes_no_later_failure_of_it() {
-    for (version, keeps) in [("1.0.7", false), ("1.0.8", true)] {
+    for (version, keeps) in [("1.0.13", false), ("1.0.14", true)] {
         let (mut m, _alice) = org_with_package_apps();
         *m.state.cluster_version = Some(version.into());
         let run: crate::types::UpgradeRun = serde_json::from_value(json!({
@@ -1986,7 +1986,6 @@ fn a_move_begins_only_on_the_record_it_read() {
 #[test]
 fn a_move_begins_only_in_the_organization_it_read_the_app_in() {
     let epoch = |m: &SystemMachine| m.state.apps.records["oa"].replicas_epoch;
-    let bring = || move_app("oa", "new", "alice", true, Value::Null);
     let begin = |org: &str, epoch| SystemCmd::SetReplicas {
         app_id: "oa".into(),
         replicas: vec![1, 2, 3],
@@ -1996,9 +1995,11 @@ fn a_move_begins_only_in_the_organization_it_read_the_app_in() {
         }),
         proof: signed("oa", "__set_replicas", &json!({ "replicas": [2] })),
     };
-    let (mut m, ..) = moving();
-    *m.state.cluster_version = Some("1.0.9".into());
-    let _ok = m.run_unproven(bring()).unwrap();
+    let mut s = shards();
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+    let _landed = land(&mut s.target, "new", VISIT, true);
+    let mut m = s.target;
     assert_eq!(epoch(&m), 1);
     for (org, epoch) in [("org", 1), ("new", 0)] {
         let late = m.run(begin(org, epoch)).unwrap_err();
@@ -2008,8 +2009,9 @@ fn a_move_begins_only_in_the_organization_it_read_the_app_in() {
     assert_eq!(epoch(&m), 2);
 
     let (mut m, ..) = moving();
-    *m.state.cluster_version = Some("1.0.3".into());
-    let _ok = m.run_unproven(bring()).unwrap();
+    *m.state.cluster_version = Some("1.0.13".into());
+    let bring = move_app("oa", "new", "alice", true, Value::Null);
+    let _ok = m.run_unproven(bring).unwrap();
     let end = SystemCmd::SetReplicas {
         app_id: "oa".into(),
         replicas: vec![2],
@@ -5321,14 +5323,14 @@ fn a_source_keeps_the_note_of_every_app_it_let_go() {
 #[test]
 fn a_move_waits_from_its_cluster_version_on() {
     let mut s = shards();
-    *s.target.state.cluster_version = Some("1.0.9".into());
+    *s.target.state.cluster_version = Some("1.0.13".into());
     let early = judge(&s.source, &mut s.target, VISIT).unwrap_err();
     let mut cmd = move_app("oa", "new", "alice", true, Value::Null);
     if let SystemCmd::MoveApp { app, source, .. } = &mut cmd {
         *app = Some(Box::new(s.source.state.apps.records["oa"].clone()));
         *source = Some(Box::new(s.source.state.orgs.records["org"].clone()));
     }
-    *s.target.state.cluster_version = Some("1.0.10".into());
+    *s.target.state.cluster_version = Some("1.0.14".into());
     let late = s.target.run_unproven(cmd).unwrap_err();
     assert_eq!(early, late);
     assert!(!s.target.state.apps.records.contains_key("oa"));

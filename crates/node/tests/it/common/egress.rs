@@ -184,7 +184,7 @@ pub async fn raise_to_this_build(nodes: &[Arc<Node>], behind: usize) {
     panic!("cluster version {to} was not logged");
 }
 
-/// Raises the cluster of `nodes`, which moves an app the way of 1.0.9, between the two writes of the
+/// Raises the cluster of `nodes`, which moves an app the way of 1.0.13, between the two writes of the
 /// move held at step 1.
 pub async fn raise_between_the_writes(nodes: &[Arc<Node>]) {
     use calimero_node::testing::{hold_org_moves, parked_org_moves};
@@ -209,13 +209,13 @@ pub fn nodes_of(c: &Cluster) -> Vec<Arc<Node>> {
 /// move apps as a node of an earlier release does: root may name the source still.
 pub fn lands_before_root_knows(cfg: &mut calimero_node::Config) {
     calimero_node::testing::move_at_once(&cfg.data_dir);
-    calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.9"));
+    calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.13"));
 }
 
 /// Where an app is while root's mirror still names the organization it left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Lag {
-    /// In its target: moved below 1.0.10, and the cluster raised to this build's version since.
+    /// In its target: moved below 1.0.14, and the cluster raised to this build's version since.
     Landed,
     /// Let go by its source and not landed: where every move is for a moment.
     LetGo,

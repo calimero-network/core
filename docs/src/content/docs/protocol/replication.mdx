@@ -531,15 +531,15 @@ A move sent before the restore's seed holds the backup is refused `409 MOVE_IN_P
 A restore that is taken up again adds the app's replicas only while one node votes alone in the new group, and not while a move is under way there; a group with more voters keeps them, since an earlier try or a move chose them.
 The wait before a restore is taken up starts anew when the node's pass over its apps finds that it does not lead the group.
 
-The id is written from cluster version 1.0.9 on. Below it a move records both
+The id is written from cluster version 1.0.14 on. Below it a move records both
 sets without one: two moves of one app sent to two leaders at about the same
 time can still end on the older one's nodes, so send the next move once the one
 before has answered.
-A move under way as the cluster version rises to 1.0.9 is refused `400 REJECTED` at its end, since it began without an id, and keeps every old node: send it again.
+A move under way as the cluster version rises to 1.0.14 is refused `400 REJECTED` at its end, since it began without an id, and keeps every old node: send it again.
 
 **A move cut short.**
 It answers an error, leaves the voters as they were or already changed, and keeps every old node and its copies.
-Nothing resumes it: until the move is sent again and ends, or a restore or an undo takes its place, `GET /ops/placement` shows `moving: true` on the app (from cluster version 1.0.9 on).
+Nothing resumes it: until the move is sent again and ends, or a restore or an undo takes its place, `GET /ops/placement` shows `moving: true` on the app (from cluster version 1.0.14 on).
 A restore or an undo puts the app on every node its record names then, the old ones and the new ones.
 
 **Files after a move.**
