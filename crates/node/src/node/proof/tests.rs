@@ -404,7 +404,6 @@ fn answer_of(ask: &DigestsAsk, fit: usize) -> DigestsAnswer {
     DigestsAnswer {
         groups: now.iter().map(|g| (*g, says(2, &[(16, "s")]))).collect(),
         rest: rest.to_vec(),
-        ..DigestsAnswer::default()
     }
 }
 

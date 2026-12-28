@@ -1891,7 +1891,11 @@ pub fn find_unread(
     let (index, group, snapshot_id) = parse_name(name)
         .ok_or_else(|| BackupError::Bad(format!("{name:?} is not a backup file name")))?;
     let path = app_dir.join(name);
-    if !path.is_file() {
+    let is_file = match std::fs::metadata(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(bad(&file, e)),
+        there => there.is_ok_and(|m| m.is_file()),
+    };
+    if !is_file {
         return Err(BackupError::NotFound(format!("of {app_id} named {name}")));
     }
     let manifest = read_manifest(&app_dir, cluster_key, app_id, name)?;
@@ -2268,6 +2272,15 @@ pub(crate) mod tests {
         }
         let e = find(dir.path(), &key, "app", "00000000000000000001.3.x.snap").unwrap_err();
         assert_eq!(e.code(), "BACKUP_NOT_FOUND", "{e}");
+    }
+
+    #[test]
+    fn a_backup_that_cannot_be_looked_for_is_not_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), b"no directory").unwrap();
+        let look = |app| find_unread(dir.path(), &[1; 32], app, "00000000000000000003.7.3-1.snap");
+        assert!(matches!(look("a"), Err(BackupError::Bad(_))));
+        assert!(matches!(look("b"), Err(BackupError::NotFound(_))));
     }
 
     #[test]

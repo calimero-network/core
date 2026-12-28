@@ -961,3 +961,23 @@ pub async fn cut_log<M: calimero_log::Machine>(g: &calimero_log::Group<M>, index
     g.snapshot_through(index, within).await.unwrap();
     g.purge_log_through(index, within).await.unwrap();
 }
+
+/// Reads the state of `g`, which holds up an install as it begins to take that state's place, until
+/// the answer is called.
+pub fn read_until_told(
+    g: std::sync::Arc<calimero_log::Group<calimero_node::app::AppMachine>>,
+) -> impl FnOnce() {
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    let (reads, reading) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        g.read_local(|_, _| {
+            reads.send(()).unwrap();
+            let _dropped = ended.recv();
+        });
+    });
+    reading.recv().unwrap();
+    move || {
+        drop(end);
+        reader.join().unwrap();
+    }
+}

@@ -553,13 +553,23 @@ async fn an_upload_the_leader_does_not_hold_for_the_caller_is_unknown() {
 
 /// The app's leadership moved from `old` to `new`, and `old` knows it.
 async fn lead_on(f: &Fixture, old: usize, new: usize) {
-    let raft = f.node(old).hosted(&f.app).unwrap().raft();
-    let trigger = raft.trigger();
-    trigger.transfer_leader(new as u64 + 1).await.unwrap();
-    assert_eq!(f.until_leader_is_not(old).await, new);
-    let g = f.node(old).hosted(&f.app).unwrap();
-    f.until("the old leader follows the new one", || {
-        g.status().leader == Some(new as u64 + 1)
+    let to = new as u64 + 1;
+    let followed = || f.node(old).hosted(&f.app).unwrap().status().leader == Some(to);
+    // A voter slow to take the lead may lose it to an election: whoever leads then is asked.
+    let wait = crate::harness::poll::EVENTUALLY;
+    crate::harness::poll::eventually(wait, "the next leader", || async {
+        let leader = f.c.app_leader(&f.app).ok_or("no leader")?;
+        if leader != new {
+            let g = f.node(leader).hosted(&f.app).unwrap();
+            let soon = calimero_log::testing::soon();
+            let term = g.transfer_leader(to, soon).await;
+            let led = g
+                .led_by_another(term.map_err(|e| e.to_string())?, soon)
+                .await;
+            let _by = led.map_err(|e| e.to_string())?;
+        }
+        let leads = f.c.app_leader(&f.app) == Some(new) && followed();
+        leads.then_some(()).ok_or_else(|| "not yet".to_owned())
     })
     .await;
 }

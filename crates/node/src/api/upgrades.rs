@@ -11,6 +11,7 @@ use super::*;
 use crate::node::restore::APP_RESTORING;
 use crate::node::{run_upgraded, RUN_UPGRADED};
 
+const MOVED_MEANWHILE: &str = "the app was moved to a new group meanwhile; try again";
 const BEHIND: u16 = 503; // a node or group that is behind: passing, never the release's failure
 const MAX_RUN_WAIT: Duration = Duration::from_secs(30); // between two passes of a run
 const RUN_RETRY_FOR: Duration = Duration::from_secs(120); // a pass begun later is a run's last
@@ -776,9 +777,7 @@ async fn upgrade_guarded(
     };
     let taken_of = (restore_point.as_ref()).and_then(|p| p.file.as_ref().map(|f| f.group));
     if taken_of.is_some_and(|group| group != app.group) {
-        return Err(ApiError::unavailable(
-            "the app was moved to a new group meanwhile; try again",
-        ));
+        return Err(ApiError::unavailable(MOVED_MEANWHILE));
     }
     let ran = if compute_only {
         Ok(crate::app::Applied {
@@ -793,10 +792,18 @@ async fn upgrade_guarded(
         node.call(&CallRequest::host(
             app_id.clone(),
             "__upgrade",
-            json!({ "bundle": bundle, "computeBundle": compute_bundle, "migrate": migrate, "from": judged_on, "group": app.group }),
+            json!({
+                "bundle": bundle, "computeBundle": compute_bundle, "migrate": migrate, "from": judged_on,
+                "group": app.group, "restorePoint": restore_point.as_ref().and_then(|p| p.file.as_ref()),
+            }),
             who.caller.clone(),
         ))
         .await
+    };
+    #[cfg(feature = "testing")]
+    let ran = match ran {
+        Ok(_) if node.loses_switch_answer() => Err(ApiError::unavailable("the answer was lost")),
+        ran => ran,
     };
     let applied = match ran {
         Ok(a) => a,
@@ -823,10 +830,8 @@ async fn upgrade_guarded(
         let to = (bundle.as_str(), release.as_ref());
         return Err(note_failed_upgrade(node, &app_id, to, &who, applied.error, e).await);
     }
-    // The app now runs the new bundle: the directory says so too. Catching up ran nothing,
-    // and the snapshot is of the code it already ran, so it leaves no undo.
+    // The app now runs the new bundle: the directory says so too.
     let caught_up = applied.result["caughtUp"] == json!(true);
-    let restore_point = restore_point.filter(|_| !caught_up);
     let answer = UpgradeApplied {
         index: applied.index,
         status: applied.status,
@@ -838,6 +843,29 @@ async fn upgrade_guarded(
     if settled(&app) || caught_up && is_recorded(node, &app_id, settled).await {
         return Ok(Json(json!(answer)));
     }
+    // Catching up ran nothing, and the snapshot just taken is of the new code already.
+    let restore_point = if caught_up {
+        // Another upgrade may have recorded this code meanwhile, as a release that shares it.
+        let now = node.app_now(&app_id, &[]).await?.0;
+        if now.group != app.group {
+            return Err(ApiError::unavailable(MOVED_MEANWHILE));
+        }
+        let point = if now.bundle == bundle && now.compute_bundle == compute_bundle {
+            Some(crate::types::TakenRestorePoint::default())
+        } else {
+            let auto = who.auto.then_some(begun);
+            switched_with(node, &now, &applied.result["switched"], auto).await?
+        };
+        if who.auto && point.is_none() {
+            let e = no_undo_left(&now, release.as_ref(), &bundle);
+            let error = json!({ "code": e.code, "message": e.message, "group": app.group });
+            let to = (bundle.as_str(), release.as_ref());
+            return Err(note_failed_upgrade(node, &app_id, to, &who, error, e).await);
+        }
+        point
+    } else {
+        restore_point
+    };
     #[cfg(feature = "testing")]
     crate::testing::upgrade_record_held(&node.config.data_dir).await;
     let cmd = SystemCmd::UpgradeApp {
@@ -946,6 +974,55 @@ async fn take_restore_point(
     }
     let file = node.take_restore_point(app, wait).await?;
     Ok(Some(crate::types::TakenRestorePoint { file: Some(file) }))
+}
+
+/// `switched` as a `component::Switched`: only one whose restore point is of `app`'s present group
+/// and of the code its record names.
+fn switch_of_record(
+    app: &crate::types::AppRecord,
+    switched: &Value,
+) -> Option<crate::component::Switched> {
+    let s = serde_json::from_value::<crate::component::Switched>(switched.clone()).ok()?;
+    let left_recorded = s.bundle == app.bundle && s.compute_bundle == app.compute_bundle;
+    (left_recorded && s.restore_point.group == app.group).then_some(s)
+}
+
+/// The restore point of [`switch_of_record`], unless its node lost it. Where that node cannot say, a
+/// person's upgrade names it all the same, and an update on its own, begun at `auto`, waits for as
+/// long as the node would keep it.
+async fn switched_with(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    switched: &Value,
+    auto: Option<u64>,
+) -> Result<Option<crate::types::TakenRestorePoint>, ApiError> {
+    let Some(switched) = switch_of_record(app, switched) else {
+        return Ok(None);
+    };
+    let kept_until = switched.ts_ms / 1000 + crate::node::NAMED_POINT_FOR.as_secs();
+    let file = switched.restore_point;
+    match (node.has_restore_point(&app.app_id, &file).await, auto) {
+        (Ok(false), _) => Ok(None),
+        (Err(_), Some(now)) if now >= kept_until => Ok(None),
+        (Err(e), Some(_)) => Err(e),
+        _ => Ok(Some(crate::types::TakenRestorePoint { file: Some(file) })),
+    }
+}
+
+/// `409 NO_UNDO_LEFT`: `app` runs `release` already, its record does not say so, and an update on
+/// its own is never recorded without an undo.
+fn no_undo_left(
+    app: &crate::types::AppRecord,
+    release: Option<&PackageRef>,
+    bundle: &str,
+) -> ApiError {
+    let runs = release_label(release, bundle);
+    let named = release_label(app.release.as_ref(), &app.bundle);
+    let why = format!(
+        "the app runs {runs}, its record names {named}, and no undo is left; an upgrade to {runs} \
+         by hand repairs the record, for an instance of a deployment only while that offers {runs}"
+    );
+    ApiError::new(409, crate::system::NO_UNDO_LEFT, &why)
 }
 
 /// Refused `409 RELEASE_DEADLINE` when `app`, upgraded to `bundle` of
@@ -2895,6 +2972,28 @@ mod tests {
             assert_eq!(why(runs.as_ref(), true), stays, "{runs:?}");
             assert_eq!(why(runs.as_ref(), false).unwrap().0, BEHIND, "{runs:?}");
         }
+    }
+
+    #[test]
+    fn a_record_takes_only_the_restore_point_of_its_own_group_and_code() {
+        let app = json!({
+            "appId": "a", "name": "a", "group": 9, "bundle": "b1", "computeBundle": "c1",
+            "owner": "o", "org": "g", "replicas": [1], "createdAt": 0,
+        });
+        let app: crate::types::AppRecord = serde_json::from_value(app).unwrap();
+        let named = |bundle: &str, compute: Option<&str>, group: u64| {
+            let source = json!({ "name": "n", "sha256": "s", "index": 3 });
+            let point = json!({ "node": 1, "group": group, "source": source });
+            let switched = json!({
+                "bundle": bundle, "computeBundle": compute, "restorePoint": point, "tsMs": 1,
+            });
+            switch_of_record(&app, &switched).is_some()
+        };
+        assert!(named("b1", Some("c1"), 9));
+        assert!(!named("b0", Some("c1"), 9), "it left other code");
+        assert!(!named("b1", None, 9), "it left another compute component");
+        assert!(!named("b1", Some("c1"), 8), "taken of the group before");
+        assert!(switch_of_record(&app, &Value::Null).is_none());
     }
 
     #[test]

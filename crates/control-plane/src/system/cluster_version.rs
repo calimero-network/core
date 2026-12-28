@@ -168,6 +168,9 @@ pub enum Feature {
     /// `MoveSession`: a session only root holds after a founding from backups moves into its
     /// session group whole, once. Below it the refresh that would move it answers `503`.
     SessionMoves,
+    /// The entry that switches an app's group to other code names the restore point taken for it,
+    /// and the group keeps it (`ComponentHead::switched`): an older node would drop it.
+    NamedRestorePoints,
     /// The operator's decision on a difference between an app's replicas (`DecideDifference`): an
     /// older node would keep no decision, and its operator would be told of the difference again.
     /// And the id each founding draws (`SystemState::founding_id`): an older node would not name its logs by it.
@@ -218,6 +221,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::PresentSecrets,
     Feature::EmbedPages,
     Feature::SessionMoves,
+    Feature::NamedRestorePoints,
     Feature::ProvenHistory,
     Feature::BackupPieces,
 ];
@@ -268,6 +272,7 @@ impl Feature {
             Self::PresentSecrets => "presentSecrets",
             Self::EmbedPages => "embedPages",
             Self::SessionMoves => "sessionMoves",
+            Self::NamedRestorePoints => "namedRestorePoints",
             Self::ProvenHistory => "provenHistory",
             Self::BackupPieces => "backupPieces",
             #[cfg(test)]
@@ -327,6 +332,8 @@ impl Feature {
             Self::EmbedPages => "1.0.13",
             // Above 1.0.13, which builds without `SessionMoves` advertise.
             Self::SessionMoves => "1.0.14",
+            // Above 1.0.14, which builds without `NamedRestorePoints` advertise.
+            Self::NamedRestorePoints => "1.0.15",
             // Above 1.0.15, the newest version a feature built beside it already takes.
             Self::ProvenHistory => "1.0.16",
             // Above 1.0.16, which builds without the writer of pieces advertise.

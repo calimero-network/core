@@ -630,8 +630,9 @@ async fn a_backup_skips_an_organization_the_node_holds_nothing_of_yet() {
     let app = json!({ "name": "kv", "bundle": bundle.unwrap().hash, "org": &org });
     let made = tokio::spawn(async move { alice.apps().create(harness::typed(app)).await });
     let n4 = Arc::clone(&running[3]);
-    harness::poll::until(FOUNDED, "node 4 hosts the organization's group", || {
-        n4.hosts_tenant(&org)
+    // Before it runs the app it may host the group for a moment, and drop it again.
+    harness::poll::until(FOUNDED, "node 4 hosts the group for its app", || {
+        n4.sys_machine(|m| m.apps_on(4).any(|a| a.org == org)) && n4.hosts_tenant(&org)
     })
     .await;
     let report = n4.backup_everything().await.unwrap();

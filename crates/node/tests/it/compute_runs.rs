@@ -1873,6 +1873,8 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             compute_bundle: compute,
             job_delivery: None,
             base_index: base,
+            restore_point: None,
+            ts_ms: 0,
         };
         let _answer = g
             .write(

@@ -2,10 +2,9 @@
 //! ([Replica moves](https://calimero-network.github.io/core/protocol/replication/#replica-moves)).
 
 use std::collections::BTreeMap;
-use std::sync::mpsc;
 use std::time::Instant;
 
-use calimero_node::app::{AppMachine, Status};
+use calimero_node::app::Status;
 use calimero_node::backup;
 use calimero_node::error::ApiError;
 use calimero_node::node::digests::DigestsAsk;
@@ -14,8 +13,7 @@ use calimero_node::recovery_disk;
 use calimero_node::system::{Authority, BackupHolder};
 use calimero_node::types::Caller;
 
-use crate::common::egress;
-use crate::common::UploadBytes;
+use crate::common::{egress, read_until_told, UploadBytes};
 use crate::harness::poll::{self, EVENTUALLY};
 
 use super::*;
@@ -1094,24 +1092,6 @@ pub(super) async fn cut_log(c: &Cluster, app: &str, nodes: impl Iterator<Item = 
     through
 }
 
-/// Reads the state of `g`, which holds up an install as it begins to take that state's place, until
-/// the answer is called.
-pub(super) fn read_until_told(g: Arc<calimero_log::Group<AppMachine>>) -> impl FnOnce() {
-    let (end, ended) = mpsc::channel::<()>();
-    let (reads, reading) = mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        g.read_local(|_, _| {
-            reads.send(()).unwrap();
-            let _dropped = ended.recv();
-        });
-    });
-    reading.recv().unwrap();
-    move || {
-        drop(end);
-        reader.join().unwrap();
-    }
-}
-
 /// What `work` gives, which must not wait for an install that goes on.
 pub(super) async fn at_once<T: Send + 'static>(
     what: &str,
@@ -1154,7 +1134,6 @@ pub(super) async fn no_pass_waits(c: &Cluster, i: usize, app: &str) {
             let ask = DigestsAsk {
                 groups: vec![group],
                 after,
-                ..DigestsAsk::default()
             };
             let _answer = n.digests_for(1, &ask).await;
         }

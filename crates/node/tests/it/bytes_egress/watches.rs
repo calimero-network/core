@@ -65,15 +65,6 @@ async fn a_refused_refresh_is_not_told_to_a_watcher_signed_out_meanwhile() {
     let carol = &w.carol[0];
     let mut s = carol.watch_stream(&w.app, None).await.unwrap();
     let args = json!({ "id": w.file });
-    let _added = carol
-        .add_watch(&w.app, &s.id, "watchFile", args.clone(), None)
-        .await
-        .unwrap();
-    let releases = || async {
-        let log = w.alice.apps().bytes_egress_log(&w.app, None, None).await;
-        log.unwrap().totals.rows
-    };
-    let added = releases().await;
     let account = carol.auth().me().await.unwrap().account_id;
     let holder: usize = s.id.split('.').next().unwrap().parse().unwrap();
     let node = &w.c.nodes[holder - 1].as_ref().unwrap().node;
@@ -83,8 +74,18 @@ async fn a_refused_refresh_is_not_told_to_a_watcher_signed_out_meanwhile() {
         args.to_string(),
         Some(serde_json::to_string(&Caller::Account { account }).unwrap()),
     ));
+    // Held from before the add: its own log row runs the view again.
     let running = slot.lock().await;
     let idle = Arc::strong_count(&slot);
+    let _added = carol
+        .add_watch(&w.app, &s.id, "watchFile", args.clone(), None)
+        .await
+        .unwrap();
+    let releases = || async {
+        let log = w.alice.apps().bytes_egress_log(&w.app, None, None).await;
+        log.unwrap().totals.rows
+    };
+    let added = releases().await;
     bump(&w).await;
     poll::until(poll::EVENTUALLY, "the view waits to run", || {
         Arc::strong_count(&slot) > idle

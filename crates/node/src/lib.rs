@@ -555,12 +555,12 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
             }
             let Some(node) = weak.upgrade() else { return };
             node.sweep_kept_secrets(crate::node::KEPT_SECRETS_FOR).await;
+            node.sweep_restore_points().await;
             let swept = tokio::task::spawn_blocking(move || {
-                node.sweep_restore_points();
                 node.sweep_built(std::time::SystemTime::now());
             });
             if let Err(e) = swept.await {
-                warn!(error = %e, "restore point sweep failed");
+                warn!(error = %e, "the sweep of built states failed");
             }
         }
     }));

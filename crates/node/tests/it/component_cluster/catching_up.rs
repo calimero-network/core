@@ -12,11 +12,12 @@ use calimero_node::system::BackupHolder;
 use calimero_node::types::Caller;
 use futures_util::StreamExt;
 
+use crate::common::read_until_told;
 use crate::harness::poll::{self, EVENTUALLY};
 
 use super::joining::{
     account, at_once, command, create, cut_log, no_pass_waits, node, operator_upgrades,
-    read_until_told, set_recovery_key, shared_node, signed_in,
+    set_recovery_key, shared_node, signed_in,
 };
 use super::*;
 

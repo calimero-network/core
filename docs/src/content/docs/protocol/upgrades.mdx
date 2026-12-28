@@ -529,7 +529,14 @@ ready yet, no leader) leaves no record; the leader tries that move again after
 a backoff it keeps in memory (`AUTO_UPDATE_RETRY_FIRST_SECS`, 60 s, doubling to
 `AUTO_UPDATE_RETRY_MAX_SECS`, 1 hour), and remembers a move it found not green
 for `NOT_GREEN_KEPT_SECS` (1 hour), so the next pass reaches the apps after
-it. Neither is replicated: a new leader starts without them, which only means
+it. That includes an app's group that took the new code without an answer
+reaching the leader: the next try finds the code there and records the update with
+the restore point the switch named ([below](#restore-points-and-undo)).
+Where none is left, it is not recorded, as it could not be undone: the leader notes it on the app once
+(`lastUpgrade.error`: `NO_UNDO_LEFT`, with the release the app runs and the one its record names) and updates that app
+no more on its own until an owner or admin upgraded it to the release it runs, which repairs the record without an undo.
+An instance of a deployment moves only to the release that offers, so its record can be repaired that way only while the deployment offers the release it runs.
+The backoff and the verdicts are not replicated: a new leader starts without them, which only means
 the work is done again. The record says `lastUpgrade.auto: true`.
 An update whose release creates a member the app lacks creates it first, linked before the app moves, and the class counts it with what it creates in turn, so a member that sends data out (`memberAdded`), or creates one that does, makes the update red and it waits for a person.
 Every app it would create is judged before any is made (the quota, nesting, placement); a member whose `init` fails is deleted again, the app stays where it is, and the leader tries again after the backoff.
@@ -576,7 +583,28 @@ names it in the log and the app keeps it as its one undo
 ran before, the upgrade's time and run, and the file (its node, group, name,
 SHA-256 and log index). A move that runs nothing on the group (the bundle and
 compute component it runs already, a compute-only app) records one without a file; an upgrade that
-took none leaves the app with none. Where no replica can take one, the upgrade
+took none leaves the app with none.
+
+The switch and the record are two entries in two logs, so the first may commit
+and its answer be lost (a leader that changes, a node that stops). From
+[the cluster version](#the-cluster-version) of `namedRestorePoints` the group's own
+entry therefore names the restore point taken before it (`ComponentCmd::Upgrade`'s `restore_point`), and the group keeps it with
+the code it left until its next switch (`ComponentHead::switched`).
+The next upgrade to that release, a person's or one on its own, on any node,
+finds the code there, switches nothing and records the upgrade with that point,
+never with the newer one it took itself, whose state is the new code's already.
+It must be of the app's present group and of the code its record names. Where the node that took it
+says it is gone (not there, or another file than the one logged), a person's upgrade is recorded without an undo.
+Where that node does not answer or cannot read the file,
+a person's names the point all the same, and an update on its own is tried again until 8 days after the switch, when that
+node would have dropped the file: then it is noted as `NO_UNDO_LEFT`.
+Where another upgrade recorded the same code meanwhile, as a release that shares it, the later one keeps no file, as any
+move between releases of the same code; the entry's apply sees to that too.
+The undo's window starts when the upgrade is recorded, and the undo goes back to
+before the switch: all the app wrote after the switch is lost, also what it wrote before the
+record, and `lostWrites` counts it.
+
+Where no replica can take one, the upgrade
 does not run (`503 RESTORE_POINT_NOT_TAKEN`; a run tries the app again, then notes
 it as failed in the run); a person may send `withoutRestorePoint` to upgrade without a way back, an
 update on its own is tried again later. An app that is written to all the time and whose
@@ -688,9 +716,11 @@ An operator can restore the kept newest state meanwhile. An instance of a deploy
 offers: the undo is the customer's way back for a week. The record says `lastUpgrade.undo: true`.
 
 Storage stays bounded: a node keeps, per app, the file the app's record names
-and those taken in the last hour (an upgrade not logged yet), and sweeps the
-rest every 10 minutes (`RESTORE_POINT_SWEEP_EVERY`), and a file past the undo
-window. A restore point is a copy of the app's state on one replica, counted as
+until a day after its undo window, the one its group's last switch names while the record does not name that code
+yet, for 8 days at most, and those taken in the last hour (an upgrade not logged yet), and sweeps the
+rest every 10 minutes (`RESTORE_POINT_SWEEP_EVERY`).
+The hour counts only once the node confirmed the app's record with its organization's group and the last switch with the app's: cut off from either, installing
+a snapshot or no longer a replica of the app, it keeps each file for the 8 days. A restore point is a copy of the app's state on one replica, counted as
 the app's storage and billed with the rest of its unit (to the developer, for an
 instance of a deployment). If the node that holds it is gone, so is the undo.
 
@@ -1006,6 +1036,7 @@ the cluster's system log; the other nodes go on.
 | `wholeUndos` | rules of [restore points and undo](#restore-points-and-undo): an upgrade recorded a second time (the app's record names its code and release already) keeps the app's restore point; an update on its own that changes only the compute component needs a restore point with a file; an undo of a unit's instance takes back the members a later run of the unit moved to its release, and only members in its organization; an upgrade's record names the group it ran on (`UpgradeApp`'s `group`), and is refused once an undo or a restore gave the app another one, or while one still fills it (below it no record names one; a node that does not know yet that the version rose writes one more without it, which is accepted and can so name a release the app's new group does not run: upgrade the app again then); a run moves no app an undo took back since it began, but for one whose group runs the run's code already, and its failure leaves an undo the app's last upgrade; an upgrade that failed after an undo keeps the releases at or below the undone one from applying on their own | 1.0.11 |
 | `presentSecrets` | a restore and an undo may choose the backup's secret values (`useBackupSecrets`); below it that is refused, and one without it goes on. Their entries name the group each app leaves, and the app's record may have `secretsAsOf`. One logged with [no present values kept for it](/protocol/secrets/#a-restore-keeps-the-present-values) waits; below it, it takes the backup's | 1.0.12 |
 | `sessionMoves` | `MoveSession`: a session that only the system group holds, after a cluster was founded again from its backups, moves into its session group with the token of every app it opened, in one entry, and only where the group holds nothing of it; below it the refresh that would move it answers `503` and leaves the session as it was. A backup keeps the cluster version it was made at, and the first such refresh raises it, so this lasts only while a registered node does not support it or does not answer | 1.0.14 |
+| `namedRestorePoints` | the entry that switches an app's group to other code names the [restore point](#restore-points-and-undo) taken before it, and the group keeps it for an upgrade recorded late; below it no entry names one, and such an upgrade is recorded without an undo by a person only (nothing refused) | 1.0.15 |
 | `provenHistory` | the operator's decision on a difference between an app's replicas (`DecideDifference`, `POST /ops/apps/{app}/digest-difference`); refused below it. And the [id a founding draws](/protocol/storage/#the-founding-id): below it a cluster founded again answers its first founding's | 1.0.16 |
 | `backupPieces` | the node that backs an app up writes its log entries every minute and a full copy about once a week ([Pieces](/protocol/operator/#pieces)), which an older node does not read; below it, whole states (no command; nothing refused). Switched on only together with the clean-up of uploaded packs | 1.0.17 |
 
