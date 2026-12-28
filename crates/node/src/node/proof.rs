@@ -275,11 +275,7 @@ impl Node {
         let outcome = |(group, at): &(GroupId, u64)| {
             let own = own.get(group)?;
             let others = heard.get(group).unwrap_or(&none);
-            let outcome = prove_copy(own, others, &own.voters, *at);
-            if let Outcome::Proven(proof) = &outcome {
-                self.note_proven(*group, proof.at);
-            }
-            Some((*group, outcome))
+            Some((*group, prove_copy(own, others, &own.voters, *at)))
         };
         groups.iter().filter_map(outcome).collect()
     }

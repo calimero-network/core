@@ -708,12 +708,16 @@ async fn nothing_of_an_app_that_differs_is_proven_until_the_operator_decides() {
     others
         .iter()
         .for_each(|url| testing::tell_other_digests(url, false));
+    let dir = node.config.backup_dir.as_ref().unwrap().join(&w.app);
+    let before = copies_of(&node, &w.app).remove(0);
+    std::fs::remove_file(dir.join(&before)).unwrap();
     w.write(2).await;
     applied_everywhere(&w).await;
     pass_and_copies(&node, START + 2).await;
-    pass_and_copies(&node, START + 3).await;
+    // Another copy, of a state that they have alike.
+    pass_and_copies(&node, START + 13).await;
+    assert!(copies_of(&node, &w.app).iter().any(|name| *name != before));
     assert!(proofs(&node, &w.app).iter().all(|(_, p)| p.is_none()));
-    let dir = node.config.backup_dir.as_ref().unwrap().join(&w.app);
     let files = std::fs::read_dir(&dir).unwrap();
     let mut names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
     assert!(names.all(|n| !n.ends_with(".proof")));

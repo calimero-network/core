@@ -232,8 +232,6 @@ struct Base {
 enum Next {
     New(Box<New>),
     Base(Base),
-    /// The state here is one from before the mark: there is no telling yet what came after it.
-    Nothing,
 }
 
 /// The entries after an app's mark.
@@ -1185,7 +1183,6 @@ impl Node {
             match self.next_of(&of, &group, chain, digests, &listed)? {
                 Next::New(new) => (Some(*new), None),
                 Next::Base(base) => (None, Some(base)),
-                Next::Nothing => (None, None),
             }
         };
         let last = (new.as_ref().map(|n| n.last))
@@ -1224,9 +1221,11 @@ impl Node {
         };
         let some = |read: &LogRead| matches!(read, LogRead::Entries { entries, .. } if !entries.is_empty());
         let first = read(before)?;
-        if matches!(first, LogRead::Behind) {
-            return Ok(Next::Nothing);
-        }
+        // No gap: what came after the mark is not known until this state has caught up.
+        eyre::ensure!(
+            !matches!(first, LogRead::Behind),
+            "the state here is older than the last pack"
+        );
         if !some(&first) {
             gap = chain.mark.is_some();
             warn!(app = %of.app, "the log does not reach back to the last pack");
