@@ -843,6 +843,7 @@ fn a_difference_reads_back() {
         app: "app".into(),
         open: vec![super::Sighting::of(9, 1, &digests).unwrap()],
         full: true,
+        from: Some(9),
         decided_at: Some(7),
         settled: [(
             4,
@@ -857,8 +858,16 @@ fn a_difference_reads_back() {
         |s| s.apps.differences.get(&3).cloned(),
         &Some(record.clone()),
     );
+    round_trip(
+        |s| {
+            let _new = s.apps.earlier_groups.insert("app".into(), [3, 5].into());
+        },
+        |s| s.apps.earlier_groups.get("app").cloned(),
+        &Some([3, 5].into()),
+    );
     let plain = serde_json::to_value(SystemState::default()).unwrap();
     assert!(plain.get("differences").is_none(), "{plain}");
+    assert!(plain.get("earlierGroups").is_none(), "{plain}");
 }
 
 /// The rows of the families that ranges split are led by their owner's hash

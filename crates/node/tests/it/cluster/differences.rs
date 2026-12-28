@@ -178,23 +178,29 @@ impl Setup {
     async fn move_app(&self, app: &str, nodes: &[usize]) {
         let target: Vec<u64> = nodes.iter().map(|i| id(*i)).collect();
         let path = format!("ops/apps/{app}/replicas");
-        let ops = ops_at(&self.c, self.leader).await;
-        let _moved = ops_signed(&ops, &path, json!({ "replicas": target }))
-            .await
-            .unwrap();
+        eventually(EVENTUALLY, "the app's leader takes the move", || async {
+            let leader = self.c.app_leader(app).ok_or("no leader".to_owned())?;
+            let ops = ops_at(&self.c, leader).await;
+            let moved = ops_signed(&ops, &path, json!({ "replicas": target })).await;
+            moved.map_err(|e| e.to_string())
+        })
+        .await;
     }
 
-    /// Have the node that leads root among the app's replicas: moved off it, the app is not on a
-    /// node that would refuse the report of one it left.
-    async fn on_roots_leader(&mut self) {
+    /// Have the node that leads root among the app's replicas, or not.
+    async fn on_roots_leader(&mut self, wanted: bool) {
         let root = system_leader(&self.c).await;
         let on = self.on();
-        if on.contains(&root) {
+        if on.contains(&root) == wanted {
             return;
         }
-        let nodes = [root, on[0], on[1]];
+        let nodes = if wanted {
+            [root, on[0], on[1]]
+        } else {
+            on.map(|i| if i == root { self.off } else { i })
+        };
         self.moved_to(&nodes).await;
-        until(EVENTUALLY, "the app is on root's leader", || {
+        until(EVENTUALLY, "the app moved", || {
             let on = |i: usize| self.node(i).hosted(&self.app).is_some();
             self.c.app_leader(&self.app).is_some()
                 && (0..self.c.nodes.len()).all(|i| on(i) == nodes.contains(&i))
@@ -353,13 +359,25 @@ async fn a_difference_between_replicas_is_kept_until_the_operator_decides() {
     assert!(s.open(s.leader).await.is_some(), "a new difference");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_difference_outlasts_a_move_off_the_node_that_leads_root() {
+    let mut s = Setup::on_nodes(6, |_| {}).await;
+    s.on_roots_leader(true).await;
+    outlasts_a_move_and_a_restore(s).await;
+}
+
+/// Root's leader takes the report of a node that left the app, though it cannot check it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_difference_outlasts_a_move_onto_the_node_that_leads_root() {
+    let mut s = Setup::on_nodes(6, |_| {}).await;
+    s.on_roots_leader(false).await;
+    outlasts_a_move_and_a_restore(s).await;
+}
+
 /// A difference outlasts a move of the whole app, also one only the leader it was moved off knew:
 /// that node keeps it until root takes it. Then no state can be named right, and that none was
 /// right is taken once the app was restored into another group.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_difference_outlasts_a_move_of_the_whole_app_and_a_restore() {
-    let mut s = Setup::on_nodes(6, |_| {}).await;
-    s.on_roots_leader().await;
+async fn outlasts_a_move_and_a_restore(mut s: Setup) {
     let by = s.reporter().await;
     let others: Vec<usize> = s.on().into_iter().filter(|i| *i != by).collect();
     s.refuse_reports(true);
@@ -393,6 +411,9 @@ async fn a_difference_outlasts_a_move_of_the_whole_app_and_a_restore() {
     })
     .await;
     assert!(s.stored(by).is_empty());
+    let shown = s.differences(new[0]).await;
+    let sighting = &shown["items"][0]["sightings"][0];
+    assert_eq!(sighting["confirmed"], false, "{shown}");
     for i in 0..6 {
         assert_eq!(s.recorded(i).await, Found::Open, "node {}", id(i));
     }
@@ -480,6 +501,12 @@ async fn each_difference_is_decided_as_the_operator_saw_it() {
     let decided = s.decide(l, Some((21, l))).await.unwrap();
     assert_eq!(decided["replace"], json!([id(a)]));
     assert!(matches!(s.recorded(l).await, Found::Closed { .. }));
+
+    // Found late at a lower index: root notes from where on, and there is nothing to decide.
+    s.noted(l, 3, &[(l, 1), (a, 9)]).await;
+    assert!(s.open(l).await.is_none());
+    let from = s.node(l).sys(|x| x.apps.differences[&s.group].from);
+    assert_eq!(from, Some(3));
 }
 
 /// A node reports in its own name what it was a voter for, and a replica that hears it checks the
@@ -509,6 +536,8 @@ async fn a_report_is_checked_by_the_replica_that_hears_it() {
             version: calimero_log::DIGEST_VERSION,
             digests,
             more: false,
+            founding: None,
+            confirmed: false,
             by: id(by),
             at: 0,
         };
@@ -538,6 +567,8 @@ async fn a_report_is_checked_by_the_replica_that_hears_it() {
     assert!(said.contains("another state"), "{said}");
     let said = send(s.off, s.off, index, truth).await;
     assert!(heard(&said), "{said}");
+    let said = send(s.off, s.off, 5, None).await;
+    assert!(heard(&said), "nobody here knows that index: {said}");
     let said = send(a, a, index, truth).await;
     assert!(heard(&said), "{said}");
 
@@ -558,7 +589,7 @@ async fn a_report_is_checked_by_the_replica_that_hears_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_report_that_waits_holds_up_no_other_apps() {
     let mut s = Setup::new(|_| {}).await;
-    s.on_roots_leader().await;
+    s.on_roots_leader(true).await;
     let root = system_leader(&s.c).await;
     let by = s.reporter().await;
     let third = s
@@ -586,6 +617,44 @@ async fn a_report_that_waits_holds_up_no_other_apps() {
     let _compared = s.node(by).compare_digests().await;
     let waits: Vec<u64> = s.stored(by).into_keys().collect();
     assert_eq!(waits, [s.group]);
+
+    // What root's leader can bear out it does, whatever the report says of that itself.
+    let of_root = DigestsAsk {
+        groups: vec![s.group],
+        ..DigestsAsk::default()
+    };
+    let ours = s.node(root).digests_for(id(by), &of_root).await.groups[&s.group]
+        .digests
+        .applied;
+    let (one, two) = ("44".repeat(32), "99".repeat(32));
+    for (index, own, of_root, confirmed) in [
+        (5, &one, &one, false),
+        (ours.index, &two, &ours.digest.to_string(), true),
+    ] {
+        let cmd = SystemCmd::ReportDifference {
+            app_id: s.app.clone(),
+            group: s.group,
+            index,
+            version: calimero_log::DIGEST_VERSION,
+            digests: [
+                (id(by), own.clone()),
+                (id(root), of_root.clone()),
+                (id(third), two.clone()),
+            ]
+            .into(),
+            more: false,
+            founding: None,
+            confirmed: !confirmed,
+            by: id(by),
+            at: 0,
+        };
+        let node = s.node(by);
+        let sent = node.peer_post(&s.c.urls[root], "internal/system", &cmd);
+        let _taken = sent.await.unwrap();
+        let open = s.open(root).await.unwrap().open;
+        let sighting = open.iter().find(|o| o.index == index).unwrap();
+        assert_eq!(sighting.confirmed, confirmed, "at index {index}");
+    }
 }
 
 /// Below the cluster version that records differences the node that found one keeps it and nothing
@@ -661,14 +730,13 @@ async fn a_leader_knows_of_no_difference_only_after_comparing_with_every_voter()
     );
     testing::freeze(&s.c.urls[b], false);
     // Another may lead by now: the frozen node missed the leader's heartbeats.
-    eventually(EVENTUALLY, "the leader compared every voter", || async {
+    l = eventually(EVENTUALLY, "the leader compared every voter", || async {
         let leader = s.c.app_leader(&s.app).ok_or(None)?;
         let _compared = s.node(leader).compare_digests().await;
         let found = s.state(leader).await;
-        (found == Found::Never).then_some(()).ok_or(Some(found))
+        (found == Found::Never).then_some(leader).ok_or(Some(found))
     })
     .await;
-    l = s.c.app_leader(&s.app).unwrap();
     let a = s.on().into_iter().find(|i| *i != l).unwrap();
     assert!(s.node(l).apps_not_compared().is_empty());
     assert_eq!(

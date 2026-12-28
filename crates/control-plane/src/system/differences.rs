@@ -77,7 +77,10 @@ pub struct DifferenceRecord {
     /// More were reported than [`MAX_SIGHTINGS`]: only "none was right" closes it.
     #[serde(default)]
     pub full: bool,
-    /// When the operator decided last (Unix ms).
+    /// The lowest index one was ever reported at, decided or not; 0 when more were than it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u64>,
+    /// When the operator decided last (Unix ms): later than any decision before, whatever the clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<u64>,
     /// The nodes decisions named wrong.
@@ -179,9 +182,28 @@ impl DifferenceRecord {
         self.open.iter().any(|s| s.shows(new)) || new.sides.values().filter(undecided).count() < 2
     }
 
+    /// Whether a report of `new` changes nothing: it is known, and not of a lower index than all.
+    #[must_use]
+    pub fn holds(&self, new: &Sighting) -> bool {
+        self.knows(new) && self.reaches(new.index)
+    }
+
+    /// Whether a node need not report `new`: [`Self::holds`] it, or is full, which hides it.
+    #[must_use]
+    pub fn needs_no(&self, new: &Sighting) -> bool {
+        self.holds(new) || self.full && self.reaches(new.index)
+    }
+
+    /// Whether one was reported at `index` or before.
+    #[must_use]
+    pub fn reaches(&self, index: u64) -> bool {
+        self.from.is_some_and(|from| from <= index)
+    }
+
     /// Add `new`, unless it is known. Nothing is dropped for it: past the limits the record is
     /// `full`.
     pub fn add(&mut self, new: Sighting) {
+        self.from = Some(self.from.map_or(new.index, |from| from.min(new.index)));
         if self.knows(&new) {
             return;
         }
@@ -252,7 +274,7 @@ pub(super) fn report(
     let left = state.apps.earlier_groups.get(&app_id);
     match state.apps.differences.get(&group) {
         Some(held) if held.app != app_id => return Err(NO_DIFFERENCE_REPORTED),
-        Some(held) if held.knows(&new) && !more => return Ok(Value::Null),
+        Some(held) if held.holds(&new) && !more => return Ok(Value::Null),
         None if runs_on != group && !left.is_some_and(|l| l.contains(&group)) => {
             return Err(UNKNOWN_GROUP);
         }
@@ -261,7 +283,9 @@ pub(super) fn report(
     let record = state.apps.differences.entry(group).or_default();
     record.app = app_id;
     record.add(new);
-    record.full |= more;
+    if more {
+        (record.full, record.from) = (true, Some(0));
+    }
     Ok(Value::Null)
 }
 
@@ -345,7 +369,7 @@ pub(super) fn decide(
             let _from = settled.again_after.get_or_insert(settled.index);
         }
     }
-    record.decided_at = Some(at.max(record.decided_at.unwrap_or(0)));
+    record.decided_at = Some(at.max(record.decided_at.map_or(0, |last| last + 1)));
     Ok(Value::Null)
 }
 

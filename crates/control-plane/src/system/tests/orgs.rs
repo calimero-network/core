@@ -2987,6 +2987,8 @@ fn a_difference_follows_the_apps_mirrored_record() {
             version: 1,
             digests: digests.into(),
             more: false,
+            founding: None,
+            confirmed: false,
             by: 1,
             at: 0,
         })

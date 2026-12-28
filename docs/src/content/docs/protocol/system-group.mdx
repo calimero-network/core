@@ -26,6 +26,7 @@ not one app's own data:
 | `quotas`, `org_quotas` | The cluster's limits and per-payer overrides |
 | `pools`, `price_table`, `compute`, `released_runs`, `run_served`, … | The compute queue: pools of job nodes, prices, each app's run slots, and the fairness counters ([Compute actions](/protocol/compute-actions/)) |
 | `app_file_bytes`, `payer_file_bytes` | Sealed-file bytes charged per app and per payer |
+| `earlier_groups` | By app: the latest 16 groups it ran on before a restore or an undo, noted from cluster version 1.0.16 on, for a report of a difference in one |
 | `differences` | By app group: where the states of an app's replicas differed, until the operator decides which was right, and the nodes decisions named wrong ([State digests](/protocol/replication/#state-digests)) |
 | `founding_id` | What tells this founding of the cluster from its others, drawn as it is founded again; absent in a cluster never founded again ([The founding id](/protocol/storage/#the-founding-id)) |
 | `governance` | Who holds which decision, fixed at genesis ([Deployment governance](/protocol/governance/)) |

@@ -27,6 +27,8 @@ fn report(group: u64, index: u64, by: u64, of: &[(u64, &str)]) -> SystemCmd {
         version: 1,
         digests: digests(of),
         more: false,
+        founding: None,
+        confirmed: false,
         by,
         at: 1000 + by,
     }
@@ -67,10 +69,19 @@ fn decision(group: u64, index: Option<u64>, seen: &str, right: Option<&str>) -> 
 
 /// The app of `proven_cluster` as its organization's mirror brings it to root.
 fn mirror(m: &mut SystemMachine, group: u64, replicas: &[u64]) {
-    let app = m.state.apps.records.get_mut("app").unwrap();
+    use crate::system::tenant_sync::{apply_mirror, TenantRecord};
+    let mut app = m.state.apps.records["app"].clone();
     app.group = group;
     app.replicas = replicas.to_vec();
-    m.state.follow_replicas("app");
+    let org = app.org.clone();
+    let tenant = *m.state.tenant_groups.entry(org.clone()).or_insert(7);
+    let base = m.state.mirrored.get(&org).copied().unwrap_or_default();
+    let record = TenantRecord::App {
+        id: "app".into(),
+        record: Some(Box::new(app)),
+        moved_to: None,
+    };
+    apply_mirror(&mut m.state, &org, tenant, base, base + 1, vec![record]).unwrap();
 }
 
 /// The operator's signature names the group, the index, what it saw and which side is right.
@@ -181,6 +192,8 @@ fn a_full_record_closes_only_with_none_right() {
     let _ok = m.run(report(2, 90, 1, &nodes(80))).unwrap();
     let held = record(&m, 2);
     assert_eq!((held.open.len(), held.full), (MAX_SIGHTINGS, true));
+    let other = |index| sighting(index, &[(1, A), (99, B)]);
+    assert!(held.needs_no(&other(9)) && !held.needs_no(&other(8)));
     for i in 0..MAX_SIGHTINGS as u64 {
         let cmd = decide(&m, 2, 9 + i, A);
         let _ok = m.run(cmd).unwrap();
@@ -304,6 +317,34 @@ fn a_later_decision_for_a_node_ends_what_an_earlier_one_said_of_it() {
     assert!(record(&m, 2).is_open());
 }
 
+/// A proof given before a decision counts no more from the first index they differed at: a later
+/// decision, or a report that comes after one, does not make that index a later one.
+#[test]
+fn a_record_keeps_the_lowest_index_and_tells_two_decisions_apart() {
+    let (mut m, ..) = proven_cluster();
+    let _ok = m.run(report(2, 20, 1, &[(1, A), (3, B)])).unwrap();
+    let cmd = decide(&m, 2, 20, A);
+    let _ok = m.run(cmd).unwrap();
+    let first = record(&m, 2);
+    assert_eq!(first.from, Some(20));
+    // The same node at a lower index, told late: nothing to decide, and it counts from there.
+    let _ok = m.run(report(2, 9, 2, &[(2, A), (3, B)])).unwrap();
+    assert!(!record(&m, 2).is_open());
+    assert_eq!(record(&m, 2).from, Some(9));
+    let _ok = m.run(report(2, 40, 1, &[(1, B), (2, A)])).unwrap();
+    let cmd = decide(&m, 2, 40, A);
+    let _ok = m.run(cmd).unwrap();
+    let second = record(&m, 2);
+    assert_eq!(second.from, Some(9));
+    assert!(second.decided_at > first.decided_at, "both at one time");
+    let mut more_than_it_holds = report(2, 50, 1, &[(1, B), (2, A)]);
+    if let SystemCmd::ReportDifference { more, .. } = &mut more_than_it_holds {
+        *more = true;
+    }
+    let _ok = m.run(more_than_it_holds).unwrap();
+    assert_eq!(record(&m, 2).from, Some(0));
+}
+
 /// An open record outlasts a move, its undo, a restore and a new founding, a closed one stays a
 /// closed one, and both go with the app.
 #[test]
@@ -346,29 +387,78 @@ fn a_record_stays_until_it_is_decided_or_its_app_is_deleted() {
 
     let (mut m, ..) = proven_cluster();
     let _ok = m.run(report(2, 9, 1, &[(1, A), (3, B)])).unwrap();
-    let _ok = m.run(report(1, 9, 1, &[(1, A), (3, B)])).unwrap();
+    *m.state.cluster_version = Some("1.0.16".into());
+    mirror(&mut m, 6, &[1, 2, 3]);
+    assert!(m.state.apps.earlier_groups["app"].contains(&2));
+    let _ok = m.run(report(6, 9, 1, &[(1, A), (3, B)])).unwrap();
     let mut other = record(&m, 2);
     other.app = "other".into();
     let _new = m.state.apps.differences.insert(8, other);
     let _ok = m.run_unproven(delete_app("app", "alice")).unwrap();
     let left = m.state.apps.differences.keys().copied().collect::<Vec<_>>();
     assert_eq!(left, [8]);
+    assert!(m.state.apps.earlier_groups.is_empty());
 }
 
-/// Reports open records of a bounded number of an app's earlier groups.
+/// A report is on the app's present group, or on one it left while root noted it: the latest 16.
 #[test]
-fn an_apps_earlier_groups_have_a_bounded_number_of_open_records() {
+fn a_report_names_a_group_the_app_ran_on() {
     let (mut m, ..) = proven_cluster();
+    *m.state.cluster_version = Some("1.0.16".into());
     let of = [(1, A), (3, B)];
-    for group in 100..116 {
-        let _ok = m.run(report(group, 9, 1, &of)).unwrap();
+    let unknown = "the app never ran on that group, as far as this founding of the cluster knows";
+    assert_eq!(m.run(report(3, 9, 1, &of)).unwrap_err(), unknown);
+    for group in 3..=19 {
+        mirror(&mut m, group, &[1, 2, 3]);
     }
-    assert!(m.run(report(116, 9, 1, &of)).is_err());
-    let _ok = m.run(report(100, 9, 2, &[(1, B), (2, A)])).unwrap();
-    let _ok = m.run(report(2, 9, 1, &of)).unwrap();
-    let cmd = none_right(&m, 100);
-    let _ok = m.run(cmd).unwrap();
-    let _ok = m.run(report(116, 9, 1, &of)).unwrap();
+    assert_eq!(m.run(report(2, 9, 1, &of)).unwrap_err(), unknown);
+    let _ok = m.run(report(3, 9, 1, &of)).unwrap();
+    let _ok = m.run(report(19, 9, 1, &of)).unwrap();
+
+    let (mut m, ..) = proven_cluster();
+    *m.state.cluster_version = Some("1.0.15".into());
+    mirror(&mut m, 3, &[1, 2, 3]);
+    assert!(
+        m.state.apps.earlier_groups.is_empty(),
+        "an older node notes none"
+    );
+}
+
+/// Two foundings use the same group ids: a report from another one's logs is refused.
+#[test]
+fn a_report_is_of_this_founding() {
+    let (mut m, ..) = proven_cluster();
+    let from = |id: Option<&str>| {
+        let mut cmd = report(2, 9, 1, &[(1, A), (3, B)]);
+        if let SystemCmd::ReportDifference { founding, .. } = &mut cmd {
+            *founding = id.map(Into::into);
+        }
+        cmd
+    };
+    assert!(m.run(from(Some("second"))).is_err());
+    *m.state.founding_id = Some("second".into());
+    assert!(m.run(from(None)).is_err());
+    let _ok = m.run(from(Some("second"))).unwrap();
+}
+
+/// A sighting counts as confirmed while each report it joins was.
+#[test]
+fn a_sighting_joined_by_an_unchecked_report_is_unconfirmed() {
+    let (mut m, ..) = proven_cluster();
+    let checked = |mut cmd: SystemCmd| {
+        if let SystemCmd::ReportDifference { confirmed, .. } = &mut cmd {
+            *confirmed = true;
+        }
+        cmd
+    };
+    let _ok = m.run(checked(report(2, 9, 1, &[(1, A), (3, B)]))).unwrap();
+    assert!(record(&m, 2).open[0].confirmed);
+    let _ok = m
+        .run(checked(report(2, 9, 2, &[(1, A), (2, A)])))
+        .unwrap_err();
+    let _ok = m.run(report(2, 9, 2, &[(2, A), (3, B)])).unwrap();
+    let held = record(&m, 2);
+    assert_eq!((held.open.len(), held.open[0].confirmed), (1, false));
 }
 
 /// What the operator signs of a sighting changes with each part of it but its reporters.

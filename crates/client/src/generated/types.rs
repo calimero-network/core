@@ -1645,13 +1645,14 @@ pub struct DifferenceSightingReportedItem {
     pub extra: Map<String, Value>,
 }
 
-/// A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added.
+/// A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. `confirmed`: a replica that heard each report had the state there that it says; `false`: only the word of the nodes that reported it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DifferenceSighting {
     pub index: u64,
     pub seen: String,
     pub sides: Vec<DifferenceSightingSidesItem>,
     pub reported: Vec<DifferenceSightingReportedItem>,
+    pub confirmed: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

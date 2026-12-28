@@ -333,7 +333,7 @@ impl Node {
     fn root_has(&self, group: GroupId, sighting: &Sighting) -> bool {
         self.sys(|s| {
             let record = s.apps.differences.get(&group);
-            record.is_some_and(|r| r.full || r.knows(sighting))
+            record.is_some_and(|r| r.needs_no(sighting))
         })
     }
 
@@ -520,9 +520,6 @@ impl Node {
             // An app deleted before its difference was reported has none to decide on.
             let gone = |s: &crate::system::SystemState| !s.apps.records.contains_key(&held.app);
             if self.sys(gone) {
-                if self.app_group(group).is_some() {
-                    continue;
-                }
                 if !self.sys_caught_up().await {
                     return;
                 }

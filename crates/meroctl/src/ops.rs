@@ -758,6 +758,9 @@ impl std::fmt::Display for Decision<'_> {
                     side.nodes, side.digest
                 )?;
             }
+            if !s.confirmed {
+                write!(f, "\n    only the word of the nodes that reported it")?;
+            }
         }
         Ok(())
     }
@@ -795,7 +798,7 @@ mod tests {
     /// of `a` that only one node has.
     fn open() -> Vec<OpenDifference> {
         let sighting = |index: u64, seen: &str, right: &[u64], wrong: &[u64]| {
-            json!({ "index": index, "seen": seen, "reported": [], "sides": [
+            json!({ "index": index, "seen": seen, "reported": [], "confirmed": index != 30, "sides": [
                 { "digest": "aa", "nodes": right }, { "digest": "bb", "nodes": wrong } ] })
         };
         let item = |app: &str, group: u64, logged: bool, sightings: Vec<Value>| {
@@ -866,6 +869,7 @@ mod tests {
             "{shown}"
         );
         assert!(!shown.contains("right: nodes"), "{shown}");
+        assert_eq!(shown.matches("only the word").count(), 1, "{shown}");
         assert!(one.confirm(true).is_ok());
     }
 

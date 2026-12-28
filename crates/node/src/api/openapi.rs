@@ -1199,8 +1199,8 @@ fn components() -> Vec<Component> {
         .of::<super::ops::OpenDifference>(),
         component(
             "DifferenceSighting",
-            "A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added.",
-            "{ index: uint, seen: string, sides: { digest: string, nodes: uint[] }[], reported: { node: uint, at: string }[] }",
+            "A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. `confirmed`: a replica that heard each report had the state there that it says; `false`: only the word of the nodes that reported it.",
+            "{ index: uint, seen: string, sides: { digest: string, nodes: uint[] }[], reported: { node: uint, at: string }[], confirmed: bool }",
         )
         .of::<super::ops::DifferenceSighting>(),
         component(
