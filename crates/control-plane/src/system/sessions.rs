@@ -117,7 +117,7 @@ pub struct Sessions {
     /// which orders a session's exchanged tokens oldest first. Left out when 0.
     #[serde(default, skip_serializing_if = "rows::skip::zero")]
     pub rotated_seq: Tracked<u64>,
-    /// The live token [`Sessions::forget_expired`] looked at last. Left out when `None`.
+    /// The live token `Sessions::forget_expired` looked at last. Left out when `None`.
     #[serde(default, skip_serializing_if = "rows::skip::none")]
     pub refresh_checked: Tracked<Option<String>>,
 }
