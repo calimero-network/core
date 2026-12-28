@@ -6237,9 +6237,13 @@ impl SystemState {
     }
 
     /// Forget revocations no token can outlive, exchanged refresh tokens past their expiry
-    /// ([`Sessions::prune`]) and, once proofs expire, the expired proofs.
+    /// ([`Sessions::prune`]), some expired live ones ([`Sessions::forget_expired`]) and, once
+    /// proofs expire, the expired proofs.
     pub(super) fn prune_sessions(&mut self, now: u64) {
         self.sessions.prune(now);
+        if self.cluster_brings(cluster_version::Feature::ExpiredSignIns) {
+            self.sessions.forget_expired(now);
+        }
         self.forget_expired_proofs(now);
     }
 

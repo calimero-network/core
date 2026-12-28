@@ -676,6 +676,41 @@ async fn an_exchange_does_not_wait_for_the_groups_marks_on_a_node_that_is_behind
     assert!(took < SYSTEM_WRITE_TIMEOUT, "{took:?}");
 }
 
+/// A session group forgets an expired sign-in on every node, once the cluster's version brings it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn every_node_forgets_an_expired_sign_in() {
+    let c = Cluster::start_with(3, |cfg| {
+        testing::advertise_cluster_version(&cfg.public_url, Some("1.0.17"));
+    })
+    .await;
+    let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
+    let owner = c.client(0);
+    let session = owner.sign_in(&mut pk).await.unwrap();
+    owner.use_session(session.clone()).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let mut record = node
+        .refresh_record(&refresh_hash(&session.refresh_token))
+        .unwrap();
+    record.expires_at = calimero_node::types::now_secs() - 2 * 60 * 60;
+    let expired = SystemCmd::PutSession {
+        hash: "expired".into(),
+        record,
+        exchanged: false,
+    };
+    let _put = node.sys_write(&expired).await.unwrap();
+    let held = || {
+        let nodes = c.nodes.iter().flatten();
+        nodes.filter(|r| r.node.refresh_record("expired").is_some())
+    };
+
+    let _next = owner.refresh().await.unwrap();
+    until(EVENTUALLY, "every node holds it", || held().count() == 3).await;
+    crate::tenant_shards::raise_cluster_version(&c).await;
+    let _next = owner.refresh().await.unwrap();
+    until(EVENTUALLY, "every node forgot it", || held().count() == 0).await;
+    let _next = owner.refresh().await.expect("the live sign-in goes on");
+}
+
 /// Signing out and ending a session answer `503` when the log did not decide it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_sign_out_the_log_did_not_decide_is_to_be_tried_again() {

@@ -86,6 +86,9 @@ pub const MAX_ROTATED_PER_SESSION: usize = 8;
 /// one closest to its expiry goes, and that app signs in or is opened again.
 pub const MAX_TOKENS_PER_SESSION: usize = 32;
 
+/// The live tokens one command looks at for expired ones ([`Sessions::forget_expired`]).
+const TOKENS_CHECKED: usize = 32;
+
 /// The [`Rotated::seq`] of the mark a move leaves ([`move_session`]): never dropped to make room.
 const MARK_SEQ: u64 = u64::MAX;
 
@@ -114,6 +117,9 @@ pub struct Sessions {
     /// which orders a session's exchanged tokens oldest first. Left out when 0.
     #[serde(default, skip_serializing_if = "rows::skip::zero")]
     pub rotated_seq: Tracked<u64>,
+    /// The live token [`Sessions::forget_expired`] looked at last. Left out when `None`.
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub refresh_checked: Tracked<Option<String>>,
 }
 
 /// [`Sessions::refresh`]'s table: refresh token hash -> record, indexed by account and by
@@ -624,6 +630,7 @@ impl Sessions {
     /// from it as they are asked for ([`SystemState::attach`]).
     pub(super) fn attach(&mut self, store: &rows::Store) {
         self.rotated_seq = Tracked::load(store, "rotated_seq");
+        self.refresh_checked = Tracked::load(store, "refresh_checked");
         self.revoked_sessions = TrackedSet::load(store, "revoked_sessions");
         self.refresh.attach(store.clone());
         self.rotated_refresh.attach(store.clone());
@@ -634,12 +641,14 @@ impl Sessions {
     /// tables wrote theirs as they changed.
     pub(super) fn flush(&mut self, store: &mut rows::Store) {
         self.rotated_seq.flush("rotated_seq", store);
+        self.refresh_checked.flush("refresh_checked", store);
         self.revoked_sessions.flush("revoked_sessions", store);
     }
 
     /// Every row of these tables, into `out` ([`SystemState::to_rows`]).
     pub(super) fn write(&self, out: &mut rows::Store) {
         self.rotated_seq.write("rotated_seq", out);
+        self.refresh_checked.write("refresh_checked", out);
         self.revoked_sessions.write_all("revoked_sessions", out);
         self.refresh.copy_rows(out);
         self.rotated_refresh.copy_rows(out);
@@ -818,6 +827,23 @@ impl Sessions {
         );
         for (hash, _) in expired {
             let _gone = self.rotated_refresh.remove(&hash);
+        }
+    }
+
+    /// Forget the expired live tokens among the next [`TOKENS_CHECKED`]: a sign-in nobody renews
+    /// leaves its token here. Each is kept [`REVOKED_SESSION_KEEP_SECS`] past its expiry, as an
+    /// access token made just before it still finds its session here when the account signs out.
+    pub(super) fn forget_expired(&mut self, now: u64) {
+        let page = self
+            .refresh
+            .page_after(self.refresh_checked.as_ref(), TOKENS_CHECKED);
+        *self.refresh_checked = (page.len() == TOKENS_CHECKED)
+            .then(|| page.last().map(|(hash, _)| hash.clone()))
+            .flatten();
+        for (hash, token) in page {
+            if token.expires_at.saturating_add(REVOKED_SESSION_KEEP_SECS) <= now {
+                let _gone = self.refresh.remove(&hash);
+            }
         }
     }
 
