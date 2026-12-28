@@ -53,45 +53,11 @@ pub struct Apps {
     /// `app_file_bytes` summed per payer, kept in step by `set_app_file_bytes`.
     #[serde(default)]
     pub payer_file_bytes: TrackedMap<String, u64>,
-    /// Root-owned: the operator's decision on a difference between an app's replicas
-    /// (`DecideDifference`). Left out when empty, so a state from before reads and writes as
+    /// Root-owned: the differences between apps' replicas, by app group
+    /// ([`super::differences`]). Left out when empty, so a state from before reads and writes as
     /// it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub difference_decisions: TrackedMap<AppId, DifferenceDecision>,
-}
-
-/// The most nodes a difference between an app's replicas names, stored, told or decided.
-pub const MAX_DIFFERING_NODES: usize = 64;
-
-/// Which replicas of an app the operator took for right where their states differed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DifferenceDecision {
-    /// The app's group the difference is in: a restore, which starts another, ends it.
-    pub group: u64,
-    pub index: u64,
-    pub right: u64,
-    /// The nodes that differed from it, which differ until the operator moves the app off them.
-    pub wrong: BTreeSet<u64>,
-    /// Those of `wrong` that are replicas no more: one added again starts from a snapshot.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub left: BTreeSet<u64>,
-}
-
-impl DifferenceDecision {
-    /// Whether it settles that `group`'s replicas had these `digests` at `index`: without the
-    /// nodes it names wrong, they agree. One that left counts again past the decided index.
-    #[must_use]
-    pub fn covers<D: PartialEq>(&self, group: u64, index: u64, digests: &BTreeMap<u64, D>) -> bool {
-        let named_wrong =
-            |id: &u64| self.wrong.contains(id) && (index <= self.index || !self.left.contains(id));
-        let mut rest = digests
-            .iter()
-            .filter(|(id, _)| !named_wrong(id))
-            .map(|(_, d)| d);
-        let first = rest.next();
-        self.group == group && rest.all(|d| Some(d) == first)
-    }
+    pub differences: TrackedMap<u64, DifferenceRecord>,
 }
 
 impl Apps {
@@ -112,7 +78,7 @@ impl Apps {
         self.app_invites = TrackedMap::load(store, "app_invites");
         self.app_file_bytes = TrackedMap::load(store, "app_file_bytes");
         self.payer_file_bytes = TrackedMap::load(store, "payer_file_bytes");
-        self.difference_decisions = TrackedMap::load(store, "difference_decisions");
+        self.differences = TrackedMap::load(store, "differences");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -126,8 +92,7 @@ impl Apps {
         self.app_invites.flush("app_invites", store);
         self.app_file_bytes.flush("app_file_bytes", store);
         self.payer_file_bytes.flush("payer_file_bytes", store);
-        self.difference_decisions
-            .flush("difference_decisions", store);
+        self.differences.flush("differences", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -141,8 +106,7 @@ impl Apps {
         self.app_invites.write_all("app_invites", out);
         self.app_file_bytes.write_all("app_file_bytes", out);
         self.payer_file_bytes.write_all("payer_file_bytes", out);
-        self.difference_decisions
-            .write_all("difference_decisions", out);
+        self.differences.write_all("differences", out);
     }
 
     /// The highest group an app holds in the block of the tenant served by group `tenant_group`,
@@ -204,21 +168,6 @@ pub const CHANGED_WHILE_MOVING: Rejection = Rejection::new(
 pub const MOVE_ENDED: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "the move did not complete and the app stays where it was: send the move again",
-);
-/// A decision on a difference read before the app moved to another group.
-pub(super) const DIFFERENCE_OF_ANOTHER_GROUP: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "the difference is in another log of this app than the one it runs on",
-);
-/// A decision names a node that keeps no replica of the app.
-pub(super) const RIGHT_IS_NO_REPLICA: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "the node named right keeps no replica of this app",
-);
-/// A decision's wrong nodes are none, too many, or the right one too.
-pub(super) const DIFFERENCE_NAMES_NO_SIDES: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "a decision names the nodes that differ from the right one, and not that one",
 );
 /// The command names a bundle the directory does not hold.
 const UNKNOWN_BUNDLE: Rejection = Rejection::new(RejectionKind::Rejected, "unknown bundle");
@@ -615,12 +564,15 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         } => authorize_replicas(proofs, app_id, replicas, step.as_ref(), proof),
         SystemCmd::DecideDifference {
             app_id,
+            group,
+            index,
+            seen,
             right,
             proof,
             ..
         } => {
             let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
-            let args = json!({ "right": right });
+            let args = differences::difference_args(*group, *index, seen, right.as_deref());
             proofs.states(&statement, app_id, "__digest_difference", &|a| *a == args)?;
             Ok(Some(used))
         }
@@ -1124,14 +1076,37 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             step,
             proof,
         } => set_replicas(state, app_id, replicas, step, &proof),
+        SystemCmd::ReportDifference {
+            app_id,
+            group,
+            index,
+            version,
+            digests,
+            more,
+            by,
+            at,
+        } => {
+            let at_index = (index, version);
+            differences::report(state, (app_id, group), at_index, &digests, (by, at), more)
+        }
+        SystemCmd::NoteAgreement {
+            group,
+            index,
+            nodes,
+            ..
+        } => differences::note_agreement(state, group, index, &nodes),
         SystemCmd::DecideDifference {
             app_id,
             group,
             index,
+            seen,
             right,
-            wrong,
+            at,
             ..
-        } => decide_difference(state, app_id, (group, index), right, wrong),
+        } => {
+            let right = right.as_deref();
+            differences::decide(state, (&app_id, group), index, &seen, right, at)
+        }
         SystemCmd::RestoreApp {
             app_id,
             replicas,
@@ -2077,44 +2052,6 @@ fn set_replicas(
     Ok(begins.map_or(Value::Null, |id| json!({ "move": id })))
 }
 
-/// Record which replicas are right where an app's differ, beside those an earlier decision in the
-/// same group found wrong and that are replicas still.
-fn decide_difference(
-    state: &mut SystemState,
-    app_id: AppId,
-    (group, index): (u64, u64),
-    right: u64,
-    mut wrong: BTreeSet<u64>,
-) -> Result<Value, Rejection> {
-    let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
-    if app.group != group {
-        return Err(DIFFERENCE_OF_ANOTHER_GROUP);
-    }
-    if !app.replicas.contains(&right) {
-        return Err(RIGHT_IS_NO_REPLICA);
-    }
-    if wrong.is_empty() || wrong.len() > MAX_DIFFERING_NODES || wrong.contains(&right) {
-        return Err(DIFFERENCE_NAMES_NO_SIDES);
-    }
-    let still = |id: &u64| app.replicas.contains(id);
-    if let Some(earlier) = state.apps.difference_decisions.get(&app_id) {
-        if earlier.group == group {
-            let kept = earlier.wrong.difference(&earlier.left);
-            wrong.extend(kept.copied().filter(|id| still(id) && *id != right));
-        }
-    }
-    let left = wrong.iter().copied().filter(|id| !still(id)).collect();
-    let decision = DifferenceDecision {
-        group,
-        index,
-        right,
-        wrong,
-        left,
-    };
-    let _earlier = state.apps.difference_decisions.insert(app_id, decision);
-    Ok(Value::Null)
-}
-
 /// Restore an app from a backup into a new group on the replicas named.
 fn restore_app(
     state: &mut SystemState,
@@ -2723,24 +2660,6 @@ pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection
 }
 
 impl SystemState {
-    /// Bring the decision on `app_id`'s differing replicas to its record, which a tenant's mirror
-    /// changed: a node that left is noted, and a decision in a log the app left goes.
-    pub(super) fn follow_replicas(&mut self, app_id: &str) {
-        let Some(decided) = self.apps.difference_decisions.get(app_id) else {
-            return;
-        };
-        let record = self.apps.records.get(app_id);
-        let Some(app) = record.filter(|a| a.group == decided.group) else {
-            let _gone = self.apps.difference_decisions.remove(app_id);
-            return;
-        };
-        let gone = |id: &u64| !app.replicas.contains(id);
-        let left: Vec<u64> = decided.wrong.iter().copied().filter(gone).collect();
-        if let Some(decided) = self.apps.difference_decisions.get_mut(app_id) {
-            decided.left.extend(left);
-        }
-    }
-
     /// Whether a release ships `compute` (a compute bundle hash, or none) for the service
     /// whose app component is `bundle`. Releases may share an app component and differ in
     /// compute, so the caller names the compute hash and this checks the pair.

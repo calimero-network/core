@@ -612,12 +612,15 @@ impl Node {
 
     /// Which founding of the cluster this one is, as a backed-up log names it: the id drawn when it
     /// was founded again from its backups or recovery files, else its first founding's. Below the
-    /// cluster version that brings ids it is the first one's.
+    /// cluster version that brings ids it is the first one's. `None` until root's state is here.
     #[must_use]
-    pub fn founding_id(&self) -> String {
+    pub fn founding_id(&self) -> Option<String> {
         let feature = crate::system::cluster_version::Feature::ProvenHistory;
-        self.sys(|s| s.founding_id.clone().filter(|_| s.cluster_brings(feature)))
-            .unwrap_or_else(|| crate::backup::first_founding(&self.cluster_key))
+        self.sys(|s| {
+            let again = s.founding_id.clone().filter(|_| s.cluster_brings(feature));
+            (!crate::cluster_key::is_being_founded(s))
+                .then(|| again.unwrap_or_else(|| crate::backup::first_founding(&self.cluster_key)))
+        })
     }
 
     /// Seed the system group, which this founder is the only member of, with

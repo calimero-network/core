@@ -29,6 +29,7 @@ pub mod codes;
 mod compute;
 pub mod connection_caps;
 mod deployments;
+mod differences;
 pub mod effects;
 mod fleet;
 pub mod joint;
@@ -53,10 +54,7 @@ pub use approvals::{
     egress_args, managed_package_args, ApprovedReleases, Deadlines, EgressSet, ManagedPackages,
     OutboundApproved, VersionDeadline,
 };
-pub use apps::{
-    Apps, DifferenceDecision, CHANGED_WHILE_MOVING, MAX_DIFFERING_NODES, MOVE_ENDED, MOVE_REPLACED,
-    MOVE_WAITS,
-};
+pub use apps::{Apps, CHANGED_WHILE_MOVING, MOVE_ENDED, MOVE_REPLACED, MOVE_WAITS};
 pub use byte_caps::ByteCaps;
 pub use compute::Compute;
 pub use deployments::DeploymentTables;
@@ -75,6 +73,10 @@ pub use deployments::{
 };
 pub use deployments::{
     instance_cap_args, InstanceCap, InstanceCapSet, InstanceReservation, INSTANCE_RESERVATION_SECS,
+};
+pub use differences::{
+    difference_args, DifferenceRecord, Sighting, DIFFERENCE_CHANGED, MAX_DIFFERING_NODES,
+    MAX_SIGHTINGS, STILL_IN_GROUP,
 };
 pub use fleet::{Fleet, PriceTable};
 pub use orgs::tenant_marks_lag;
@@ -1035,8 +1037,6 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize, fo
     s.formed_groups.clear();
     s.founding.clear();
     s.group_voters.clear();
-    // Every app is restored into a new group, whose replicas start alike.
-    s.apps.difference_decisions.clear();
     let fleet: Vec<u64> = s.replica_nodes().map(|n| n.id).collect();
     let want = replicas.min(fleet.len()).max(1);
     for app in s.apps.records.values_mut() {
@@ -3049,7 +3049,7 @@ impl SystemState {
         if self.cluster_brings(cluster_version::Feature::WaitingMoves) {
             let _note = self.apps.moved_out.remove(app_id);
         }
-        let _decided = self.apps.difference_decisions.remove(app_id);
+        self.apps.differences.retain(|_, r| r.app != app_id);
         self.forget_app_origins(app_id);
         self.forget_operator_grants(&Grantee::App(app_id.to_owned()));
         // A grant from or to the app goes with it. The accounts and apps that name it are
@@ -6783,7 +6783,9 @@ impl SystemCmd {
             Self::AcquireRun { .. } => Area::Compute,
             Self::ReleaseRun { .. } => Area::Compute,
             Self::SetReplicas { .. } => Area::Apps,
-            Self::DecideDifference { .. } => Area::Apps,
+            Self::ReportDifference { .. }
+            | Self::NoteAgreement { .. }
+            | Self::DecideDifference { .. } => Area::Apps,
             Self::RestoreApp { .. } => Area::Apps,
             Self::FinishRestore { .. } => Area::Apps,
             Self::SetAccess { .. } => Area::Apps,
@@ -7887,18 +7889,45 @@ pub enum SystemCmd {
         #[serde(default)]
         proof: Value,
     },
-    /// The operator names the replica that is right where an app's replicas differ
-    /// (`<app> / __digest_difference / { right }`): every node lets go of the difference
-    /// it stored ([`DifferenceDecision::covers`]). It changes no replica.
+    /// Node `by` reports that replicas of an app had different states at one log index
+    /// ([`differences`]). Taken from a peer only where that is `by`.
+    ReportDifference {
+        app_id: AppId,
+        /// The app's group they are in, also one it left since.
+        group: u64,
+        index: u64,
+        /// `calimero_log::DIGEST_VERSION` of the digests.
+        version: u32,
+        /// Each node's state digest there, hex.
+        digests: BTreeMap<u64, String>,
+        /// More differences than these were seen and could not be kept until reported.
+        #[serde(default)]
+        more: bool,
+        by: u64,
+        at: u64,
+    },
+    /// Node `by`, which leads `group`, had the same state at `index` as `nodes`, which a decision
+    /// named wrong: a later difference of theirs is a new one.
+    NoteAgreement {
+        group: u64,
+        index: u64,
+        nodes: BTreeSet<u64>,
+        by: u64,
+    },
+    /// The operator decides on what one sighting of a difference shows, or without `right` that no
+    /// replica of a group the app left was right
+    /// (`<app> / __digest_difference / { group, index, seen, right }`, [`difference_args`]).
+    /// It changes no replica.
     DecideDifference {
         app_id: AppId,
-        /// The app's group the difference is in.
         group: u64,
-        /// The log index the digests were compared at.
-        index: u64,
-        right: u64,
-        /// The nodes whose digest there is another than `right`'s.
-        wrong: BTreeSet<u64>,
+        /// The sighting's log index; none for the whole record.
+        index: Option<u64>,
+        /// [`Sighting::seen`], or [`DifferenceRecord::seen`] for the whole record.
+        seen: String,
+        /// The digest (hex) of the state that was right.
+        right: Option<String>,
+        at: u64,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,

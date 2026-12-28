@@ -834,29 +834,31 @@ fn a_foundings_id_reads_back() {
     assert!(plain.get("foundingId").is_none(), "{plain}");
 }
 
-/// A decision on a difference is a row of its own, named as an app's, and reads back whole; a
-/// state without one writes no row, so it reads and writes as one from before.
+/// The differences of an app group are a row of its own, which reads back whole; a state without
+/// one writes no row, so it reads and writes as one from before.
 #[test]
-fn a_decision_on_a_difference_reads_back() {
-    let decision = super::DifferenceDecision {
-        group: 3,
-        index: 9,
-        right: 1,
-        wrong: [2, 4].into(),
-        left: [4].into(),
+fn a_difference_reads_back() {
+    let digests = [(1, "aa".into()), (2, "bb".into())].into();
+    let record = super::DifferenceRecord {
+        app: "app".into(),
+        open: vec![super::Sighting::of(9, 1, &digests).unwrap()],
+        full: true,
+        decided_at: Some(7),
+        settled: [(
+            4,
+            serde_json::from_value(serde_json::json!({ "index": 3 })).unwrap(),
+        )]
+        .into(),
     };
     round_trip(
         |s| {
-            let _new = s
-                .apps
-                .difference_decisions
-                .insert("app".into(), decision.clone());
+            let _new = s.apps.differences.insert(3, record.clone());
         },
-        |s| s.apps.difference_decisions.get("app").cloned(),
-        &Some(decision.clone()),
+        |s| s.apps.differences.get(&3).cloned(),
+        &Some(record.clone()),
     );
     let plain = serde_json::to_value(SystemState::default()).unwrap();
-    assert!(plain.get("differenceDecisions").is_none(), "{plain}");
+    assert!(plain.get("differences").is_none(), "{plain}");
 }
 
 /// The rows of the families that ranges split are led by their owner's hash

@@ -42,6 +42,7 @@ mod approvals;
 mod apps;
 mod compute;
 mod deployments;
+mod differences;
 mod fleet;
 mod joint;
 mod orgs;

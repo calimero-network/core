@@ -171,8 +171,8 @@ pub enum Feature {
     /// The entry that switches an app's group to other code names the restore point taken for it,
     /// and the group keeps it (`ComponentHead::switched`): an older node would drop it.
     NamedRestorePoints,
-    /// The operator's decision on a difference between an app's replicas (`DecideDifference`): an
-    /// older node would keep no decision, and its operator would be told of the difference again.
+    /// Differences between an app's replicas (`ReportDifference`, `NoteAgreement`,
+    /// `DecideDifference`): an older node would not keep them.
     /// And the id each founding draws (`SystemState::founding_id`): an older node would not name its logs by it.
     ProvenHistory,
     /// A feature of a later release, for the gate's own tests.
@@ -594,7 +594,9 @@ impl SystemCmd {
                 out
             }
             Self::SetReplicas { step: Some(_), .. } => vec![Feature::ReplicaMoveSteps],
-            Self::DecideDifference { .. } => vec![Feature::ProvenHistory],
+            Self::ReportDifference { .. }
+            | Self::NoteAgreement { .. }
+            | Self::DecideDifference { .. } => vec![Feature::ProvenHistory],
             Self::MoveApp { waits: true, .. }
             | Self::ReleaseApp {
                 judged: Some(_), ..
@@ -1224,18 +1226,37 @@ mod tests {
         }
     }
 
-    /// An older node stops at an entry it cannot decode, so a decision is refused below its version.
+    /// An older node stops at an entry it cannot decode, so these are refused below their version.
     #[test]
-    fn a_decision_on_a_difference_needs_its_cluster_version() {
+    fn the_commands_of_a_difference_need_their_cluster_version() {
         let decide = SystemCmd::DecideDifference {
             app_id: "a".into(),
             group: 2,
-            index: 9,
-            right: 1,
-            wrong: [3].into(),
+            index: Some(9),
+            seen: String::new(),
+            right: None,
+            at: 0,
             proof: Value::Null,
         };
-        assert_gated(&decide, Feature::ProvenHistory);
+        let report = SystemCmd::ReportDifference {
+            app_id: "a".into(),
+            group: 2,
+            index: 9,
+            version: 1,
+            digests: Default::default(),
+            more: false,
+            by: 1,
+            at: 0,
+        };
+        let agreement = SystemCmd::NoteAgreement {
+            group: 2,
+            index: 9,
+            nodes: Default::default(),
+            by: 1,
+        };
+        for cmd in [decide, report, agreement] {
+            assert_gated(&cmd, Feature::ProvenHistory);
+        }
     }
 
     /// A later feature's entry is proposed only after the version that brings it

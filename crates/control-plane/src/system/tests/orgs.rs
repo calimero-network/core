@@ -2954,10 +2954,10 @@ fn a_mirror_of_a_deleted_organization_does_not_land_on_one_that_took_its_id() {
     assert!(root.state.apps.app_invites.is_empty());
 }
 
-/// Root's decision on a difference follows the app as its organization's mirror brings it: a node
-/// it is moved off is noted as gone, and a restore into another group or a deletion ends it.
+/// Root's records of differences follow the app as its organization's mirror brings it: a node
+/// decided wrong that is moved off counts again, and the records go with the app.
 #[test]
-fn a_decision_on_a_difference_follows_the_apps_record() {
+fn a_difference_follows_the_apps_mirrored_record() {
     let (mut root, mut tenant) = root_and_acme_tenant();
     let mirror = |root: &mut SystemMachine, tenant: &SystemState, base: u64| {
         let records = super::tenant_sync::mirror_diff("acme", &root.state, tenant);
@@ -2971,18 +2971,6 @@ fn a_decision_on_a_difference_follows_the_apps_record() {
             })
             .unwrap();
     };
-    let decide = |root: &mut SystemMachine, group: u64| {
-        let _ok = root
-            .run_unproven(SystemCmd::DecideDifference {
-                app_id: "notes".into(),
-                group,
-                index: 9,
-                right: 1,
-                wrong: [3].into(),
-                proof: Value::Null,
-            })
-            .unwrap();
-    };
     let change = |tenant: &mut SystemState, group: u64, replicas: &[u64]| {
         let app = tenant.apps.records.get_mut("notes").unwrap();
         app.group = group;
@@ -2990,22 +2978,42 @@ fn a_decision_on_a_difference_follows_the_apps_record() {
     };
     change(&mut tenant, 5, &[1, 2, 3]);
     mirror(&mut root, &tenant, 0);
-    decide(&mut root, 5);
-    let left = |root: &SystemMachine| root.state.apps.difference_decisions["notes"].left.clone();
-    assert!(left(&root).is_empty());
+    let digests = [(1, "aa".repeat(32)), (3, "bb".repeat(32))];
+    let _ok = root
+        .run_unproven(SystemCmd::ReportDifference {
+            app_id: "notes".into(),
+            group: 5,
+            index: 9,
+            version: 1,
+            digests: digests.into(),
+            more: false,
+            by: 1,
+            at: 0,
+        })
+        .unwrap();
+    let seen = root.state.apps.differences[&5].open[0].seen("notes", 5);
+    let _ok = root
+        .run_unproven(SystemCmd::DecideDifference {
+            app_id: "notes".into(),
+            group: 5,
+            index: Some(9),
+            seen,
+            right: Some("aa".repeat(32)),
+            at: 0,
+            proof: Value::Null,
+        })
+        .unwrap();
+    let again = |root: &SystemMachine| root.state.apps.differences[&5].settled[&3].again_after;
+    assert_eq!(again(&root), None);
     change(&mut tenant, 5, &[1, 2, 4]);
     mirror(&mut root, &tenant, 1);
-    assert_eq!(left(&root), [3].into());
-    change(&mut tenant, 5, &[1, 2, 3]);
-    mirror(&mut root, &tenant, 2);
-    assert_eq!(left(&root), [3].into(), "added again, it counts again");
+    assert_eq!(again(&root), Some(9));
     change(&mut tenant, 6, &[1, 2, 3]);
-    mirror(&mut root, &tenant, 3);
-    assert!(root.state.apps.difference_decisions.is_empty(), "restored");
-    decide(&mut root, 6);
+    mirror(&mut root, &tenant, 2);
+    assert_eq!(again(&root), Some(9), "restored");
     let _gone = tenant.apps.records.remove("notes");
-    mirror(&mut root, &tenant, 4);
-    assert!(root.state.apps.difference_decisions.is_empty(), "deleted");
+    mirror(&mut root, &tenant, 3);
+    assert!(root.state.apps.differences.is_empty(), "deleted");
 }
 
 /// Root drops an instance's grant of an operator secret when its organization's mirror

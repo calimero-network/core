@@ -633,8 +633,10 @@ async fn internal_system(
     let within = write_within(&headers);
     let deadline = tokio::time::Instant::now() + within;
     // Any node of the cluster may propose; what it proposes is judged where
-    // it applies (`system::authorize` and each command's own checks).
-    let _caller = request_peer(&node, &headers, key).await?;
+    // it applies (`system::authorize` and each command's own checks), but for what a node says of
+    // its own comparisons (`Node::judge_report`).
+    let caller = request_peer(&node, &headers, key).await?;
+    node.judge_report(caller.caller.node, &cmd)?;
     // Route to the command's shard, as the local propose path does, so a
     // tenant-scoped command forwarded here from another node's propose lands on
     // this node's tenant group, not the root group (which would refuse it as the
@@ -703,7 +705,8 @@ async fn internal_system_write(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(cmd): Json<SystemCmd>,
 ) -> ApiResult {
-    let _caller = request_peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
+    node.judge_report(caller.caller.node, &cmd)?;
     node.sys_write_here(&cmd).await.map(Json)
 }
 
@@ -1494,25 +1497,6 @@ async fn internal_digests(
     Ok(Json(json!(node.digests_for(caller.node, &ask.groups))))
 }
 
-/// The differences between replicas a peer leading their groups found
-/// (`Node::hear_differences`): only of a group both nodes are members of.
-async fn internal_difference(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    key: Option<Extension<calimero_sealed::PeerKey>>,
-    Json(told): Json<crate::node::difference::DifferencesTold>,
-) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
-    if !told.is_bounded() {
-        return Err(ApiError::bad_request(
-            "BAD_REQUEST",
-            "too many groups or nodes in one request",
-        ));
-    }
-    node.hear_differences(caller.node, told);
-    Ok(Json(json!({})))
-}
-
 /// This node's runtime (`Config::release`), for a peer judging whether this
 /// node may run a release (`Node::runtime_of_node`).
 async fn internal_runtime(
@@ -1667,7 +1651,6 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/await-leader", post(internal_await_leader))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
-        .route("/internal/difference", post(internal_difference))
         .route("/internal/call", post(internal_call))
         .route(
             "/internal/upload/{app}/{account}/{upload}",
