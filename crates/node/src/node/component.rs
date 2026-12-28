@@ -571,9 +571,13 @@ fn unlisted<'b>(
     g: &Group<AppMachine>,
     bodies: impl IntoIterator<Item = &'b CallBody>,
 ) -> Vec<String> {
+    let mut segments = bodies.into_iter().flat_map(|b| &b.mark.segments).peekable();
+    // A call without files does not wait for an apply to let the state go.
+    if segments.peek().is_none() {
+        return Vec::new();
+    }
     g.read_local(|m, _| {
-        (bodies.into_iter())
-            .flat_map(|b| &b.mark.segments)
+        segments
             .filter(|hash| !m.holds_segment(hash))
             .cloned()
             .collect()
@@ -1239,6 +1243,14 @@ impl Node {
     #[must_use]
     pub fn hold_next_judgment(&self) -> files::Hold {
         files::set_hold(&self.probes.judge_hold)
+    }
+
+    /// Holds the next logged call on this node after its last check, before it is proposed. Tests
+    /// only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn hold_next_proposal(&self) -> files::Hold {
+        files::set_hold(&self.probes.propose_hold)
     }
 
     /// Holds the next blob deletion on this node after its checks, before it deletes. Tests only.
@@ -3141,6 +3153,8 @@ impl Node {
                 event_budget: self.event_budget(m),
             })
         };
+        #[cfg(feature = "testing")]
+        files::checkpoint(&self.probes.propose_hold).await;
         // Built before the calls ahead of it commit; every replica refuses such a call on a
         // state it did not run on (`CallEntry::base_digest`).
         let proposed = g

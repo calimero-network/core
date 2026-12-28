@@ -5,6 +5,8 @@ use calimero_node::app::Status;
 use calimero_node::error::ApiError;
 use calimero_node::node::{CallRequest, ViewRequest};
 
+use crate::harness::poll::{self, EVENTUALLY};
+
 use super::joining::{account, create, node, shared_node, signed_in};
 use super::*;
 
@@ -1221,4 +1223,104 @@ async fn what_a_node_not_attested_yet_passes_on_is_answered_once_it_is() {
     let (ran, read) = answered.await.unwrap().unwrap();
     assert_eq!(ran.status, Status::Ok, "{:?}", ran.error);
     assert_eq!(read.result, json!("v"));
+}
+
+/// A write that names no file is proposed while an apply holds the app's state, as it is built on
+/// the state ahead of the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_without_files_is_proposed_while_an_apply_holds_the_state() {
+    let (c, clients, _pk) = signed_in(3).await;
+    let app = create(&clients[0], json!({})).await;
+    set(&clients[0], &app, "before").await.unwrap();
+    // Tried again: a periodic pass that waits for the held state can stall the runtime.
+    for _ in 0..5 {
+        if proposes_while_applying(&c, &clients[0], &app).await {
+            return;
+        }
+    }
+    panic!("no write was proposed while an apply held the state");
+}
+
+/// Whether a write to `app` is proposed while the apply of the one before it holds the state.
+async fn proposes_while_applying(c: &Cluster, client: &Client, app: &str) -> bool {
+    const HELD: Duration = Duration::from_secs(2);
+    let at = shared_node(c, c.app_leader(app).unwrap());
+    let g = at.hosted(app).unwrap();
+    let caller = account(client).await;
+    let write = |value: &str| {
+        let args = json!({ "key": "k", "value": value });
+        let req = CallRequest::new(app.to_owned(), "set".into(), args, caller.clone());
+        let n = Arc::clone(&at);
+        tokio::spawn(async move { n.call_component(&req).await })
+    };
+    let proposed_after = |before| {
+        let g = &g;
+        async move {
+            while g.status().last_log <= before {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    };
+
+    let (reached, resume) = at.hold_next_proposal();
+    let second = write("second");
+    reached.notified().await;
+    let dir = &at.config.data_dir;
+    calimero_log::testing::hold_apply(dir, g.id());
+    let before = g.status().last_log;
+    let first = write("first");
+    let _first = tokio::time::timeout(EVENTUALLY, proposed_after(before)).await;
+
+    let before = g.status().last_log;
+    let applying = g.hold_apply();
+    resume.notify_one();
+    let proposed = tokio::time::timeout(HELD, proposed_after(before)).await;
+    drop(applying);
+    calimero_log::testing::release_apply(dir, g.id());
+    let (first, second) = (first.await.unwrap(), second.await.unwrap());
+    if proposed.is_ok() {
+        assert_eq!(first.unwrap().status, Status::Ok);
+        assert_eq!(second.unwrap().status, Status::Ok);
+    }
+    proposed.is_ok()
+}
+
+/// A write whose app is deleted after its last check is refused, not written to the app's old log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_whose_app_is_deleted_before_it_is_proposed_is_refused() {
+    let (c, clients, _pk) = signed_in(3).await;
+    let app = create(&clients[0], json!({})).await;
+    set(&clients[0], &app, "before").await.unwrap();
+    let at = shared_node(&c, c.app_leader(&app).unwrap());
+    let g = at.hosted(&app).unwrap();
+    let args = json!({ "key": "k", "value": "after" });
+    let caller = account(&clients[0]).await;
+    let req = CallRequest::new(app.clone(), "set".into(), args, caller);
+
+    let (reached, resume) = at.hold_next_proposal();
+    let write = tokio::spawn({
+        let n = Arc::clone(&at);
+        async move { n.call_component(&req).await }
+    });
+    reached.notified().await;
+    let before = g.status().last_log;
+    // The nodes know the app is gone, and its log still runs.
+    let nodes: Vec<_> = (0..3).map(|i| shared_node(&c, i)).collect();
+    for n in &nodes {
+        n.stop_move_at(Some("removing"), false);
+    }
+    let _gone = clients[0].apps().delete(&app).await.unwrap();
+    poll::until(EVENTUALLY, "the leader knows the app is gone", || {
+        at.hosted(&app).is_none()
+    })
+    .await;
+    assert_eq!(g.status().stopped, None);
+    resume.notify_one();
+    let refused = write.await.unwrap().unwrap_err();
+    assert_eq!((refused.status, refused.code.as_str()), (403, "FORBIDDEN"));
+    assert!(refused.message.contains("no such app"), "{refused}");
+    assert_eq!(g.status().last_log, before, "nothing was proposed");
+    for n in &nodes {
+        n.stop_move_at(None, false);
+    }
 }
