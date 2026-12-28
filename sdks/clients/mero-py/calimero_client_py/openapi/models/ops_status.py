@@ -29,7 +29,9 @@ class OpsStatus:
     (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter
     (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app
     declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left
-    out without one), and an item's `backup` the app's newest backup there, while this node backs the app up.
+    out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. An item's
+    `difference` says that the app's replicas' states differed and the operator has not decided which is right (`POST
+    /ops/apps/{app}/digest-difference`).
 
         Attributes:
             node (int):
