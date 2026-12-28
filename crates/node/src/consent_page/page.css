@@ -14,10 +14,6 @@ a { color: var(--link); text-underline-offset: 2px; }
 .bar { background: var(--bg); }
 .bar-in { max-width: 31rem; margin: 0 auto; padding: .9rem 1rem .25rem; display: flex; flex-direction: column; align-items: flex-start; gap: .55rem; }
 .brand .logo { display: block; height: 20px; width: auto; color: var(--ink); }
-.host-check { display: flex; align-items: center; gap: .45rem; font-size: .8rem; color: var(--muted); min-width: 0; }
-.host-check .lock { flex: none; color: var(--ok); }
-.host-check span { min-width: 0; overflow-wrap: anywhere; }
-.host-check strong { color: var(--ink); font-weight: 650; }
 
 main { max-width: 31rem; margin: 0 auto; padding: .75rem 1rem 2rem; }
 .sheet { background: var(--card); border: 1px solid var(--line); border-radius: 1.25rem; padding: 1.4rem 1.25rem 1rem; box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 16px 40px -28px rgba(0,0,0,.35); }
