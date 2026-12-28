@@ -12,6 +12,7 @@ use calimero_node::system::shard::{SYSTEM_GROUP, TENANT_GROUP_BASE};
 use calimero_node::system::{MoveStep, SystemCmd};
 use calimero_node::testing::{self, RemovalStep};
 use serde_json::json;
+use tokio::task::JoinSet;
 
 use crate::harness;
 
@@ -26,14 +27,14 @@ const FOUNDED: std::time::Duration = std::time::Duration::from_secs(30);
 const ORGS: usize = 6;
 
 /// The voters of `org`'s tenant group once it has `count`, as the first running node that hosts
-/// it sees them.
+/// it sees them; not one removed from the cluster, whose copy stays as it was.
 async fn voters_of(c: &Cluster, org: &str, count: usize) -> Vec<u64> {
     harness::poll::eventually(FOUNDED, "the organization's group has its voters", || {
-        let seen: Vec<Option<Vec<u64>>> = c
-            .nodes
-            .iter()
-            .flatten()
-            .map(|r| r.node.tenant_voters(org))
+        let running = || c.nodes.iter().flatten().map(|r| &r.node);
+        let removed = |id: u64| running().any(|n| n.sys(|s| s.fleet.removed_nodes.contains(&id)));
+        let seen: Vec<Option<Vec<u64>>> = running()
+            .filter(|n| !removed(n.config.node_id))
+            .map(|n| n.tenant_voters(org))
             .collect();
         let found = seen.iter().flatten().find(|v| v.len() == count).cloned();
         std::future::ready(found.ok_or_else(|| format!("{org}: each node sees {seen:?}")))
@@ -266,9 +267,12 @@ async fn an_upload_waits_for_an_organizations_first_leader() {
     let voters = voters_of(&c, &org, 3).await;
     let mut outside = c.nodes.iter().flatten();
     let outside = outside.position(|r| !voters.contains(&r.node.config.node_id));
-    let at = c.client(outside.unwrap());
+    let at = Arc::new(c.client(outside.unwrap()));
     at.use_session(alice.session().await.unwrap()).await;
-    let upload = || async { at.packages().upload(release("0.1.0"), Some(&org)).await };
+    let upload = || {
+        let (at, org) = (Arc::clone(&at), org.clone());
+        async move { at.packages().upload(release("0.1.0"), Some(&org)).await }
+    };
     let asked = std::time::Instant::now();
     let early = upload().await;
     let took = asked.elapsed();
@@ -281,11 +285,22 @@ async fn an_upload_waits_for_an_organizations_first_leader() {
         took >= wait && took < wait * 2,
         "answered after {took:?}, not at the deadline"
     );
-    let (waited, ()) = tokio::join!(upload(), async {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // An election may outlast one upload's wait: one is asked every so often until the group is
+    // led, so the last has most of its wait left then.
+    let led = || c.nodes.iter().flatten().any(|r| r.node.leads_org(&org));
+    let (mut uploads, mut every) = (JoinSet::new(), tokio::time::interval(wait / 5));
+    let deadline = tokio::time::Instant::now() + FOUNDED;
+    loop {
+        let now = every.tick().await;
+        if led() {
+            break;
+        }
+        assert!(now < deadline, "the group got no leader");
+        let _asked = uploads.spawn(upload());
         hold(false);
-    });
-    assert!(waited.is_ok(), "{:?}", waited.err());
+    }
+    let answers = uploads.join_all().await;
+    assert!(answers.iter().any(Result::is_ok), "{answers:?}");
 }
 
 /// On a 5-node cluster whose five nodes all vote in the system group, new organizations' groups
