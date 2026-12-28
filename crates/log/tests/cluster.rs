@@ -4849,8 +4849,11 @@ mod held_logs {
 
     fn read(engine: &Engine, after: u64) -> Option<Vec<u64>> {
         match engine.applied_entries(1, Some(after), usize::MAX).unwrap() {
-            LogRead::Entries(e) => Some(e.iter().map(|e| e.log_id.index).collect()),
+            LogRead::Entries { entries, .. } => {
+                Some(entries.iter().map(|e| e.log_id.index).collect())
+            }
             LogRead::Cut => None,
+            LogRead::Behind => panic!("not applied here"),
         }
     }
 
@@ -4953,6 +4956,38 @@ mod held_logs {
         assert_eq!(read(&c.on(1), next), Some(vec![]));
         let after = c.put("n", "after").await;
         assert_eq!(read(&c.on(1), next), Some(vec![after]));
+    }
+
+    /// What was proven is said of the state it was proven of alone, also after a restart.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_last_index_proven_goes_with_the_state() {
+        let mut c = DiskCluster::new(1).await;
+        let _first = c.put("n", "first").await;
+        let last = c.put("n", "last").await;
+        let proven = |c: &DiskCluster| c.groups[&1].digests_after(0).unwrap().proven;
+        let applied = |c: &DiskCluster| c.groups[&1].digests().unwrap().applied;
+        let at = applied(&c);
+        assert_eq!((at.index, proven(&c)), (last, None));
+        let other = calimero_log::DigestAt {
+            digest: calimero_log::StateDigest::default(),
+            ..at
+        };
+        c.groups[&1].note_proven(other).unwrap();
+        assert_eq!(proven(&c), None, "not of this state");
+        c.groups[&1].note_proven(at).unwrap();
+        assert_eq!(proven(&c), Some(last));
+        let _group = c.restart(1).await;
+        assert_eq!(proven(&c), Some(last));
+        let _leads = c.leader().await;
+
+        let row = PortableRow::Plain {
+            key: b"n".to_vec(),
+            value: b"restored".to_vec(),
+        };
+        let _rows = c.groups[&1].replace_state_rows(|put| put(row)).unwrap();
+        assert_eq!(proven(&c), None, "another state");
+        c.groups[&1].note_proven(at).unwrap();
+        assert_eq!(proven(&c), None, "of the state before, noted late");
     }
 
     /// A follower that was down for long gets the state, and none of the entries before it.

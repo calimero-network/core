@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::hash::{BuildHasher, RandomState};
 use std::ops::RangeInclusive;
 
 use calimero_log::digest::DIGEST_EVERY;
@@ -55,15 +56,15 @@ pub enum Outcome {
 type Answers = BTreeMap<GroupId, BTreeMap<NodeId, Heard>>;
 
 /// The latest state `own`'s node and a majority of `voters` had alike. A state from a snapshot taken
-/// after `after`, the last index proven, repeats another's: it counts only when every voter agrees.
+/// after the last index `own`'s state was proven at repeats another's: it counts only when every voter
+/// agrees.
 #[must_use]
 pub fn prove(
     own: &Heard,
     others: &BTreeMap<NodeId, Heard>,
     voters: &[BTreeSet<NodeId>],
-    after: Option<u64>,
 ) -> Outcome {
-    prove_within(own, others, voters, after, &(0..=u64::MAX))
+    prove_within(own, others, voters, own.proven, &(0..=u64::MAX))
 }
 
 /// [`prove`] of the state a full copy has at `at`: at that index, or, as replicas record a digest
@@ -72,10 +73,11 @@ fn prove_copy(
     own: &Heard,
     others: &BTreeMap<NodeId, Heard>,
     voters: &[BTreeSet<NodeId>],
-    after: Option<u64>,
     at: u64,
 ) -> Outcome {
-    let within = |range| prove_within(own, others, voters, after, &range);
+    // A replica that took its state over after `at` may repeat what the copy says.
+    let proven = own.proven.map(|p| p.min(at));
+    let within = |range| prove_within(own, others, voters, proven, &range);
     let here = within(at..=at);
     if here != Outcome::NotYet {
         return here;
@@ -89,12 +91,13 @@ fn prove_copy(
     within(at + 1..=at.saturating_add(DIGEST_EVERY))
 }
 
-/// [`prove`] of a state at an index in `range` alone; a difference counts wherever it is.
+/// [`prove`] of a state at an index in `range` alone, `own`'s taken as last proven at `proven`; a
+/// difference counts wherever it is.
 fn prove_within(
     own: &Heard,
     others: &BTreeMap<NodeId, Heard>,
     voters: &[BTreeSet<NodeId>],
-    after: Option<u64>,
+    proven: Option<u64>,
     range: &RangeInclusive<u64>,
 ) -> Outcome {
     let everyone: BTreeSet<NodeId> = voters.iter().flatten().copied().collect();
@@ -122,7 +125,7 @@ fn prove_within(
     }
     let counts = |node: &NodeId| {
         let installed = heard[node].digests.installed;
-        installed.is_some_and(|at| at <= after.unwrap_or(0))
+        installed.is_some_and(|at| at <= proven.unwrap_or(0))
     };
     let in_range = by_index
         .into_iter()
@@ -168,7 +171,8 @@ fn end_of(own: &Heard, others: &BTreeMap<NodeId, Heard>) -> Option<LogId> {
     })
 }
 
-/// Which of `wanted` to ask each voter but `me` for, as `own` names them.
+/// Which of `wanted` to ask each voter but `me` for, as `own` names them: from any one on, so that a
+/// slow voter does not leave out the same ones every time.
 fn asks_of(
     me: NodeId,
     own: &BTreeMap<GroupId, Heard>,
@@ -183,6 +187,10 @@ fn asks_of(
             }
         }
     }
+    for groups in asks.values_mut() {
+        let any = usize::try_from(RandomState::new().hash_one(0) >> 32).unwrap_or(0) % groups.len();
+        groups.rotate_left(any);
+    }
     asks
 }
 
@@ -193,21 +201,20 @@ fn not_led(own: &BTreeMap<GroupId, Heard>, groups: &[GroupId]) -> Vec<(GroupId, 
     others.map(|g| (*g, u64::MAX)).collect()
 }
 
-/// Ask one voter for `groups`, each with the index after which its digests are wanted, until it has
-/// said all, `post` answers `None` or it is `until`.
+/// Ask one voter for `groups`, in their order, each with the index after which its digests are
+/// wanted, until it has said all, `post` answers `None` or it is `until`.
 async fn ask_all<F: Future<Output = Option<DigestsAnswer>>>(
     groups: Vec<(GroupId, u64)>,
     until: Instant,
     post: impl Fn(DigestsAsk) -> F,
 ) -> BTreeMap<GroupId, Heard> {
     let mut heard = BTreeMap::new();
-    let mut left: BTreeMap<GroupId, u64> = groups.into_iter().collect();
+    let mut left = groups;
     while !left.is_empty() {
-        let after: BTreeMap<GroupId, u64> = (left.iter().map(|(g, a)| (*g, *a)))
-            .take(DIGEST_GROUPS_PER_ASK)
-            .collect();
+        let next = &left[..left.len().min(DIGEST_GROUPS_PER_ASK)];
+        let after: BTreeMap<GroupId, u64> = next.iter().copied().collect();
         let ask = DigestsAsk {
-            groups: after.keys().copied().collect(),
+            groups: next.iter().map(|(g, _)| *g).collect(),
             after: after.clone(),
         };
         let Ok(Some(answer)) = tokio::time::timeout_at(until, post(ask)).await else {
@@ -217,7 +224,7 @@ async fn ask_all<F: Future<Output = Option<DigestsAnswer>>>(
         if answer.rest.len() >= after.len() {
             break;
         }
-        left.retain(|g, _| !after.contains_key(g) || answer.rest.contains(g));
+        left.retain(|(g, _)| !after.contains_key(g) || answer.rest.contains(g));
         let asked = answer.groups.into_iter();
         heard.extend(asked.filter(|(g, _)| after.contains_key(g)));
     }
@@ -225,8 +232,9 @@ async fn ask_all<F: Future<Output = Option<DigestsAnswer>>>(
 }
 
 impl Node {
-    /// Whether a state of each of `groups` is proven, given the last index proven before. Every voter
-    /// is asked at once, for all of them, and waited for no longer than `DIGEST_WAIT`.
+    /// Whether a state of each of `groups` is proven. The index beside a group only says after which
+    /// one its digests are wanted: what was proven of the state here before, this node knows itself.
+    /// Every voter is asked at once, for all of them, and waited for no longer than `DIGEST_WAIT`.
     pub async fn prove_groups(
         &self,
         groups: &[(GroupId, Option<u64>)],
@@ -235,32 +243,36 @@ impl Node {
         let own = self.heard_here_of(&wanted).await;
         let heard = self.ask_voters(&own, &wanted).await;
         let none = BTreeMap::new();
-        let outcome = |(group, after): &(GroupId, Option<u64>)| {
+        let outcome = |(group, _): &(GroupId, Option<u64>)| {
             let outcome = own.get(group).map_or(Outcome::NotYet, |own| {
-                prove(own, heard.get(group).unwrap_or(&none), &own.voters, *after)
+                prove(own, heard.get(group).unwrap_or(&none), &own.voters)
             });
+            if let Outcome::Proven(proof) = &outcome {
+                self.note_proven(*group, proof.at);
+            }
             (*group, outcome)
         };
         groups.iter().map(outcome).collect()
     }
 
-    /// Whether the full copy each of `groups` has at an index is proven ([`prove_copy`]), given the
-    /// last index of the group proven before.
+    /// Whether the full copy each of `groups` has at an index is proven ([`prove_copy`]).
     pub(super) async fn prove_copies_at(
         &self,
-        groups: &[(GroupId, u64, Option<u64>)],
+        groups: &[(GroupId, u64)],
     ) -> BTreeMap<GroupId, Outcome> {
         let from = |at: u64| at.saturating_sub(DIGEST_EVERY + 1);
-        let wanted: Vec<_> = (groups.iter().map(|(g, at, _)| (*g, from(*at)))).collect();
+        let wanted: Vec<_> = (groups.iter().map(|(g, at)| (*g, from(*at)))).collect();
         let own = self.heard_here_of(&wanted).await;
         let heard = self.ask_voters(&own, &wanted).await;
         let none = BTreeMap::new();
-        let outcome = |(group, at, after): &(GroupId, u64, Option<u64>)| {
+        let outcome = |(group, at): &(GroupId, u64)| {
             let own = own.get(group)?;
             let others = heard.get(group).unwrap_or(&none);
-            // A replica that took its state over later may repeat what the copy says.
-            let after = after.map(|a| a.min(*at));
-            Some((*group, prove_copy(own, others, &own.voters, after, *at)))
+            let outcome = prove_copy(own, others, &own.voters, *at);
+            if let Outcome::Proven(proof) = &outcome {
+                self.note_proven(*group, proof.at);
+            }
+            Some((*group, outcome))
         };
         groups.iter().filter_map(outcome).collect()
     }

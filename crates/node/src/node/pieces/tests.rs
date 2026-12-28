@@ -437,9 +437,10 @@ fn a_log_is_read_in_steps_until_its_end_or_the_deadline() {
         read: Box::new(|after| {
             asked.borrow_mut().push(after);
             let next = after.map_or(0, |a| a + 1);
-            Ok(LogRead::Entries(
-                (next..next + 2).map(|i| entry(1, i, None)).collect(),
-            ))
+            Ok(LogRead::Entries {
+                entries: (next..next + 2).map(|i| entry(1, i, None)).collect(),
+                applied: 4,
+            })
         }),
         after: None,
         last: 4,

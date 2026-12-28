@@ -203,13 +203,20 @@ pub struct Applied<M> {
     /// [`crate::digest::DIGEST_EVERY`] this node applied, oldest first.
     pub recorded: Recorded,
     /// From which index on a disk machine's state came from its entries ([`Installed`]), when known.
-    pub(crate) installed: Option<u64>,
+    pub(crate) installed: Option<Installed>,
 }
 
 impl<M> Applied<M> {
     #[must_use]
     pub fn applied_index(&self) -> u64 {
         self.last_applied.map_or(0, |l| l.index)
+    }
+
+    pub(crate) fn digest_at(&self) -> DigestAt {
+        DigestAt {
+            index: self.applied_index(),
+            digest: self.digest,
+        }
     }
 }
 
@@ -270,28 +277,25 @@ pub(crate) const DIGEST_META: &str = "digest";
 /// The `meta` row there from a replace until its state is handed on ([`crate::Group::hand_on_replaced`]).
 pub(crate) const REPLACED_META: &str = "replaced";
 
-/// The snapshot the state `generation` came from, as recorded; a state nothing was applied to yet
-/// is recorded as built from the group's first entry.
+/// Where the state `generation` came from, as recorded. One that a release without the row left
+/// came from here on: it lies at or after any snapshot that release installed, and after a state that
+/// it put in place. One nothing was applied to yet is built from the group's first entry.
 fn load_installed(
     db: &Db,
     group: GroupId,
     generation: u32,
     applied: Option<LogId>,
-) -> eyre::Result<Option<u64>> {
-    if let Some(from) = db.get_meta::<Installed>(group, INSTALLED_META)? {
-        return Ok((from.generation == generation).then_some(from.index));
+) -> eyre::Result<Installed> {
+    let row = db.get_meta::<Installed>(group, INSTALLED_META)?;
+    if let Some(from) = row.filter(|from| from.generation == generation) {
+        return Ok(from);
     }
-    if applied.is_some() {
-        return Ok(None);
-    }
+    let applied = applied.map_or(0, |at| at.index.max(1));
+    let from = Installed::new(applied + u64::from(row.is_some()), generation);
     let mut tx = Transaction::default();
-    let from = Installed {
-        index: 0,
-        generation,
-    };
     db.stage_meta(&mut tx, group, INSTALLED_META, &from)?;
     db.commit(&tx, false)?;
-    Ok(Some(0))
+    Ok(from)
 }
 
 /// The digest and size of a group generation's state rows, taken from all of them: for a
@@ -632,7 +636,7 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
                 );
             }
         }
-        st.installed = load_installed(db, group, generation, applied.last_applied)?;
+        st.installed = Some(load_installed(db, group, generation, applied.last_applied)?);
     }
     // Not known, the state may be large: counted once the group runs.
     st.size = bytes.map_or_else(|| st.size.forget(), |b| st.size.reset(b));
@@ -1217,10 +1221,8 @@ impl<M: Machine> StateMachine<M> {
             index: meta.last_log_id.map_or(0, |l| l.index),
             digest,
         };
-        let from = Installed {
-            index: at.index,
-            generation: next,
-        };
+        // Never 0, which says that the state was built here from the first entry.
+        let from = Installed::new(at.index.max(1), next);
         if !M::IN_MEMORY {
             db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
             db.stage_meta(&mut switch, group, INSTALLED_META, &from)?;
@@ -1234,7 +1236,7 @@ impl<M: Machine> StateMachine<M> {
         st.recorded.clear();
         if !M::IN_MEMORY {
             st.digest = digest;
-            st.installed = Some(from.index);
+            st.installed = Some(from);
             if at.index.is_multiple_of(DIGEST_EVERY) {
                 st.recorded.record(at, Instant::now());
             }
@@ -1638,11 +1640,8 @@ fn replace_state_with<M: Machine>(
             digest,
         };
         db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
-        let from = Installed {
-            // The entry at that index gave another state.
-            index: at.index + 1,
-            generation: next,
-        };
+        // The entry at that index gave another state.
+        let from = Installed::new(at.index + 1, next);
         db.stage_meta(&mut switch, group, INSTALLED_META, &from)?;
         let size = st.size.reset(bytes);
         stage_state_bytes(db, &mut switch, group, at.index, size)?;
@@ -1653,7 +1652,7 @@ fn replace_state_with<M: Machine>(
         // Another state at the same index: what was recorded before no longer holds.
         st.digest = digest;
         st.recorded.clear();
-        st.installed = Some(from.index);
+        st.installed = Some(from);
     }
     db.drop_generation(group, old)?;
     if let Some(served) = served {

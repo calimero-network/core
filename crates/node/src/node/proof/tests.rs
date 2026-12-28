@@ -25,6 +25,7 @@ fn says(node: NodeId, digests: &[(u64, &str)]) -> Heard {
         committed: None,
         last: None,
         voters: Vec::new(),
+        proven: None,
     }
 }
 
@@ -241,6 +242,10 @@ fn a_state_is_proven_by_a_majority_of_the_voters_that_had_it() {
     ];
     for (why, own, others, voters, after, is) in cases {
         let voters = sets(voters);
+        let own = Heard {
+            proven: after,
+            ..own
+        };
         let digests: BTreeMap<_, _> = (others.iter().chain([&own]))
             .map(|h| (h.node, h.digests.at()))
             .collect();
@@ -262,7 +267,7 @@ fn a_state_is_proven_by_a_majority_of_the_voters_that_had_it() {
                 digests: (of.iter().map(|n| (*n, digests[n][&index]))).collect(),
             },
         };
-        assert_eq!(prove(&own, &others, &voters, after), expected, "{why}");
+        assert_eq!(prove(&own, &others, &voters), expected, "{why}");
     }
 }
 
@@ -366,9 +371,34 @@ fn every_other_voter_is_asked_for_the_groups_this_node_hosts() {
         ..says(1, &[(16, "s")])
     };
     let own = [(7, hosted(&[&[1, 2], &[1, 2, 3]])), (8, hosted(&[&[1, 3]]))].into();
-    let asks = asks_of(1, &own, &[(7, 32), (8, 0), (9, 0)]);
+    let mut asks = asks_of(1, &own, &[(7, 32), (8, 0), (9, 0)]);
+    asks.values_mut().for_each(|groups| groups.sort_unstable());
     let expected = [(2, vec![(7, 32)]), (3, vec![(7, 32), (8, 0)])];
     assert_eq!(asks, expected.into());
+}
+
+/// A voter that answers only the first ask in time has answered every group after some passes.
+#[tokio::test(start_paused = true)]
+async fn a_slow_voter_leaves_out_other_groups_each_time() {
+    let hosted = Heard {
+        voters: sets(&[&[1, 2]]),
+        ..says(1, &[(16, "s")])
+    };
+    let wanted: Vec<_> = (0..8).map(|g| (g, 0)).collect();
+    let own = wanted.iter().map(|(g, _)| (*g, hosted.clone())).collect();
+    let mut said = BTreeSet::new();
+    for _pass in 0..200 {
+        let asks = asks_of(1, &own, &wanted).remove(&2).unwrap();
+        let first = asks[0].0;
+        let slow = |ask: DigestsAsk| async move {
+            tokio::time::sleep(DIGEST_WAIT * 2 / 3).await;
+            Some(answer_of(&ask, 1))
+        };
+        let heard = ask_all(asks, Instant::now() + DIGEST_WAIT, slow).await;
+        assert!(heard.into_keys().eq([first]));
+        let _new = said.insert(first);
+    }
+    assert!(said.into_iter().eq(0..8));
 }
 
 #[test]
@@ -455,16 +485,11 @@ async fn a_voter_is_waited_for_once_however_many_asks_it_takes() {
 fn a_copy_is_proven_at_its_index_or_on_both_sides_of_it() {
     let voters = sets(&[&[1, 2, 3]]);
     let all = |node| says(node, &[(16, "s"), (32, "s"), (48, "s"), (50, "s")]);
-    let ask = |own: Heard, other: Heard, at| match prove_copy(
-        &own,
-        &[(2, other)].into(),
-        &voters,
-        None,
-        at,
-    ) {
-        Outcome::Proven(p) => Ok(p.at.index),
-        other => Err(other),
-    };
+    let ask =
+        |own: Heard, other: Heard, at| match prove_copy(&own, &[(2, other)].into(), &voters, at) {
+            Outcome::Proven(p) => Ok(p.at.index),
+            other => Err(other),
+        };
     assert_eq!(
         ask(all(1), all(2), 50),
         Ok(50),
@@ -472,6 +497,15 @@ fn a_copy_is_proven_at_its_index_or_on_both_sides_of_it() {
     );
     assert_eq!(ask(all(1), all(2), 32), Ok(32));
     assert_eq!(ask(all(1), all(2), 40), Ok(48), "between two");
+    // One that took its state over later may repeat this one's, wherever this one was proven since.
+    for (installed, proven) in [(32, Ok(32)), (33, Err(Outcome::NotYet))] {
+        let trusted = Heard {
+            proven: Some(50),
+            ..all(1)
+        };
+        let other = from_snapshot(all(2), Some(installed));
+        assert_eq!(ask(trusted, other, 32), proven, "from {installed}");
+    }
     // Only one side of it.
     let before = says(2, &[(16, "s"), (32, "s")]);
     assert_eq!(ask(all(1), before, 40), Err(Outcome::NotYet));

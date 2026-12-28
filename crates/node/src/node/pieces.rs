@@ -232,6 +232,8 @@ struct Base {
 enum Next {
     New(New),
     Base(Base),
+    /// The state here is one from before the mark: there is no telling yet what came after it.
+    Nothing,
 }
 
 /// The entries after an app's mark.
@@ -721,8 +723,8 @@ impl Iterator for Entries<'_> {
         }
         if self.at_hand.as_slice().is_empty() {
             match (self.read)(self.after) {
-                Ok(LogRead::Entries(entries)) => self.at_hand = entries.into_iter(),
-                Ok(LogRead::Cut) => {
+                Ok(LogRead::Entries { entries, .. }) => self.at_hand = entries.into_iter(),
+                Ok(LogRead::Cut | LogRead::Behind) => {
                     return Some(Err(eyre::eyre!("the log was cut while it was read")))
                 }
                 Err(e) => return Some(Err(e)),
@@ -793,7 +795,7 @@ impl Node {
         known.or_else(|| {
             let read = off_workers(|| self.engine.applied_entries(g.id(), index.checked_sub(1), 1));
             match read {
-                Ok(LogRead::Entries(e)) => e.first().map(|e| e.log_id),
+                Ok(LogRead::Entries { entries, .. }) => entries.first().map(|e| e.log_id),
                 _ => None,
             }
         })
@@ -1183,6 +1185,7 @@ impl Node {
             match self.next_of(&of, &group, chain, digests, &listed)? {
                 Next::New(new) => (Some(new), None),
                 Next::Base(base) => (None, Some(base)),
+                Next::Nothing => (None, None),
             }
         };
         let last = (new.as_ref().map(|n| n.last))
@@ -1215,19 +1218,22 @@ impl Node {
         let mut before = chain.mark;
         let new_group = before.is_none() && self.is_new(of, g);
         let mut gap = false;
-        let reaches = |from: Option<LogId>| -> eyre::Result<bool> {
-            let read = self
-                .engine
-                .applied_entries(g.id(), from.map(|b| b.index), 1)?;
-            Ok(matches!(read, LogRead::Entries(e) if !e.is_empty()))
+        let read = |from: Option<LogId>| {
+            let from = from.map(|b| b.index);
+            self.engine.applied_entries(g.id(), from, 1)
         };
-        if !reaches(before)? {
+        let some = |read: &LogRead| matches!(read, LogRead::Entries { entries, .. } if !entries.is_empty());
+        let first = read(before)?;
+        if matches!(first, LogRead::Behind) {
+            return Ok(Next::Nothing);
+        }
+        if !some(&first) {
             gap = chain.mark.is_some();
             warn!(app = %of.app, "the log does not reach back to the last pack");
             // Anew: the engine may have let go of this one.
             self.release_log(g.id());
             before = g.metrics().purged;
-            if before.is_none() || !reaches(before)? {
+            if before.is_none() || !some(&read(before)?) {
                 let at = g.metrics().last_applied;
                 let at = at.ok_or_else(|| eyre::eyre!("an app without an entry"))?;
                 return Ok(Next::Base(Base { at, gap, new_group }));
@@ -1281,7 +1287,7 @@ impl Node {
         let m = g.metrics();
         // The first is the members a group begins with, which no leader wrote.
         match self.engine.applied_entries(g.id(), Some(0), 1) {
-            Ok(LogRead::Entries(e)) => e.first().is_some_and(|e| {
+            Ok(LogRead::Entries { entries, .. }) => entries.first().is_some_and(|e| {
                 e.log_id.leader_id.node_id == self.config.node_id
                     && m.last_applied
                         .is_some_and(|l| l.leader_id == e.log_id.leader_id)
@@ -1433,23 +1439,23 @@ impl Node {
 
     /// Puts the proof of each of its full copies that waits for one beside it.
     async fn prove_copies(&self, dir: &Path) -> Vec<(String, eyre::Report)> {
-        let waiting: Vec<(History, Option<u64>, Copied)> = {
+        let waiting: Vec<(History, Copied)> = {
             let state = self.pieces.state();
             let copies = state
                 .chains
                 .iter()
-                .filter_map(|(of, c)| Some((of, c.proven_at(), c.copy.as_ref()?)));
+                .filter_map(|(of, c)| Some((of, c.copy.as_ref()?)));
             let waiting = copies
-                .filter(|(_, _, c)| !c.proven && c.digest_version == DIGEST_VERSION)
+                .filter(|(_, c)| !c.proven && c.digest_version == DIGEST_VERSION)
                 .filter(|(of, ..)| !self.may_differ(of.group));
-            let waiting = waiting.map(|(of, after, c)| (of.clone(), after, c.clone()));
+            let waiting = waiting.map(|(of, c)| (of.clone(), c.clone()));
             waiting.collect()
         };
-        let asks = (waiting.iter()).map(|(of, after, c)| (of.group, c.last.index, *after));
+        let asks = (waiting.iter()).map(|(of, c)| (of.group, c.last.index));
         let mut proofs = self.prove_copies_at(&asks.collect::<Vec<_>>()).await;
         self.note_differences(&proofs);
         let mut failed = Vec::new();
-        for (of, _, copied) in waiting {
+        for (of, copied) in waiting {
             let Some(Outcome::Proven(proof)) = proofs.remove(&of.group) else {
                 continue;
             };
@@ -1603,7 +1609,7 @@ impl Node {
         // Never before the state was this one: a build would take the log for further than it was.
         let at = self.backup_clock();
         // Before the copy is written: the replicas know a digest for a few minutes only.
-        let mut asked = self.prove_copies_at(&[(g.id(), index, None)]).await;
+        let mut asked = self.prove_copies_at(&[(g.id(), index)]).await;
         self.note_differences(&asked);
         let proof = match asked.remove(&g.id()) {
             Some(Outcome::Proven(proof)) if proof.at.index == index => Some(proof),

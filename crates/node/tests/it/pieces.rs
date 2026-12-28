@@ -405,8 +405,10 @@ fn build_as(
 fn copies(node: &Node, app: &str) -> Vec<CopyManifest> {
     let dir = node.config.backup_dir.as_ref().unwrap();
     let names = copy::names(&dir.join(app)).unwrap();
+    // The manifest comes last: without it a copy is not written yet.
+    let written = |name: &&String| dir.join(app).join(format!("{name}.manifest")).exists();
     let look = |name: &String| Copy::look(dir, node.cluster_key(), app, name, "99.0.0").unwrap();
-    names.iter().filter_map(look).collect()
+    names.iter().filter(written).filter_map(look).collect()
 }
 
 /// [`pass`], and the full copies that are due after it.
@@ -946,7 +948,7 @@ async fn packs_stop_below_fifteen_percent_of_free_disk_and_copies_below_five() {
     w.write(1).await;
     // The program that takes the files away works all along.
     testing::disk_free(&dir, 4);
-    pass(&node, START).await.unwrap();
+    assert!(pass(&node, START).await.is_err(), "no whole state fits");
     assert_eq!(files(&node).len(), 0);
     assert_eq!(status(&w, &node).await.reason.as_deref(), Some("lowDisk"));
     let stopped = "calimero_backup_pieces_stopped";
