@@ -1245,6 +1245,14 @@ impl Node {
         files::set_hold(&self.probes.judge_hold)
     }
 
+    /// Holds the next logged call on this node after its last check, before it is proposed. Tests
+    /// only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn hold_next_proposal(&self) -> files::Hold {
+        files::set_hold(&self.probes.propose_hold)
+    }
+
     /// Holds the next blob deletion on this node after its checks, before it deletes. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -3145,6 +3153,8 @@ impl Node {
                 event_budget: self.event_budget(m),
             })
         };
+        #[cfg(feature = "testing")]
+        files::checkpoint(&self.probes.propose_hold).await;
         // Built before the calls ahead of it commit; every replica refuses such a call on a
         // state it did not run on (`CallEntry::base_digest`).
         let proposed = g
