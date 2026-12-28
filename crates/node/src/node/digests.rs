@@ -26,7 +26,7 @@ use calimero_log::{
 };
 use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use super::Node;
 use crate::app::AppMachine;
@@ -232,7 +232,8 @@ impl Node {
             |g| g.note_proven(at),
         );
         if let Err(e) = noted {
-            tracing::warn!(group, error = %e, "the last index a state was proven at was not kept");
+            let error_kind = crate::log_safe::kind(e.as_ref());
+            warn!(group, %error_kind, "the last index a state was proven at was not kept");
         }
     }
 
