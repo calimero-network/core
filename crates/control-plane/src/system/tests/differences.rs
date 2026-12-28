@@ -9,8 +9,8 @@ use crate::system::{
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const C: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
-/// How many histories [`no_difference_is_lost`] makes up, and how long each is.
-const CASES: u64 = 3000;
+/// How many histories each test of [`no_difference_is_lost`] makes up, and how long each is.
+const CASES: u64 = 500;
 const STEPS: usize = 40;
 
 fn digests(of: &[(u64, &str)]) -> BTreeMap<u64, String> {
@@ -815,12 +815,12 @@ impl Told {
 /// reports that come late or that nobody could confirm, false agreements and an operator who decides
 /// late: each true report is shown when it comes, or was decided at its index or later, or is a node
 /// found wrong that nothing said was right since.
-#[test]
-fn no_difference_is_lost() {
+fn no_difference_is_lost(first: u64) {
     use crate::system::differences::{decide, note_agreement, report};
     let hex = |of: u64| format!("{of:064x}");
     let (mut shown, mut hidden) = (0_u32, 0_u32);
-    for seed in 0..CASES {
+    let founded = proven_cluster().0.state;
+    for seed in first..first + CASES {
         let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
         let mut roll = |below: u64| {
             random ^= random << 13;
@@ -828,8 +828,7 @@ fn no_difference_is_lost() {
             random ^= random << 17;
             random % below
         };
-        let (machine, ..) = proven_cluster();
-        let mut state = machine.state;
+        let mut state = founded.clone();
         // By node, what is wrong with its state: 0 is right.
         let mut now = BTreeMap::from([(1_u64, 0_u64), (2, 0), (3, 0)]);
         let mut right_since = BTreeMap::from([(1_u64, 0_u64), (2, 0), (3, 0)]);
@@ -964,3 +963,24 @@ fn no_difference_is_lost() {
         "{shown} shown, {hidden} hidden"
     );
 }
+
+/// One test per 500 seeds, so each stays within CI's per-test time.
+macro_rules! no_difference_is_lost {
+    ($($name:ident = $first:literal),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                no_difference_is_lost($first);
+            }
+        )*
+    };
+}
+
+no_difference_is_lost!(
+    no_difference_is_lost_from_seed_0 = 0,
+    no_difference_is_lost_from_seed_500 = 500,
+    no_difference_is_lost_from_seed_1000 = 1000,
+    no_difference_is_lost_from_seed_1500 = 1500,
+    no_difference_is_lost_from_seed_2000 = 2000,
+    no_difference_is_lost_from_seed_2500 = 2500
+);
