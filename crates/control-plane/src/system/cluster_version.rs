@@ -179,6 +179,9 @@ pub enum Feature {
     /// a week, which an older node does not read. Nothing is refused for it. Only together with the
     /// clean-up of uploaded packs: a program that copies them away stops at too many files.
     BackupPieces,
+    /// A live refresh token is forgotten a day after its expiry (`Sessions::forget_expired`). An
+    /// apply rule, judged by the version the session's own group logged; nothing is refused.
+    ExpiredSignIns,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -224,6 +227,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::NamedRestorePoints,
     Feature::ProvenHistory,
     Feature::BackupPieces,
+    Feature::ExpiredSignIns,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -275,6 +279,7 @@ impl Feature {
             Self::NamedRestorePoints => "namedRestorePoints",
             Self::ProvenHistory => "provenHistory",
             Self::BackupPieces => "backupPieces",
+            Self::ExpiredSignIns => "expiredSignIns",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -338,6 +343,8 @@ impl Feature {
             Self::ProvenHistory => "1.0.16",
             // Above 1.0.16, which builds without the writer of pieces advertise.
             Self::BackupPieces => "1.0.17",
+            // Above 1.0.17, the newest version a feature built beside it already takes.
+            Self::ExpiredSignIns => "1.0.18",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

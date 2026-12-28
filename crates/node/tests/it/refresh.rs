@@ -676,6 +676,85 @@ async fn an_exchange_does_not_wait_for_the_groups_marks_on_a_node_that_is_behind
     assert!(took < SYSTEM_WRITE_TIMEOUT, "{took:?}");
 }
 
+/// Puts token `hash` beside `record`'s in its session: one that expired two days ago.
+fn expired_beside(record: &mut calimero_node::types::RefreshRecord, hash: &str) -> SystemCmd {
+    record.expires_at = calimero_node::types::now_secs() - 2 * 24 * 60 * 60;
+    record.opened_at = record.issued_at();
+    SystemCmd::PutSession {
+        hash: hash.into(),
+        record: record.clone(),
+        exchanged: false,
+    }
+}
+
+/// An expired token the others forgot is no second use of it on a node that still held it: its
+/// session goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_expired_token_forgotten_elsewhere_ends_no_session_on_a_node_that_is_behind() {
+    use calimero_node::system::shard::{refresh_prefix, refresh_shard, session_group};
+
+    let (c, leader, asking, session) = signed_in_beside_the_leader().await;
+    crate::tenant_shards::raise_cluster_version(&c).await;
+    let k = refresh_shard(&session.refresh_token).unwrap();
+    let mut old = session.clone();
+    old.refresh_token = format!("{}{}", refresh_prefix(k), "A".repeat(43));
+    let hash = refresh_hash(&old.refresh_token);
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let live = refresh_hash(&session.refresh_token);
+    let mut record = node(leader).refresh_record(&live).unwrap();
+    let put = expired_beside(&mut record, &hash);
+    let _put = node(leader).sys_write(&put).await.unwrap();
+    let held = |i: usize| node(i).refresh_record(&hash).is_some();
+    until(EVENTUALLY, "every node holds it", || (0..3).all(held)).await;
+
+    testing::hold_raft(&c.urls[asking], session_group(k), true);
+    let owner = holding(&c, leader, session).await;
+    let _next = owner.refresh().await.unwrap();
+    until(EVENTUALLY, "the others forgot it", || {
+        (0..3).all(|i| held(i) == (i == asking))
+    })
+    .await;
+    let copy = holding(&c, asking, old).await;
+    let catches_up = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        testing::hold_raft(&c.urls[asking], session_group(k), false);
+    };
+    let (refused, ()) = tokio::join!(copy.refresh(), catches_up);
+    let e = refused.unwrap_err().to_string();
+    let _next = owner.refresh().await.expect("the live token goes on");
+    assert!(e.contains("refresh token expired"), "{e}");
+}
+
+/// A session group forgets an expired sign-in on every node, once the cluster's version brings it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn every_node_forgets_an_expired_sign_in() {
+    let c = Cluster::start_with(3, |cfg| {
+        testing::advertise_cluster_version(&cfg.public_url, Some("1.0.17"));
+    })
+    .await;
+    let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
+    let owner = c.client(0);
+    let session = owner.sign_in(&mut pk).await.unwrap();
+    owner.use_session(session.clone()).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let mut record = node
+        .refresh_record(&refresh_hash(&session.refresh_token))
+        .unwrap();
+    let expired = expired_beside(&mut record, "expired");
+    let _put = node.sys_write(&expired).await.unwrap();
+    let held = || {
+        let nodes = c.nodes.iter().flatten();
+        nodes.filter(|r| r.node.refresh_record("expired").is_some())
+    };
+
+    let _next = owner.refresh().await.unwrap();
+    until(EVENTUALLY, "every node holds it", || held().count() == 3).await;
+    crate::tenant_shards::raise_cluster_version(&c).await;
+    let _next = owner.refresh().await.unwrap();
+    until(EVENTUALLY, "every node forgot it", || held().count() == 0).await;
+    let _next = owner.refresh().await.expect("the live sign-in goes on");
+}
+
 /// Signing out and ending a session answer `503` when the log did not decide it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_sign_out_the_log_did_not_decide_is_to_be_tried_again() {

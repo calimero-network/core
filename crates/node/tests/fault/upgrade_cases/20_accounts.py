@@ -525,3 +525,8 @@ not_covered("Accounts", "An upgrade or an export a joint account's members appro
             "`a_waiting_approval_survives_restarts_and_new_leaders` (`joint_accounts.rs`) and "
             "`a_joint_account_exports_once_to_the_member_its_members_name` (`component_files/xcall_bytes.rs`) cover them "
             "on one build")
+
+not_covered("Accounts", "Forgetting an expired sign-in (`expiredSignIns`)",
+            "a refresh token lives at least 7 days, which no run waits for. "
+            "`an_exchange_forgets_expired_sign_ins_only_from_the_cluster_version_on` (control-plane) covers a token stored "
+            "before the version, and `every_node_forgets_an_expired_sign_in` (`refresh.rs`) a cluster that raises it")

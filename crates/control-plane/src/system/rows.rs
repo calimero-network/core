@@ -1805,6 +1805,24 @@ impl<C: Collection> Rows<C> {
         }
     }
 
+    /// Up to `max` entries after key `after` (from the first when none, whether `after` is still
+    /// there or not), in the table's order: a read of those records, nothing else.
+    #[must_use]
+    pub fn page_after(&self, after: Option<&C::Key>, max: usize) -> Vec<(C::Key, C::Value)> {
+        let table = [name_part(C::NAME), KeyPart::Str("r".into())];
+        let after = after.map(|k| encoded(&[&table[..], &led(C::FAMILY, k.to_key())].concat()));
+        let rows = (self.store).rows_under_page(&encoded(&table), after.as_deref(), max);
+        rows.iter()
+            .filter_map(|(_, v)| match value::from_slice::<Row<C>>(v) {
+                Ok(row) => Some((row.key, row.value)),
+                Err(_) => {
+                    (self.store).fault(format_args!("a row of table {} does not decode", C::NAME));
+                    None
+                }
+            })
+            .collect()
+    }
+
     /// Whether any entry of `index` under `prefix` satisfies `f`, reading entries only until one
     /// does.
     pub fn any(

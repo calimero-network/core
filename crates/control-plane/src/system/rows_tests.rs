@@ -334,6 +334,20 @@ fn a_map_and_a_set_field_read_back_in_it_and_after() {
     );
 }
 
+#[test]
+fn where_a_clean_up_of_sign_ins_stopped_reads_back_in_it_and_after() {
+    round_trip(
+        |s| {
+            for i in 0..40 {
+                s.sessions.insert(format!("h{i}"), session("alice", "s1"));
+            }
+            s.sessions.forget_expired(1);
+        },
+        |s| s.sessions.refresh_checked.is_some(),
+        &true,
+    );
+}
+
 /// A small field is one row, written only when an entry took it mutably and its bytes
 /// changed.
 #[test]
@@ -484,6 +498,28 @@ fn a_row_that_does_not_decode_is_a_fault() {
     assert!(state.accounts.records.get("alice").is_none());
     assert!(state.store().unwrap().take_fault().is_some());
     assert!(state.store().unwrap().take_fault().is_none(), "taken once");
+}
+
+/// Where the clean-up of expired sign-ins stopped, and a sign-in it reads on the way: a replica
+/// that took either for absent would forget other ones than the rest.
+#[test]
+fn a_clean_up_that_reads_a_row_that_does_not_decode_is_a_fault() {
+    let position = Tracked::<Option<String>>::key("refresh_checked");
+    let sign_in = key::encode(&[
+        KeyPart::Str("refresh".into()),
+        KeyPart::Str("r".into()),
+        rows::lead(shard::Family::Sessions, "hash"),
+        KeyPart::Str("hash".into()),
+    ]);
+    for row in [position, sign_in] {
+        let (group, _) = attached();
+        let mut tx = group.tx();
+        tx.put(row, b"\xff not cbor".to_vec());
+        tx.commit();
+        let mut state = reopened(&group);
+        state.sessions.forget_expired(1);
+        assert!(state.store().unwrap().take_fault().is_some());
+    }
 }
 
 /// The rows `write` adds to an empty state, as `(key, value)`, sorted.

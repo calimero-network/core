@@ -1493,8 +1493,9 @@ async fn refresh(
         if !caught_up_by().await {
             return Err(behind());
         }
-        if live().is_none() {
-            return Err(end_reused(&node, rec, &old_hash, body.holder_proof.as_ref(), by).await);
+        // Gone here, it may only have been forgotten: the group says whether it was exchanged.
+        if let Some(used) = node.refresh_sys(token, |s| s.sessions.rotated(&old_hash)) {
+            return Err(end_reused(&node, used, &old_hash, body.holder_proof.as_ref(), by).await);
         }
         return Err(ApiError::unauthenticated("refresh token expired"));
     }
@@ -1615,7 +1616,8 @@ async fn refresh(
         exchanged = send().await;
     }
     if let Err(e) = exchanged {
-        // The group held the token live and no longer does: it was used, or its session ended.
+        // The group held the token live and no longer does: it was used, or its session ended. Not
+        // forgotten: that takes a day past its expiry (`EXPIRED_TOKEN_KEEP_SECS`).
         if fresh && !still_live {
             return Err(end_reused(&node, rec, &old_hash, body.holder_proof.as_ref(), by).await);
         }
