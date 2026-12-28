@@ -512,6 +512,44 @@ fn a_proof_goes_with_a_difference_until_another_names_its_decision() {
     assert_eq!(chain.proven_at(), None, "decided once more");
 }
 
+#[test]
+fn a_row_says_how_the_last_attempt_to_prove_ended() {
+    let proof = proof_of(4, digest(4));
+    let of = |differs, answered, applied| proving_of(differs, answered, Some(&proof), applied);
+    // The voters agreed on an entry before the last, which came meanwhile.
+    assert_eq!(of(false, true, 5), Proving::Proven);
+    assert_eq!(of(false, false, 5), Proving::NotYet);
+    assert_eq!(of(false, false, 4), Proving::Proven);
+    assert_eq!(of(true, true, 4), Proving::Differ);
+    assert_eq!(proving_of(false, false, None, 0), Proving::NotYet);
+}
+
+/// The node that found a difference may be gone before root's log has it: its packs still tell.
+#[test]
+fn the_packs_tell_what_stands_against_a_proof() {
+    let doubt = Doubt {
+        from: 4,
+        decided_at: None,
+        open: true,
+    };
+    let row = |doubt| pack::Row {
+        of: history("a", 5, "f0"),
+        committed: None,
+        complete: false,
+        at: None,
+        confirmed_at: None,
+        proving: Proving::Differ,
+        proof: None,
+        doubt,
+        needed_to_read: Vec::new(),
+        pieces: Vec::new(),
+    };
+    let mut chain = Chain::default();
+    chain.add(&row(Some(doubt)), 60, 0);
+    chain.add(&row(None), 120, 0);
+    assert_eq!(chain.doubt, Some(doubt));
+}
+
 fn proof_of(index: u64, digest: StateDigest) -> Proof {
     Proof {
         at: DigestAt { index, digest },

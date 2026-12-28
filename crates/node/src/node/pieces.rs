@@ -241,7 +241,7 @@ struct Ready {
 struct Judged {
     found: BTreeMap<GroupId, Found>,
     proofs: BTreeMap<GroupId, Proof>,
-    /// Those whose voters differ now, or of which root holds an open difference.
+    /// Those whose voters differ now.
     differ: BTreeSet<GroupId>,
 }
 
@@ -735,6 +735,18 @@ impl Chain {
 /// What two packs say of differences between an app's replicas.
 fn both(a: Option<Doubt>, b: Option<Doubt>) -> Option<Doubt> {
     a.into_iter().chain(b).reduce(Doubt::and)
+}
+
+/// How the attempt ended to prove a state whose last entry is `applied`: `answered` with `proof`, or
+/// not made as `proof` is of that entry.
+fn proving_of(differs: bool, answered: bool, proof: Option<&Proof>, applied: u64) -> Proving {
+    if differs {
+        Proving::Differ
+    } else if proof.is_some_and(|p| answered || p.at.index >= applied) {
+        Proving::Proven
+    } else {
+        Proving::NotYet
+    }
 }
 
 /// Whether a state may be proven while that is recorded of a difference between the replicas.
@@ -1233,14 +1245,8 @@ impl Node {
             let quiet = chain.told.is_some_and(|(_, complete)| complete)
                 && chain.mark.is_some_and(|m| m.index >= g.applied());
             if all || !quiet || is_new(&chain, &proof) || doubt != chain.doubt {
-                let covers = |p: &Proof| answered || p.at.index >= g.applied();
-                let proving = if open || differ.contains(&of.group) {
-                    Proving::Differ
-                } else if proof.as_ref().is_some_and(covers) {
-                    Proving::Proven
-                } else {
-                    Proving::NotYet
-                };
+                let differs = open || differ.contains(&of.group);
+                let proving = proving_of(differs, answered, proof.as_ref(), g.applied());
                 due.push((of, g, chain, (proof, proving, doubt)));
             }
         }
@@ -1661,8 +1667,6 @@ impl Node {
             }
         });
         let proofs = proofs.collect();
-        let open = found.iter().filter(|(_, f)| **f == Found::Open);
-        differ.extend(open.map(|(group, _)| *group));
         Judged {
             found,
             proofs,

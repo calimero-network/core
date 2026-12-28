@@ -863,6 +863,17 @@ async fn a_proof_is_of_the_time_after_the_last_decision() {
     applied_everywhere(&w).await;
     pass(&node, START + 7).await.unwrap();
     assert_eq!(last(START + 7), proven);
+
+    // Decided on, but the wrong replica is as it was: they still differ.
+    others
+        .iter()
+        .for_each(|url| testing::hide_digests(url, false));
+    testing::tell_other_digests(&others[1], true);
+    w.write(5).await;
+    applied_everywhere(&w).await;
+    pass(&node, START + 8).await.unwrap();
+    assert_eq!(proving(&node, &w.app), Proving::Differ);
+    assert!(!doubt(START + 8).1);
 }
 
 /// A node that root's leader does not answer does not know whether the replicas differ.
