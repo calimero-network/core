@@ -694,6 +694,7 @@ async fn an_expired_token_forgotten_elsewhere_ends_no_session_on_a_node_that_is_
     use calimero_node::system::shard::{refresh_prefix, refresh_shard, session_group};
 
     let (c, leader, asking, session) = signed_in_beside_the_leader().await;
+    crate::tenant_shards::raise_cluster_version(&c).await;
     let k = refresh_shard(&session.refresh_token).unwrap();
     let mut old = session.clone();
     old.refresh_token = format!("{}{}", refresh_prefix(k), "A".repeat(43));
