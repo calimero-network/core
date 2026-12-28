@@ -5,12 +5,14 @@
 //! file (1), three zero bytes and a random salt (32). A frame is its kind (1), the length of what
 //! follows (4), and the nonce, ciphertext and tag. The header, the frame's position in the file,
 //! its kind, its length and the caller's context are bound to it, so a frame moved, dropped,
-//! swapped or taken from another file does not open.
+//! swapped or taken from another file does not open. What a frame seals is compressed and padded
+//! (`squeeze`): the length anyone can read is a whole number of steps.
 
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 
 use ring::rand::{SecureRandom, SystemRandom};
 
+use crate::squeeze::{most, squeeze, unsqueeze};
 use crate::store::{derive, Sealer};
 
 const MAGIC: &[u8; 8] = b"CALIBKUP";
@@ -108,6 +110,11 @@ impl Header {
     }
 }
 
+/// The most bytes in a frame that takes no more than `cap`, its padding and its sealing included.
+const fn most_in(cap: u32) -> usize {
+    most((cap as usize).saturating_sub(SEALING_BYTES))
+}
+
 fn ended(e: std::io::Error, why: &str) -> eyre::Report {
     if e.kind() == ErrorKind::UnexpectedEof {
         damaged(why)
@@ -186,10 +193,15 @@ impl<W: Write> FrameSink<W> {
     }
 
     fn put(&mut self, kind: u8, context: &[u8], plain: &[u8]) -> eyre::Result<()> {
-        let len = u32::try_from(plain.len() + SEALING_BYTES)?;
-        eyre::ensure!(len <= self.cap, "a frame of {len} bytes is too large");
+        let bytes = plain.len();
+        eyre::ensure!(
+            bytes <= most_in(self.cap),
+            "a frame of {bytes} bytes is too large"
+        );
+        let kept = squeeze(plain)?;
+        let len = u32::try_from(kept.len() + SEALING_BYTES)?;
         let bound = self.header.bound(self.at.position, kind, len, context);
-        let sealed = self.sealer.seal(&bound, plain)?;
+        let sealed = self.sealer.seal(&bound, &kept)?;
         self.out.write_all(&[kind])?;
         self.out.write_all(&len.to_be_bytes())?;
         self.out.write_all(&sealed)?;
@@ -221,7 +233,7 @@ pub struct FrameSource<R> {
     from: R,
     header: Header,
     sealer: Sealer,
-    /// The most bytes a frame may take, its sealing included.
+    /// The most bytes a frame may take, its sealing included, compressed or not.
     cap: u32,
     size: u64,
     at: FrameAt,
@@ -301,10 +313,11 @@ impl<R: Read + Seek> FrameSource<R> {
         let mut sealed = vec![0; len as usize];
         (self.from.read_exact(&mut sealed)).map_err(|e| ended(e, cut))?;
         let bound = self.header.bound(self.at.position, kind, len, context);
-        let plain = (self.sealer.open(&bound, &sealed)).map_err(|_| {
+        let kept = (self.sealer.open(&bound, &sealed)).map_err(|_| {
             let n = self.at.position;
             damaged(format!("frame {n} of a backup file does not open: it was changed or moved, or is of another cluster"))
         })?;
+        let plain = unsqueeze(&kept, most_in(self.cap))?;
         self.at = FrameAt {
             offset: next,
             position: self.at.position + 1,
@@ -597,10 +610,41 @@ mod tests {
 
     #[test]
     fn a_frame_no_reader_takes_is_not_written() {
-        let mut w = FrameSink::new(Vec::new(), &KEY, (1, 2), 100).unwrap();
-        w.frame(1, b"", &[0; 72]).unwrap();
-        let e = w.frame(1, b"", &[0; 73]).unwrap_err().to_string();
-        assert!(e.contains("101 bytes is too large"), "{e}");
+        // Two steps and the sealing, less the two lengths: as little fits where it would compress.
+        let cap = u32::try_from(2 * 1_024 + SEALING_BYTES).unwrap();
+        let mut w = FrameSink::new(Vec::new(), &KEY, (1, 2), cap).unwrap();
+        w.frame(1, b"", &[0; 2_040]).unwrap();
+        let e = w.frame(1, b"", &[0; 2_041]).unwrap_err().to_string();
+        assert!(e.contains("2041 bytes is too large"), "{e}");
+    }
+
+    /// Sealed by who holds the key, and larger once decompressed than its reader takes.
+    #[test]
+    fn a_frame_that_gets_too_large_once_decompressed_is_refused() {
+        let frame = |bytes: usize| {
+            let mut w = FrameSink::new(Vec::new(), &KEY, (1, 2), 2 * CAP).unwrap();
+            w.frame(1, b"a", &vec![0; bytes]).unwrap();
+            let file = w.finish(b"a", None).unwrap();
+            assert!(file.len() < 3_000, "{}", file.len());
+            source(&file).unwrap().next(b"a")
+        };
+        let most = most_in(CAP);
+        assert_eq!(frame(most).unwrap(), Frame::Of(1, vec![0; most]));
+        let e = frame(most + 1).unwrap_err();
+        assert!(e.downcast_ref::<FileError>().is_some());
+        assert!(e.to_string().contains("too large once decompressed"), "{e}");
+    }
+
+    /// All that anyone can read of a frame's content is how many steps it takes.
+    #[test]
+    fn a_frame_says_only_how_many_steps_it_takes() {
+        let len = |plain: &[u8]| {
+            let mut w = FrameSink::new(Vec::new(), &KEY, (1, 2), CAP).unwrap();
+            w.frame(1, b"a", plain).unwrap();
+            w.at().offset
+        };
+        let text = b"a line of text ".repeat(60);
+        assert!([&b""[..], b"one", &text].iter().all(|p| len(p) == len(b"")));
     }
 
     #[test]

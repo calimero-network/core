@@ -513,7 +513,16 @@ mod tests {
         assert_eq!(failing.unwrap_err().to_string(), "the disk");
         assert_eq!(files(dir.path()), Vec::<String>::new());
 
-        // The disk changes a byte written before: found when the copy is read back.
+        // The disk changes a byte written before: found when the copy is read back. Of rows that do
+        // not compress, or none would be on the disk yet.
+        let rows: Vec<Row> = (0..20_000_u32)
+            .map(|n| {
+                (
+                    n.to_be_bytes().to_vec(),
+                    calimero_identity::random::<64>().to_vec(),
+                )
+            })
+            .collect();
         let name = manifest(&rows).name(&KEY).unwrap();
         let tmp = dir.path().join(format!("app/.{name}.tmp"));
         let changed = write(dir.path(), &KEY, manifest(&rows), |out| {
@@ -526,6 +535,7 @@ mod tests {
         assert_eq!(files(dir.path()), Vec::<String>::new());
 
         // Stopped before its manifest: the file is there already, and nothing names it yet.
+        let (rows, name) = (state(), manifest(&state()).name(&KEY).unwrap());
         let blocked = dir.path().join(format!("app/.{name}.manifest.tmp"));
         std::fs::create_dir(&blocked).unwrap();
         assert!(write_rows(dir.path(), manifest(&rows), &rows).is_err());
