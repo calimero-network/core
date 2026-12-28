@@ -25,7 +25,7 @@ fn open(dir: &std::path::Path) -> StateMachine<Rows> {
 }
 
 fn installed(sm: &StateMachine<Rows>) -> Option<u64> {
-    sm.shared.read().unwrap().installed
+    Some(sm.shared.read().unwrap().installed?.index)
 }
 
 async fn apply(sm: &mut StateMachine<Rows>, index: u64) {
@@ -97,7 +97,7 @@ async fn a_state_put_in_place_came_from_no_entry_up_to_where_it_was_put() {
 }
 
 #[tokio::test]
-async fn a_store_an_earlier_release_ran_on_does_not_say_where_its_state_came_from() {
+async fn a_state_an_earlier_release_left_came_from_where_it_was_found() {
     let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let mut from = open(here.path());
     apply(&mut from, 1).await;
@@ -105,12 +105,36 @@ async fn a_store_an_earlier_release_ran_on_does_not_say_where_its_state_came_fro
     from.db.drop_meta(GROUP, INSTALLED_META).unwrap();
     drop(from);
     let mut from = open(here.path());
-    assert_eq!(installed(&from), None, "no row");
+    assert_eq!(installed(&from), Some(1), "no row");
+    apply(&mut from, 2).await;
+    drop(from);
+    let mut from = open(here.path());
+    assert_eq!(installed(&from), Some(1), "found once");
 
     let mut to = open(there.path());
     let was: Installed = to.db.get_meta(GROUP, INSTALLED_META).unwrap().unwrap();
     install(&mut from, &mut to);
     to.db.put_meta(GROUP, INSTALLED_META, &was).unwrap();
     drop(to);
-    assert_eq!(installed(&open(there.path())), None, "another generation");
+    let found = installed(&open(there.path()));
+    assert_eq!(
+        found,
+        Some(3),
+        "another state may be in place of what 2 gave"
+    );
+}
+
+#[tokio::test]
+async fn a_snapshot_of_the_first_entry_is_no_state_built_here() {
+    for index in [0, 1] {
+        let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (mut from, mut to) = (open(here.path()), open(there.path()));
+        apply(&mut from, index).await;
+        install(&mut from, &mut to);
+        assert_eq!(installed(&to), Some(1), "{index}");
+        // One an earlier release installed.
+        to.db.drop_meta(GROUP, INSTALLED_META).unwrap();
+        drop(to);
+        assert_eq!(installed(&open(there.path())), Some(1), "{index}");
+    }
 }

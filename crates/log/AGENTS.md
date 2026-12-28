@@ -316,7 +316,10 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   counted (`cut::decide_uncounted`): a held log is counted there and then
   (`Group::count_held_log`), so its limit always applies. It puts no snapshot off. The read answers
   `LogRead::Cut`, never no entries, where the state here did not come from the entries asked for:
-  they are cut, the group is gone, or `installed` is after them. `trigger().purge_log`
+  they are cut, or the `installed` row is after them, missing or of another generation. It answers
+  `LogRead::Behind` where nothing is applied, or not as far as the reader is; and the last applied
+  index with the entries, which tells a page from the end. A state that a release without the row left
+  counts from where it was found at the first start (`machine::load_installed`). `trigger().purge_log`
   goes no further than the snapshot openraft knows. Regressions: `cut::tests`,
   `followers_are_sent_one_new_file_in_place_of_an_old_one`, in `sizes::tests`
   `a_file_with_over_a_budget_of_log_after_it_is_sealed_anew` and

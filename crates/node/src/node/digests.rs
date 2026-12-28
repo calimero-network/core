@@ -21,7 +21,9 @@ use std::future::Future;
 use std::time::Duration;
 
 use calimero_log::types::LogId;
-use calimero_log::{Comparison, Digests, Group, GroupId, LogEnd, Machine, NodeId, Status};
+use calimero_log::{
+    Comparison, DigestAt, Digests, Group, GroupId, LogEnd, Machine, NodeId, Status,
+};
 use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info};
@@ -91,6 +93,9 @@ pub struct Heard {
     /// The voters of its membership: one set, or the two of a change. Empty: not known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voters: Vec<BTreeSet<NodeId>>,
+    /// Of this node's own replica: the last index its present state was proven at.
+    #[serde(skip)]
+    pub proven: Option<u64>,
 }
 
 impl Heard {
@@ -101,19 +106,21 @@ impl Heard {
             committed: None,
             last: None,
             voters: Vec::new(),
+            proven: None,
         }
     }
 
     /// What `node` says of its replica `g`, with the digests after `after`.
     async fn of<M: Machine>(node: NodeId, g: &Group<M>, after: u64) -> Option<Self> {
         // Before the log's end, so that log holds what is applied here.
-        let digests = g.digests_after(after)?;
+        let own = g.digests_after(after)?;
         let end = in_time(g.log_end()).await;
         Some(Self {
             committed: end.committed,
             last: end.last,
             voters: g.voter_sets(),
-            ..Self::only(node, digests)
+            proven: own.proven,
+            ..Self::only(node, own.digests)
         })
     }
 }
@@ -215,6 +222,18 @@ impl Node {
         }
         let g = self.system_family().into_iter().find(|g| g.id() == group)?;
         Heard::of(me, &g, after).await
+    }
+
+    /// [`Group::note_proven`] of this node's replica of `group`.
+    pub(super) fn note_proven(&self, group: GroupId, at: DigestAt) {
+        let system = || self.system_family().into_iter().find(|g| g.id() == group);
+        let noted = self.app_group(group).map_or_else(
+            || system().map_or(Ok(()), |g| g.note_proven(at)),
+            |g| g.note_proven(at),
+        );
+        if let Err(e) = noted {
+            tracing::warn!(group, error = %e, "the last index a state was proven at was not kept");
+        }
     }
 
     /// This node's answer to `caller`: only of a group this node hosts and the
