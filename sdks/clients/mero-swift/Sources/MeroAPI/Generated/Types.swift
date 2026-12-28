@@ -16813,14 +16813,14 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/App/lineage`.
             public var lineage: Components.Schemas.App.LineagePayload?
-            /// - Remark: Generated from `#/components/schemas/App/embedSites`.
-            public var embedSites: [Swift.String]?
             /// - Remark: Generated from `#/components/schemas/App/moving`.
             public var moving: Swift.String?
             /// - Remark: Generated from `#/components/schemas/App/replicasEpoch`.
             public var replicasEpoch: Swift.Int64?
             /// - Remark: Generated from `#/components/schemas/App/secretsAsOf`.
             public var secretsAsOf: Swift.Int64?
+            /// - Remark: Generated from `#/components/schemas/App/embedSites`.
+            public var embedSites: [Swift.String]?
             /// Creates a new `App`.
             ///
             /// - Parameters:
@@ -16850,10 +16850,10 @@ public enum Components {
             ///   - egressEpoch:
             ///   - egressOff:
             ///   - lineage:
-            ///   - embedSites:
             ///   - moving:
             ///   - replicasEpoch:
             ///   - secretsAsOf:
+            ///   - embedSites:
             public init(
                 appId: Swift.String,
                 name: Swift.String,
@@ -16881,10 +16881,10 @@ public enum Components {
                 egressEpoch: Swift.Int64? = nil,
                 egressOff: Swift.Bool? = nil,
                 lineage: Components.Schemas.App.LineagePayload? = nil,
-                embedSites: [Swift.String]? = nil,
                 moving: Swift.String? = nil,
                 replicasEpoch: Swift.Int64? = nil,
-                secretsAsOf: Swift.Int64? = nil
+                secretsAsOf: Swift.Int64? = nil,
+                embedSites: [Swift.String]? = nil
             ) {
                 self.appId = appId
                 self.name = name
@@ -16912,10 +16912,10 @@ public enum Components {
                 self.egressEpoch = egressEpoch
                 self.egressOff = egressOff
                 self.lineage = lineage
-                self.embedSites = embedSites
                 self.moving = moving
                 self.replicasEpoch = replicasEpoch
                 self.secretsAsOf = secretsAsOf
+                self.embedSites = embedSites
             }
             public enum CodingKeys: String, CodingKey {
                 case appId
@@ -16944,10 +16944,10 @@ public enum Components {
                 case egressEpoch
                 case egressOff
                 case lineage
-                case embedSites
                 case moving
                 case replicasEpoch
                 case secretsAsOf
+                case embedSites
             }
         }
         /// An app as `GET /apps` lists it: `package` and `version` name the release it runs where the caller may read it (`null` otherwise, and for a raw upload); `?package=` keeps the instances whose row names that package, `deployment` the deployment it was created from (`null` for none).

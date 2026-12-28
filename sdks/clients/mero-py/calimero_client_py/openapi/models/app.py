@@ -85,10 +85,10 @@ class App:
             egress_epoch (Union[Unset, int]):
             egress_off (Union[Unset, bool]):
             lineage (Union[Unset, AppLineage]):
-            embed_sites (Union[Unset, list[str]]):
             moving (Union[Unset, str]):
             replicas_epoch (Union[Unset, int]):
             secrets_as_of (Union[Unset, int]):
+            embed_sites (Union[Unset, list[str]]):
     """
 
     app_id: str
@@ -126,10 +126,10 @@ class App:
     egress_epoch: Union[Unset, int] = UNSET
     egress_off: Union[Unset, bool] = UNSET
     lineage: Union[Unset, "AppLineage"] = UNSET
-    embed_sites: Union[Unset, list[str]] = UNSET
     moving: Union[Unset, str] = UNSET
     replicas_epoch: Union[Unset, int] = UNSET
     secrets_as_of: Union[Unset, int] = UNSET
+    embed_sites: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -234,15 +234,15 @@ class App:
         if not isinstance(self.lineage, Unset):
             lineage = self.lineage.to_dict()
 
-        embed_sites: Union[Unset, list[str]] = UNSET
-        if not isinstance(self.embed_sites, Unset):
-            embed_sites = self.embed_sites
-
         moving = self.moving
 
         replicas_epoch = self.replicas_epoch
 
         secrets_as_of = self.secrets_as_of
+
+        embed_sites: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.embed_sites, Unset):
+            embed_sites = self.embed_sites
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -291,14 +291,14 @@ class App:
             field_dict["egressOff"] = egress_off
         if lineage is not UNSET:
             field_dict["lineage"] = lineage
-        if embed_sites is not UNSET:
-            field_dict["embedSites"] = embed_sites
         if moving is not UNSET:
             field_dict["moving"] = moving
         if replicas_epoch is not UNSET:
             field_dict["replicasEpoch"] = replicas_epoch
         if secrets_as_of is not UNSET:
             field_dict["secretsAsOf"] = secrets_as_of
+        if embed_sites is not UNSET:
+            field_dict["embedSites"] = embed_sites
 
         return field_dict
 
@@ -483,13 +483,13 @@ class App:
         else:
             lineage = AppLineage.from_dict(_lineage)
 
-        embed_sites = cast(list[str], d.pop("embedSites", UNSET))
-
         moving = d.pop("moving", UNSET)
 
         replicas_epoch = d.pop("replicasEpoch", UNSET)
 
         secrets_as_of = d.pop("secretsAsOf", UNSET)
+
+        embed_sites = cast(list[str], d.pop("embedSites", UNSET))
 
         app = cls(
             app_id=app_id,
@@ -518,10 +518,10 @@ class App:
             egress_epoch=egress_epoch,
             egress_off=egress_off,
             lineage=lineage,
-            embed_sites=embed_sites,
             moving=moving,
             replicas_epoch=replicas_epoch,
             secrets_as_of=secrets_as_of,
+            embed_sites=embed_sites,
         )
 
         app.additional_properties = d
