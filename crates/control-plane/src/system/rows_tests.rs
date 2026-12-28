@@ -843,6 +843,7 @@ fn a_difference_reads_back() {
         app: "app".into(),
         open: vec![super::Sighting::of(9, 1, &digests).unwrap()],
         full: true,
+        full_by: [(1, 5)].into(),
         from: Some(9),
         decided_at: Some(7),
         settled: [(

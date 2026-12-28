@@ -1612,7 +1612,16 @@ pub struct OpsDifferences {
     pub extra: Map<String, Value>,
 }
 
-/// The differences between the replicas of one app group. `current`: the app runs on this group now, else it left it (a restore, an undo). `logged`: root's log has them, so every node shows them and they can be decided on; else only the node that answers has them yet. `full`: it differed more often than `sightings` shows, and only a decision that no replica was right closes it, which signs this `seen`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpenDifferenceFullByItem {
+    pub node: u64,
+    pub at: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The differences between the replicas of one app group. `current`: the app runs on this group now, else it left it (a restore, an undo). `logged`: root's log has them, so every node shows them and they can be decided on; else only the node that answers has them yet. `full`: it differed more often than `sightings` shows, as the nodes in `fullBy` reported (when: RFC 3339). `seen`: what a decision on all of it signs, that no replica of a group the app left was right, or, once each sighting is decided, that `full` is signed off.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpenDifference {
     pub app: String,
@@ -1620,6 +1629,8 @@ pub struct OpenDifference {
     pub current: bool,
     pub logged: bool,
     pub full: bool,
+    #[serde(rename = "fullBy")]
+    pub full_by: Vec<OpenDifferenceFullByItem>,
     pub seen: String,
     pub sightings: Vec<DifferenceSighting>,
     /// The fields this client does not name, as the node sent them.
@@ -1645,14 +1656,14 @@ pub struct DifferenceSightingReportedItem {
     pub extra: Map<String, Value>,
 }
 
-/// A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. `confirmed`: a replica that heard each report had the state there that it says; `false`: only the word of the nodes that reported it.
+/// A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. `confirmed`: the nodes whose own digest there is as the reports say, by their own word; the digests of the others are the reporters' word. Empty: only the word of the nodes that reported it, and a decision on it settles no node.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DifferenceSighting {
     pub index: u64,
     pub seen: String,
     pub sides: Vec<DifferenceSightingSidesItem>,
     pub reported: Vec<DifferenceSightingReportedItem>,
-    pub confirmed: bool,
+    pub confirmed: Vec<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

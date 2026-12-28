@@ -31,7 +31,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. `confirmed`: a replica that heard each report had the state there that it says; `false`: only the word of the nodes that reported it.
+ * A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. `confirmed`: the nodes whose own digest there is as the reports say, by their own word; the digests of the others are the reporters' word. Empty: only the word of the nodes that reported it, and a decision on it settles no node.
  *
  * @param index 
  * @param seen 
@@ -56,7 +56,7 @@ data class DifferenceSighting (
     val reported: kotlin.collections.List<DifferenceSightingReportedInner>,
 
     @SerialName(value = "confirmed")
-    val confirmed: kotlin.Boolean
+    val confirmed: kotlin.collections.List<kotlin.Long>
 
 ) {
 

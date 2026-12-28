@@ -449,6 +449,7 @@ from .not_leader import NotLeader
 from .offer import Offer
 from .offer_body import OfferBody
 from .open_difference import OpenDifference
+from .open_difference_full_by_item import OpenDifferenceFullByItem
 from .operator_proof import OperatorProof
 from .operator_secret_change import OperatorSecretChange
 from .operator_secret_cleared import OperatorSecretCleared
@@ -1270,6 +1271,7 @@ __all__ = (
     "Offer",
     "OfferBody",
     "OpenDifference",
+    "OpenDifferenceFullByItem",
     "OperatorProof",
     "OperatorSecretChange",
     "OperatorSecretCleared",

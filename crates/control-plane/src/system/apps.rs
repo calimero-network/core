@@ -1091,31 +1091,36 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             digests,
             more,
             founding,
+            agreed,
             confirmed,
             by,
             at,
         } => {
             let of = (app_id, group, founding.as_deref());
             let said = (by, at, confirmed);
-            differences::report(state, of, (index, version), &digests, said, more)
+            differences::report(state, of, (index, version), &digests, agreed, said, more)
         }
         SystemCmd::NoteAgreement {
             group,
             index,
-            nodes,
-            ..
-        } => differences::note_agreement(state, group, index, &nodes),
+            mut nodes,
+            by,
+        } => {
+            let _new = nodes.insert(by);
+            differences::note_agreement(state, group, index, &nodes)
+        }
         SystemCmd::DecideDifference {
             app_id,
             group,
             index,
             seen,
             right,
+            record,
             at,
             ..
         } => {
-            let right = right.as_deref();
-            differences::decide(state, (&app_id, group), index, &seen, right, at)
+            let (right, record) = (right.as_deref(), record.map(|r| *r));
+            differences::decide(state, (&app_id, group), index, &seen, right, record, at)
         }
         SystemCmd::RestoreApp {
             app_id,

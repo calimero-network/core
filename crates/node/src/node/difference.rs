@@ -540,7 +540,9 @@ impl Node {
                     digests: sighting.digests(),
                     more,
                     founding: self.sys(|s| s.founding_id.clone()),
-                    confirmed: false,
+                    agreed: sighting.agreed.clone(),
+                    // For a node that leads root itself: another that hears it sets its own.
+                    confirmed: Some(self.config.node_id),
                     by: self.config.node_id,
                     at: crate::api::command_time_ms(self),
                 };
@@ -587,34 +589,47 @@ impl Node {
         }
     }
 
-    /// Log that a node a decision named wrong had the state of another again, so that a later
-    /// difference of it is a new one.
+    /// Forget `group`'s row, which a decision that brought it to root ended, unless it is another
+    /// than `decided` by now.
+    pub(crate) fn drop_decided(&self, group: GroupId, decided: &DifferenceRecord) {
+        let mut kept = lock(&self.differences.kept);
+        if kept.get(&group) == Some(decided) {
+            let _decided = kept.remove(&group);
+            self.save_differences(&kept);
+        }
+    }
+
+    /// Note which nodes had one state again, so that a later difference of theirs is a new one: in
+    /// this node's own row, and in root's log where that says anything new.
     async fn report_agreements(&self, compared: &[Compared]) {
         let me = self.config.node_id;
         for c in compared {
             let Comparison::Agree { index } = c.outcome else {
                 continue;
             };
-            let repaired = self.sys(|s| {
-                let record = s.apps.differences.get(&c.group)?;
-                let wrong =
-                    |n: &NodeId| (record.settled.get(n)).is_some_and(|s| s.again_after.is_none());
-                let node = match (wrong(&c.peer), wrong(&me)) {
-                    (true, false) => c.peer,
-                    (false, true) => me,
-                    _ => return None,
-                };
-                record.repaired_by(node, index).then_some(node)
+            let nodes = BTreeSet::from([me, c.peer]);
+            {
+                let mut kept = lock(&self.differences.kept);
+                let held = kept.get_mut(&c.group);
+                if held.is_some_and(|r| r.agree(&nodes, index)) {
+                    self.save_differences(&kept);
+                }
+            }
+            let is_new = self.sys(|s| {
+                let record = s.apps.differences.get(&c.group);
+                record.is_some_and(|r| r.clone().agree(&nodes, index))
             });
-            let Some(node) = repaired else { continue };
+            if !is_new {
+                continue;
+            }
             let agreed = SystemCmd::NoteAgreement {
                 group: c.group,
                 index,
-                nodes: [node].into(),
+                nodes: [c.peer].into(),
                 by: me,
             };
             if let Err(e) = self.sys_write(&agreed).await {
-                debug!(group = c.group, node, code = %e.code, "an agreement was not logged");
+                debug!(group = c.group, peer = c.peer, code = %e.code, "an agreement was not logged");
                 if e.code == "UNAVAILABLE" {
                     return;
                 }
@@ -633,9 +648,12 @@ impl Node {
                 by,
                 digests,
                 confirmed,
+                at,
                 ..
             } => {
-                *confirmed = false;
+                *confirmed = None;
+                // A decision is later than the reports it is on.
+                *at = (*at).min(crate::api::command_time_ms(self));
                 (*group, *index, *by, Some((&*digests, confirmed)))
             }
             SystemCmd::NoteAgreement {
@@ -652,14 +670,6 @@ impl Node {
         else {
             return Ok(());
         };
-        if index > status.applied {
-            // Not `UNAVAILABLE`, which is sent again until the write's deadline: other apps wait.
-            return Err(ApiError::new(
-                503,
-                "REPLICA_BEHIND",
-                "this replica has not applied the index of that report; try again",
-            ));
-        }
         let said = (report.as_ref()).and_then(|(d, _)| d.get(&self.config.node_id));
         let known = ours.and_then(|d| d.at().remove(&index));
         let as_here = said
@@ -678,7 +688,7 @@ impl Node {
             ));
         }
         if let Some((_, confirmed)) = report {
-            *confirmed = as_here == Some(true);
+            *confirmed = (as_here == Some(true)).then_some(self.config.node_id);
         }
         Ok(())
     }

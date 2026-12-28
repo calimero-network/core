@@ -1235,6 +1235,7 @@ mod tests {
             index: Some(9),
             seen: String::new(),
             right: None,
+            record: None,
             at: 0,
             proof: Value::Null,
         };
@@ -1246,7 +1247,8 @@ mod tests {
             digests: Default::default(),
             more: false,
             founding: None,
-            confirmed: false,
+            agreed: Default::default(),
+            confirmed: None,
             by: 1,
             at: 0,
         };
