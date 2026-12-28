@@ -241,12 +241,13 @@ impl Setup {
         ops.ops().differences().await.map(wire).unwrap()
     }
 
-    /// Have every node refuse a report another one forwards to it, or none.
+    /// Have every node refuse a report another one forwards to it, or none. For good: a write that
+    /// is only unavailable is tried again for ten seconds.
     fn refuse_reports(&self, on: bool) {
         for url in &self.c.urls {
             let refused: testing::WriteFilter = |cmd| {
                 let report = matches!(cmd, SystemCmd::ReportDifference { .. });
-                report.then(|| calimero_node::error::ApiError::unavailable("the test refuses it"))
+                report.then(|| calimero_node::error::ApiError::forbidden("the test refuses it"))
             };
             testing::refuse_writes(url, on.then_some(refused));
         }
@@ -770,7 +771,8 @@ async fn a_leader_knows_of_no_difference_only_after_comparing_with_every_voter()
     let b = s.followers.into_iter().find(|i| *i != root).unwrap();
     assert_eq!(s.state(l).await, Found::NotKnown, "not compared yet");
     assert_eq!(s.recorded(l).await, Found::Never);
-    testing::freeze(&s.c.urls[b], true);
+    let refuses = s.node(b).config.data_dir.clone();
+    testing::refuse_digests(&refuses, true);
     let _compared = s.node(l).compare_digests().await;
     assert_eq!(s.state(l).await, Found::NotKnown);
     let waiting = s.node(l).apps_not_compared();
@@ -788,8 +790,8 @@ async fn a_leader_knows_of_no_difference_only_after_comparing_with_every_voter()
         "0",
         "not for an hour"
     );
-    testing::freeze(&s.c.urls[b], false);
-    // Another may lead by now: the frozen node missed the leader's heartbeats.
+    testing::refuse_digests(&refuses, false);
+    // Another may lead by now.
     l = eventually(EVENTUALLY, "the leader compared every voter", || async {
         let leader = s.c.app_leader(&s.app).ok_or(None)?;
         let _compared = s.node(leader).compare_digests().await;

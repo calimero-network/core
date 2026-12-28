@@ -1487,6 +1487,10 @@ async fn internal_digests(
     Json(ask): Json<crate::node::digests::DigestsAsk>,
 ) -> ApiResult {
     let caller = peer(&node, &headers, key).await?;
+    #[cfg(feature = "testing")]
+    if crate::testing::digests_refused(&node.config.data_dir) {
+        return Err(ApiError::unavailable("the test refuses it"));
+    }
     let most = crate::node::digests::DIGEST_GROUPS_PER_ASK;
     if ask.groups.len().max(ask.after.len()) > most {
         return Err(ApiError::bad_request(
