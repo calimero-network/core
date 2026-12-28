@@ -283,9 +283,15 @@ impl Node {
     /// The last committed entry of each of `groups`, `None` where no majority says it. No quiet
     /// group is woken for it.
     pub async fn ends_of(&self, groups: &[GroupId]) -> BTreeMap<GroupId, Option<LogId>> {
+        #[cfg(feature = "testing")]
+        crate::testing::wait_at_ends(&self.config.data_dir, crate::testing::EndsAsked::Before)
+            .await;
         let wanted: Vec<_> = groups.iter().map(|g| (*g, u64::MAX)).collect();
         let own = self.heard_here_of(&wanted).await;
         let heard = self.ask_voters(&own, &not_led(&own, groups)).await;
+        #[cfg(feature = "testing")]
+        crate::testing::wait_at_ends(&self.config.data_dir, crate::testing::EndsAsked::Answered)
+            .await;
         let none = BTreeMap::new();
         let end = |g: &GroupId| end_of(own.get(g)?, heard.get(g).unwrap_or(&none));
         groups.iter().map(|g| (*g, end(g))).collect()

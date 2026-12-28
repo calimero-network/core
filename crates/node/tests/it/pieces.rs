@@ -16,6 +16,7 @@ use calimero_node::backup::GroupBackup;
 use calimero_node::node::pieces::{CopyReason, Step};
 use calimero_node::system::cluster_version::Feature;
 use calimero_node::system::SystemCmd;
+use calimero_node::testing::EndsAsked;
 use calimero_node::{testing, Config, Node, Running};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -945,6 +946,54 @@ async fn a_pass_over_the_end_of_a_minute_dates_what_it_read_after_it() {
     assert_eq!(row.confirmed_at, Some(next));
     pass(&node, START + 1).await.unwrap();
     assert_whole(&node, &w.app);
+}
+
+/// An entry comes while the node asks where the log ends, a minute after it took the time. What it
+/// writes says nothing of that minute, unless the entry is in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn no_row_and_no_copy_is_confirmed_past_an_entry_it_lacks() {
+    for at in [EndsAsked::Before, EndsAsked::Answered] {
+        let w = World::new().await;
+        let node = w.leader().await;
+        let dir = &node.config.data_dir;
+        let applied = || node.hosted(&w.app).unwrap().applied();
+        // Writes `value` a minute after `writes` took the time, while it waits.
+        let meanwhile = |value, writes: tokio::task::JoinHandle<()>, minute: u64| {
+            let w = &w;
+            async move {
+                until(EVENTUALLY, "it asks", || testing::holds_ends(dir)).await;
+                testing::backup_clock(dir, (minute + 1) * 60 + 5);
+                w.write(value).await;
+                applied_everywhere(w).await;
+                testing::hold_ends(dir, None);
+                writes.await.unwrap();
+            }
+        };
+        w.write(1).await;
+        applied_everywhere(&w).await;
+        testing::hold_ends(dir, Some(at));
+        let passes = tokio::spawn({
+            let node = Arc::clone(&node);
+            async move { pass(&node, START).await.unwrap() }
+        });
+        meanwhile(2, passes, START).await;
+        let (_, row) = rows_of(&node, &w.app).pop().unwrap();
+        assert_eq!(row.committed.unwrap().index, applied(), "{at:?}");
+        assert_eq!(row.confirmed_at, Some(START * 60), "{at:?}");
+
+        let last = applied();
+        testing::backup_clock(dir, (START + 2) * 60);
+        testing::hold_ends(dir, Some(at));
+        let copy = tokio::spawn({
+            let node = Arc::clone(&node);
+            async move { assert!(node.write_due_copies().await.is_empty()) }
+        });
+        meanwhile(3, copy, START + 2).await;
+        let copy = copies(&node, &w.app).remove(0);
+        assert_eq!(copy.last.index, last, "{at:?}");
+        let confirmed = (at == EndsAsked::Answered).then_some((START + 2) * 60);
+        assert_eq!(copy.confirmed_at, confirmed, "{at:?}");
+    }
 }
 
 /// Two nodes write a pack of one minute, each the log as far as it had it.

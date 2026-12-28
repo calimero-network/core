@@ -1298,6 +1298,37 @@ pub(crate) async fn wait_to_prove(data_dir: &std::path::Path) {
     }
 }
 
+/// Where a node waits that asks where logs end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndsAsked {
+    Before,
+    Answered,
+}
+
+/// Nodes that wait there, and whether one does, by data directory.
+static HELD_ENDS: PerNode<(Option<EndsAsked>, bool)> = PerNode::new();
+
+/// Have the node whose data directory is `data_dir` wait `at` that point, or go on.
+pub fn hold_ends(data_dir: &std::path::Path, at: Option<EndsAsked>) {
+    HELD_ENDS.set(data_dir, (at, false));
+}
+
+/// Whether that node waits there.
+#[must_use]
+pub fn holds_ends(data_dir: &std::path::Path) -> bool {
+    HELD_ENDS.get(data_dir).is_some_and(|(_, waits)| waits)
+}
+
+pub(crate) async fn wait_at_ends(data_dir: &std::path::Path, here: EndsAsked) {
+    let held = |h: &mut (Option<EndsAsked>, bool)| {
+        h.1 = h.0 == Some(here);
+        h.1
+    };
+    while HELD_ENDS.update(data_dir, held) == Some(true) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// Have the node at `public_url` tell no other node its digests, or tell them again.
 pub fn hide_digests(public_url: &str, on: bool) {
     list_url(&HIDDEN_DIGESTS, public_url, on);
