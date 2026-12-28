@@ -9,9 +9,10 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
+use super::restore::MISSING_NAMED;
 use super::{backup_files, off_workers, Node};
 use crate::backup::build::{self, Asked, Build, BuildError, Built, Room, MAX_BUILD_TIME};
-use crate::backup::chain::{Near, Refusal, Want};
+use crate::backup::chain::{Near, Refusal, Unproven, Want};
 use crate::backup::{BackupError, Found};
 use crate::error::ApiError;
 use crate::types::now_secs;
@@ -34,8 +35,16 @@ pub(crate) struct StateBuilt {
     term: u64,
     index: u64,
     /// When the last entry it holds was applied, Unix seconds.
-    at: Option<u64>,
+    at: u64,
+    /// Up to when it holds every entry, Unix seconds: at most the end of the minute.
+    as_of: u64,
+    /// The last entry known to have come before the end of the minute, where the state lacks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    later_index: Option<u64>,
     proven: bool,
+    /// Why it is not proven, if it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    not_proven: Option<Unproven>,
     newest_minute: u64,
     hole_after: bool,
     /// The nodes whose packs of the minute were at hand, and the voters its proof names.
@@ -43,6 +52,10 @@ pub(crate) struct StateBuilt {
     voters: BTreeSet<u64>,
     unread: Vec<NotUsed>,
     more_unread: usize,
+    /// The first of the segments of the state's files that are neither in this node's store nor in
+    /// its backup directory, and how many more are.
+    missing_segments: Vec<String>,
+    more_missing: usize,
 }
 
 /// A backup file that could not be used, and why.
@@ -64,7 +77,10 @@ impl From<Built> for StateBuilt {
             term: b.end.committed_leader_id().term,
             index: b.end.index,
             at: b.end_at,
+            as_of: b.as_of,
+            later_index: b.later,
             proven: b.proven,
+            not_proven: b.not_proven,
             newest_minute: b.newest,
             hole_after: b.hole_after,
             packs_from: b.packs_of,
@@ -76,6 +92,8 @@ impl From<Built> for StateBuilt {
                 })
                 .collect(),
             more_unread: b.unread.more,
+            missing_segments: Vec::new(),
+            more_missing: 0,
         }
     }
 }
@@ -85,6 +103,8 @@ impl From<Built> for StateBuilt {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BuildStatus {
     running: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    searching: bool,
     /// The minute asked for.
     minute: u64,
     started_at: u64,
@@ -100,6 +120,7 @@ impl From<&Asked> for BuildStatus {
     fn from(asked: &Asked) -> Self {
         Self {
             running: true,
+            searching: asked.searching,
             minute: asked.minute,
             started_at: asked.since,
             ended_at: None,
@@ -202,6 +223,7 @@ impl Node {
             app: app.to_owned(),
             minute: want.minute,
             since: now_secs(),
+            searching: false,
         };
         let mut status = BuildStatus::from(&asked);
         let turn = self.builds.start(asked)?;
@@ -227,6 +249,7 @@ impl Node {
             debug!(app, "a build failed on this node: {e:#}");
         }
         let built = built.map(StateBuilt::from).map_err(ApiError::from);
+        let built = built.and_then(|built| self.with_missing(app, built, build.until));
         match &built {
             Ok(b) => {
                 info!(
@@ -253,6 +276,27 @@ impl Node {
         }
         drop(turn);
         built
+    }
+
+    /// `built`, with the segments a restore of it would have to ask other nodes for.
+    fn with_missing(
+        &self,
+        app: &str,
+        mut built: StateBuilt,
+        until: Instant,
+    ) -> Result<StateBuilt, ApiError> {
+        let found = (self.built_state(app, &built.name))
+            .map_err(|e| BuildError::from(eyre::Report::from(e)))?;
+        let go_on = || match () {
+            () if self.stopping.is_cancelled() => Err(BuildError::Stopping.into()),
+            () if Instant::now() >= until => Err(BuildError::TooLong.into()),
+            () => Ok(()),
+        };
+        let mut missing = self.segments_not_here(app, &found, go_on)?;
+        built.more_missing = missing.len().saturating_sub(MISSING_NAMED);
+        missing.truncate(MISSING_NAMED);
+        built.missing_segments = missing;
+        Ok(built)
     }
 
     /// How the last build of `app` on this node went; `None`: none was asked for in the last day.
@@ -375,7 +419,10 @@ pub(crate) fn refusals() -> Vec<ApiError> {
         },
         Refusal::BetweenGroups(near),
         Refusal::Gap { after: 9, near },
-        Refusal::NotProven(near),
+        Refusal::NotProven {
+            why: Unproven::ReplicasDiffer,
+            near,
+        },
         Refusal::OtherDigestVersion { version: 9, near },
         Refusal::Contradiction { what: "x", near },
     ];

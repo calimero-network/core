@@ -56,7 +56,7 @@ impl Log {
     }
 
     /// The log from its first index, a blank entry at each a test left out.
-    fn whole(&self) -> Vec<calimero_log::types::Entry> {
+    pub(super) fn whole(&self) -> Vec<calimero_log::types::Entry> {
         let mut next = 0;
         let mut out = Vec::new();
         for (index, cmd, _) in &self.entries {
@@ -258,11 +258,9 @@ fn of_the_host() -> Vec<ComponentCmd> {
     ]
 }
 
-/// Every kind of entry an app's log can hold, each changing the state, is replayed as each rig
-/// here goes.
-#[test]
-fn every_kind_of_entry_is_replayed() {
-    let mut seen = BTreeSet::new();
+/// Logs that hold every kind of entry between them, each changing the state.
+pub(super) fn every_kind() -> Vec<World> {
+    let mut all = Vec::new();
 
     let mut w = World::new();
     let xcall = XcallOut {
@@ -286,14 +284,14 @@ fn every_kind_of_entry_is_replayed() {
     for cmd in of_the_host() {
         let _a = w.push(&cmd);
     }
-    seen.extend(kinds_that_applied(&w.r));
+    all.push(w);
 
     let mut w = World::new();
     w.start("r1");
     let _a = w.assign("r1", &job_key(1));
     let done = w.done("r1", &job_key(1));
     let _a = w.finish(done);
-    seen.extend(kinds_that_applied(&w.r));
+    all.push(w);
 
     let (mut w, _file) = super::job_deliveries::queued();
     let _a = w.push(&ComponentCmd::JobDeliveryDone {
@@ -302,7 +300,7 @@ fn every_kind_of_entry_is_replayed() {
         code: crate::component::job_deliveries::FILE_GONE.into(),
         ts_ms: 9,
     });
-    seen.extend(kinds_that_applied(&w.r));
+    all.push(w);
 
     for end in [
         ComponentCmd::JobCancel {
@@ -316,10 +314,17 @@ fn every_kind_of_entry_is_replayed() {
     ] {
         let mut w = submitted(None);
         let _a = w.push(&end);
-        seen.extend(kinds_that_applied(&w.r));
+        all.push(w);
     }
+    all
+}
 
-    assert_eq!(seen, (0..KINDS).collect());
+/// ... and each is replayed as its rig here goes.
+#[test]
+fn every_kind_of_entry_is_replayed() {
+    let logs = every_kind();
+    let seen = logs.iter().flat_map(|w| kinds_that_applied(&w.r));
+    assert_eq!(seen.collect::<BTreeSet<_>>(), (0..KINDS).collect());
 }
 
 /// The check every rig ends with fails for an entry left out of the log.

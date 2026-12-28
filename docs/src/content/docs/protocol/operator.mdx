@@ -563,15 +563,23 @@ last entry of a minute (a Unix minute: seconds since the epoch, divided by 60), 
 own `--backup-dir`: it loads the newest copy before the minute and replays the entries. The app runs
 on meanwhile, and nothing of it changes.
 
+**A build never gives a state newer than the end of the minute, and says as of when it is.**
+What counts is when an entry was applied, not the minute in a file's name.
+The state is that of the last entry before the end of the minute after which the log is known to have ended for a while.
+Where a copy or a pack shows a later entry of the minute, the state goes up to that one, if it is proven as well.
+
 A file in `pieces/` whose name has another form is not opened: `unread` counts those files and does not repeat their names.
 
 For each app a pack says when the node applied the app's last entry, up to when it knows that nothing came after
 it, and whether the state is proven, not yet proven, or differs between the replicas.
 The times are by the clock of the node that wrote the pack.
-A node whose clock is behind can so put an entry into too early a minute.
+Where two nodes give one entry different times, the later counts.
+A node whose clock is behind can still put an entry into too early a minute.
 
 A build takes no proof that a [difference found since](#pieces) stands against.
 It counts what the packs say of it and, on the cluster the app runs on, what root's log says now.
+It looks for the former in the newest packs that name the app's log, however long after the minute they are.
+Where no pack at hand names that log, the state is not given as a proven one.
 The state from before the difference can still be built as a proven one.
 
 **It needs these files.** On a cluster whose nodes do not write
@@ -594,16 +602,27 @@ The snapshots a backup pass writes (format 1) are restored as they are, and are 
 The answer names the state: `name` and `sha256` of its file, the `founding` and `group` of its log, the
 `term` and `index` of its last entry and when that was applied (`at`). Then what is known of it:
 
+- `asOf`: up to when the state holds every entry, at most the end of the minute. Where it is before that,
+  entries that came after it in the minute may be missing: about a minute's worth where the next pack is not
+  at hand. Nothing is built where more than two minutes would be open.
+- `laterIndex`: the last entry the files show to have come before the end of the minute, where the state
+  lacks it.
 - `proven`: a majority of the replicas recorded this state's digest, at that entry or at one the
   replay went on to. It does not say that the state is the newest.
-- `newestMinute`: the newest minute at hand of the app, by the clock of the node that wrote the pack. A
-  minute whose pack says it is incomplete counts too.
+- `notProven`: why the state is not proven. `tooFew`: too few replicas confirmed it. `replicasDiffer`: they are
+  known to have had different states. `noPack`: no pack at hand names the app's log, so whether they differed is
+  not known.
+- `newestMinute`: the newest minute a pack at hand is named for, by the clock of the node that wrote it.
 - `holeAfter`: the log went on after `index`, and the next entries are not at hand; some may be of this
   minute. A pack that only names a later committed entry, or a later copy, shows it too.
 - `packsFrom` and `voters`: the nodes whose packs of that minute were at hand, and the nodes that vote, by
   the proof the state was judged by. When a voter is not in `packsFrom`, its pack may name later entries of
   that minute: the state is still proven at its `index`, but the minute may have ended after it.
 - `unread`: files that may be of the app and were not used, each with why (`moreUnread`: how many more).
+  Entries from long before the copy or long after the minute are used only where the others do not give a
+  proven state.
+- `missingSegments`: segments of the state's files that are neither in this node's store nor in its backup
+  directory (`moreMissing`: how many more). A restore asks the other nodes for them.
 
 A state that is not proven is refused `409 NOT_PROVEN` unless the request sends `unproven`. Its file's
 name then ends in `-unproven`, the operator's signature on the restore covers that name, and the
@@ -616,10 +635,10 @@ be had, where it looked for them:
 | --- | --- |
 | `404 BACKUP_NOT_FOUND` | No full copy and no pack of the app is in the directory |
 | `409 FOUNDING_NOT_CLEAR` | Files of more than one founding of the cluster are there, or none of the one asked for: `details.foundings` names them |
-| `409 MINUTE_NOT_BACKED_UP` | No pack says where the app's log ended in that minute, or the files' minutes and entries are not in one order, as a node's clock was wrong or the app was restored: the message names two files that disagree. Where a clock was wrong, move that node's file out of the directory and build again. The minutes around a move of the app to another log, in which files name both, are refused so too. A clock about a minute off, or any wrong clock where only one node wrote the files, may show in no file: the state may then be that of another minute |
+| `409 MINUTE_NOT_BACKED_UP` | No file says where the app's log ended in that minute or up to a minute before, or the files' minutes and entries are not in one order, as a node's clock was wrong or the app was restored: the message names two files that disagree. Where a clock was wrong, move that node's file out of the directory and build again. The minutes around a move of the app to another log, in which files name both, are refused so too. A clock about a minute off, or any wrong clock where only one node wrote the files, may show in no file: the state may then be that of another minute |
 | `409 APP_BETWEEN_GROUPS` | The app moved from one log to another around that minute |
 | `409 BACKUP_GAP` | Entries between the copy and the minute are missing |
-| `409 NOT_PROVEN` | Nothing proves the state |
+| `409 NOT_PROVEN` | Nothing proves the state: the message says whether too few replicas confirmed it, they are known to have had different states, or no pack at hand names the app's log |
 | `409 OTHER_DIGEST_VERSION` | The files take a state's digest another way than this release does |
 | `409 BACKUP_FROM_NEWER_RELEASE` | A file that is needed is of a newer release |
 | `400 BAD_BACKUP` | The files contradict each other, do not give the state they say, or a file lies where a directory belongs |

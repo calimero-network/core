@@ -137,6 +137,17 @@ impl World {
         let _set = set.await.unwrap();
     }
 
+    /// Writes `value` until the app is at an entry whose digest its replicas record.
+    async fn up_to_a_digest(&self, value: &str) -> crate::builds::At {
+        loop {
+            self.write(value).await;
+            let at = crate::builds::now(&self.c, self.at, &self.app).await;
+            if at.id.index % crate::builds::EVERY == 0 {
+                return at;
+            }
+        }
+    }
+
     fn node(&self, i: usize) -> &Arc<calimero_node::Node> {
         &self.c.nodes[i].as_ref().unwrap().node
     }
@@ -379,6 +390,57 @@ async fn a_restore_takes_the_backups_secrets_only_where_chosen() {
         .unwrap();
     w.holds("backed up", &BEFORE).await;
     assert_eq!(w.kept(), 0);
+}
+
+/// The minutes of an app are built from the log each was in, across an upgrade, an undo and a
+/// restore; and one that is restored brings its own secret values back where the caller chose them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_minute_is_built_on_each_side_of_an_upgrade_an_undo_and_a_restore() {
+    use crate::builds;
+    use crate::common::egress::restore_undone;
+
+    let mut w = world(|_| {}).await;
+    let ops = w.ops().await;
+    let mut had = Vec::new();
+    for (minute, then) in [(10, "upgraded"), (20, "undone"), (30, "restored")] {
+        match then {
+            "undone" => {
+                let (alice, pk) = (w.alice.apps(), &mut w.pk);
+                let undone = alice.undo(&w.app, None, None, Some(pk)).await.map(wire);
+                assert_eq!(undone.unwrap()["restored"], true);
+            }
+            "restored" => {
+                let path = format!("ops/apps/{}/restore", w.app);
+                let body = json!({ "backup": w.backup });
+                let _restored = restore_undone(&ops, &path, body).await.unwrap();
+            }
+            _ => {}
+        }
+        let began = w.up_to_a_digest("begun").await;
+        if then == "upgraded" {
+            w.upgraded().await;
+        }
+        let end = w.up_to_a_digest(then).await;
+        builds::back_up(&w.c, w.at, &w.app, minute, [&began, &end]).await;
+        had.push((minute, w.group(), end.rows));
+    }
+    for (minute, group, rows) in &had {
+        let asked = json!({ "minute": minute });
+        let built = builds::build(&ops, &w.app, asked).await.unwrap();
+        assert_eq!(
+            (&built["proven"], &built["group"]),
+            (&json!(true), &json!(group))
+        );
+        assert!(
+            builds::built_rows(&w.c, w.at, &w.app, &built) == *rows,
+            "{built}"
+        );
+    }
+
+    let built = builds::build(&ops, &w.app, json!({ "minute": 10 })).await;
+    let chosen = json!({ "built": built.unwrap()["name"], "useBackupSecrets": true });
+    let _restored = builds::restore(&w.c, w.at, &w.app, chosen).await.unwrap();
+    w.holds("upgraded", &SINCE_UPGRADE).await;
 }
 
 /// An app of a cluster founded again is gone by that cluster's own state: its backup's secret

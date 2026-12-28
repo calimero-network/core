@@ -469,6 +469,8 @@ async fn ops_restore_recovery(
     refuse_off_lineage(&node, &app, &bundle, compute_bundle.as_deref())?;
     let replicas = restored_replicas(&node, &app, me).await?;
     node.require_current_release("restoring an app").await?;
+    let file = disk::path_in(&at, &r.file).map_err(bad)?;
+    node.require_room_for(&file)?;
     let source = RestoreSource {
         name: r.file.clone(),
         sha256: h.body_sha256.clone(),
@@ -726,6 +728,7 @@ pub(super) async fn ops_restore(
     let replicas = restored_replicas(&node, &app, me).await?;
     // Nodes of an earlier release would not know the restore's entries.
     node.require_current_release("restoring an app").await?;
+    node.require_room_for(&found.path)?;
     let source = RestoreSource {
         name: found.name.clone(),
         sha256: found.sha256.clone(),
