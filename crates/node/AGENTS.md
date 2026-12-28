@@ -257,10 +257,10 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   (`identify_peer`, `identify_raft_sender`) and attest session issuers (`session_issuer`, `warm_issuers`).
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
-- **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
+- **Storage, blobs and files**: `node/difference.rs` (a difference between an app's replicas, kept until the operator decides),
+  `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
   `node/segments.rs`, `node/disk.rs`, `backup.rs` and `backup/`, `node/backup_files.rs`, `node/restore.rs`, `recovery_disk.rs` and
-  `node/recovery_disk.rs`, `node/digests.rs`, `node/difference.rs` (a difference between an app's
-  replicas, kept in the node's own store until the operator decides).
+  `node/recovery_disk.rs`, `node/digests.rs`.
 - **Job nodes**: `job_node.rs` and `job_node/`, `job_wire.rs`, `node/job.rs` (`JobNodes`: the
   remembered attestations, the replicas-current flag and the transfer and control places).
 - **Accounting and logs**: `usage.rs`, `log_safe.rs`.

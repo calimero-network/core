@@ -38,6 +38,7 @@ import com.calimero.mero.api.models.Deadlines
 import com.calimero.mero.api.models.DeployerBody
 import com.calimero.mero.api.models.DeployerGranted
 import com.calimero.mero.api.models.DeployerRevoked
+import com.calimero.mero.api.models.DifferenceDecided
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.GovernanceSet
 import com.calimero.mero.api.models.InstanceCapView
@@ -56,6 +57,7 @@ import com.calimero.mero.api.models.OpsAppNamesSetRequest
 import com.calimero.mero.api.models.OpsApps
 import com.calimero.mero.api.models.OpsClusterOwnerRequest
 import com.calimero.mero.api.models.OpsDeployment
+import com.calimero.mero.api.models.OpsDigestDifferenceRequest
 import com.calimero.mero.api.models.OpsGroups
 import com.calimero.mero.api.models.OpsInstanceCapSetRequest
 import com.calimero.mero.api.models.OpsJointAccountsSetRequest
@@ -1016,6 +1018,83 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/ops/deployments/granted",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /ops/apps/{app}/digest-difference
+     * Decide which of an app&#39;s differing replicas is right
+     * Signed over &#x60;&lt;app&gt; / __digest_difference / { right }&#x60;: &#x60;right&#x60; is a voter of the app whose digest is known where the replicas&#39; states differed (&#x60;difference&#x60; in &#x60;GET /ops/status&#x60;). Every node lets go of the difference it stored. It proves no state and changes no replica: replace the nodes in &#x60;replace&#x60; with &#x60;POST /ops/apps/{app}/replicas&#x60;. &#x60;409 DIGEST_UNKNOWN&#x60; also once the app was moved off every node the difference names: restore the app from a backup, into a new group, or delete it. A node that knows of no difference names the app group&#39;s leader (&#x60;421&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param app 
+     * @param opsDigestDifferenceRequest 
+     * @return DifferenceDecided
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsDigestDifference(app: kotlin.String, opsDigestDifferenceRequest: OpsDigestDifferenceRequest) : DifferenceDecided = withContext(Dispatchers.IO) {
+        val localVarResponse = opsDigestDifferenceWithHttpInfo(app = app, opsDigestDifferenceRequest = opsDigestDifferenceRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as DifferenceDecided
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /ops/apps/{app}/digest-difference
+     * Decide which of an app&#39;s differing replicas is right
+     * Signed over &#x60;&lt;app&gt; / __digest_difference / { right }&#x60;: &#x60;right&#x60; is a voter of the app whose digest is known where the replicas&#39; states differed (&#x60;difference&#x60; in &#x60;GET /ops/status&#x60;). Every node lets go of the difference it stored. It proves no state and changes no replica: replace the nodes in &#x60;replace&#x60; with &#x60;POST /ops/apps/{app}/replicas&#x60;. &#x60;409 DIGEST_UNKNOWN&#x60; also once the app was moved off every node the difference names: restore the app from a backup, into a new group, or delete it. A node that knows of no difference names the app group&#39;s leader (&#x60;421&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param app 
+     * @param opsDigestDifferenceRequest 
+     * @return ApiResponse<DifferenceDecided?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsDigestDifferenceWithHttpInfo(app: kotlin.String, opsDigestDifferenceRequest: OpsDigestDifferenceRequest) : ApiResponse<DifferenceDecided?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsDigestDifferenceRequestConfig(app = app, opsDigestDifferenceRequest = opsDigestDifferenceRequest)
+
+        return@withContext request<OpsDigestDifferenceRequest, DifferenceDecided>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsDigestDifference
+     *
+     * @param app 
+     * @param opsDigestDifferenceRequest 
+     * @return RequestConfig
+     */
+    fun opsDigestDifferenceRequestConfig(app: kotlin.String, opsDigestDifferenceRequest: OpsDigestDifferenceRequest) : RequestConfig<OpsDigestDifferenceRequest> {
+        val localVariableBody = opsDigestDifferenceRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/ops/apps/{app}/digest-difference".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
