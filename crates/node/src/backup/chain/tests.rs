@@ -1358,6 +1358,15 @@ fn a_guess_counts_only_where_no_file_knows_the_time() {
     rows.truncate(2);
     let b = backups([good(), vec![late]].concat(), rows);
     assert_eq!(plan(&b, 2).unwrap().end.index, 35);
+    // Also where the copy's time is near the one that is known.
+    for (guessed, end_at) in [(true, 130), (false, 150)] {
+        let mut near = copy(id(1, 35), Some(proof(35)));
+        (near.manifest.at, near.manifest.guessed) = (150, guessed);
+        let mut rows = minutes();
+        rows.truncate(2);
+        let b = backups([good(), vec![near]].concat(), rows);
+        assert_eq!(plan(&b, 2).unwrap().end_at, end_at, "guessed: {guessed}");
+    }
 }
 
 /// Minutes 2 and 4 to 9 have no row: in 2 the log went on, from 4 to 9 it did not.
@@ -1436,6 +1445,17 @@ fn a_state_not_proven_says_whether_the_replicas_differ() {
         }
         rows[3].committed = 40;
         let b = backups(good(), rows);
+        assert_eq!(unproven(&b, 2).unwrap().not_proven, Some(says), "{from}");
+    }
+    // The same where the last pack was written before the difference was known, which takes its
+    // proof away.
+    let mut rows: Vec<_> = minutes().into_iter().map(row).collect();
+    for r in &mut rows[1..3] {
+        (r.row.proof, r.row.proving) = (None, Proving::NotYet);
+    }
+    for (from, says) in [(36, Unproven::TooFew), (35, Unproven::ReplicasDiffer)] {
+        let known = [(history(5, "f0"), doubt(from, None, true))];
+        let b = Backups::new(good(), rows.clone(), &known, DIGEST_VERSION);
         assert_eq!(unproven(&b, 2).unwrap().not_proven, Some(says), "{from}");
     }
 }
