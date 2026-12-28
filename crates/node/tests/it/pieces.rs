@@ -481,7 +481,10 @@ async fn a_week_of_an_app_makes_one_copy_and_an_idle_one_none() {
     pass_and_copies(&node, START + 3 * week + 1).await;
     let of = copies(&node, &w.app);
     assert_eq!(of.len(), 2);
-    assert_eq!(of[1].at, (START + 3 * week + 1) * 60);
+    // Its last entry is the one of a week ago, as the node's own pack says.
+    let times = (of[1].at, of[1].confirmed_at);
+    let minute = |at| (START + at * week + 1) * 60;
+    assert_eq!(times, (minute(2), Some(minute(3))));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

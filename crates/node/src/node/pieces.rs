@@ -1814,7 +1814,6 @@ impl Node {
             let wrote = wrote.ok_or_else(|| eyre::eyre!("a full copy is another file"))?;
             Ok(Copied {
                 as_kept: kept.is_some(),
-                at: asked_at,
                 ..Copied::of(dir, key, name, wrote)?
             })
         });
