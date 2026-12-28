@@ -16,6 +16,7 @@ use super::{
     open_file, open_plain, parse_name, put_file, read_at_most, sha256_of, sync_dir, tag,
     BackupError, MANIFEST_MAGIC, MANIFEST_SUFFIX, MAX_MANIFEST_BYTES,
 };
+use crate::component::is_secrets_key;
 
 /// What the name of a copy's proof ends with, beside its file's.
 pub const PROOF_SUFFIX: &str = ".proof";
@@ -148,7 +149,7 @@ pub fn write(
     let tmp = app_dir.join(format!(".{name}.tmp"));
     let written = (|| {
         let out = BufWriter::new(std::fs::File::create(&tmp)?);
-        let mut out = CopyWriter::new(out, cluster_key, &manifest.context()?)?;
+        let mut out = CopyWriter::new(out, cluster_key, &manifest.context()?, is_secrets_key)?;
         rows(&mut out)?;
         let (out, wrote) = out.finish()?;
         out.into_inner()?.sync_all()?;
@@ -183,7 +184,8 @@ fn read_rows(
     each: impl FnMut(&[u8], Vec<u8>) -> eyre::Result<()>,
 ) -> eyre::Result<Rows> {
     let from = BufReader::new(open_file(path)?);
-    read_copy(from, cluster_key, &manifest.context()?, each)
+    let context = manifest.context()?;
+    read_copy(from, cluster_key, &context, manifest.state_bytes, each)
 }
 
 /// A full copy in a backup directory: its manifest opened, and the file is the one it names.
@@ -310,7 +312,7 @@ impl Copy {
         from: impl Read + Seek,
     ) -> Result<(), calimero_log::ReplayError> {
         let (m, context) = (&self.manifest, self.manifest.context()?);
-        replay.load_copy(from, cluster_key, &context, m.last, m.digest)
+        replay.load_copy(from, cluster_key, &context, m.state_bytes, m.last, m.digest)
     }
 }
 
@@ -374,10 +376,13 @@ pub(crate) fn reseal(dir: &Path, key: &[u8; 32], name: &str, edit: impl FnOnce(&
 
 #[cfg(test)]
 mod tests {
+    use calimero_log::machine::replay::REPLAY_MEMORY;
+    use calimero_log::sealed_file::{Frame, FrameSource};
     use calimero_log::testing::entry;
-    use calimero_log::{DigestAt, DIGEST_VERSION};
+    use calimero_log::{hidden_state_row, DigestAt, Replay, DIGEST_VERSION};
 
     use super::*;
+    use crate::app::{rows as app_rows, AppMachine};
 
     const KEY: [u8; 32] = [8; 32];
 
@@ -431,6 +436,55 @@ mod tests {
         let e = r.unwrap_err();
         assert!(e.to_string().contains(why), "{e}");
         assert_eq!(e.code(), "BAD_BACKUP");
+    }
+
+    /// Beside rows whose content others chose, as an app's idempotency records and tables are.
+    #[test]
+    fn an_app_s_own_secrets_are_alone_in_a_frame_that_is_not_compressed() {
+        let dir = tempfile::tempdir().unwrap();
+        let hidden = |tag, len| hidden_state_row(&KEY, 5, tag, b"all", &vec![7; len]);
+        let mut rows = vec![hidden(app_rows::CIDEM, 9)];
+        rows.push(hidden(app_rows::CSECRET, 40_000));
+        rows.push(hidden(app_rows::TABLES, 9));
+        let m = manifest(&rows);
+        let name = write_rows(dir.path(), m.clone(), &rows).unwrap();
+        let file = std::fs::File::open(dir.path().join("app").join(name)).unwrap();
+        let mut from = FrameSource::open(file, &KEY, COPY_FORMAT, 4 << 20).unwrap();
+        let mut frames = Vec::new();
+        loop {
+            let at = from.at().offset;
+            let Frame::Of(_, plain) = from.next(&m.context().unwrap()).unwrap() else {
+                break;
+            };
+            let holds = |key: &[u8]| plain.windows(key.len()).any(|w| w == key);
+            let tags = Vec::from_iter(rows.iter().filter(|r| holds(&r.0)).map(|r| r.0[0]));
+            frames.push((tags, (from.at().offset - at) / 1_024));
+        }
+        let tags = Vec::from_iter(frames.iter().map(|(tags, _)| &tags[..]));
+        let alone = [app_rows::CIDEM, app_rows::CSECRET, app_rows::TABLES].map(|t| [t]);
+        assert_eq!(tags, alone);
+        // It would take three steps at most if it were.
+        let steps = [frames[0].1, frames[1].1, frames[2].1];
+        assert!(
+            steps[0] <= 3 && steps[1] >= 39 && steps[2] <= 3,
+            "{steps:?}"
+        );
+    }
+
+    #[test]
+    fn a_copy_of_more_than_its_manifest_says_is_refused_as_soon_as_it_is() {
+        let (dir, rows) = (tempfile::tempdir().unwrap(), state());
+        let name = write_rows(dir.path(), manifest(&rows), &rows).unwrap();
+        reseal(dir.path(), &KEY, &name, |m| m.state_bytes -= 1);
+        let copy = Copy::find(dir.path(), &KEY, "app", &name, "1.0.0").unwrap();
+        let more = |e: String| assert!(e.contains("more than it is said to"), "{e}");
+        more(copy.rows(&KEY, |_, _| Ok(())).unwrap_err().to_string());
+
+        let machine = AppMachine::new("app".into());
+        let to = dir.path().join("replay");
+        let mut replay = Replay::new(&to, &KEY, 5, machine, REPLAY_MEMORY).unwrap();
+        let file = std::fs::File::open(&copy.path).unwrap();
+        more((copy.load_into(&mut replay, &KEY, file).unwrap_err()).to_string());
     }
 
     #[test]
