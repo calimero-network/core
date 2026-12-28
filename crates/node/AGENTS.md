@@ -257,7 +257,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   (`identify_peer`, `identify_raft_sender`) and attest session issuers (`session_issuer`, `warm_issuers`).
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
-- **Storage, blobs and files**: `node/difference.rs` (a difference between an app's replicas, kept until the operator decides),
+- **Storage, blobs and files**: `node/difference.rs` (a difference between an app's replicas, until root's log has it, and what is known of one),
   `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
   `node/segments.rs`, `node/disk.rs`, `backup.rs` and `backup/`, `node/backup_files.rs`, `node/restore.rs`, `recovery_disk.rs` and
   `node/recovery_disk.rs`, `node/digests.rs`.

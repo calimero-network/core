@@ -3104,14 +3104,12 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "Those of `calimero_apps_differing` that differed more often than their record shows: only a decision that no replica was right closes one.",
         open.values().chain(waiting.values()).filter(|r| r.full).count() as u64,
     );
-    let long_ago = crate::types::now_ms().saturating_sub(
-        u64::try_from(crate::node::difference::NOT_COMPARED_FOR.as_millis()).unwrap_or(u64::MAX),
-    );
+    let now = crate::types::now_ms();
     let not_compared = node.apps_not_compared();
     gauge(
         "calimero_apps_not_compared",
         "Apps this node leads whose state it could not compare with every other voter's for over an hour, so nobody can say whether they differ (0 below the cluster version that records differences).",
-        not_compared.iter().filter(|n| n.since <= long_ago).count() as u64,
+        not_compared.iter().filter(|n| n.is_long(now)).count() as u64,
     );
     gauge(
         "calimero_segments_missing",

@@ -46,7 +46,7 @@ disk the TD encrypts itself ([Encryption](/protocol/encryption/)). What is seale
 with AES-256-GCM under the cluster key K_c, with a random 96-bit nonce stored in
 front and bound as associated data to its column tag, its group and its key
 (`"cl" ‖ tag ‖ group ‖ key`), is the node's own rows (`NODE_ROWS`: the store's
-format, the rollback counter, the differences between apps' replicas) and every row of a snapshot file, sealed as the
+format, the rollback counter, the differences between apps' replicas it has not reported yet) and every row of a snapshot file, sealed as the
 snapshot is built and opened as it is installed. A snapshot row's associated data
 names its machine key but not its generation.
 

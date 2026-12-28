@@ -761,6 +761,27 @@ async fn ops_differences(
     }))
 }
 
+/// Refuse `side` as the right one of an app's group unless one of its `voters` is on it; `503`
+/// while nobody knows them, which says nothing about the side.
+fn right_side_votes(
+    voters: Option<&std::collections::BTreeSet<u64>>,
+    side: &std::collections::BTreeSet<u64>,
+) -> Result<(), ApiError> {
+    let voters = voters.ok_or_else(|| {
+        ApiError::unavailable("nobody could say who votes in this app's group; try again")
+    })?;
+    if side.is_disjoint(voters) {
+        return Err(ApiError::new(
+            409,
+            "RIGHT_SIDE_LEFT",
+            "no voter of this app is known to have had that state: name another side, or restore \
+             the app from a backup, which puts it into a new group, and then decide that none was \
+             right",
+        ));
+    }
+    Ok(())
+}
+
 /// Record which state was right where an app's replicas differed, or that none was. Any node
 /// answers. It proves no state and changes no replica: the operator then moves the app off the
 /// wrong ones, or restored it already.
@@ -775,8 +796,8 @@ async fn ops_digest_difference(
     operator(&node, &headers)?;
     node.require_features(&[crate::system::cluster_version::Feature::ProvenHistory])
         .await?;
-    // As the app's organization has it now: root's mirror may still name a group the app left.
-    let (app, _org) = node.app_now(&app_id, &[]).await?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let app = node.app(&app_id).await?;
     let open = node.open_differences().remove(&b.group);
     let Some(open) = open.filter(|r| r.app == app_id) else {
         return Err(ApiError::new(
@@ -795,19 +816,7 @@ async fn ops_digest_difference(
         let side = sighting.sides.get(right).ok_or_else(changed)?;
         if current {
             let members = node.app_group_leader(b.group).await?;
-            let voters = members.and_then(|(_, m)| settled_voters(&m));
-            let voters = voters.ok_or_else(|| {
-                ApiError::unavailable("nobody could say who votes in this app's group; try again")
-            })?;
-            if side.is_disjoint(&voters) {
-                return Err(ApiError::new(
-                    409,
-                    "RIGHT_SIDE_LEFT",
-                    "no voter of this app is known to have had that state: name another side, or \
-                     restore the app from a backup, which puts it into a new group, and then decide \
-                     that none was right",
-                ));
-            }
+            right_side_votes(members.and_then(|(_, m)| settled_voters(&m)).as_ref(), side)?;
             let wrong = sighting.nodes().filter(|n| !side.contains(n));
             replace = wrong.filter(|n| app.replicas.contains(n)).collect();
         }
@@ -2579,7 +2588,7 @@ pub(super) struct BackupWritten {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{few_may_stay, settled_voters};
+    use super::{few_may_stay, right_side_votes, settled_voters};
 
     #[test]
     fn an_app_stays_on_few_nodes_only_where_exactly_those_vote_and_no_restore_runs() {
@@ -2598,5 +2607,14 @@ mod tests {
         assert_eq!(of(&[(2, true), (3, true)]), both);
         assert_eq!(of(&[(2, true), (3, true), (4, false)]), both);
         assert_eq!(of(&[(1, false), (2, false), (3, false)]), None);
+    }
+
+    #[test]
+    fn a_side_is_refused_for_its_voters_only_once_they_are_known() {
+        let (side, others) = (BTreeSet::from([1, 2]), BTreeSet::from([3]));
+        assert!(right_side_votes(Some(&BTreeSet::from([2, 3])), &side).is_ok());
+        let left = right_side_votes(Some(&others), &side).unwrap_err();
+        assert_eq!((left.status, left.code.as_str()), (409, "RIGHT_SIDE_LEFT"));
+        assert_eq!(right_side_votes(None, &side).unwrap_err().status, 503);
     }
 }

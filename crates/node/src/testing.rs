@@ -1220,6 +1220,18 @@ pub fn fail_differences(data_dir: &std::path::Path, on: bool) {
     toggle(&UNWRITTEN_DIFFERENCES, data_dir, on);
 }
 
+/// Data directories of nodes that ask no other replica about a difference they found.
+static UNWIDENED_DIFFERENCES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Have the node at `data_dir` get no answer when it asks the other replicas about a difference.
+pub fn answer_no_difference(data_dir: &std::path::Path, on: bool) {
+    toggle(&UNWIDENED_DIFFERENCES, data_dir, on);
+}
+
+pub(crate) fn differences_unanswered(data_dir: &std::path::Path) -> bool {
+    is_on(&UNWIDENED_DIFFERENCES, data_dir)
+}
+
 pub(crate) fn differences_fail(data_dir: &std::path::Path) -> bool {
     is_on(&UNWRITTEN_DIFFERENCES, data_dir)
 }

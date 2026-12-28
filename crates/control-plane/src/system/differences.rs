@@ -58,7 +58,7 @@ pub struct Sighting {
 pub struct Settled {
     /// The index it was decided at.
     pub index: u64,
-    /// After this index a difference of it is a new one: it left the app, or agreed again there.
+    /// From this index on a difference of it is a new one: it left the app, or agreed again there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub again_after: Option<u64>,
 }
@@ -155,7 +155,7 @@ fn seen(what: &Value) -> String {
 
 impl Settled {
     fn covers(&self, index: u64) -> bool {
-        index <= self.index || self.again_after.is_none_or(|after| index <= after)
+        index <= self.index || self.again_after.is_none_or(|agreed| index < agreed)
     }
 }
 

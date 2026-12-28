@@ -286,8 +286,8 @@ fn a_node_decided_wrong_counts_again_once_it_was_repaired() {
     agrees(&mut m, 9);
     assert!(!again(&mut m, 30, &three), "not later than the decision");
     agrees(&mut m, 30);
-    assert!(!again(&mut m, 30, &three), "told late");
-    assert!(again(&mut m, 31, &three), "repaired, then different");
+    assert!(!again(&mut m, 29, &three), "told late");
+    assert!(again(&mut m, 30, &three), "repaired, then different");
 }
 
 /// A node decided wrong and later found right differs anew from then on.
@@ -324,7 +324,12 @@ fn a_record_stays_until_it_is_decided_or_its_app_is_deleted() {
         slots: 0,
     };
     let founded = |m: &mut SystemMachine| {
-        super::super::refound(&mut m.state, &[node.clone()], 3, "second".into());
+        super::super::refound(
+            &mut m.state,
+            std::slice::from_ref(&node),
+            3,
+            "second".into(),
+        );
     };
     founded(&mut m);
     assert_eq!(record(&m, 2), open);

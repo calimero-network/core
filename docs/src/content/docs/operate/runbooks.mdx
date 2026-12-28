@@ -1166,34 +1166,37 @@ than the leader at the same log index: it applied an entry differently, or a
 row changed on its disk outside the log. The replicas still serve; the one that
 differs answers reads from its own state.
 
-Each replica of the app also stores the difference and keeps it through a
-restart and through a later agreement: `calimero_apps_differing` counts such
-apps, and `meroctl ops status` on a replica shows `difference` on the app's item,
-the index and which nodes agreed there, the largest side first.
+The difference is also recorded in the cluster's root group and stays open, though
+the replicas agree again, until you decide on it. `calimero_apps_differing` counts
+the open ones on every node, and this lists them, with the index, which nodes
+agreed there and who reported it:
+
+```bash
+meroctl ops differences
+```
 
 1. Find which side is wrong: with three replicas, the two that agree hold the
    group's state (`calimero_group_diverged` names only the peers that differ
    from the leader; if it names both followers, the leader is the odd one out).
-2. Name a replica that is right, by its node id:
+2. Name a replica that was right, by its node id:
 
    ```bash
    meroctl ops digest-difference <app> --right 1
    ```
 
-   The decision is signed with the operator's key and logged, so every node lets
-   go of the difference it stored. The answer lists the replicas to `replace`. It
+   It shows the index and each side's nodes and asks before it signs with the
+   operator's key; a script passes `--yes`. Where the app differed at more than one
+   index, name one with `--index` and decide on each. `409 DIFFERENCE_CHANGED`
+   means that a report added to it since you looked: look again.
+
+   The answer lists the replicas to `replace`. It
    proves nothing (`proven` is `false`) and changes no replica: a state counts as
    proven by a majority of the voters' digests, not by this decision, and the
    wrong replicas answer from their own state until the next steps are done. They
    are not reported again as a new difference; another replica that differs is, and
-   so is one of them that left the app and was added again. Below cluster version
-   1.0.16 it answers `409 FEATURE_NOT_ACTIVE`; the steps below work without it.
-
-   Decide before you move the app. Once it is on none of the nodes the difference
-   names, no replica can be named right: the decision answers `409 DIGEST_UNKNOWN`
-   and the difference stays. What ends it then is to [restore the
-   app](#restore-an-app) from a backup, which puts it into a new group, or to delete
-   the app.
+   so is one of them after it left the app or agreed again. Below cluster version
+   1.0.16 no difference is recorded and this answers `409 FEATURE_NOT_ACTIVE`; the
+   steps below work without it.
 3. Move the app off the replica that differs (`ops move`, [Move an app's
    replicas](#move-an-apps-replicas)) to a healthy node: the new replica starts
    from a snapshot of the leader, and the old one drops the group.
@@ -1202,10 +1205,34 @@ the index and which nodes agreed there, the largest side first.
 5. Keep the replica's data directory for the bug report before reusing the
    node: `merod inspect` on a stopped copy shows the group's applied index.
 
+**No replica was right**, or the app was moved off every node that was
+(`409 RIGHT_SIDE_LEFT`): [restore the app](#restore-an-app) from a backup made
+before the index shown, which puts it into a new group. Then close the old group's
+record. `--none-right` before the restore answers `409 STILL_IN_GROUP`:
+
+```bash
+meroctl ops digest-difference <app> --none-right
+```
+
+A record marked `full` differed more often than it shows and is closed only that way.
+
 The `calimero_group_diverged` series goes away once a comparison agrees again
-(after the move, the peer is no longer a replica and is no longer compared); the
-stored difference goes with the decision, or with the app or its restore into a
-new group.
+(after the move, the peer is no longer a replica and is no longer compared). The
+recorded difference goes only with your decision, or when the app is deleted.
+
+### An app is not compared
+
+`calimero_apps_not_compared` above `0`: the node leads apps whose state it could not
+compare with every other voter's for over an hour. Until it did, nobody can say
+that their replicas do not differ. `meroctl ops differences` names each app under
+`notCompared`, with its leader, since when, and the missing node and why:
+
+- `noDigests`: the node is down, cannot be reached, or has no whole copy of the
+  app. Bring it back, or move the app off it ([Move an app's
+  replicas](#move-an-apps-replicas)).
+- `notComparable`: the node lags too far, or its release makes digests of another
+  kind than the leader's. The second is normal during a roll to such a release and
+  ends with it.
 
 ## A group stays stopped
 

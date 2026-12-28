@@ -255,9 +255,8 @@ release gate on what a node sends:
 | `internal/app-members` | Any node of the cluster; answered only for the app groups this node leads, with the ids of their members |
 | `internal/await-leader` | A node that a move of the app under way names, as it names this one |
 | `internal/digests` | Any node of the cluster; answered only for the app groups it is a voter or learner of |
-| `internal/difference` | Any node of the cluster; stored only for the app groups both nodes are members of |
 | `internal/org-read` | Any identified node of the cluster; answered only by the organization's tenant group's leader, for at most 16 accounts, the organization as those accounts see it, and when asked one invite of it, its members' ids and one of its apps' records ([Reads](/protocol/reads/)) |
-| `internal/system`, `system/index`, `blob`, `PUT internal/segment/{hash}`, `challenge/take`, `runtime`, `usage`, `usage/today` | A registered node that is not removed (or a node still in the system group's membership while its removal commits); what it proposes is judged where it applies ([system group](/protocol/system-group/)), and a blob or segment it stores must hash to its name |
+| `internal/system`, `system/index`, `blob`, `PUT internal/segment/{hash}`, `challenge/take`, `runtime`, `usage`, `usage/today` | A registered node that is not removed (or a node still in the system group's membership while its removal commits); what it proposes is judged where it applies ([system group](/protocol/system-group/)), but for what a node says of its own comparisons, which is taken only in its own name and checked by a receiver that hosts the group ([State digests](/protocol/replication/#state-digests)), and a blob or segment it stores must hash to its name |
 
 On the routes that name the app, a refusal is final (`403`) only once the node caught up with the
 system group, which may hold an approval or an app it has not applied yet.

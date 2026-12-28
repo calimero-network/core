@@ -6,8 +6,9 @@
 //! open until the operator decides ([`DifferenceRecord`]). Its own copy goes only once root's log
 //! has it, also when this node keeps no replica of the app by then.
 //!
-//! [`Node::difference_state`] answers what is known of an app group, and never that there was no
-//! difference before this node, leading the group, compared itself with every other voter.
+//! [`Node::recorded_difference`] answers what is recorded of an app group;
+//! [`Node::difference_state`] also needs that this node, leading the group, compared itself with
+//! every other voter.
 //!
 //! The row is this node's own ([`calimero_log::Engine::put_node_meta`]), read by its name alone:
 //! a release that does not know the name never reads it, so the store's format is as it was.
@@ -90,6 +91,48 @@ struct Round {
     since: u64,
 }
 
+impl NotCompared {
+    /// Whether that lasts for [`NOT_COMPARED_FOR`] at `now` (Unix ms).
+    #[must_use]
+    pub fn is_long(&self, now: u64) -> bool {
+        u128::from(now.saturating_sub(self.since)) >= NOT_COMPARED_FOR.as_millis()
+    }
+}
+
+impl Round {
+    /// Note a comparison at `now` with the other `voters` of `term`, by what it `found` of each.
+    /// Where the cluster does not record differences, nothing waits for one.
+    fn tend(
+        &mut self,
+        term: u64,
+        voters: impl Iterator<Item = NodeId>,
+        found: impl Fn(NodeId) -> Option<Comparison>,
+        (now, recorded): (u64, bool),
+    ) {
+        if self.term != term {
+            self.compared.clear();
+            self.term = term;
+        }
+        let was_whole = self.missing.is_empty();
+        self.missing.clear();
+        for peer in voters {
+            let why = match found(peer) {
+                Some(Comparison::Agree { .. } | Comparison::Differ { .. }) => {
+                    let _new = self.compared.insert(peer);
+                    continue;
+                }
+                _ if self.compared.contains(&peer) => continue,
+                Some(Comparison::Unknown) => Missing::NotComparable,
+                None => Missing::NoDigests,
+            };
+            let _new = self.missing.insert(peer, why);
+        }
+        if was_whole || !recorded {
+            self.since = now;
+        }
+    }
+}
+
 /// What a comparison reads of the answer to `POST /internal/digests`.
 #[derive(Debug, Deserialize)]
 struct LatestDigests {
@@ -125,6 +168,39 @@ fn widest(me: NodeId, replicas: &BTreeMap<NodeId, Digests>) -> Option<Sighting> 
         .max_by_key(|s| (s.nodes().count(), s.index))
 }
 
+/// The bodies that ask one peer for its digests of `groups`.
+fn asks_of(groups: &[GroupId]) -> Vec<serde_json::Value> {
+    let chunks = groups.chunks(DIGEST_GROUPS_PER_ASK);
+    chunks.map(|c| serde_json::json!({ "groups": c })).collect()
+}
+
+/// [`widest`] of each group of `ours`, with what each peer answered.
+fn widest_of(
+    me: NodeId,
+    ours: BTreeMap<GroupId, Digests>,
+    answers: Vec<(NodeId, Vec<serde_json::Value>)>,
+) -> BTreeMap<GroupId, Sighting> {
+    let mut replicas: BTreeMap<GroupId, BTreeMap<NodeId, Digests>> = (ours.into_iter())
+        .map(|(group, digests)| (group, [(me, digests)].into()))
+        .collect();
+    for (peer, answers) in answers {
+        for answer in answers {
+            let Ok(answer) = serde_json::from_value::<LatestDigests>(answer) else {
+                continue;
+            };
+            for (group, digests) in answer.groups {
+                if let Some(known) = replicas.get_mut(&group) {
+                    if known[&me].version == digests.version {
+                        let _peer = known.insert(peer, digests);
+                    }
+                }
+            }
+        }
+    }
+    let found = |(group, known)| widest(me, &known).map(|d| (group, d));
+    replicas.into_iter().filter_map(found).collect()
+}
+
 /// What this node found by comparing, until root's log has it.
 #[derive(Debug, Default)]
 pub(crate) struct Differences {
@@ -153,15 +229,17 @@ impl Differences {
 }
 
 impl Node {
-    /// What is known of a difference between the replicas of `app`'s group `group`, also of one the
-    /// app left. [`Found::NotKnown`] while this node is behind root, below the cluster version that
-    /// records differences, for an app root does not hold or another app's group, and for the group
-    /// `app` runs on unless this node leads it and compared itself with every other voter since.
+    /// What root's log has of a difference between the replicas of `app`'s group `group`, also of
+    /// one the app left, and what this node noticed itself; on any node. For marking a copy proven
+    /// and for a former leader's own check: [`Found::Never`] says that none was reported, not that
+    /// the replicas were compared ([`Self::difference_state`]). [`Found::NotKnown`] while this node
+    /// is behind root, below the cluster version that records differences, and for an app root does
+    /// not hold or another app's group.
     ///
     /// `at_least` is the index of root's log the answer must hold: `None` asks root's leader for
     /// it, one round. A pass over many apps asks with `None` once and gives the
     /// [`DifferenceState::root_index`] it got for the others, which then cost no round.
-    pub async fn difference_state(
+    pub async fn recorded_difference(
         &self,
         app: &str,
         group: GroupId,
@@ -180,25 +258,20 @@ impl Node {
         };
         let root_index = index.filter(|_| caught_up);
         // Read before root's record, which has what leaves this node's row.
-        let (compared, unreported) = (self.compared_with_all(group), self.unreported(group));
-        if unreported {
+        if self.unreported(group) {
             return open_here(root_index);
         }
-        let hosted = self.app_group(group).is_some();
         let found = self.sys(|s| {
             let record = s.apps.differences.get(&group);
-            let Some(runs_on) = s.apps.records.get(app).map(|a| a.group) else {
-                return Found::NotKnown;
-            };
             if root_index.is_none()
                 || !s.cluster_brings(Feature::ProvenHistory)
+                || !s.apps.records.contains_key(app)
                 || record.is_some_and(|r| r.app != app)
             {
                 return Found::NotKnown;
             }
             match record {
                 Some(r) if r.is_open() => Found::Open,
-                _ if (runs_on == group || hosted) && !compared => Found::NotKnown,
                 Some(DifferenceRecord {
                     decided_at: Some(at),
                     ..
@@ -207,6 +280,26 @@ impl Node {
             }
         });
         DifferenceState { found, root_index }
+    }
+
+    /// [`Self::recorded_difference`], and for the group `app` runs on [`Found::NotKnown`] unless
+    /// this node leads it and compared itself with every other voter since it does. For the present
+    /// leader's word before anything of the app is deleted.
+    pub async fn difference_state(
+        &self,
+        app: &str,
+        group: GroupId,
+        at_least: Option<u64>,
+    ) -> DifferenceState {
+        // First: what the comparison found is stored by then, so the record below shows it.
+        let compared = self.compared_with_all(group);
+        let mut state = self.recorded_difference(app, group, at_least).await;
+        let runs_on = self.sys(|s| s.apps.records.get(app).map(|a| a.group));
+        let current = runs_on == Some(group) || self.app_group(group).is_some();
+        if current && !compared && state.found != Found::Open {
+            state.found = Found::NotKnown;
+        }
+        state
     }
 
     /// Whether a difference between `group`'s replicas is known here and not decided, from the
@@ -312,42 +405,21 @@ impl Node {
     /// Note whom each app group led here was compared with, once what that found is stored.
     fn note_rounds(&self, compared: &[Compared]) {
         let me = self.config.node_id;
-        let now = now_ms();
-        let recorded = self.feature_logged(Feature::ProvenHistory);
-        let of = |group, peer: NodeId| {
-            let mut of = compared.iter().filter(|c| c.group == group);
-            of.find(|c| c.peer == peer).map(|c| c.outcome)
-        };
-        let led: Vec<_> = (self.app_groups().iter())
+        let at = (now_ms(), self.feature_logged(Feature::ProvenHistory));
+        let led: BTreeMap<GroupId, calimero_log::Status> = (self.app_groups().iter())
             .map(|g| (g.id(), g.status()))
             .filter(|(_, status)| status.is_leader)
             .collect();
         let mut rounds = lock(&self.differences.rounds);
-        rounds.retain(|group, _| led.iter().any(|(g, _)| g == group));
+        rounds.retain(|group, _| led.contains_key(group));
         for (group, status) in led {
+            let found = |peer| {
+                let with = |c: &&Compared| (c.group, c.peer) == (group, peer);
+                compared.iter().find(with).map(|c| c.outcome)
+            };
+            let others = status.voters.into_iter().filter(|p| *p != me);
             let round = rounds.entry(group).or_default();
-            if round.term != status.term {
-                round.compared.clear();
-                round.term = status.term;
-            }
-            let was_whole = round.missing.is_empty();
-            round.missing.clear();
-            for peer in status.voters.into_iter().filter(|p| *p != me) {
-                let why = match of(group, peer) {
-                    Some(Comparison::Agree { .. } | Comparison::Differ { .. }) => {
-                        let _new = round.compared.insert(peer);
-                        continue;
-                    }
-                    _ if round.compared.contains(&peer) => continue,
-                    Some(Comparison::Unknown) => Missing::NotComparable,
-                    None => Missing::NoDigests,
-                };
-                let _new = round.missing.insert(peer, why);
-            }
-            // Below that cluster version nothing waits for a comparison.
-            if was_whole || !recorded {
-                round.since = now;
-            }
+            round.tend(status.term, others, found, at);
         }
     }
 
@@ -387,40 +459,20 @@ impl Node {
         &self,
         groups: impl Iterator<Item = GroupId>,
     ) -> BTreeMap<GroupId, Sighting> {
+        #[cfg(feature = "testing")]
+        if crate::testing::differences_unanswered(&self.config.data_dir) {
+            return BTreeMap::new();
+        }
         let groups: Vec<GroupId> = groups.collect();
-        let me = self.config.node_id;
         let here = |g: &GroupId| Some((*g, self.group_digests(*g)?.1?));
         let ours: BTreeMap<GroupId, Digests> = groups.iter().filter_map(here).collect();
-        let asks = self.members_of(&groups).into_iter().map(|(peer, groups)| {
-            let asked = groups
-                .chunks(DIGEST_GROUPS_PER_ASK)
-                .map(|chunk| serde_json::json!({ "groups": chunk }));
-            let asked: Vec<serde_json::Value> = asked.collect();
-            async move { (peer, self.ask_each(peer, "internal/digests", &asked).await) }
+        let peers = self.members_of(&groups).into_iter();
+        let asks = peers.map(|(peer, groups)| async move {
+            let asks = asks_of(&groups);
+            (peer, self.ask_each(peer, "internal/digests", &asks).await)
         });
         let answers = futures_util::future::join_all(asks).await;
-        let mut replicas: BTreeMap<GroupId, BTreeMap<NodeId, Digests>> = BTreeMap::new();
-        for (group, digests) in &ours {
-            let _me = replicas
-                .entry(*group)
-                .or_default()
-                .insert(me, digests.clone());
-        }
-        for (peer, answers) in answers {
-            for answer in answers {
-                let Ok(answer) = serde_json::from_value::<LatestDigests>(answer) else {
-                    continue;
-                };
-                for (group, digests) in answer.groups {
-                    let same_kind = ours.get(&group).map(|o| o.version) == Some(digests.version);
-                    if let Some(known) = replicas.get_mut(&group).filter(|_| same_kind) {
-                        let _peer = known.insert(peer, digests);
-                    }
-                }
-            }
-        }
-        let found = |(group, known)| widest(me, &known).map(|d| (group, d));
-        replicas.into_iter().filter_map(found).collect()
+        widest_of(self.config.node_id, ours, answers)
     }
 
     /// Each other member of `groups`, with those of them this node leads.
@@ -651,18 +703,19 @@ mod tests {
         sighting(index, digests.iter().map(|(id, d)| (*id, digest(*d))))
     }
 
+    fn digests(version: u32, applied: (u64, u8), recorded: &[(u64, u8)]) -> Digests {
+        let at_index = |&(index, d): &(u64, u8)| json!({ "index": index, "digest": digest(d) });
+        let recorded: Vec<_> = recorded.iter().map(at_index).collect();
+        let applied = at_index(&applied);
+        let digests = json!({ "version": version, "applied": applied, "recorded": recorded });
+        serde_json::from_value(digests).unwrap()
+    }
+
     /// The index that shows a difference among the most replicas is taken, the latest of those,
     /// and none where they agree or this node knows no digest.
     #[test]
     fn the_widest_difference_is_the_latest_most_replicas_recorded() {
-        let at_index = |&(index, d): &(u64, u8)| json!({ "index": index, "digest": digest(d) });
-        let of = |applied: (u64, u8), recorded: &[(u64, u8)]| -> Digests {
-            let recorded: Vec<_> = recorded.iter().map(at_index).collect();
-            let version = calimero_log::DIGEST_VERSION;
-            let applied = at_index(&applied);
-            let digests = json!({ "version": version, "applied": applied, "recorded": recorded });
-            serde_json::from_value(digests).unwrap()
-        };
+        let of = |applied, recorded: &[_]| digests(1, applied, recorded);
         let mut replicas: BTreeMap<NodeId, Digests> = [
             (1, of((50, 5), &[(16, 1), (32, 2), (48, 3)])),
             (2, of((50, 5), &[(16, 1), (32, 2), (48, 3)])),
@@ -675,5 +728,79 @@ mod tests {
         assert_eq!(widest(4, &replicas), None);
         let _gone = replicas.remove(&3);
         assert_eq!(widest(1, &replicas), None);
+    }
+
+    /// A replica whose digests are of another kind is left out: they differ for equal states.
+    #[test]
+    fn digests_of_another_kind_are_no_difference() {
+        let ours = || [(7, digests(1, (50, 5), &[]))].into();
+        let answer = |version, d| json!({ "groups": { "7": digests(version, (50, d), &[]) } });
+        let found = |answers: Vec<_>| widest_of(1, ours(), answers).remove(&7);
+        assert_eq!(found(vec![(2, vec![answer(2, 9)])]), None);
+        let both = vec![(2, vec![answer(2, 9)]), (3, vec![answer(1, 8)])];
+        assert_eq!(found(both), at(50, &[(1, 5), (3, 8)]));
+    }
+
+    /// A peer that replicates more groups than one request may name is asked for all of them.
+    #[test]
+    fn more_groups_than_one_request_names_are_asked_for_in_several() {
+        let groups: Vec<GroupId> = (0..600).collect();
+        let named: Vec<Vec<GroupId>> = (asks_of(&groups).into_iter())
+            .map(|ask| serde_json::from_value(ask["groups"].clone()).unwrap())
+            .collect();
+        assert!(named.iter().all(|n| n.len() <= DIGEST_GROUPS_PER_ASK));
+        assert_eq!(named.concat(), groups);
+    }
+
+    /// A leader is done once it compared itself with each voter in its term, and until then says
+    /// who is missing, why and since when.
+    #[test]
+    fn a_leader_waits_for_each_voter_once_in_its_term() {
+        let agree = Some(Comparison::Agree { index: 1 });
+        let mut round = Round::default();
+        let mut tend = |term, voters: &[NodeId], found: &[Option<Comparison>], now, recorded| {
+            let of = |peer| found[usize::try_from(peer).unwrap() - 2];
+            round.tend(term, voters.iter().copied(), of, (now, recorded));
+            let missing: Vec<_> = round.missing.iter().map(|(id, why)| (*id, *why)).collect();
+            (missing, round.since)
+        };
+        let unknown = Some(Comparison::Unknown);
+        let two = vec![(3, Missing::NotComparable)];
+        assert_eq!(tend(1, &[2, 3], &[agree, unknown], 10, true), (two, 10));
+        let gone = vec![(3, Missing::NoDigests)];
+        assert_eq!(
+            tend(1, &[2, 3], &[None, None], 20, true),
+            (gone.clone(), 10)
+        );
+        assert_eq!(
+            tend(1, &[2], &[None], 30, true).0,
+            vec![],
+            "it was moved off"
+        );
+        let both = vec![(2, Missing::NoDigests), (3, Missing::NoDigests)];
+        assert_eq!(tend(2, &[2, 3], &[None, None], 40, true), (both, 40));
+        assert_eq!(
+            tend(3, &[2, 3], &[agree, None], 50, true),
+            (gone.clone(), 40)
+        );
+        assert_eq!(
+            tend(3, &[2, 3], &[agree, None], 60, false),
+            (gone.clone(), 60)
+        );
+        assert_eq!(tend(3, &[2, 3], &[agree, None], 70, true), (gone, 60));
+    }
+
+    /// An app counts as not compared once an hour has passed.
+    #[test]
+    fn an_app_is_not_compared_for_long_after_an_hour() {
+        let waiting = NotCompared {
+            app: "a".into(),
+            group: 7,
+            since: 1_000,
+            missing: BTreeMap::new(),
+        };
+        assert!(!waiting.is_long(3_600_999));
+        assert!(waiting.is_long(3_601_000));
+        assert!(!waiting.is_long(0));
     }
 }

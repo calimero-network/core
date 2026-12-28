@@ -1204,17 +1204,26 @@ fn operator_and_deployments(scene: &Scene) {
         ])
         .unwrap_err();
     assert!(refused.contains("POOL_FOR_JOB_NODES"), "{refused}");
-    // A decision on a difference is the leader's to answer where no node knows of one: sent to
-    // each node, it gets there.
-    let nodes = ops(&["status"])["nodes"].clone();
-    for node in nodes.as_array().unwrap() {
-        let addr = s(&node["addr"]);
-        let decide = ["ops", "digest-difference", &notes, "--right", "1"];
-        let mut args = vec!["--ops-token", "ops-token", "--allow-mock", "--api", &addr];
-        args.extend(decide);
-        let refused = alice.try_run(&args).unwrap_err();
-        assert!(refused.contains("NO_DIFFERENCE"), "{addr}: {refused}");
-    }
+    // No difference between replicas, as each node says, so there is none to decide on.
+    let differences = ops(&["differences"]);
+    assert_eq!(differences["items"], serde_json::json!([]), "{differences}");
+    assert_eq!(
+        differences["unanswered"],
+        serde_json::json!([]),
+        "{differences}"
+    );
+    let decide = [
+        "--ops-token",
+        "ops-token",
+        "ops",
+        "digest-difference",
+        &notes,
+    ];
+    let decide = |more: &[&str]| alice.try_run(&[&decide[..], more].concat()).unwrap_err();
+    let none = decide(&["--right", "1"]);
+    assert!(none.contains("no such difference"), "{none}");
+    let neither = decide(&[]);
+    assert!(neither.contains("--right"), "{neither}");
     // A node no context lives on, and one that does not exist.
     let unknown = alice
         .try_run(&["--ops-token", "ops-token", "ops", "remove-node", "99"])

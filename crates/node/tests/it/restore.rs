@@ -1122,10 +1122,14 @@ async fn a_cluster_is_founded_again_from_its_backups() {
         own.index < ahead.index,
         "the new cluster's own system backup"
     );
-    let founding = founder.founding_id();
+    let founding = founder.founding_id().unwrap();
     alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1"), ("b", "2")]).await;
     for r in new.nodes.iter().flatten() {
-        assert_eq!(r.node.founding_id(), founding, "an app's restore keeps it");
+        assert_eq!(
+            r.node.founding_id().unwrap(),
+            founding,
+            "an app's restore keeps it"
+        );
     }
 }
 
@@ -1147,7 +1151,7 @@ async fn brings_founding_ids(founder: &calimero_node::Node) {
 async fn first_founded(configure: impl Fn(&mut calimero_node::Config)) -> (Cluster, String) {
     let old = Cluster::start_with(1, configure).await;
     let _account = signed_up(&old, 0, "alice").await;
-    let founding = old.nodes[0].as_ref().unwrap().node.founding_id();
+    let founding = old.nodes[0].as_ref().unwrap().node.founding_id().unwrap();
     (old, founding)
 }
 
@@ -1166,14 +1170,14 @@ async fn each_founding_of_a_cluster_has_an_id_of_its_own() {
         config.backup_dir = None;
         let founder = calimero_node::run(config.clone()).await.unwrap();
         brings_founding_ids(&founder.node).await;
-        let id = founder.node.founding_id();
+        let id = founder.node.founding_id().unwrap();
         assert_eq!(id.len(), 32, "{id}");
         assert!(!ids.contains(&id), "{id} is another founding's: {ids:?}");
         founder.stop().await;
         config.bootstrap = false;
         config.restore_from = None;
         let again = calimero_node::run(config).await.unwrap();
-        assert_eq!(again.node.founding_id(), id, "a restart keeps it");
+        assert_eq!(again.node.founding_id().unwrap(), id, "a restart keeps it");
         again.stop().await;
         ids.push(id);
     }
@@ -1200,10 +1204,10 @@ async fn a_founding_answers_its_own_id_from_its_cluster_version_on() {
         || !account_names(&founder.node).is_empty(),
     )
     .await;
-    assert_eq!(founder.node.founding_id(), first);
+    assert_eq!(founder.node.founding_id().unwrap(), first);
     advertise_cluster_version(&config.public_url, None);
     brings_founding_ids(&founder.node).await;
-    assert_ne!(founder.node.founding_id(), first);
+    assert_ne!(founder.node.founding_id().unwrap(), first);
     founder.stop().await;
 }
 
