@@ -38,7 +38,7 @@ type Said = (History, Option<(u64, u64)>, u64, bool);
 
 /// A pack in `dir` that says so of each app.
 fn pack(dir: &Path, name: &str, rows: &[Said]) {
-    let (minute, node) = parse_pack_name(name).unwrap();
+    let (minute, node) = pack::parse_name(name).unwrap();
     let own = crate::RELEASE_VERSION;
     let mut w = PackWriter::new(Vec::new(), &KEY, name, minute, node, own).unwrap();
     for (of, piece, committed, complete) in rows {
@@ -87,7 +87,7 @@ fn the_time_of_an_entry_is_that_of_the_pack_or_copy_that_ends_at_it() {
         (a.clone(), Some((1, 4)), 4, true),
         (b.clone(), None, 7, true),
     ];
-    pack(dir.path(), "9.1.aa.pack", &rows);
+    pack(dir.path(), "9.1.00000000000000aa.pack", &rows);
     let chains = read_chains(&place(dir.path(), 1)).unwrap();
     assert_eq!(chains[&a].when_applied(id(4)), Some(1));
     assert_eq!(chains[&b].when_applied(id(7)), Some(1), "without a piece");
@@ -115,10 +115,14 @@ fn a_mark_is_the_last_entry_the_nodes_own_packs_hold() {
     let (a, b) = (history("a", 5, "f0"), history("b", 6, "f0"));
     let (moved, refounded) = (history("a", 7, "f0"), history("a", 5, "f1"));
     // By name, minute 10 comes before minute 9.
-    pack(at, "9.1.aa.pack", &[(a.clone(), Some((1, 4)), 4, true)]);
     pack(
         at,
-        "10.1.aa.pack",
+        "9.1.00000000000000aa.pack",
+        &[(a.clone(), Some((1, 4)), 4, true)],
+    );
+    pack(
+        at,
+        "10.1.00000000000000aa.pack",
         &[
             (a.clone(), Some((5, 9)), 9, true),
             (b.clone(), Some((0, 3)), 3, true),
@@ -128,10 +132,14 @@ fn a_mark_is_the_last_entry_the_nodes_own_packs_hold() {
     // An entry no pack of this node holds is known to be committed.
     pack(
         at,
-        "11.1.aa.pack",
+        "11.1.00000000000000aa.pack",
         &[(a.clone(), None, 12, false), (b.clone(), None, 3, true)],
     );
-    pack(at, "12.2.aa.pack", &[(a.clone(), Some((1, 40)), 40, true)]);
+    pack(
+        at,
+        "12.2.00000000000000aa.pack",
+        &[(a.clone(), Some((1, 40)), 40, true)],
+    );
     let chains = read_chains(&place(at, 1)).unwrap();
     let of = |h: &History| chains.get(h).map(|c| (c.mark, c.digest, c.told));
     let known = |i| (Some(id(i)), Some(digest(i)));
@@ -148,14 +156,22 @@ fn a_mark_is_the_last_entry_the_nodes_own_packs_hold() {
 fn a_pack_that_does_not_read_back_moves_no_mark() {
     let dir = tempfile::tempdir().unwrap();
     let (at, a) = (dir.path(), history("a", 5, "f0"));
-    pack(at, "9.1.aa.pack", &[(a.clone(), Some((1, 4)), 4, true)]);
-    pack(at, "10.1.aa.pack", &[(a.clone(), Some((5, 9)), 9, true)]);
-    let file = at.join("10.1.aa.pack");
+    pack(
+        at,
+        "9.1.00000000000000aa.pack",
+        &[(a.clone(), Some((1, 4)), 4, true)],
+    );
+    pack(
+        at,
+        "10.1.00000000000000aa.pack",
+        &[(a.clone(), Some((5, 9)), 9, true)],
+    );
+    let file = at.join("10.1.00000000000000aa.pack");
     // In the first piece: the table, by which alone it opens, is whole.
     let mut bytes = std::fs::read(&file).unwrap();
     bytes[60] ^= 1;
     std::fs::write(&file, bytes).unwrap();
-    assert!(open(&place(at, 1), "10.1.aa.pack").is_ok());
+    assert!(open(&place(at, 1), "10.1.00000000000000aa.pack").is_ok());
     let chains = read_chains(&place(at, 1)).unwrap();
     assert_eq!(chains[&a].mark, Some(id(4)));
     assert!(file.exists(), "another release may read it");
@@ -165,12 +181,16 @@ fn a_pack_that_does_not_read_back_moves_no_mark() {
 fn what_the_node_left_unfinished_goes() {
     let dir = tempfile::tempdir().unwrap();
     let left = |name: &str| dir.path().join(name);
-    for name in [".9.1.aa.pack.tmp", ".9.2.aa.pack.tmp", ".x.tmp"] {
+    for name in [
+        ".9.1.00000000000000aa.pack.tmp",
+        ".9.2.00000000000000aa.pack.tmp",
+        ".x.tmp",
+    ] {
         std::fs::write(left(name), b"half").unwrap();
     }
     assert!(read_chains(&place(dir.path(), 1)).unwrap().is_empty());
-    assert!(!left(".9.1.aa.pack.tmp").exists());
-    assert!(left(".9.2.aa.pack.tmp").exists() && left(".x.tmp").exists());
+    assert!(!left(".9.1.00000000000000aa.pack.tmp").exists());
+    assert!(left(".9.2.00000000000000aa.pack.tmp").exists() && left(".x.tmp").exists());
 }
 
 #[test]
@@ -383,9 +403,9 @@ fn the_directory_says_what_a_full_copy_waits_for() {
             (b.clone(), Some((b_from, last)), last, true),
         ]
     };
-    pack(at, "9.1.aa.pack", &of_both(1, 1, 4));
+    pack(at, "9.1.00000000000000aa.pack", &of_both(1, 1, 4));
     // Entries 5 and 6 of `b` were cut from its log.
-    pack(at, "10.1.aa.pack", &of_both(5, 7, 9));
+    pack(at, "10.1.00000000000000aa.pack", &of_both(5, 7, 9));
     let chains = read_chains(&place(at, 1)).unwrap();
     let (a, b) = (&chains[&a], &chains[&b]);
     assert!(b.gap && !a.gap);
@@ -393,7 +413,8 @@ fn the_directory_says_what_a_full_copy_waits_for() {
         panic!("{:?}", a.since);
     };
     assert_eq!((hour.at, hour.last, hour.work), (9 * 60, 9, 9 * 5));
-    let sizes = [9, 10].map(|m| std::fs::metadata(at.join(format!("{m}.1.aa.pack"))).unwrap());
+    let sizes = [9, 10]
+        .map(|m| std::fs::metadata(at.join(format!("{m}.1.00000000000000aa.pack"))).unwrap());
     let files = sizes.iter().map(std::fs::Metadata::len).sum::<u64>();
     assert!(hour.bytes > 0 && hour.bytes + b.since[0].bytes < files);
 }
@@ -404,12 +425,12 @@ fn a_state_is_unproven_from_its_piece_to_its_proof() {
     let a = history("a", 5, "f0");
     pack(
         dir.path(),
-        "9.1.aa.pack",
+        "9.1.00000000000000aa.pack",
         &[(a.clone(), Some((1, 4)), 4, true)],
     );
     pack(
         dir.path(),
-        "11.1.aa.pack",
+        "11.1.00000000000000aa.pack",
         &[(a.clone(), Some((5, 9)), 9, true)],
     );
     let mut chain = read_chains(&place(dir.path(), 1)).unwrap()[&a].clone();

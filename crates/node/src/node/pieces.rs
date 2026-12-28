@@ -325,14 +325,6 @@ impl Write for Out {
     }
 }
 
-/// The minute and the node a pack's name says; `None`: the name of no pack.
-fn parse_pack_name(name: &str) -> Option<(u64, NodeId)> {
-    let mut parts = name.strip_suffix(".pack")?.split('.');
-    let named = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-    let _random = parts.next()?;
-    parts.next().is_none().then_some(named)
-}
-
 /// Gives the synced file `tmp` the name `name` in `dir`, never over a file that is there.
 fn publish(dir: &Path, tmp: &Path, name: &str) -> eyre::Result<()> {
     let path = dir.join(name);
@@ -448,7 +440,7 @@ fn read_chains(place: &Place<'_>) -> eyre::Result<BTreeMap<History, Chain>> {
     for file in files {
         let name = file?.file_name().to_string_lossy().into_owned();
         let whole = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp"));
-        let is_own = |n: &str| parse_pack_name(n).filter(|(_, node)| *node == place.node);
+        let is_own = |n: &str| pack::parse_name(n).filter(|(_, node)| *node == place.node);
         if whole.is_some_and(|n| is_own(n).is_some()) {
             std::fs::remove_file(place.dir.join(&name))?;
         } else if let Some((minute, _)) = is_own(&name) {
@@ -888,7 +880,7 @@ impl Node {
             Some(Uploader::Works | Uploader::Late) => None,
         };
         let own = |name: &String| {
-            parse_pack_name(name).is_some_and(|(_, node)| node == self.config.node_id)
+            pack::parse_name(name).is_some_and(|(_, node)| node == self.config.node_id)
         };
         // Where it does not list, that a pack is there cannot be ruled out.
         let begun = || {
