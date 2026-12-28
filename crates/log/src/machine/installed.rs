@@ -72,6 +72,31 @@ async fn a_state_names_the_snapshot_it_came_from_across_restarts() {
 }
 
 #[tokio::test]
+async fn the_time_of_the_last_entry_is_known_only_where_and_while_it_was_applied() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let applied_at = |sm: &StateMachine<Rows>| sm.shared.read().unwrap().applied_at;
+    let mut from = open(here.path());
+    assert_eq!(applied_at(&from), None);
+    let before = Instant::now();
+    apply(&mut from, 1).await;
+    let first = applied_at(&from).unwrap();
+    assert!(before <= first && first <= Instant::now());
+    apply(&mut from, 2).await;
+    assert!(applied_at(&from).unwrap() > first);
+
+    let mut to = open(there.path());
+    apply(&mut to, 1).await;
+    install(&mut from, &mut to);
+    assert_eq!(applied_at(&to), None, "applied elsewhere, at another time");
+    let shared = from.shared();
+    from.read_back(&mut shared.write().unwrap());
+    assert_eq!(applied_at(&from), None, "read again from the disk");
+    drop(shared);
+    drop(from);
+    assert_eq!(applied_at(&open(here.path())), None, "before this start");
+}
+
+#[tokio::test]
 async fn a_state_put_in_place_came_from_no_entry_up_to_where_it_was_put() {
     let dir = tempfile::tempdir().unwrap();
     let mut sm = open(dir.path());

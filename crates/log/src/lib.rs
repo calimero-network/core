@@ -2031,6 +2031,15 @@ impl<M: Machine> Group<M> {
         *self.applied_rx.borrow()
     }
 
+    /// How long ago this node applied the last entry it has, at least. `None`: before it started, or
+    /// it took the state from a snapshot.
+    #[must_use]
+    pub fn since_applied(&self) -> Option<Duration> {
+        let st =
+            machine::read_applied(&self.shared).unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.applied_at.map(|at| at.elapsed())
+    }
+
     /// Whether this node leads, or has applied the committed membership that names it a voter.
     /// A learner is made a voter only once its log caught up, so this one holds all there was then.
     #[must_use]
