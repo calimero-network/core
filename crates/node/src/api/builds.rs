@@ -12,6 +12,7 @@ use serde_json::json;
 use super::{operator, ApiResult};
 use crate::backup::chain::Want;
 use crate::error::ApiError;
+use crate::log_safe;
 use crate::node::{off_workers, Node};
 
 #[derive(Deserialize)]
@@ -71,7 +72,10 @@ pub(super) async fn ops_build_status(
     operator(&node, &headers)?;
     let _known = node.app(&app_id).await?;
     let last = off_workers(|| node.build_status(&app_id))
-        .map_err(|e| ApiError::internal(&format!("{e:#}")))?
+        .map_err(|e| {
+            let kind = log_safe::kind(e.as_ref());
+            ApiError::internal(&format!("how the last build went does not read: {kind}"))
+        })?
         .ok_or_else(|| {
             ApiError::not_found("no state of this app was asked for on this node in the last day")
         })?;

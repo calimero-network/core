@@ -4,13 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::{backup_files, off_workers, Node};
-use crate::backup::build::{self, Asked, Build, BuildError, Built, Room};
+use crate::backup::build::{self, Asked, Build, BuildError, Built, Room, MAX_BUILD_TIME};
 use crate::backup::chain::{Near, Refusal, Want};
 use crate::backup::{BackupError, Found};
 use crate::error::ApiError;
@@ -38,6 +38,9 @@ pub(crate) struct StateBuilt {
     proven: bool,
     newest_minute: u64,
     hole_after: bool,
+    /// The nodes whose packs of the minute were at hand, and the voters its proof names.
+    packs_from: BTreeSet<u64>,
+    voters: BTreeSet<u64>,
     unread: Vec<NotUsed>,
     more_unread: usize,
 }
@@ -64,6 +67,8 @@ impl From<Built> for StateBuilt {
             proven: b.proven,
             newest_minute: b.newest,
             hole_after: b.hole_after,
+            packs_from: b.packs_of,
+            voters: b.voters,
             unread: files
                 .map(|u| NotUsed {
                     file: u.file,
@@ -214,8 +219,12 @@ impl Node {
             node: self.config.node_id,
             to: &to,
             stopping: &self.stopping,
+            until: Instant::now() + MAX_BUILD_TIME,
         };
         let built = build.run(&turn, room(&to));
+        if let Err(BuildError::Other(e)) = &built {
+            debug!(app, "a build failed on this node: {e:#}");
+        }
         let built = built.map(StateBuilt::from).map_err(ApiError::from);
         match &built {
             Ok(b) => {
@@ -269,17 +278,23 @@ impl Node {
     }
 
     /// Removes what was built more than a day before `now`, but nothing of an app that is being
-    /// restored or moved, and what a build left that this node did not live to end.
+    /// built, restored or moved, and what a build left that this node did not live to end.
     pub fn sweep_built(&self, now: SystemTime) {
         let running = self.builds.now();
         let Ok(found) = std::fs::read_dir(self.built_dir()) else {
             return;
         };
-        if running.is_some() {
-            return;
-        }
+        let own = running
+            .as_ref()
+            .map(|a| (a.app.clone(), build::scratch_of(&a.app)));
         for dir in found.flatten() {
             let name = dir.file_name().to_string_lossy().into_owned();
+            if own
+                .as_ref()
+                .is_some_and(|(app, scratch)| [app, scratch].contains(&&name))
+            {
+                continue;
+            }
             if name.starts_with('.') && name.ends_with(build::SCRATCH) {
                 if let Err(e) = std::fs::remove_dir_all(dir.path()) {
                     warn!(error_kind = ?e.kind(), "what a build left was not removed");
@@ -353,8 +368,8 @@ pub(crate) fn refusals() -> Vec<ApiError> {
         Refusal::Foundings(foundings),
         Refusal::NotNamed(near),
         Refusal::FurtherBefore {
-            file: "pieces/3.2.pack".into(),
-            than: "pieces/4.1.pack".into(),
+            file: "pieces/3.2.x.pack".into(),
+            than: "pieces/4.1.x.pack".into(),
             near,
         },
         Refusal::BetweenGroups(near),
@@ -391,6 +406,8 @@ pub(crate) fn refusals() -> Vec<ApiError> {
             unread: unread(),
         },
         BuildError::Stopping,
+        BuildError::TooLong,
+        BuildError::Inside,
         BuildError::Other(eyre::eyre!("x")),
     ];
     refused.chain(others).map(ApiError::from).collect()
@@ -429,6 +446,8 @@ mod tests {
                 (400, "BAD_BACKUP", &near),
                 (400, "BAD_BACKUP", &none),
                 (503, "NODE_STOPPING", &none),
+                (409, "BUILD_TOO_LONG", &none),
+                (500, "INTERNAL", &none),
                 (500, "INTERNAL", &none),
             ]
         );

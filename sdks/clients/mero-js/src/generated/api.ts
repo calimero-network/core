@@ -5189,7 +5189,7 @@ export interface components {
                 details?: unknown;
             };
         };
-        /** @description `POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore names, on the same node; `sha256` is of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied (Unix seconds; `null`: no file says it). `proven`: a majority of the replicas agreed on this state; not that it is the newest. `newestMinute`: the newest Unix minute at hand of the app, by the clock of the node that wrote the pack, also where that pack says it is incomplete. `holeAfter`: the backups show that the log went on after `index`, and the next entries are missing. `unread`: the first of the files that may be of the app and were not used, and why; `moreUnread`: how many more there are. */
+        /** @description `POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore names, on the same node; `sha256` is of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied (Unix seconds; `null`: no file says it). `proven`: a majority of the replicas agreed on this state; not that it is the newest. `newestMinute`: the newest Unix minute at hand of the app, by the clock of the node that wrote the pack, also where that pack says it is incomplete. `holeAfter`: the backups show that the log went on after `index`, and the next entries are missing. `packsFrom`: the nodes whose packs of that minute were at hand; `voters`: the nodes that vote, by the proof the state was judged by (empty: there is none). A voter that is not in `packsFrom` may have known of later entries of that minute. `unread`: the first of the files that may be of the app and were not used, and why; `moreUnread`: how many more there are. */
         StateBuilt: {
             name: string;
             sha256: string;
@@ -5208,6 +5208,8 @@ export interface components {
             /** Format: int64 */
             newestMinute: number;
             holeAfter: boolean;
+            packsFrom: number[];
+            voters: number[];
             unread: {
                 file: string;
                 why: string;
@@ -19713,7 +19715,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `APP_BETWEEN_GROUPS`; `BACKUP_FROM_NEWER_RELEASE`; `BACKUP_GAP`; `BUILD_IN_PROGRESS`; `BUILD_TOO_LARGE`; `FOUNDING_NOT_CLEAR`; `MINUTE_NOT_BACKED_UP`; `NOT_PROVEN`; `NO_BACKUP_DIR`; `OTHER_DIGEST_VERSION`. `details` of `APP_BETWEEN_GROUPS`: a `BuildRefused`, `BACKUP_FROM_NEWER_RELEASE`: a `BuildRefused`, `BACKUP_GAP`: a `BuildRefused`, `BUILD_IN_PROGRESS`: a `BuildRefused`, `FOUNDING_NOT_CLEAR`: a `BuildRefused`, `MINUTE_NOT_BACKED_UP`: a `BuildRefused`, `NOT_PROVEN`: a `BuildRefused`, `OTHER_DIGEST_VERSION`: a `BuildRefused`. */
+            /** @description `APP_BETWEEN_GROUPS`; `BACKUP_FROM_NEWER_RELEASE`; `BACKUP_GAP`; `BUILD_IN_PROGRESS`; `BUILD_TOO_LARGE`; `BUILD_TOO_LONG`; `FOUNDING_NOT_CLEAR`; `MINUTE_NOT_BACKED_UP`; `NOT_PROVEN`; `NO_BACKUP_DIR`; `OTHER_DIGEST_VERSION`. `details` of `APP_BETWEEN_GROUPS`: a `BuildRefused`, `BACKUP_FROM_NEWER_RELEASE`: a `BuildRefused`, `BACKUP_GAP`: a `BuildRefused`, `BUILD_IN_PROGRESS`: a `BuildRefused`, `FOUNDING_NOT_CLEAR`: a `BuildRefused`, `MINUTE_NOT_BACKED_UP`: a `BuildRefused`, `NOT_PROVEN`: a `BuildRefused`, `OTHER_DIGEST_VERSION`: a `BuildRefused`. */
             409: {
                 headers: {
                     [name: string]: unknown;

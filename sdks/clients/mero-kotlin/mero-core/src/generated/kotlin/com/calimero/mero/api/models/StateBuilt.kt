@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore names, on the same node; `sha256` is of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied (Unix seconds; `null`: no file says it). `proven`: a majority of the replicas agreed on this state; not that it is the newest. `newestMinute`: the newest Unix minute at hand of the app, by the clock of the node that wrote the pack, also where that pack says it is incomplete. `holeAfter`: the backups show that the log went on after `index`, and the next entries are missing. `unread`: the first of the files that may be of the app and were not used, and why; `moreUnread`: how many more there are.
+ * `POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore names, on the same node; `sha256` is of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied (Unix seconds; `null`: no file says it). `proven`: a majority of the replicas agreed on this state; not that it is the newest. `newestMinute`: the newest Unix minute at hand of the app, by the clock of the node that wrote the pack, also where that pack says it is incomplete. `holeAfter`: the backups show that the log went on after `index`, and the next entries are missing. `packsFrom`: the nodes whose packs of that minute were at hand; `voters`: the nodes that vote, by the proof the state was judged by (empty: there is none). A voter that is not in `packsFrom` may have known of later entries of that minute. `unread`: the first of the files that may be of the app and were not used, and why; `moreUnread`: how many more there are.
  *
  * @param name 
  * @param sha256 
@@ -43,6 +43,8 @@ import kotlinx.serialization.Contextual
  * @param proven 
  * @param newestMinute 
  * @param holeAfter 
+ * @param packsFrom 
+ * @param voters 
  * @param unread 
  * @param moreUnread 
  */
@@ -82,6 +84,12 @@ data class StateBuilt (
 
     @SerialName(value = "holeAfter")
     val holeAfter: kotlin.Boolean,
+
+    @SerialName(value = "packsFrom")
+    val packsFrom: kotlin.collections.List<kotlin.Long>,
+
+    @SerialName(value = "voters")
+    val voters: kotlin.collections.List<kotlin.Long>,
 
     @SerialName(value = "unread")
     val unread: kotlin.collections.List<StateBuiltUnreadInner>,

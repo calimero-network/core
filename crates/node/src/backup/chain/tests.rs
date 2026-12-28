@@ -804,6 +804,7 @@ fn a_plan_says_what_is_at_hand_after_its_end() {
         (all.newest, all.hole_after, all.end_at),
         (4, false, Some(1))
     );
+    assert_eq!((all.packs_of, all.voters), ([1].into(), [1, 2, 3].into()));
     assert_eq!(
         all.at_end,
         [("1.1.0000000000000000.pack".into(), at(20).digest)]

@@ -401,7 +401,7 @@ async fn a_minute_is_built_with_the_rows_the_app_had() {
             "minute": minute, "founding": FOUNDING, "group": w.log.of.group,
             "term": term, "index": w.ends[n], "at": minute * 60 + 59,
             "proven": true, "newestMinute": SECOND, "holeAfter": false,
-            "unread": [], "moreUnread": 0,
+            "packsFrom": [1], "voters": [1, 2, 3], "unread": [], "moreUnread": 0,
         });
         assert_eq!(built, expected);
         let last = status(&ops, &w.app).await.unwrap();
@@ -596,9 +596,17 @@ async fn one_state_is_built_at_a_time_and_goes_on_without_its_caller() {
         status(&ops, &other).await.unwrap_err().code(),
         Some("NOT_FOUND")
     );
-    // The sweep leaves a build that runs alone, however old its files.
+    // The sweep leaves a build that runs alone, however old its files, and takes the others'.
     let node = &w.c.nodes[0].as_ref().unwrap().node;
+    let built = data_dir(&w.c, 0).join("built");
+    let of_other = [built.join(&other), built.join(".gone.build")];
+    for dir in &of_other {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("x"), "x").unwrap();
+    }
     node.sweep_built(SystemTime::now() + Duration::from_secs(3 * 86_400));
+    assert!(of_other.iter().all(|dir| !dir.exists()));
+    assert!(built.join(&w.app).join(".last").exists());
     testing::heal_backup_files(&last_step);
     let ended = || async {
         let last = status(&ops, &w.app).await.unwrap();
@@ -937,4 +945,111 @@ async fn the_files_of_a_built_state_come_from_the_backup_directory() {
     let on_node = w.c.client(at);
     on_node.use_session(w.alice.session().await.unwrap()).await;
     assert_eq!(stream(&w, &on_node).await.unwrap(), file_bytes());
+}
+
+/// Neither route answers anyone but the operator, nor one who only says that a node vouches for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_build_routes_are_the_operators_alone() {
+    let c = Cluster::start(1).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let app = deploy(&alice, "kv").await;
+    let path = format!("ops/apps/{app}/build");
+    let wrong = c.client(0);
+    wrong.use_api_key("not-the-ops-token").await;
+    let vouched = [("x-calimero-relay-operator", "1"), ("x-calimero-node", "1")];
+    for (who, cl, headers) in [
+        ("no token", c.client(0), &[][..]),
+        ("a wrong token", wrong, &[]),
+        ("a member", alice, &[]),
+        ("a peer nobody identified", c.client(0), &vouched),
+    ] {
+        for method in [Method::GET, Method::POST] {
+            let mut request = Request::new(method.clone(), path.clone());
+            if method == Method::POST {
+                request = request.json(json!({ "minute": 1 }));
+            }
+            for (name, value) in headers {
+                let name = reqwest::header::HeaderName::from_static(name);
+                request = request.header(name, reqwest::header::HeaderValue::from_static(value));
+            }
+            let e = cl.transport().json(request).await.unwrap_err();
+            assert_eq!(said(&e), (403, "FORBIDDEN"), "{who}, {method}: {e}");
+        }
+    }
+    let ops = ops_at(&c, 0).await;
+    let e = status(&ops, &app).await.unwrap_err();
+    assert_eq!(
+        said(&e),
+        (404, "NOT_FOUND"),
+        "none of them began a build: {e}"
+    );
+}
+
+/// The organization an app is in now decides, not the one it was in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_release_is_judged_by_the_organization_the_app_moved_to() {
+    let c = Cluster::start_with(3, |config| {
+        let release = if config.node_id == 3 {
+            "2.0.0"
+        } else {
+            "1.0.0"
+        };
+        config.tee_release = Some(release.into());
+    })
+    .await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let app = deploy(&alice, "kv").await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let first = node.sys(|s| s.apps.records[&app].org.clone());
+    let other = wire(alice.orgs().create("other", None, None).await.unwrap());
+    let other = other["orgId"].as_str().unwrap().to_owned();
+    let approved = (alice.orgs()).release_approval(&other, "2.0.0", Some(true), Some(&mut pk));
+    let _approved = approved.await.unwrap();
+    let ops = ops_at(&c, 2).await;
+    let asked = async || {
+        let e = build(&ops, &app, json!({ "minute": 1 })).await.unwrap_err();
+        said(&e).0
+    };
+    assert_eq!(asked().await, 403);
+    for (org, expected) in [(&other, 404), (&first, 403)] {
+        let moved = (alice.apps()).app_move(&app, org, Some(false), Some(&mut pk));
+        let _moved = moved.await.unwrap();
+        assert_eq!(asked().await, expected);
+    }
+}
+
+/// What the operator signs names one built state: it restores no other of the same app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_signature_for_one_built_state_restores_no_other() {
+    use base64::Engine as _;
+
+    let w = backed_up(1).await;
+    let ops = ops_at(&w.c, 0).await;
+    let mut built = Vec::new();
+    for minute in [FIRST, SECOND] {
+        let state = build(&ops, &w.app, json!({ "minute": minute })).await;
+        built.push(state.unwrap()["name"].clone());
+    }
+    let send = async |body: Value| {
+        let request = Request::new(Method::POST, format!("ops/apps/{}/restore", w.app));
+        ops.transport().json(request.json(body)).await
+    };
+    let e = send(json!({ "built": built[0] })).await.unwrap_err();
+    assert_eq!(said(&e), (428, "OPERATOR_SIGNATURE_REQUIRED"), "{e}");
+    let asked = e.details().unwrap();
+    let message = asked["message"].as_str().unwrap();
+    let message = (base64::engine::general_purpose::STANDARD.decode(message)).unwrap();
+    let signature = hex::encode(crate::common::operator_sign(&message));
+    let proof = json!({ "nonce": asked["nonce"], "signature": signature });
+    let e = send(json!({ "built": built[1], "operatorProof": proof })).await;
+    let e = e.unwrap_err();
+    assert_eq!(said(&e), (403, "BAD_OPERATOR_SIGNATURE"), "{e}");
+    assert_ne!(
+        read(&w.alice, &w.app).await,
+        w.read_at_first,
+        "nothing changed"
+    );
+    let restored = send(json!({ "built": built[0], "operatorProof": proof })).await;
+    assert_eq!(restored.unwrap()["backup"]["name"], built[0]);
+    assert_eq!(read(&w.alice, &w.app).await, w.read_at_first);
 }

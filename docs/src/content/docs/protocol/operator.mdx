@@ -495,6 +495,7 @@ on meanwhile, and nothing of it changes.
 A pack is named `{minute}.{node}.{random}.pack`, with 16 random hex digits, and opens under that name alone.
 No name is ever used again, so each name stands for one content: a node may write several packs for one
 minute, as after a restart, and a build takes them all.
+A file whose name has another form is not opened: `unread` counts those files and does not repeat their names.
 
 For each app a pack says when the node applied the app's last entry, up to when it knows that nothing came after
 it, and whether the state is proven, not yet proven, or differs between the replicas.
@@ -510,6 +511,8 @@ The snapshots a backup pass writes (format 1) are restored as they are, and are 
   `error` it ended with. Neither is relayed to another node.
 - **One at a time.** A second build on the node is refused `409 BUILD_IN_PROGRESS`, and
   `details.building` names the app.
+- **At most 6 hours.** A build that takes longer ends with `409 BUILD_TOO_LONG`. Every piece of the log
+  is read whole before the first is replayed, so a damaged one costs no replay.
 - **Where it lies.** In `{data}/built/{app}/` of that node, outside the backup directory, so it is not
   copied elsewhere with it. It is removed 24 hours after it was built, but never while the app is
   being restored or moved. A restore of it takes the bytes of files from `{dir}/{app}/segments/`.
@@ -525,6 +528,9 @@ The answer names the state: `name` and `sha256` of its file, the `founding` and 
   minute whose pack says it is incomplete counts too.
 - `holeAfter`: the log went on after `index`, and the next entries are not at hand; some may be of this
   minute. A pack that only names a later committed entry, or a later copy, shows it too.
+- `packsFrom` and `voters`: the nodes whose packs of that minute were at hand, and the nodes that vote, by
+  the proof the state was judged by. When a voter is not in `packsFrom`, its pack may name later entries of
+  that minute: the state is still proven at its `index`, but the minute may have ended after it.
 - `unread`: files that may be of the app and were not used, each with why (`moreUnread`: how many more).
 
 A state that is not proven is refused `409 NOT_PROVEN` unless the request sends `unproven`. Its file's
@@ -544,8 +550,9 @@ be had, where it looked for them:
 | `409 NOT_PROVEN` | Nothing proves the state |
 | `409 OTHER_DIGEST_VERSION` | The files take a state's digest another way than this release does |
 | `409 BACKUP_FROM_NEWER_RELEASE` | A file that is needed is of a newer release |
-| `400 BAD_BACKUP` | The files contradict each other, or do not give the state they say |
+| `400 BAD_BACKUP` | The files contradict each other, do not give the state they say, or a file lies where a directory belongs |
 | `409 BUILD_TOO_LARGE` | The node has too little memory free, or the build would leave less than 15 % of its data disk free: build it on a larger one |
+| `409 BUILD_TOO_LONG` | The state was not built within 6 hours: build it on a faster node, or a minute sooner after a full copy |
 
 ### The recovery disk
 
