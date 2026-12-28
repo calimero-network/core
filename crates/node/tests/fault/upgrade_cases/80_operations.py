@@ -406,7 +406,7 @@ class UploadedBackups(DeepCase):
 class StateOfAMinute(DeepCase):
     name = "ops-build-minute"
     area = "Ops"
-    since = "1.0.0-rc.48"
+    since = "1.0.0-rc.49"
     seeds = "an app, and a build of its state at a minute no node backed up, asked of each node"
     verifies = ("each node refuses the build (`POST /ops/apps/{app}/build`), as nothing of that minute is in its "
                 "backup directory, and `GET` on the same path says so, also of a build asked for before the roll")
