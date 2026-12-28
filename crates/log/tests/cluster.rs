@@ -4976,8 +4976,19 @@ mod held_logs {
         assert_eq!(proven(&c), None, "not of this state");
         c.groups[&1].note_proven(at).unwrap();
         assert_eq!(proven(&c), Some(last));
-        let _group = c.restart(1).await;
+        drop(c.restart(1).await);
         assert_eq!(proven(&c), Some(last));
+        let _leads = c.leader().await;
+
+        let state = c.groups[&1].state().clone();
+        let mut tx = StateTx::new(&state);
+        tx.put(b"n".to_vec(), b"changed".to_vec());
+        tx.commit().unwrap();
+        drop(state);
+        for _ in 0..2 {
+            drop(c.restart(1).await);
+            assert_eq!(proven(&c), None, "rows changed outside the log");
+        }
         let _leads = c.leader().await;
 
         let row = PortableRow::Plain {
@@ -4988,6 +4999,17 @@ mod held_logs {
         assert_eq!(proven(&c), None, "another state");
         c.groups[&1].note_proven(at).unwrap();
         assert_eq!(proven(&c), None, "of the state before, noted late");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_proof_noted_after_the_group_was_removed_leaves_nothing() {
+        let c = DiskCluster::new(1).await;
+        let _last = c.put("n", "last").await;
+        let (engine, group) = (c.on(1), Arc::clone(&c.groups[&1]));
+        let at = group.digests().unwrap().applied;
+        engine.remove_group(1).await.unwrap();
+        group.note_proven(at).unwrap();
+        assert!(engine.stored_groups().unwrap().is_empty());
     }
 
     /// A follower that was down for long gets the state, and none of the entries before it.

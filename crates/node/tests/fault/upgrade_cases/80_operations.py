@@ -1290,8 +1290,8 @@ not_covered("Ops", "A granted run receiving the operator's secret value across t
             "covers the value reaching a granted run on one build")
 
 not_covered("Operations", "From which entry on a replica's state came from its log (the group's meta row `installed`)",
-            "nothing a client sees shows it, and a store of an earlier release says it is not known until the next "
-            "install. `a_store_an_earlier_release_ran_on_does_not_say_where_its_state_came_from` "
+            "nothing a client sees shows it, and a node that starts on a store of an earlier release writes it from the "
+            "index it finds. `a_state_an_earlier_release_left_came_from_where_it_was_found` "
             "(`crates/log/src/machine/installed.rs`) reads such a store on one build")
 not_covered("Ops", "The state of a minute, built and restored (`POST /ops/apps/{app}/build`, `ops restore --built`)",
             "it needs full copies and packs, which no node writes yet. `tests/it/builds.rs` writes them from a running "

@@ -279,19 +279,25 @@ pub(crate) const REPLACED_META: &str = "replaced";
 
 /// Where the state `generation` came from, as recorded. One that a release without the row left
 /// came from here on: it lies at or after any snapshot that release installed, and after a state that
-/// it put in place. One nothing was applied to yet is built from the group's first entry.
+/// it put in place. One nothing was applied to yet is built from the group's first entry, unless it
+/// was put in place. With `changed` its rows may not be the ones that were proven.
 fn load_installed(
     db: &Db,
     group: GroupId,
     generation: u32,
     applied: Option<LogId>,
+    changed: bool,
 ) -> eyre::Result<Installed> {
     let row = db.get_meta::<Installed>(group, INSTALLED_META)?;
-    if let Some(from) = row.filter(|from| from.generation == generation) {
-        return Ok(from);
-    }
-    let applied = applied.map_or(0, |at| at.index.max(1));
-    let from = Installed::new(applied + u64::from(row.is_some()), generation);
+    let from = match row.filter(|from| from.generation == generation) {
+        Some(from) if changed && from.proven.is_some() => Installed::new(from.index, generation),
+        Some(from) => return Ok(from),
+        None => {
+            let applied = applied.map_or(0, |at| at.index.max(1));
+            let index = applied + u64::from(row.is_some());
+            Installed::new(index.max(u64::from(generation > 0)), generation)
+        }
+    };
     let mut tx = Transaction::default();
     db.stage_meta(&mut tx, group, INSTALLED_META, &from)?;
     db.commit(&tx, false)?;
@@ -621,9 +627,11 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
             bytes = Some(totals_of_rows(db, group, generation)?.1);
         }
     } else {
-        match db.get_meta::<DigestAt>(group, DIGEST_META)? {
-            Some(d) if d.index == index => st.digest = d.digest,
-            stored => {
+        let stored = db.get_meta::<DigestAt>(group, DIGEST_META)?;
+        let current = stored.filter(|d| d.index == index);
+        match current {
+            Some(d) => st.digest = d.digest,
+            None => {
                 // Rows changed outside the log (`StateTx::commit`), or kept by a
                 // release before the digest: taken from the rows once.
                 let (digest, counted) = totals_of_rows(db, group, generation)?;
@@ -636,7 +644,8 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
                 );
             }
         }
-        st.installed = Some(load_installed(db, group, generation, applied.last_applied)?);
+        let (applied, changed) = (applied.last_applied, current.is_none());
+        st.installed = Some(load_installed(db, group, generation, applied, changed)?);
     }
     // Not known, the state may be large: counted once the group runs.
     st.size = bytes.map_or_else(|| st.size.forget(), |b| st.size.reset(b));
