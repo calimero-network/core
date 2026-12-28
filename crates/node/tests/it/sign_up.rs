@@ -65,7 +65,7 @@ pub(crate) async fn operator_invite(ops: &Client, token: &str, uses: u32) -> Val
 }
 
 /// An organization of `owner`'s, and an invite to it for one member.
-async fn org_invite(owner: &Client, pk: &mut SoftAuthenticator) -> (String, String) {
+pub(crate) async fn org_invite(owner: &Client, pk: &mut SoftAuthenticator) -> (String, String) {
     let org = owner
         .orgs()
         .create("Docs", None, None)

@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::collections::{Nestable, StateField};
 use crate::commons::{
-    add_count, added_delta, collection_key, encode, entries, iter_entries, read_count, read_page,
+    add_count, added_delta, collection_key, entries, iter_entries, read_count, read_page,
     read_value, removed_delta, until_failure, Entries, KeyPath,
 };
 use crate::encoding::value;
@@ -42,7 +42,7 @@ impl<T, S: Store + Default> Vector<T, S> {
 impl<T, S: Store> Vector<T, S> {
     /// A vector on a given store.
     pub fn with_store(name: impl Into<String>, store: S) -> Self {
-        Self::at(KeyPath::root(name), store)
+        Self::at(KeyPath::on::<S>(name), store)
     }
 
     fn storage_key(&self, index: u64) -> Result<Vec<u8>, StorageError> {
@@ -100,7 +100,7 @@ impl<C: Nestable<S>, S: Store + Clone> Vector<C, S> {
     pub fn push_new(&mut self) -> Result<(u64, C), StorageError> {
         let index = self.len()?;
         let path = self.name.child(&[position(index)]);
-        let _fits = encode(path.parts())?;
+        let _fits = path.encode(path.parts())?;
         self.store.add(&self.len_key()?, 1)?;
         Ok((index, C::at(path, self.store.clone())))
     }

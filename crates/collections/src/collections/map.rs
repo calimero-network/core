@@ -49,7 +49,7 @@ impl<K: ToKey, V, S: Store + Default> UnorderedMap<K, V, S> {
 impl<K: ToKey, V, S: Store> UnorderedMap<K, V, S> {
     /// A map on a given store.
     pub fn with_store(name: impl Into<String>, store: S) -> Self {
-        Self::at(KeyPath::root(name), store)
+        Self::at(KeyPath::on::<S>(name), store)
     }
 
     fn storage_key(&self, k: &K) -> Result<Vec<u8>, StorageError> {

@@ -49,6 +49,7 @@ Everything is built on five calls, the same five the host gives an app:
 | `range(start, end, reverse)` | open a cursor over `[start, end)`; each `next(max)` is one host call returning at most 1,000 entries | - |
 
 A run may make at most 10,000 writes and write at most 1 MiB (`MAX_RUN_WRITES`, `MAX_RUN_BYTES`), and a key is at most 1,024 bytes; the SDK stops at 1,023 (`MAX_SDK_KEY_BYTES`) so the bounds it derives (`key ++ 0x00`, `prefix ++ 0xFF`) still fit.
+Another store sets its own limit (`Store::KEY_LIMIT`): the node's tables have none.
 `MemStore` implements the same semantics in memory for tests, and counts what a guest would pay: host calls, writes, bytes read and written, entries a cursor pulled.
 
 ## Keys: ordered tuples

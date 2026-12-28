@@ -35,7 +35,7 @@ impl<T: Serialize + DeserializeOwned, S: Store + Default> Cell<T, S> {
 impl<T: Serialize + DeserializeOwned, S: Store> Cell<T, S> {
     /// A cell on a given store.
     pub fn with_store(name: impl Into<String>, store: S) -> Self {
-        Self::at(KeyPath::root(name), store)
+        Self::at(KeyPath::on::<S>(name), store)
     }
 
     fn storage_key(&self) -> Result<Vec<u8>, StorageError> {

@@ -744,6 +744,11 @@ async fn only_the_apps_owner_cancels_a_job_through_the_route() {
     assert_eq!(code(&again), (409, "JOB_ENDED".to_owned()), "{again}");
     let unknown = cancel_route(&owner, &app, "j0-1-0").await.unwrap_err();
     assert_eq!(code(&unknown), (404, "NO_SUCH_JOB".to_owned()), "{unknown}");
+    // An id of any length is no job's.
+    let long = "j".repeat(4_000);
+    let unknown = cancel_route(&owner, &app, &long).await.unwrap_err();
+    assert_eq!(code(&unknown), (404, "NO_SUCH_JOB".to_owned()), "{unknown}");
+    assert_eq!(job_state(&owner, &app, &job).await, "cancelled");
 }
 
 /// Ownership is read at the cancel: once the owner hands the app to a member, the former owner is

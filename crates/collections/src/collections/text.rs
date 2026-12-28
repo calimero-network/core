@@ -151,7 +151,7 @@ impl<S: Store + Default> Text<S> {
 impl<S: Store> Text<S> {
     /// A text on a given store.
     pub fn with_store(name: impl Into<String>, store: S) -> Self {
-        Self::at(KeyPath::root(name), store)
+        Self::at(KeyPath::on::<S>(name), store)
     }
 
     /// Reserve `n` fresh ids; returns the first.

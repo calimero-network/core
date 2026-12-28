@@ -666,6 +666,8 @@ async fn internal_system(
     // its own comparisons (`Node::judge_report`).
     let caller = request_peer(&node, &headers, key).await?;
     node.judge_report(caller.caller.node, &mut cmd)?;
+    // The leader checks what another node forwards.
+    cmd.check_id_lengths().map_err(crate::node::rejected)?;
     // Route to the command's shard, as the local propose path does, so a
     // tenant-scoped command forwarded here from another node's propose lands on
     // this node's tenant group, not the root group (which would refuse it as the
