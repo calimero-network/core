@@ -934,6 +934,9 @@ async fn a_large_app_updates_on_its_own_without_holding_the_others_up() {
     let later = json!({ "name": "notes 3", "package": PACKAGE, "version": "1.0.0", "org": org });
     let later = alice.apps().create(typed(later)).await.map(wire).unwrap();
     let later = later["appId"].as_str().unwrap().to_owned();
+    // The node's own pass may have found the app half made: it tries it again a minute later.
+    let _applied = pass(&c).await;
+    shift_clock(&c, DAY + 600 + 120);
     let _applied = pass(&c).await;
     let _later = get_until(&alice, &format!("apps/{later}"), 10, updated).await;
     let mut nodes = c.nodes.iter().flatten();
