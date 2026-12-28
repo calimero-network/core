@@ -384,7 +384,7 @@ impl Cluster {
                 .enumerate()
                 .map(|(i, u)| (i as u64 + 1, u.clone()))
                 .collect();
-            let name = cluster_name();
+            let mut name = cluster_name();
             if let Some(unplaced) = sparse {
                 let ids: Vec<u64> = (1..=unplaced as u64).collect();
                 calimero_node::testing::never_place(&name, &ids);
@@ -397,6 +397,8 @@ impl Cluster {
                 let mut config = node_config(i as u64 + 1, &peers, dir.path());
                 config.cluster.clone_from(&name);
                 configure(&mut config);
+                // A cluster founded again has its earlier name, which a node that starts later needs.
+                name.clone_from(&config.cluster);
                 match start_by(deadline, config, nodes.iter().flatten()).await {
                     Ok(r) => nodes.push(Some(r)),
                     Err(e) => {
