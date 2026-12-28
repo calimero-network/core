@@ -171,6 +171,14 @@ pub enum Feature {
     /// The entry that switches an app's group to other code names the restore point taken for it,
     /// and the group keeps it (`ComponentHead::switched`): an older node would drop it.
     NamedRestorePoints,
+    /// Differences between an app's replicas (`ReportDifference`, `NoteAgreement`,
+    /// `DecideDifference`): an older node would not keep them.
+    /// And the id each founding draws (`SystemState::founding_id`): an older node would not name its logs by it.
+    ProvenHistory,
+    /// The node that backs an app up writes its log entries every minute and a full copy about once
+    /// a week, which an older node does not read. Nothing is refused for it. Only together with the
+    /// clean-up of uploaded packs: a program that copies them away stops at too many files.
+    BackupPieces,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -214,6 +222,8 @@ pub const FEATURES: &[Feature] = &[
     Feature::EmbedPages,
     Feature::SessionMoves,
     Feature::NamedRestorePoints,
+    Feature::ProvenHistory,
+    Feature::BackupPieces,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -263,6 +273,8 @@ impl Feature {
             Self::EmbedPages => "embedPages",
             Self::SessionMoves => "sessionMoves",
             Self::NamedRestorePoints => "namedRestorePoints",
+            Self::ProvenHistory => "provenHistory",
+            Self::BackupPieces => "backupPieces",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -322,6 +334,10 @@ impl Feature {
             Self::SessionMoves => "1.0.14",
             // Above 1.0.14, which builds without `NamedRestorePoints` advertise.
             Self::NamedRestorePoints => "1.0.15",
+            // Above 1.0.15, which builds without `ProvenHistory` advertise.
+            Self::ProvenHistory => "1.0.16",
+            // Above 1.0.16, which builds without the writer of pieces advertise.
+            Self::BackupPieces => "1.0.17",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -586,6 +602,9 @@ impl SystemCmd {
                 out
             }
             Self::SetReplicas { step: Some(_), .. } => vec![Feature::ReplicaMoveSteps],
+            Self::ReportDifference { .. }
+            | Self::NoteAgreement { .. }
+            | Self::DecideDifference { .. } => vec![Feature::ProvenHistory],
             Self::MoveApp { waits: true, .. }
             | Self::ReleaseApp {
                 judged: Some(_), ..
@@ -1212,6 +1231,43 @@ mod tests {
             assert_eq!(refused.feature, Feature::PresentSecrets, "{op}");
             let since = Feature::PresentSecrets.since();
             assert_eq!(at(since), Admission::Admitted, "{op}");
+        }
+    }
+
+    /// An older node stops at an entry it cannot decode, so these are refused below their version.
+    #[test]
+    fn the_commands_of_a_difference_need_their_cluster_version() {
+        let decide = SystemCmd::DecideDifference {
+            app_id: "a".into(),
+            group: 2,
+            index: Some(9),
+            seen: String::new(),
+            right: None,
+            record: None,
+            at: 0,
+            proof: Value::Null,
+        };
+        let report = SystemCmd::ReportDifference {
+            app_id: "a".into(),
+            group: 2,
+            index: 9,
+            version: 1,
+            digests: Default::default(),
+            more: false,
+            founding: None,
+            agreed: Default::default(),
+            confirmed: None,
+            by: 1,
+            at: 0,
+        };
+        let agreement = SystemCmd::NoteAgreement {
+            group: 2,
+            index: 9,
+            nodes: Default::default(),
+            by: 1,
+        };
+        for cmd in [decide, report, agreement] {
+            assert_gated(&cmd, Feature::ProvenHistory);
         }
     }
 

@@ -612,9 +612,11 @@ routes (`/ops/*`) relay the same way, but each node checks its own ops token, so
 operator reached judges the token and passes the request on without it, marked
 `x-calimero-relay-operator`: a node takes that mark only from an identified peer of its cluster
 (`relay::settle_vouch`), and a client's own never counts. A request with no valid token is refused
-where it arrived, never relayed. The one `/ops/` route naming an app that acts on the node it
-reached, a restore (`POST /ops/apps/{app}/restore`: this node's backup files, and this node seeds
-the restored state), is listed in `relay::OPS_ANSWERED_HERE` with why. A request that names its
+where it arrived, never relayed. The `/ops/` routes naming an app that act on the node they
+reached are listed in `relay::OPS_ANSWERED_HERE` with why: a restore (`POST /ops/apps/{app}/restore`:
+this node's backup files, and this node seeds the restored state), and a decision on a difference
+(`POST /ops/apps/{app}/digest-difference`: root's records are on every node, and one root does not
+take is only on the node that found it). A request that names its
 organization in the body is relayed from its handler (`relay::for_subject`): a consent request
 about an organization or one of its apps is held by a node that holds it (the request's id names
 that node, and its page is that node's), and `POST /apps` goes to one at once when the body names

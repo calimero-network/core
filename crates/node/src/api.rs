@@ -2815,7 +2815,12 @@ async fn org_consent(
 /// The single source of a logged command's time: this node's clock (tests move it with
 /// `Node::advance_clock`), stamped once and replicated with the command.
 pub(crate) fn command_time(node: &Node) -> u64 {
-    node.app_clock().now_ms() / 1000
+    command_time_ms(node) / 1000
+}
+
+/// [`command_time`] in milliseconds, for a command that is compared with such times.
+pub(crate) fn command_time_ms(node: &Node) -> u64 {
+    node.app_clock().now_ms()
 }
 
 // ---------------------------------------------------------------- internal (peers)
@@ -3093,6 +3098,25 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "App groups this node leads.",
         hosted.iter().filter(|(_, s)| s.is_leader).count() as u64,
     );
+    let (open, waiting) = (node.open_differences(), node.unreported_differences());
+    let differing: std::collections::BTreeSet<_> = open.keys().chain(waiting.keys()).collect();
+    gauge(
+        "calimero_apps_differing",
+        "App groups, also ones their app left, whose replicas' states differed and that wait for the operator's decision, though the replicas agree again; the same on every node.",
+        differing.len() as u64,
+    );
+    gauge(
+        "calimero_differences_full",
+        "Those of `calimero_apps_differing` that differed more often than their record shows: only a decision that no replica was right closes one.",
+        open.values().chain(waiting.values()).filter(|r| r.full).count() as u64,
+    );
+    let now = crate::types::now_ms();
+    let not_compared = node.apps_not_compared();
+    gauge(
+        "calimero_apps_not_compared",
+        "Apps this node leads whose state it could not compare with every other voter's for over an hour, so nobody can say whether they differ (0 below the cluster version that records differences).",
+        not_compared.iter().filter(|n| n.is_long(now)).count() as u64,
+    );
     gauge(
         "calimero_segments_missing",
         "File segments the apps hosted here list that this node did not hold at its last completed repair pass (not updated when a pass ends early).",
@@ -3110,6 +3134,24 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "calimero_backup_segments_held",
         "File segments no app lists any more that this node keeps only until a backup copied them, at its last sweep.",
         held,
+    );
+    if let Some(checked) = node.backups_checked() {
+        let (groups, good) = checked.counts();
+        gauge(
+            "calimero_backup_groups_not_good",
+            "Groups this node backs up whose newest backup is not good, at its last backup pass (GET /ops/status says why).",
+            (groups - good) as u64,
+        );
+        gauge(
+            "calimero_backup_pieces_on",
+            "1 while this node backs its apps up as their log entries, 0 while as whole states.",
+            u64::from(node.backs_apps_up_in_pieces()),
+        );
+    }
+    gauge(
+        "calimero_backup_pieces_stopped",
+        "1 while the apps' log entries are backed up no more: the backup directory's disk is nearly full.",
+        u64::from(node.pieces_stopped()),
     );
     gauge(
         "calimero_event_streams",

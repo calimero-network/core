@@ -126,6 +126,7 @@ fn row(s: Says) -> RowAt {
         entries: Box::new((first..=last).map(move |i| Ok(entry(term, i, None)))),
         added: &[],
         removed: &[],
+        whole_parts: false,
         digests: &[],
         end: End {
             digest_before: None,
@@ -1232,10 +1233,29 @@ fn the_latest_doubt_counts_and_no_other() {
 #[test]
 fn a_doubt_known_beside_the_backups_counts() {
     let rows: Vec<_> = minutes().into_iter().map(row).collect();
-    for (group, proven) in [(5, None), (4, Some(20))] {
-        let known = [(history(group, "f0"), doubt(11, None, true))];
+    for (group, founding, proven) in [
+        (5, "f0", None),
+        (6, "f0", Some(20)),
+        (4, "f1", Some(20)),
+        // The app's state came from there, whatever the index was.
+        (4, "f0", None),
+    ] {
+        let known = [(history(group, founding), doubt(41, None, true))];
+        let own = [(history(group, founding), doubt(11, None, true))];
+        let known = if group == 5 { own } else { known };
         let b = Backups::new(good(), rows.clone(), &known, DIGEST_VERSION);
-        assert_eq!(proven_up_to(&b, 1), proven, "group {group}");
+        assert_eq!(proven_up_to(&b, 1), proven, "group {group} of {founding}");
+    }
+    for (decided_at, proven) in [(None, None), (Some(7), Some(40))] {
+        let rows = doubted([None; 4], decided_at).into_iter().map(row);
+        let known = [(history(4, "f0"), doubt(41, Some(7), false))];
+        let after = Proof {
+            decided_at,
+            ..proof(10)
+        };
+        let copies = vec![copy(id(1, 10), Some(after))];
+        let b = Backups::new(copies, rows.collect(), &known, DIGEST_VERSION);
+        assert_eq!(proven_up_to(&b, 4), proven, "{decided_at:?}");
     }
 }
 
@@ -1357,6 +1377,15 @@ fn a_guess_counts_only_where_no_file_knows_the_time() {
     rows.truncate(2);
     let b = backups([good(), vec![late]].concat(), rows);
     assert_eq!(plan(&b, 2).unwrap().end.index, 35);
+    // Also where the copy's time is near the one that is known.
+    for (guessed, end_at) in [(true, 130), (false, 150)] {
+        let mut near = copy(id(1, 35), Some(proof(35)));
+        (near.manifest.at, near.manifest.guessed) = (150, guessed);
+        let mut rows = minutes();
+        rows.truncate(2);
+        let b = backups([good(), vec![near]].concat(), rows);
+        assert_eq!(plan(&b, 2).unwrap().end_at, end_at, "guessed: {guessed}");
+    }
 }
 
 /// Minutes 2 and 4 to 9 have no row: in 2 the log went on, from 4 to 9 it did not.
@@ -1435,6 +1464,17 @@ fn a_state_not_proven_says_whether_the_replicas_differ() {
         }
         rows[3].committed = 40;
         let b = backups(good(), rows);
+        assert_eq!(unproven(&b, 2).unwrap().not_proven, Some(says), "{from}");
+    }
+    // The same where the last pack was written before the difference was known, which takes its
+    // proof away.
+    let mut rows: Vec<_> = minutes().into_iter().map(row).collect();
+    for r in &mut rows[1..3] {
+        (r.row.proof, r.row.proving) = (None, Proving::NotYet);
+    }
+    for (from, says) in [(36, Unproven::TooFew), (35, Unproven::ReplicasDiffer)] {
+        let known = [(history(5, "f0"), doubt(from, None, true))];
+        let b = Backups::new(good(), rows.clone(), &known, DIGEST_VERSION);
         assert_eq!(unproven(&b, 2).unwrap().not_proven, Some(says), "{from}");
     }
 }

@@ -256,6 +256,43 @@ class OpsFacade internal constructor(
         api(null, operator, emptySet()).ops.opsDeploymentsGranted()
 
     /**
+     * The differences between apps' replicas
+     *
+     * What waits for the operator's decision, though the replicas agree again and also for a group the app left. Every node shows what root's log has; what only the node that found it has yet (`logged: false`) and `notCompared` are the answering node's own.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/differences` (`ops_differences`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun differences(): OpsDifferences =
+        api(null, null, emptySet()).ops.opsDifferences()
+
+    /**
+     * Decide which state was right where an app's replicas differed
+     *
+     * Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more, so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group, so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its voters had that state. `503` while nobody can say who votes.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `POST /ops/apps/{app}/digest-difference` (`ops_digest_difference`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun digestDifference(
+        app: kotlin.String,
+        group: kotlin.Long,
+        seen: kotlin.String,
+        index: kotlin.Long? = null,
+        right: kotlin.String? = null,
+        operator: DeviceSigner? = null,
+    ): DifferenceDecided =
+        api(null, operator, emptySet()).ops.opsDigestDifference(app = app, opsDigestDifferenceRequest = OpsDigestDifferenceRequest(group = group, seen = seen, index = index, right = right))
+
+    /**
      * The control-plane groups on this node
      *
      * Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.

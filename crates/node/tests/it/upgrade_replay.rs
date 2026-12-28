@@ -110,6 +110,7 @@ fn config(dir: &Path, port: u16, release: &str) -> Config {
         replicas: 1,
         backup_dir: None,
         backup_upload_state: None,
+        backup_upload_url: None,
         recovery_dir: None,
         recover_from: None,
         restore_from: None,

@@ -123,6 +123,10 @@ pub enum RejectionKind {
     FleetChanged,
     /// `409 REFRESH_EXCHANGED`: [`super::REFRESH_EXCHANGED`].
     RefreshExchanged,
+    /// `409 DIFFERENCE_CHANGED`: [`super::DIFFERENCE_CHANGED`].
+    DifferenceChanged,
+    /// `409 STILL_IN_GROUP`: [`super::STILL_IN_GROUP`].
+    StillInGroup,
 }
 
 impl RejectionKind {
@@ -178,6 +182,8 @@ impl RejectionKind {
         Self::ChangeNotReady,
         Self::PasskeyTooNew,
         Self::RefreshExchanged,
+        Self::DifferenceChanged,
+        Self::StillInGroup,
     ];
 
     /// The code the API answers it with, and `apply`'s answer carries.
@@ -234,6 +240,8 @@ impl RejectionKind {
             Self::ChangeNotReady => "CHANGE_NOT_READY",
             Self::PasskeyTooNew => "PASSKEY_TOO_NEW",
             Self::RefreshExchanged => super::codes::REFRESH_EXCHANGED,
+            Self::DifferenceChanged => "DIFFERENCE_CHANGED",
+            Self::StillInGroup => "STILL_IN_GROUP",
         }
     }
 
@@ -286,7 +294,9 @@ impl RejectionKind {
             | Self::ChangePending
             | Self::ChangeNotReady
             | Self::FleetChanged
-            | Self::RefreshExchanged => 409,
+            | Self::RefreshExchanged
+            | Self::DifferenceChanged
+            | Self::StillInGroup => 409,
         }
     }
 

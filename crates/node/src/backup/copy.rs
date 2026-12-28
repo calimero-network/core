@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 
 use super::pack::{History, Proof};
 use super::{
-    bad, check_release, file_name, file_sha256, manifest_aad, manifest_path, not_the_one,
-    open_file, open_plain, parse_name, put_file, read_at_most, sha256_of, sync_dir, tag,
+    aside, bad, check_release, file_name, file_sha256, manifest_aad, manifest_path, not_the_one,
+    open_file, open_plain, parse_name, put_aside, put_file, read_at_most, sha256_of, sync_dir, tag,
     BackupError, MANIFEST_MAGIC, MANIFEST_SUFFIX, MAX_MANIFEST_BYTES,
 };
+use crate::component::is_secrets_key;
+use crate::node::pieces::{Crashed, Step};
 
 /// What the name of a copy's proof ends with, beside its file's.
 pub const PROOF_SUFFIX: &str = ".proof";
@@ -145,7 +147,8 @@ fn seal(
 
 /// Write a full copy into `dir`: `rows` puts them, and `manifest` says whose they are and what
 /// they should sum to. Its file's hash, size and count are filled in here. Answers its name. The
-/// copy is read back before it gets that name, and nothing is left behind when it is not good.
+/// copy is read back before it gets that name, and nothing is left behind when it is not good. One
+/// already there stays: a crash between a new file and its manifest would ruin it.
 pub fn write(
     dir: &Path,
     cluster_key: &[u8; 32],
@@ -155,10 +158,16 @@ pub fn write(
     let app_dir = dir.join(&manifest.of.app);
     std::fs::create_dir_all(&app_dir)?;
     let name = manifest.name(cluster_key)?;
+    let own = &manifest.merod;
+    if Copy::find(dir, cluster_key, &manifest.of.app, &name, own).is_ok() {
+        return Ok(name);
+    }
     let tmp = app_dir.join(format!(".{name}.tmp"));
+    let named = format!("{name}{MANIFEST_SUFFIX}");
+    let mut renamed = false;
     let written = (|| {
         let out = BufWriter::new(std::fs::File::create(&tmp)?);
-        let mut out = CopyWriter::new(out, cluster_key, &manifest.context()?)?;
+        let mut out = CopyWriter::new(out, cluster_key, &manifest.context()?, is_secrets_key)?;
         rows(&mut out)?;
         let (out, wrote) = out.finish()?;
         out.into_inner()?.sync_all()?;
@@ -176,13 +185,26 @@ pub fn write(
             sealed.len() as u64 <= MAX_MANIFEST_BYTES,
             "a copy's manifest is too large"
         );
-        std::fs::rename(&tmp, app_dir.join(&name))?;
+        // Aside first: it says whose the copy is if a crash leaves that without its manifest.
+        put_aside(&app_dir, &named, &sealed, None)?;
         sync_dir(&app_dir)?;
+        std::fs::rename(&tmp, app_dir.join(&name))?;
+        renamed = true;
+        sync_dir(&app_dir)?;
+        crate::node::pieces::step(&app_dir, Step::Renamed)?;
         // Last: a manifest names a file already there.
-        put_file(&app_dir, &format!("{name}{MANIFEST_SUFFIX}"), &sealed)
+        std::fs::rename(aside(&app_dir, &named), app_dir.join(&named))?;
+        sync_dir(&app_dir)
     })();
-    if written.is_err() {
-        let _gone = std::fs::remove_file(&tmp);
+    match &written {
+        Err(e) if e.is::<Crashed>() => {}
+        Err(_) if renamed => drop(remove_unfinished(&app_dir, &name)),
+        // One of that name there is of an earlier write.
+        Err(_) => {
+            let _gone = std::fs::remove_file(tmp);
+            let _gone = std::fs::remove_file(aside(&app_dir, &named));
+        }
+        Ok(()) => {}
     }
     written.map(|()| name)
 }
@@ -194,7 +216,8 @@ fn read_rows(
     each: impl FnMut(&[u8], Vec<u8>) -> eyre::Result<()>,
 ) -> eyre::Result<Rows> {
     let from = BufReader::new(open_file(path)?);
-    read_copy(from, cluster_key, &manifest.context()?, each)
+    let context = manifest.context()?;
+    read_copy(from, cluster_key, &context, manifest.state_bytes, each)
 }
 
 /// A full copy in a backup directory: its manifest opened, and the file is the one it names.
@@ -215,8 +238,25 @@ impl Copy {
         name: &str,
         own: &str,
     ) -> Result<Option<CopyManifest>, BackupError> {
-        let (app_dir, file) = (dir.join(app), format!("{app}/{name}"));
-        let read = read_at_most(&manifest_path(&app_dir, name), MAX_MANIFEST_BYTES);
+        Self::look_at(
+            &manifest_path(&dir.join(app), name),
+            cluster_key,
+            app,
+            name,
+            own,
+        )
+    }
+
+    /// [`Self::look`], its manifest read at `path`.
+    fn look_at(
+        path: &Path,
+        cluster_key: &[u8; 32],
+        app: &str,
+        name: &str,
+        own: &str,
+    ) -> Result<Option<CopyManifest>, BackupError> {
+        let file = format!("{app}/{name}");
+        let read = read_at_most(path, MAX_MANIFEST_BYTES);
         let bytes = match read {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Err(bad(&file, "its manifest is too large")),
@@ -326,7 +366,7 @@ impl Copy {
         from: impl Read + Seek,
     ) -> Result<(), calimero_log::ReplayError> {
         let (m, context) = (&self.manifest, self.manifest.context()?);
-        replay.load_copy(from, cluster_key, &context, m.last, m.digest)
+        replay.load_copy(from, cluster_key, &context, m.state_bytes, m.last, m.digest)
     }
 }
 
@@ -369,12 +409,79 @@ pub fn names(app_dir: &Path) -> std::io::Result<Vec<String>> {
         .collect())
 }
 
+/// Removes the copy `name`, then what says whose it is.
+fn remove_unfinished(app_dir: &Path, name: &str) -> eyre::Result<()> {
+    std::fs::remove_file(app_dir.join(name))?;
+    sync_dir(app_dir)?;
+    super::uploads::remove(&aside(app_dir, &format!("{name}{MANIFEST_SUFFIX}")))?;
+    super::uploads::remove(&manifest_path(app_dir, name))?;
+    Ok(())
+}
+
+/// Deletes the copies of `app` that `node` wrote and a crash left without their manifest, which lies
+/// aside then. For the start of a node that runs `own`: none is being written. One with a proof had
+/// its manifest and lost it, and stays. Answers how many went.
+pub(crate) fn drop_unfinished(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    app: &str,
+    node: NodeId,
+    own: &str,
+) -> eyre::Result<usize> {
+    let app_dir = dir.join(app);
+    let mut gone = 0;
+    for name in names(&app_dir)? {
+        let proof = app_dir.join(format!("{name}{PROOF_SUFFIX}"));
+        if manifest_path(&app_dir, &name).try_exists()? || proof.try_exists()? {
+            continue;
+        }
+        let aside = aside(&app_dir, &format!("{name}{MANIFEST_SUFFIX}"));
+        let said = Copy::look_at(&aside, cluster_key, app, &name, own);
+        if !matches!(said, Ok(Some(m)) if m.node == node) {
+            continue;
+        }
+        remove_unfinished(&app_dir, &name)?;
+        gone += 1;
+    }
+    Ok(gone)
+}
+
 /// Keeps `json` as the proof file of the copy `name` in `dir`, as a later release may write it.
 #[cfg(test)]
 pub(crate) fn write_proof_file(dir: &Path, key: &[u8; 32], name: &str, json: &serde_json::Value) {
     let file = format!("{name}{PROOF_SUFFIX}");
     let sealed = seal(key, "app", &file, json).unwrap();
     std::fs::write(dir.join("app").join(&file), sealed).unwrap();
+}
+
+/// Writes node 1's copy, in `dir`, of a state of one row at `last`.
+#[cfg(test)]
+pub(crate) fn write_one(
+    dir: &Path,
+    key: &[u8; 32],
+    of: History,
+    last: LogId,
+    (k, v): (&[u8], &[u8]),
+) -> String {
+    let manifest = CopyManifest {
+        format: COPY_FORMAT,
+        merod: crate::RELEASE_VERSION.to_owned(),
+        release: String::new(),
+        node: 1,
+        of,
+        last,
+        digest: StateDigest::of_row(k, v),
+        digest_version: calimero_log::DIGEST_VERSION,
+        state_bytes: 0,
+        state_rows: 0,
+        at: 1,
+        guessed: false,
+        confirmed_at: None,
+        file_bytes: 0,
+        sha256: String::new(),
+        needed_to_read: Vec::new(),
+    };
+    write(dir, key, manifest, |out| out.row(k, v)).unwrap()
 }
 
 /// Seals the manifest of the copy `name` in `dir` anew, for the file as it is now, after `edit`.
@@ -392,10 +499,13 @@ pub(crate) fn reseal(dir: &Path, key: &[u8; 32], name: &str, edit: impl FnOnce(&
 
 #[cfg(test)]
 mod tests {
+    use calimero_log::machine::replay::REPLAY_MEMORY;
+    use calimero_log::sealed_file::{Frame, FrameSource};
     use calimero_log::testing::entry;
-    use calimero_log::{DigestAt, DIGEST_VERSION};
+    use calimero_log::{hidden_state_row, DigestAt, Replay, DIGEST_VERSION};
 
     use super::*;
+    use crate::app::{rows as app_rows, AppMachine};
 
     const KEY: [u8; 32] = [8; 32];
 
@@ -452,6 +562,129 @@ mod tests {
         let e = r.unwrap_err();
         assert!(e.to_string().contains(why), "{e}");
         assert_eq!(e.code(), "BAD_BACKUP");
+    }
+
+    /// Beside rows whose content others chose, as an app's idempotency records and tables are.
+    #[test]
+    fn an_app_s_own_secrets_are_alone_in_a_frame_that_is_not_compressed() {
+        let dir = tempfile::tempdir().unwrap();
+        let hidden = |tag, len| hidden_state_row(&KEY, 5, tag, b"all", &vec![7; len]);
+        let mut rows = vec![hidden(app_rows::CIDEM, 9)];
+        rows.push(hidden(app_rows::CSECRET, 40_000));
+        rows.push(hidden(app_rows::TABLES, 9));
+        let m = manifest(&rows);
+        let name = write_rows(dir.path(), m.clone(), &rows).unwrap();
+        let file = std::fs::File::open(dir.path().join("app").join(name)).unwrap();
+        let mut from = FrameSource::open(file, &KEY, COPY_FORMAT, 4 << 20).unwrap();
+        let mut frames = Vec::new();
+        loop {
+            let at = from.at().offset;
+            let Frame::Of(_, plain) = from.next(&m.context().unwrap()).unwrap() else {
+                break;
+            };
+            let holds = |key: &[u8]| plain.windows(key.len()).any(|w| w == key);
+            let tags = Vec::from_iter(rows.iter().filter(|r| holds(&r.0)).map(|r| r.0[0]));
+            frames.push((tags, (from.at().offset - at) / 1_024));
+        }
+        let tags = Vec::from_iter(frames.iter().map(|(tags, _)| &tags[..]));
+        let alone = [app_rows::CIDEM, app_rows::CSECRET, app_rows::TABLES].map(|t| [t]);
+        assert_eq!(tags, alone);
+        // It would take three steps at most if it were.
+        let steps = [frames[0].1, frames[1].1, frames[2].1];
+        assert!(
+            steps[0] <= 3 && steps[1] >= 39 && steps[2] <= 3,
+            "{steps:?}"
+        );
+    }
+
+    #[test]
+    fn a_copy_of_more_than_its_manifest_says_is_refused_as_soon_as_it_is() {
+        let (dir, rows) = (tempfile::tempdir().unwrap(), state());
+        let name = write_rows(dir.path(), manifest(&rows), &rows).unwrap();
+        reseal(dir.path(), &KEY, &name, |m| m.state_bytes -= 1);
+        let copy = Copy::find(dir.path(), &KEY, "app", &name, "1.0.0").unwrap();
+        let more = |e: String| assert!(e.contains("more than it is said to"), "{e}");
+        more(copy.rows(&KEY, |_, _| Ok(())).unwrap_err().to_string());
+
+        let machine = AppMachine::new("app".into());
+        let to = dir.path().join("replay");
+        let mut replay = Replay::new(&to, &KEY, 5, machine, REPLAY_MEMORY).unwrap();
+        let file = std::fs::File::open(&copy.path).unwrap();
+        more((copy.load_into(&mut replay, &KEY, file).unwrap_err()).to_string());
+    }
+
+    #[test]
+    fn a_failed_write_keeps_an_earlier_copy_and_what_says_whose_a_left_one_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = state();
+        let name = write_rows(dir.path(), manifest(&rows), &rows).unwrap();
+        let app_dir = dir.path().join("app");
+        let named = format!("{name}{MANIFEST_SUFFIX}");
+        // Its manifest does not read, so it is written again, and that fails before its rename.
+        let sealed = std::fs::read(app_dir.join(&named)).unwrap();
+        std::fs::write(app_dir.join(&named), b"x").unwrap();
+        std::fs::create_dir(aside(&app_dir, &named)).unwrap();
+        assert!(write_rows(dir.path(), manifest(&rows), &rows).is_err());
+        std::fs::remove_dir(aside(&app_dir, &named)).unwrap();
+        std::fs::write(app_dir.join(&named), &sealed).unwrap();
+        let found = Copy::find(dir.path(), &KEY, "app", &name, "1.0.0");
+        assert!(found.is_ok(), "the earlier copy stays as it was");
+
+        // Only the last sync failed: its manifest goes too.
+        remove_unfinished(&app_dir, &name).unwrap();
+        assert_eq!(files(dir.path()), [""; 0]);
+        // A copy that does not go keeps what says whose it is.
+        std::fs::create_dir(app_dir.join(&name)).unwrap();
+        std::fs::write(aside(&app_dir, &named), &sealed).unwrap();
+        assert!(remove_unfinished(&app_dir, &name).is_err());
+        assert!(aside(&app_dir, &named).exists());
+    }
+
+    #[test]
+    fn a_start_deletes_the_copy_this_node_did_not_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = state();
+        let whole = write_rows(dir.path(), manifest(&rows), &rows).unwrap();
+        let node = manifest(&rows).node;
+        let drop = |node| drop_unfinished(dir.path(), &KEY, "app", node, "1.0.0").unwrap();
+        assert_eq!(drop(node), 0, "it has its manifest");
+        let app_dir = dir.path().join("app");
+        let aside = aside(&app_dir, &format!("{whole}{MANIFEST_SUFFIX}"));
+        std::fs::rename(manifest_path(&app_dir, &whole), &aside).unwrap();
+        assert_eq!(drop(node + 1), 0, "another node's");
+        let sealed = std::fs::read(&aside).unwrap();
+        std::fs::remove_file(&aside).unwrap();
+        assert_eq!(drop(node), 0, "nothing says whose it is");
+        std::fs::write(&aside, sealed).unwrap();
+        let proof = app_dir.join(format!("{whole}{PROOF_SUFFIX}"));
+        std::fs::write(&proof, b"x").unwrap();
+        assert_eq!(drop(node), 0, "its manifest was there and got lost");
+        std::fs::remove_file(&proof).unwrap();
+        assert_eq!(drop(node), 1);
+        assert_eq!(files(dir.path()), [""; 0]);
+    }
+
+    #[test]
+    fn a_good_copy_is_not_written_again_and_a_damaged_one_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = state();
+        let name = write_rows(dir.path(), manifest(&rows), &rows).unwrap();
+        let file = dir.path().join("app").join(&name);
+        let first = std::fs::read(&file).unwrap();
+        let later = || CopyManifest {
+            at: 10,
+            ..manifest(&rows)
+        };
+        let at = || {
+            let found = Copy::find(dir.path(), &KEY, "app", &name, "1.0.0");
+            found.map(|c| c.manifest.at)
+        };
+        assert_eq!(write_rows(dir.path(), later(), &rows).unwrap(), name);
+        assert_eq!(at().unwrap(), 9);
+        assert_eq!(std::fs::read(&file).unwrap(), first);
+        std::fs::write(&file, &first[1..]).unwrap();
+        assert_eq!(write_rows(dir.path(), later(), &rows).unwrap(), name);
+        assert_eq!(at().unwrap(), 10);
     }
 
     #[test]
@@ -535,7 +768,16 @@ mod tests {
         assert_eq!(failing.unwrap_err().to_string(), "the disk");
         assert_eq!(files(dir.path()), Vec::<String>::new());
 
-        // The disk changes a byte written before: found when the copy is read back.
+        // The disk changes a byte written before: found when the copy is read back. Of rows that do
+        // not compress, or none would be on the disk yet.
+        let rows: Vec<Row> = (0..20_000_u32)
+            .map(|n| {
+                (
+                    n.to_be_bytes().to_vec(),
+                    calimero_identity::random::<64>().to_vec(),
+                )
+            })
+            .collect();
         let name = manifest(&rows).name(&KEY).unwrap();
         let tmp = dir.path().join(format!("app/.{name}.tmp"));
         let changed = write(dir.path(), &KEY, manifest(&rows), |out| {
@@ -547,12 +789,17 @@ mod tests {
         assert!(changed.is_err());
         assert_eq!(files(dir.path()), Vec::<String>::new());
 
-        // Stopped before its manifest: the file is there already, and nothing names it yet.
-        let blocked = dir.path().join(format!("app/.{name}.manifest.tmp"));
-        std::fs::create_dir(&blocked).unwrap();
-        assert!(write_rows(dir.path(), manifest(&rows), &rows).is_err());
-        std::fs::remove_dir(&blocked).unwrap();
-        assert_eq!(files(dir.path()), [name]);
+        // Its manifest is not written, as on a full disk, or does not get its name.
+        for blocked in [
+            format!("app/.{name}.manifest.tmp"),
+            format!("app/{name}.manifest"),
+        ] {
+            let blocked = dir.path().join(blocked);
+            std::fs::create_dir(&blocked).unwrap();
+            assert!(write_rows(dir.path(), manifest(&rows), &rows).is_err());
+            std::fs::remove_dir(&blocked).unwrap();
+            assert_eq!(files(dir.path()), Vec::<String>::new());
+        }
     }
 
     #[test]

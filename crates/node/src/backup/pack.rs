@@ -10,13 +10,14 @@ use std::io::{Read, Seek, Write};
 use calimero_log::sealed_file::{
     damaged, list_items, FileError, Frame, FrameAt, FrameSink, FrameSource, ListFrames,
 };
-use calimero_log::types::{Entry, LogId};
+use calimero_log::types::{command_of, Entry, LogId};
 use calimero_log::{DigestAt, NodeId, StateDigest};
 use ring::rand::SecureRandom as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::check_release;
+use crate::component::ComponentCmd;
 pub use crate::node::proof::Proof;
 
 /// How a pack's name ends.
@@ -73,6 +74,10 @@ pub struct Piece {
     pub before: Option<LogId>,
     pub first: LogId,
     pub last: LogId,
+    /// The added parts are all the state lists at `last`, not only those new since the piece before by
+    /// the same node. Some it listed shortly before or after may be among them, and none is missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_parts: bool,
     pub end: End,
 }
 
@@ -204,7 +209,7 @@ fn name_of(minute: u64, node: NodeId, random: &str) -> String {
 }
 
 /// The minute and the node a pack's name says; `None`: `name` is not one [`new_name`] gives.
-pub(super) fn parse_name(name: &str) -> Option<(u64, NodeId)> {
+pub(crate) fn parse_name(name: &str) -> Option<(u64, NodeId)> {
     let mut parts = name.strip_suffix(PACK_SUFFIX)?.splitn(3, '.');
     let (minute, node, random) = (parts.next()?, parts.next()?, parts.next()?);
     let (minute, node) = (minute.parse().ok()?, node.parse().ok()?);
@@ -406,21 +411,27 @@ impl<W: Write> PackWriter<W> {
         let context = of_piece(of, self.pieces, first)?;
         let (mut last, mut count) = (p.before, 0);
         let mut list = ListFrames::default();
+        let mut secret = false; // whether an entry not written yet holds one
         for entry in std::iter::once(Ok(head)).chain(entries) {
             let entry = entry?;
             eyre::ensure!(follows(last, entry.log_id), "a piece's entries have a hole");
             last = Some(entry.log_id);
             count += 1;
+            secret |= command_of(&entry).is_some_and(ComponentCmd::sets_secret);
             if let Some(frame) = list.push(&calimero_cbor::to_vec(&entry)?)? {
-                self.out.frame(ENTRIES, &context, &frame)?;
+                (self.out).frame_with(ENTRIES, &context, &frame, std::mem::take(&mut secret))?;
             }
         }
         if let Some(frame) = list.end() {
-            self.out.frame(ENTRIES, &context, &frame)?;
+            (self.out).frame_with(ENTRIES, &context, &frame, secret)?;
         }
         eyre::ensure!(
             last == Some(p.last),
             "a piece ends elsewhere than it should"
+        );
+        eyre::ensure!(
+            !p.whole_parts || p.removed.is_empty(),
+            "a whole list of parts takes none away"
         );
         self.list(PARTS_ADDED, &context, p.added.iter().map(|h| h.to_vec()))?;
         self.list(
@@ -443,6 +454,7 @@ impl<W: Write> PackWriter<W> {
             before: p.before,
             first,
             last: p.last,
+            whole_parts: p.whole_parts,
             end: p.end,
         })
     }
@@ -505,6 +517,8 @@ pub struct PieceOf<'a> {
     /// The parts of files the app lists since, and those it lists no more.
     pub added: &'a [PartHash],
     pub removed: &'a [PartHash],
+    /// As in [`Piece`].
+    pub whole_parts: bool,
     /// The writer's digests at the indexes other replicas know too.
     pub digests: &'a [DigestAt],
     pub end: End,
@@ -515,6 +529,8 @@ pub struct Pack<R> {
     from: FrameSource<R>,
     pub head: Head,
     rows: Vec<Row>,
+    /// Where its table begins, after the last piece.
+    table_at: u64,
 }
 
 fn read<T: DeserializeOwned>(item: &[u8]) -> eyre::Result<T> {
@@ -566,13 +582,28 @@ impl<R: Read + Seek> Pack<R> {
             damaged("a pack's table is not whole")
         );
         check(&rows, pieces_from, table_at)?;
-        Ok(Self { from, head, rows })
+        Ok(Self {
+            from,
+            head,
+            rows,
+            table_at: table_at.offset,
+        })
     }
 
     /// How many apps it names.
     #[must_use]
     pub fn apps(&self) -> usize {
         self.rows.len()
+    }
+
+    /// How many bytes of the file the pieces of row `n` take.
+    #[must_use]
+    pub fn piece_bytes(&self, n: usize) -> u64 {
+        let first = |n: usize| {
+            let mut rest = self.rows.iter().skip(n).flat_map(|r| &r.pieces);
+            rest.next().map_or(self.table_at, |p| p.offset)
+        };
+        first(n + 1).saturating_sub(first(n))
     }
 
     /// Which app row `n` is of, whether or not this release can read the rest.

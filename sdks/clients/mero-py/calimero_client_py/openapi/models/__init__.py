@@ -79,6 +79,9 @@ from .app_move_body import AppMoveBody
 from .app_moved import AppMoved
 from .app_names import AppNames
 from .app_names_names import AppNamesNames
+from .app_not_compared import AppNotCompared
+from .app_not_compared_missing_item import AppNotComparedMissingItem
+from .app_not_compared_missing_item_why import AppNotComparedMissingItemWhy
 from .app_offered import AppOffered
 from .app_open_api import AppOpenApi
 from .app_origin_add_body import AppOriginAddBody
@@ -345,6 +348,10 @@ from .deployment_transfer_cancelled import DeploymentTransferCancelled
 from .deployment_transfer_offer_body import DeploymentTransferOfferBody
 from .deployment_transfer_type_0 import DeploymentTransferType0
 from .deployment_transferred_type_0 import DeploymentTransferredType0
+from .difference_decided import DifferenceDecided
+from .difference_sighting import DifferenceSighting
+from .difference_sighting_reported_item import DifferenceSightingReportedItem
+from .difference_sighting_sides_item import DifferenceSightingSidesItem
 from .egress_set import EgressSet
 from .egress_view import EgressView
 from .egress_view_egress import EgressViewEgress
@@ -377,6 +384,7 @@ from .grant_type_4_kind import GrantType4Kind
 from .grant_type_5 import GrantType5
 from .grant_type_5_kind import GrantType5Kind
 from .group_backup import GroupBackup
+from .group_backup_pieces import GroupBackupPieces
 from .group_status import GroupStatus
 from .handover_body import HandoverBody
 from .health import Health
@@ -445,6 +453,8 @@ from .node_role import NodeRole
 from .not_leader import NotLeader
 from .offer import Offer
 from .offer_body import OfferBody
+from .open_difference import OpenDifference
+from .open_difference_full_by_item import OpenDifferenceFullByItem
 from .operator_proof import OperatorProof
 from .operator_secret_change import OperatorSecretChange
 from .operator_secret_cleared import OperatorSecretCleared
@@ -465,6 +475,8 @@ from .ops_cluster_owner_body import OpsClusterOwnerBody
 from .ops_deployment import OpsDeployment
 from .ops_deployment_owner import OpsDeploymentOwner
 from .ops_deployment_owner_kind import OpsDeploymentOwnerKind
+from .ops_differences import OpsDifferences
+from .ops_digest_difference_body import OpsDigestDifferenceBody
 from .ops_groups import OpsGroups
 from .ops_groups_items_item import OpsGroupsItemsItem
 from .ops_instance_cap_set_body import OpsInstanceCapSetBody
@@ -929,6 +941,9 @@ __all__ = (
     "AppMoved",
     "AppNames",
     "AppNamesNames",
+    "AppNotCompared",
+    "AppNotComparedMissingItem",
+    "AppNotComparedMissingItemWhy",
     "AppOffered",
     "AppOpenApi",
     "AppOriginAddBody",
@@ -1167,6 +1182,10 @@ __all__ = (
     "DeploymentTransferOfferBody",
     "DeploymentTransferredType0",
     "DeploymentTransferType0",
+    "DifferenceDecided",
+    "DifferenceSighting",
+    "DifferenceSightingReportedItem",
+    "DifferenceSightingSidesItem",
     "EgressSet",
     "EgressView",
     "EgressViewEgress",
@@ -1199,6 +1218,7 @@ __all__ = (
     "GrantType5",
     "GrantType5Kind",
     "GroupBackup",
+    "GroupBackupPieces",
     "GroupStatus",
     "HandoverBody",
     "Health",
@@ -1265,6 +1285,8 @@ __all__ = (
     "NotLeader",
     "Offer",
     "OfferBody",
+    "OpenDifference",
+    "OpenDifferenceFullByItem",
     "OperatorProof",
     "OperatorSecretChange",
     "OperatorSecretCleared",
@@ -1285,6 +1307,8 @@ __all__ = (
     "OpsDeployment",
     "OpsDeploymentOwner",
     "OpsDeploymentOwnerKind",
+    "OpsDifferences",
+    "OpsDigestDifferenceBody",
     "OpsGroups",
     "OpsGroupsItemsItem",
     "OpsInstanceCapSetBody",

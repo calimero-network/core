@@ -213,7 +213,8 @@ pub struct Backups {
 }
 
 impl Backups {
-    /// `known`: what is known of differences beside the rows, `None` for none; the latest word on a
+    /// `known`: what is known of differences beside the rows, `None` for none, where one of a group
+    /// counts for the later ones too, whose state came from it; the latest word on a
     /// log takes away the proofs that no longer count, and without any word none does.
     /// `digest_version`: the one this release takes.
     #[must_use]
@@ -225,7 +226,19 @@ impl Backups {
     ) -> Self {
         let mut doubts = BTreeMap::<History, Option<Doubt>>::new();
         let said = rows.iter().map(|r| (&r.row.of, r.row.doubt));
-        for (of, doubt) in said.chain(known.iter().map(|(of, d)| (of, *d))) {
+        let mut logs: BTreeSet<&History> = said.clone().map(|(of, _)| of).collect();
+        logs.extend(copies.iter().map(|c| &c.manifest.of));
+        let logs = &logs;
+        let later = known.iter().flat_map(|(from, doubt)| {
+            let came_from_it = |of: &&History| {
+                (&of.app, &of.founding) == (&from.app, &from.founding) && of.group > from.group
+            };
+            let doubt = doubt.map(|d| Doubt { from: 0, ..d });
+            let of = logs.iter().copied().filter(came_from_it);
+            of.filter_map(move |of| Some((of, Some(doubt?))))
+        });
+        let known = known.iter().map(|(of, d)| (of, *d));
+        for (of, doubt) in said.chain(known).chain(later) {
             let latest = doubts.entry(of.clone()).or_default();
             *latest = latest.map_or(doubt, |l| Some(doubt.map_or(l, |d| l.and(d))));
         }

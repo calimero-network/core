@@ -39,6 +39,7 @@ pub(crate) mod blob_guards;
 pub(crate) mod builds;
 mod cluster_version;
 mod component;
+pub mod difference;
 pub mod digests;
 pub(crate) mod disk;
 mod engines;
@@ -50,6 +51,7 @@ pub(crate) mod org_read;
 pub(crate) mod peers;
 pub(crate) mod present_secrets;
 pub(crate) use present_secrets::KEPT_SECRETS_FOR;
+pub mod pieces;
 pub mod proof;
 pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
@@ -258,6 +260,8 @@ pub struct Config {
     /// The state file of the program that uploads `backup_dir`, if one is set up
     /// (`backup::uploads`).
     pub backup_upload_state: Option<PathBuf>,
+    /// The address that program gets its upload links from, as the state file names it.
+    pub backup_upload_url: Option<String>,
     /// The recovery disk (`--recovery-dir`), if any: backups sealed to the
     /// key of whoever upgrades each app, which outlive every mero-kms
     /// ([`crate::recovery_disk`]).
@@ -861,6 +865,7 @@ pub struct Node {
     /// What this node's last backup pass found in `--backup-dir` (`GET /ops/status`).
     backups_checked: Mutex<Option<Arc<crate::backup::Checked>>>,
     pub(crate) backup_files: backup_files::BackupFiles,
+    pub(crate) pieces: pieces::Pieces,
     /// Held while this node places a new tenant or session group and records it
     /// (`FoundGroup`), so the groups it founds in one reconcile each count the ones before
     /// in their load rather than all picking the same voters.
@@ -1092,6 +1097,8 @@ pub struct Node {
     /// Segments the apps hosted here list that this node did not hold at its last completed repair
     /// pass (`calimero_segments_missing`).
     pub segments_missing: std::sync::atomic::AtomicU64,
+    /// The differences between apps' replicas stored here ([`Node::note_difference`]).
+    differences: difference::Differences,
     /// Per-app usage of the runs this node made, for `/metrics` ([`crate::usage`]).
     pub usage: Usage,
     /// The outbound requests this node's runs made, per instance, for the
@@ -2039,6 +2046,7 @@ impl Node {
         let secret_ceilings = Arc::new(crate::secret_use::Ceilings::new(Arc::new(
             crate::secret_use::SystemLedger(Arc::clone(&system)),
         )));
+        let differences = difference::Differences::load(&engine)?;
         let node = Arc::new(Self {
             cluster_secret: cluster_secret(&cluster_key, &config.cluster),
             cluster_identity: crate::backup::cluster_identity_key(&cluster_key)
@@ -2072,6 +2080,7 @@ impl Node {
             unkept_builds: Mutex::default(),
             backups_checked: Mutex::new(None),
             backup_files: backup_files::BackupFiles::default(),
+            pieces: pieces::Pieces::default(),
             placing: tokio::sync::Mutex::new(()),
             inflight,
             apps: RwLock::new(HashMap::new()),
@@ -2161,6 +2170,7 @@ impl Node {
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
             segments_missing: std::sync::atomic::AtomicU64::new(0),
+            differences,
             usage: Usage::default(),
             outbound_audit: Arc::default(),
             secret_ceilings,
@@ -6658,6 +6668,9 @@ impl Node {
             if self.leave_to_its_seed(group).await {
                 continue;
             }
+            if let Some(g) = self.app_group(group) {
+                self.write_last_piece(&g, pieces::LAST_PIECE_WITHIN).await;
+            }
             let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
             self.drop_left(group, stopped).await;
         }
@@ -9946,7 +9959,12 @@ impl Node {
             }
         }))
         .await;
+        if !everything {
+            failed.extend(self.write_pieces(&dir, &listed).await);
+        }
+        let in_pieces = self.backs_apps_up_in_pieces();
         let mut covered: Vec<Covered> = Vec::new();
+        let mut beside: BTreeMap<String, crate::backup::GroupBackup> = BTreeMap::new();
         let mut until = None;
         for ((item, ours), fresh) in listed.iter().zip(ours).zip(fresh) {
             let caught_up = fresh == Some(true);
@@ -9970,6 +9988,23 @@ impl Node {
                 );
                 report.skipped.push(subject);
                 continue;
+            }
+            if let (Listed::App(app, g), false, true) = (item, everything, in_pieces) {
+                if !ours() {
+                    report.skipped.push(subject);
+                    continue;
+                }
+                let before = last.as_ref().and_then(|l| l.groups.get(app));
+                let found = off_workers(|| self.checked_pieces(app, g, before));
+                // Its whole states go on until there is a full copy: until then they are all there is.
+                if !before.is_some_and(CheckedGroup::is_of_states)
+                    || !self.awaits_first_copy(app, g)
+                {
+                    let _none = checked.groups.insert(subject.clone(), found);
+                    report.backed_up.push(subject);
+                    continue;
+                }
+                let _none = beside.insert(subject.clone(), found.found);
             }
             let mut fault = (!caught_up).then_some(reason::BEHIND);
             if !caught_up {
@@ -10062,6 +10097,8 @@ impl Node {
             };
             if self.is_stopped(item) {
                 fault = Some(reason::STOPPED);
+            } else if item.group().is_some_and(|g| self.differs(g)) {
+                fault = Some(reason::DIFFERS);
             }
             let index = match done {
                 Ok(None) => {
@@ -10097,10 +10134,13 @@ impl Node {
                 Err(e) => {
                     let error_kind = crate::log_safe::kind(e.as_ref());
                     warn!(group = item.group(), error_kind = %error_kind, "a group was not backed up; the backup goes on");
+                    let why = if e.is::<backup_files::NoRoom>() {
+                        reason::LOW_DISK
+                    } else {
+                        reason::FAILED
+                    };
                     failed.push((subject.clone(), e));
-                    fault = fault
-                        .filter(|f| *f == reason::STOPPED)
-                        .or(Some(reason::FAILED));
+                    fault = fault.filter(|f| *f == reason::STOPPED).or(Some(why));
                     None
                 }
             };
@@ -10130,6 +10170,13 @@ impl Node {
             }
             if unreadable {
                 report.unreadable.push(c.subject.clone());
+            }
+            let mut newest = newest;
+            if c.app && in_pieces {
+                newest.keep_segments();
+            }
+            if let Some(found) = beside.remove(&c.subject) {
+                newest.found = found;
             }
             let _none = checked.groups.insert(c.subject, newest);
         }
@@ -10392,6 +10439,7 @@ impl Node {
         if off_workers(|| self.backups_written.holds(&at, g.id(), applied)) {
             return Ok(Some((applied, false)));
         }
+        off_workers(|| self.room_for_copy(dir, g.id()))?;
         hold()?;
         #[cfg(feature = "testing")]
         crate::testing::backup_listed(&at).await;

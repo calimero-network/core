@@ -1,5 +1,5 @@
-//! `/ops/apps/{app}/build` over the log and the digests of a running cluster. No node writes full
-//! copies and packs, so the tests write them.
+//! `/ops/apps/{app}/build` over the log and the digests of a running cluster. The tests
+//! write the full copies and packs, so that they say what each needs.
 
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
@@ -268,6 +268,7 @@ fn write_pack(
         entries: Box::new(entries[1..].iter().cloned().map(Ok)),
         added: &[],
         removed: &[],
+        whole_parts: false,
         digests: &[],
         end: End {
             digest_before: Some(digest_before),
@@ -969,7 +970,7 @@ async fn a_restore_onto_a_full_disk_is_refused_before_it_begins() {
         .unwrap();
     let now = read(&w.alice, &w.app).await;
     let body = json!({ "built": built["name"] });
-    testing::low_disk(data_dir(&w.c, 0), true);
+    testing::disk_free(data_dir(&w.c, 0), 0);
     let e = restore(&w.c, 0, &w.app, body.clone()).await.unwrap_err();
     assert_eq!(said(&e), (409, "NO_DISK_SPACE"), "{e}");
     assert_eq!(read(&w.alice, &w.app).await, now);

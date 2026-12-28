@@ -13,7 +13,7 @@ from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, host
                           new_org, ops, ops_text, person, refused, release_key, rolled_from, same_decisions, same_read,
                           scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
-from rv2 import HttpError, items, next_page
+from rv2 import CliError, HttpError, items, next_page
 from upgrade_path import case
 
 
@@ -343,6 +343,8 @@ class BackupFiles(BackupStatus):
 @case
 class UploadedBackups(DeepCase):
     name = "ops-uploaded-backups"
+    # `ops-backup-pieces` writes the one state file of the uploader too.
+    group = "backup-uploads"
     area = "Ops"
     since = "1.0.0-rc.48"
     seeds = ("an app backed up twice on every node, then an uploader's state file (`MEROD_BACKUP_UPLOAD_STATE`) that "
@@ -387,7 +389,8 @@ class UploadedBackups(DeepCase):
         try:
             until("the uploaded backups are deleted", gone, 60, 1)
         finally:
-            path.unlink(missing_ok=True)
+            # Still answering, for the case of the pieces.
+            path.write_text(json.dumps({**state, "url": "https://manager.test", "answeredAt": int(time.time()), "done": {}}))
 
     def populate(self, w):
         s = {"app": person(w, "ulrike").deploy(kv_wasm(w, self.since), "uploaded-backups"), "n": 0}
@@ -403,6 +406,7 @@ class UploadedBackups(DeepCase):
         self.check(w, s)
 
 
+@case
 class StateOfAMinute(DeepCase):
     name = "ops-build-minute"
     area = "Ops"
@@ -432,6 +436,52 @@ class StateOfAMinute(DeepCase):
             refused(s["codes"], lambda node=node: ops(w, "POST", f"ops/apps/{s['app']}/build", {"minute": 0}, node=node),
                     f"node {node} builds a minute nobody backed up")
             self._last(w, s, node)
+
+
+@case
+class BackupPieces(DeepCase):
+    name = "ops-backup-pieces"
+    group = "backup-uploads"
+    area = "Ops"
+    since = "1.0.0-rc.49"
+    seeds = "an app with a row, then the state file of a program that copies the backups away"
+    verifies = ("the node that backs the app up writes its log entries into a pack, tells the piece and a full copy "
+                "in `GET /ops/status`, and goes on with new pieces after a write")
+
+    def populate(self, w):
+        w.fleet.upload_state.write_text(json.dumps({"format": 1, "url": "https://manager.test",
+                                                   "answeredAt": int(time.time()), "done": {}}))
+        s = {"app": person(w, "bertil").deploy(kv_wasm(w, self.since), "backup-pieces"), "writes": 0}
+        self._write(w, s)
+        self.check(w, s)
+        return s
+
+    def _write(self, w, s):
+        s["writes"] += 1
+        person(w, "bertil").a.call(s["app"], "set", {"key": "k", "value": str(s["writes"])})
+
+    def check(self, w, s):
+        # The nodes' own passes write them, once a minute.
+        until("the app's last entry is in a pack", lambda: self._in_a_pack(w, s), 200, 2)
+
+    def _in_a_pack(self, w, s):
+        found = []
+        for node in w.members():
+            more = None
+            while True:
+                page = ops(w, "GET", "ops/status" + (f"?{more}" if more else ""), node=node)
+                found += [g for g in page["items"] if g["app"] == s["app"] and (g.get("backup") or {}).get("pieces")]
+                more = next_page(page, "cursor")
+                if more is None:
+                    break
+        check(found, "no node backs the app up in pieces")
+        check(any(g["backup"]["index"] == g["status"]["applied"] for g in found), f"the last piece: {found}")
+        packs = (Path(w.fleet.workdir) / "backups" / "pieces").glob("[!.]*.pack")
+        check(list(packs), "no pack in the backup directory")
+
+    def exercise(self, w, s):
+        self._write(w, s)
+        self.check(w, s)
 
 
 @case
@@ -916,6 +966,56 @@ class ReplicaMoves(DeepCase):
         self.check(w, s)
 
 
+DIFFERING = "calimero_apps_differing"
+
+
+@case
+class DigestDifference(DeepCase):
+    name = "digest-difference"
+    area = "Ops"
+    since = "1.0.0-rc.49"
+    seeds = "an app with data on three nodes, whose replicas agree"
+    verifies = ("no node reports a difference between the app's replicas (`GET /ops/differences`, "
+                "`calimero_apps_differing`); the operator's decision on one (`POST /ops/apps/{app}/digest-difference`) is "
+                "answered `NO_DIFFERENCE` by every node once the cluster version records differences, "
+                "`FEATURE_NOT_ACTIVE` before; `meroctl ops differences` asks every node and `meroctl ops "
+                "digest-difference` finds none to sign; the app keeps its data")
+
+    def populate(self, w):
+        petra = person(w, "petra")
+        app = petra.deploy(kv_wasm(w), "agreeing")
+        petra.call(app, "set", {"key": "kept", "value": "v"})
+        return {"app": app}
+
+    def check(self, w, s):
+        app, right = s["app"], host(w, s["app"])
+        ours = [n for n in w.members() if DIFFERING in ops_text(w, "ops/metrics", n)]
+        for node in ours:
+            check(f"\n{DIFFERING} 0\n" in ops_text(w, "ops/metrics", node), f"node {node} reports a difference")
+            eq(ops(w, "GET", "ops/differences", node=node)["items"], [], f"the differences node {node} reports")
+
+        mixed = w.phase == "mixed"
+
+        def answers():
+            path = f"ops/apps/{app}/digest-difference"
+            body = {"group": 1, "index": 1, "seen": "", "right": ""}
+            want = ("NO_DIFFERENCE", "FEATURE_NOT_ACTIVE") if mixed else "NO_DIFFERENCE"
+            for n in ours:
+                refused(want, lambda n=n: ops(w, "POST", path, body, n), f"a decision on no difference at node {n}")
+
+        if ours:
+            until("every node answers a decision", answers, 60)
+        if ours and not mixed:
+            shown = w.fleet.operate("differences")
+            eq((shown["items"], shown["unanswered"]), ([], []), "what meroctl reads of every node")
+            try:
+                said = w.fleet.operate("digest-difference", app, "--right", str(right), "--yes")
+            except CliError as e:
+                said = str(e)
+            check("no such difference" in str(said), f"meroctl's decision on no difference: {said}")
+        eq(person(w, "petra").result(app, "get", {"key": "kept"}), "v", "what the app holds")
+
+
 INVITE_DAYS = 30
 
 
@@ -1183,6 +1283,12 @@ not_covered("Ops", "A replica move with steps (`MoveStep`) after a roll of three
             "it needs a fourth node, which only the path with five has: `replica-moves` moves its app there. "
             "`component_files/replica_moves.rs` covers the steps, a restart at each and the files on one build")
 
+not_covered("Ops", "A decision that was recorded on a difference between an app's replicas (`DecideDifference`)",
+            "replicas of a healthy build never differ, and no case makes them: a node's store is not written from "
+            "outside, and only a node of the cluster may report a difference. `digest-difference` covers the route, its "
+            "refusals and what every node reports; `cluster/differences.rs` a decision recorded, kept and refused below "
+            "its cluster version on one build")
+
 not_covered("Ops", "A granted run receiving the operator's secret value across the roll (`AppIdentity::operator`)",
             "a value is seen only in a run's outbound request, and the process suite's nodes run without an outbound "
             "echo host to receive one; `ops-operator-secrets` carries the secret, its scope and its grant across the "
@@ -1190,8 +1296,8 @@ not_covered("Ops", "A granted run receiving the operator's secret value across t
             "covers the value reaching a granted run on one build")
 
 not_covered("Operations", "From which entry on a replica's state came from its log (the group's meta row `installed`)",
-            "nothing a client sees shows it, and a store of an earlier release says it is not known until the next "
-            "install. `a_store_an_earlier_release_ran_on_does_not_say_where_its_state_came_from` "
+            "nothing a client sees shows it, and a node that starts on a store of an earlier release writes it from the "
+            "index it finds. `a_state_an_earlier_release_left_came_from_where_it_was_found` "
             "(`crates/log/src/machine/installed.rs`) reads such a store on one build")
 not_covered("Ops", "The state of a minute, built and restored (`POST /ops/apps/{app}/build`, `ops restore --built`)",
             "it needs full copies and packs, which no node writes yet. `tests/it/builds.rs` writes them from a running "

@@ -49,7 +49,7 @@ async fn the_status_says_whether_the_backups_and_the_key_copy_open() {
     ops.use_api_key("ops-secret").await;
     assert_eq!(
         status(&ops).await["backups"],
-        json!({ "checkedAt": null, "keyCopy": null, "groups": 0, "good": 0 }),
+        json!({ "checkedAt": null, "keyCopy": null, "groups": 0, "good": 0, "pieces": false, "piecesFault": null }),
         "no pass has ended yet"
     );
 

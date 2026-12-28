@@ -35,7 +35,7 @@ The `blobs` column keeps values of 64 KiB and up in RocksDB blob files, uncompre
 | Column | Key | Value |
 | --- | --- | --- |
 | `log` | `group (u64 BE) ‖ index (u64 BE)` | A Raft entry, CBOR (its command as a byte string) |
-| `meta` | `group ‖ name` | `vote`, `committed`, `purged`, `applied` (last applied log id and membership), `generation`, `snapshot` (the current snapshot's metadata and file, which only the leader keeps, and the size of the state it holds), `digest` (the state digest at the applied index), `installed` (from which index on the group's entries lead to the state: that of the snapshot it came from, the next one where a restore put a state in place, 0 when every entry was applied here, and the state generation that is true of; not known when missing or of another generation, as a release without it leaves it), `state-bytes` and `log-bytes` (what the group's state and log rows take on this node, moved in the batch that moves the rows; this node's own, in no snapshot or digest, and counted in the background when missing or left behind by a release without them); and, under the node's own group (`u64::MAX`, `NODE_ROWS`), `format` (the [store format](#format-versions)), `rollback` (`{ node, entry: { generation, mark }, epoch }`, [the rollback counter](/protocol/encryption/#rollback-protection)), `founding` (how the node founds its cluster, `cluster_key::Founding`) and `tenant-restore/{org}` (an organization's pending invites and used proofs, until they are [written back](#founding-again)) |
+| `meta` | `group ‖ name` | `vote`, `committed`, `purged`, `applied` (last applied log id and membership), `generation`, `snapshot` (the current snapshot's metadata and file, which only the leader keeps, and the size of the state it holds), `digest` (the state digest at the applied index), `installed` (from which index on the group's entries lead to the state: that of the snapshot it came from, the next one where a restore put a state in place, 0 when every entry was applied here; the state generation that is true of; and the last index a majority was found to hold this state at. Where it is missing or of another generation, as a release without it leaves it, the next start writes it anew: from the applied index it finds on, or the next one where a state may have been put in place, and proven at none), `state-bytes` and `log-bytes` (what the group's state and log rows take on this node, moved in the batch that moves the rows; this node's own, in no snapshot or digest, and counted in the background when missing or left behind by a release without them); and, under the node's own group (`u64::MAX`, `NODE_ROWS`), `format` (the [store format](#format-versions)), `rollback` (`{ node, entry: { generation, mark }, epoch }`, [the rollback counter](/protocol/encryption/#rollback-protection)), `founding` (how the node founds its cluster, `cluster_key::Founding`) `tenant-restore/{org}` (an organization's pending invites and used proofs, until they are [written back](#founding-again)) and `differences` (by app group, the index and digests at which its replicas [differed](/protocol/replication/#state-digests)) |
 | `state` | `group ‖ generation (u32 BE) ‖ machine key` | The state machine's rows |
 | `blobs` | `name` | Bundles and uploaded releases, by `hex(SHA-256)`; app files' segments as they are, by `seg.` and the segment's hex SHA-256 |
 
@@ -46,7 +46,7 @@ disk the TD encrypts itself ([Encryption](/protocol/encryption/)). What is seale
 with AES-256-GCM under the cluster key K_c, with a random 96-bit nonce stored in
 front and bound as associated data to its column tag, its group and its key
 (`"cl" ‖ tag ‖ group ‖ key`), is the node's own rows (`NODE_ROWS`: the store's
-format, the rollback counter) and every row of a snapshot file, sealed as the
+format, the rollback counter, the differences between apps' replicas it has not reported yet) and every row of a snapshot file, sealed as the
 snapshot is built and opened as it is installed. A snapshot row's associated data
 names its machine key but not its generation.
 
@@ -205,6 +205,23 @@ returns its index and rows. A restore writes a backup's rows into a new group
 (`Group::replace_state`): each row is opened and sealed again for that group,
 and a hidden key is hidden again under it.
 The app's events are left out: the new group's ring starts empty ([Events](/protocol/reads/#events)).
+
+## The founding id
+
+A cluster founded again starts its logs again at a low index under the same group
+ids and cluster key, so a stored log names the founding it belongs to
+(`Node::founding_id`):
+
+- A cluster never founded again: the first 16 bytes, in hex, of
+  `HMAC-SHA256(K_c, calimero.backup.first-founding.v1)`, so every node has it
+  without a log entry.
+- A cluster founded again, from its backups or from recovery files: 16 random
+  bytes, in hex, which the founder draws and writes with the state it seeds the
+  root group with (`founding_id`), so two foundings from one backup differ. The
+  other nodes and every restart read it there. Below cluster version 1.0.16 such a
+  cluster still answers the first founding's id.
+
+An app's restore changes its group, never this id.
 
 ## Recovery files
 

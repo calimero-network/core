@@ -333,7 +333,8 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     s.formed_groups.insert(902);
     s.founding.insert(901, vec![2, 4]);
     s.group_voters.insert(902, vec![1, 2, 4]);
-    super::refound(&mut s, &[node(1), node(5)], 3);
+    super::refound(&mut s, &[node(1), node(5)], 3, "second".into());
+    assert_eq!(s.founding_id.as_deref(), Some("second"));
     assert!(
         s.fleet.draining_nodes.is_empty(),
         "a founder is a new node, not one on its way out"
@@ -366,7 +367,7 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     assert_eq!(s.apps.next_group, before.apps.next_group);
 
     let mut s = before;
-    super::refound(&mut s, &[1, 2, 3, 4].map(node), 3);
+    super::refound(&mut s, &[1, 2, 3, 4].map(node), 3, "third".into());
     let app = &s.apps.records["app"];
     assert_eq!((&app.replicas[..], &app.moving), (&[1, 2, 3, 4][..], &None));
 }

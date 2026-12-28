@@ -1001,13 +1001,22 @@ impl ComponentCmd {
     /// app group's executor before anything else applied.
     #[must_use]
     pub fn is_init(command: &[u8]) -> bool {
+        Self::is_op(command, "componentInit")
+    }
+
+    /// Whether `command` holds a secret value.
+    pub(crate) fn sets_secret(command: &[u8]) -> bool {
+        Self::is_op(command, "componentSecretSet")
+    }
+
+    fn is_op(command: &[u8], op: &str) -> bool {
         #[derive(Deserialize)]
         struct Op {
             op: String,
         }
         entry_body(command)
             .and_then(|b| crate::stored::read::<Op>(b).ok())
-            .is_some_and(|o| o.op == "componentInit")
+            .is_some_and(|o| o.op == op)
     }
 
     /// Whether `command` is any component entry: before the group's state names an
@@ -2614,6 +2623,11 @@ fn put_instance_secrets(tx: &mut StateTx<'_>, all: &InstanceSecrets) {
 /// Whether `row` holds an instance's own secrets.
 pub(crate) fn is_secrets_row(row: &calimero_log::PortableRow) -> bool {
     matches!(row, calimero_log::PortableRow::Hidden { tag, .. } if *tag == rows::CSECRET)
+}
+
+/// Whether the row a group stores under `key` holds an instance's own secrets.
+pub(crate) fn is_secrets_key(key: &[u8]) -> bool {
+    key.first() == Some(&rows::CSECRET)
 }
 
 /// The state row that holds `all`; none without a secret.

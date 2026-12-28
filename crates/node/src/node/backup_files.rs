@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use calimero_log::GroupId;
 use tracing::{info, warn};
 
 use super::segments::REPAIR_PER_PASS;
@@ -27,6 +28,9 @@ const ORPHANED_AFTER: Duration = Duration::from_secs(86_400);
 const MAX_OFFERS: usize = 3;
 /// With less than this share of a disk free, nothing is held on it, or copied to it, for a backup.
 const LOW_DISK_PERCENT: u64 = 15;
+/// Percent of the disk a full copy leaves free: below [`LOW_DISK_PERCENT`], as a new one lets older
+/// files go.
+const COPY_LEAVES_PERCENT: u64 = 5;
 
 /// What waits, by app: a pass works on a copy, which costs little however many segments wait.
 type AllWaiting = BTreeMap<String, Arc<Waiting>>;
@@ -178,28 +182,43 @@ fn in_turn(waiting: &AllWaiting, last: Option<&str>) -> Vec<(Arc<str>, SegmentHa
 
 /// Whether the disk `at` is on has less than [`LOW_DISK_PERCENT`] free; `false` when it does not say.
 pub(super) fn disk_is_low(at: &Path) -> bool {
-    #[cfg(feature = "testing")]
-    if let Some(low) = crate::testing::disk_low(at) {
-        return low;
-    }
-    free_percent(at).is_some_and(|free| free < LOW_DISK_PERCENT)
+    let low = |(free, all)| u128::from(free) * 100 < u128::from(all) * u128::from(LOW_DISK_PERCENT);
+    space(at).is_some_and(low)
 }
 
-#[allow(clippy::useless_conversion, reason = "u32 on macOS")]
-fn free_percent(at: &Path) -> Option<u64> {
-    let found = disk_of(at)?;
-    (u64::from(found.f_bavail) * 100).checked_div(u64::from(found.f_blocks))
+/// Whether `bytes` more leave [`COPY_LEAVES_PERCENT`] of the disk `at` is on free; `true` when it
+/// does not say.
+fn leaves_room(at: &Path, bytes: u64) -> bool {
+    let fits = |(free, all): (u64, u64)| {
+        let left = u128::from(free).checked_sub(u128::from(bytes));
+        left.is_some_and(|left| left * 100 >= u128::from(all) * u128::from(COPY_LEAVES_PERCENT))
+    };
+    space(at).is_none_or(fits)
 }
+
+/// The free and all bytes of the disk `at` is on.
+#[allow(clippy::useless_conversion, reason = "u32 on macOS")]
+fn space(at: &Path) -> Option<(u64, u64)> {
+    #[cfg(feature = "testing")]
+    if let Some(free) = crate::testing::disk_free_of(at) {
+        return free;
+    }
+    let found = disk_of(at)?;
+    let bytes = |blocks: u64| blocks.checked_mul(u64::from(found.f_frsize));
+    Some((
+        bytes(u64::from(found.f_bavail))?,
+        bytes(u64::from(found.f_blocks))?,
+    ))
+}
+
+/// No full copy was begun: the disk has no room for it.
+#[derive(Debug, thiserror::Error)]
+#[error("a full copy would leave less than {COPY_LEAVES_PERCENT} % of the disk free")]
+pub(super) struct NoRoom;
 
 /// The bytes free on the disk `at` lies on.
-#[allow(clippy::useless_conversion, reason = "u32 on macOS")]
 pub(super) fn bytes_free(at: &Path) -> Option<u64> {
-    #[cfg(feature = "testing")]
-    if crate::testing::disk_low(at) == Some(true) {
-        return Some(0);
-    }
-    let found = disk_of(at)?;
-    u64::from(found.f_bavail).checked_mul(u64::from(found.f_frsize))
+    space(at).map(|(free, _)| free)
 }
 
 /// The bytes that can be written to the disk `at` lies on before it is low ([`LOW_DISK_PERCENT`]).
@@ -232,6 +251,23 @@ fn disk_of(at: &Path) -> Option<libc::statvfs> {
 }
 
 impl Node {
+    /// Refuses with [`NoRoom`] a full copy of `group`'s state into `dir` that may not fit: as large
+    /// as the state, and once more where the node's own disk takes the sealed file it is made from.
+    pub(super) fn room_for_copy(&self, dir: &Path, group: GroupId) -> eyre::Result<()> {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let bytes = self.engine.state_bytes(group)?.unwrap_or_default();
+        let disk = |at: &Path| std::fs::metadata(at).map(|m| m.dev()).ok();
+        let own = &self.config.data_dir;
+        let fits = if disk(own) == disk(dir) {
+            leaves_room(dir, bytes.saturating_mul(2))
+        } else {
+            leaves_room(dir, bytes) && leaves_room(own, bytes)
+        };
+        eyre::ensure!(fits, NoRoom);
+        Ok(())
+    }
+
     /// Reads what the last run of this node left waiting, once: a deletion may come before the
     /// first backup pass.
     ///
@@ -903,11 +939,27 @@ mod tests {
         assert_eq!(apps(Some("c")), "abca");
     }
 
+    /// A disk of 100 GiB.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_copy_leaves_five_percent_of_the_disk_and_packs_stop_at_fifteen() {
+        let dir = tempfile::tempdir().unwrap();
+        let free = |percent| crate::testing::disk_free(dir.path(), percent);
+        let gib = |n: u64| n << 30;
+        free(14);
+        assert!(disk_is_low(dir.path()));
+        assert!(leaves_room(dir.path(), gib(9)) && !leaves_room(dir.path(), gib(9) + 1));
+        free(15);
+        assert!(!disk_is_low(dir.path()));
+        free(4);
+        assert!(!leaves_room(dir.path(), 0));
+        free(100);
+        assert!(!leaves_room(dir.path(), gib(101)), "more than there is");
+    }
+
     #[test]
     fn a_disk_says_how_much_of_it_is_free() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(free_percent(dir.path()).is_some_and(|p| p <= 100));
-        assert_eq!(free_percent(&dir.path().join("none")), None);
         assert!(bytes_until_low(dir.path()).is_some());
         assert_eq!(bytes_until_low(&dir.path().join("none")), None);
     }
