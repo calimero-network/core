@@ -206,6 +206,8 @@ impl Setup {
                 && (0..self.c.nodes.len()).all(|i| on(i) == nodes.contains(&i))
         })
         .await;
+        let mut all = 0..self.c.nodes.len();
+        self.off = all.find(|i| !nodes.contains(i)).unwrap();
         self.leader = self.c.app_leader(&self.app).unwrap();
         let followers: Vec<usize> = nodes.into_iter().filter(|i| *i != self.leader).collect();
         self.followers = followers.try_into().unwrap();
