@@ -1175,8 +1175,8 @@ fn components() -> Vec<Component> {
         .of::<crate::system::OperatorSecretCleared>(),
         component(
             "OpsStatus",
-            "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up.",
-            "{ node: uint, system: #GroupStatus, governance: #Governance, items: { app: string, status: #GroupStatus, backup?: #GroupBackup }[], next: string | null, nodes: #NodeRecord[], apps: uint, accounts: uint, rollback: #RollbackStatus | null, outbound?: { enabled: bool, anyHost: bool, hosts: uint }, backups?: #BackupsStatus }",
+            "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. An item's `difference` says that the app's replicas' states differed and the operator has not decided which is right (`POST /ops/apps/{app}/digest-difference`).",
+            "{ node: uint, system: #GroupStatus, governance: #Governance, items: { app: string, status: #GroupStatus, backup?: #GroupBackup, difference?: #AppDifference }[], next: string | null, nodes: #NodeRecord[], apps: uint, accounts: uint, rollback: #RollbackStatus | null, outbound?: { enabled: bool, anyHost: bool, hosts: uint }, backups?: #BackupsStatus }",
         )
         .of::<super::ops::OpsStatus>(),
         component(
@@ -1185,6 +1185,12 @@ fn components() -> Vec<Component> {
             "{ checkedAt: uint | null, keyCopy: { release: string, writtenAt: uint | null, good: bool } | null, groups: uint, good: uint }",
         )
         .of::<super::ops::BackupsStatus>(),
+        component(
+            "AppDifference",
+            "The log index an app's replicas had different states at, and the nodes that agreed with each other there with their state digest (hex), the largest side first.",
+            "{ index: uint, sides: { digest: string, nodes: uint[] }[] }",
+        )
+        .of::<super::ops::AppDifference>(),
         component(
             "GroupBackup",
             "A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied.",
@@ -1275,6 +1281,12 @@ fn components() -> Vec<Component> {
             "{ status: #GroupStatus, unchanged: bool }",
         )
         .of::<super::ops::ReplicasSet>(),
+        component(
+            "DifferenceDecided",
+            "What `POST /ops/apps/{app}/digest-difference` answers: the log index of the difference, the node taken for right, the replicas whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`).",
+            "{ app: string, index: uint, right: uint, replace: uint[], proven: bool, next: string }",
+        )
+        .of::<super::ops::DifferenceDecided>(),
         component(
             "RunList",
             "`GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none).",
@@ -3502,6 +3514,12 @@ fn operations() -> Vec<Op> {
             .ok("#ReplicasSet")
             .operator()
             .errors(&[(400, "DUPLICATE_REPLICA"), (400, "JOB_NODE"), (400, "TOO_FEW"), (400, "UNKNOWN_NODE"), (409, "APP_ELSEWHERE"), (409, "APP_GROUP_SPLIT"), (409, "MOVE_IN_PROGRESS"), (409, "RUNTIME_TOO_OLD"), (421, "NOT_LEADER")]),
+        post("/ops/apps/{app}/digest-difference", "ops_digest_difference", Ops, "Decide which of an app's differing replicas is right")
+            .about("Signed over `<app> / __digest_difference / { right }`: `right` is a voter of the app whose digest is known where the replicas' states differed (`difference` in `GET /ops/status`). Every node lets go of the difference it stored. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. A node that knows of no difference names the app group's leader (`421`).")
+            .json::<super::ops::DifferenceBody>("{ right: uint, operatorProof?: #OperatorProof }")
+            .ok("#DifferenceDecided")
+            .operator()
+            .errors(&[(400, "NOT_A_VOTER"), (409, "DIGEST_UNKNOWN"), (409, "FEATURE_NOT_ACTIVE"), (409, "NO_DIFFERENCE"), (421, "NOT_LEADER")]),
         post("/ops/apps/{app}/restore", "restore::ops_restore", Ops, "Restore an app from its sealed backup")
             .about("Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.")
             .json::<super::restore::RestoreBody>("{ backup?: string, recovery?: { file: string, key: string }, useBackupSecrets?: bool, operatorProof?: #OperatorProof }")

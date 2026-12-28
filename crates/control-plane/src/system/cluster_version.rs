@@ -171,6 +171,9 @@ pub enum Feature {
     /// The entry that switches an app's group to other code names the restore point taken for it,
     /// and the group keeps it (`ComponentHead::switched`): an older node would drop it.
     NamedRestorePoints,
+    /// The operator's decision on a difference between an app's replicas (`DecideDifference`): an
+    /// older node would keep no decision, and its operator would be told of the difference again.
+    ProvenHistory,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -214,6 +217,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::EmbedPages,
     Feature::SessionMoves,
     Feature::NamedRestorePoints,
+    Feature::ProvenHistory,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -263,6 +267,7 @@ impl Feature {
             Self::EmbedPages => "embedPages",
             Self::SessionMoves => "sessionMoves",
             Self::NamedRestorePoints => "namedRestorePoints",
+            Self::ProvenHistory => "provenHistory",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -322,6 +327,8 @@ impl Feature {
             Self::SessionMoves => "1.0.14",
             // Above 1.0.14, which builds without `NamedRestorePoints` advertise.
             Self::NamedRestorePoints => "1.0.15",
+            // Above 1.0.15, which builds without `ProvenHistory` advertise.
+            Self::ProvenHistory => "1.0.16",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -586,6 +593,7 @@ impl SystemCmd {
                 out
             }
             Self::SetReplicas { step: Some(_), .. } => vec![Feature::ReplicaMoveSteps],
+            Self::DecideDifference { .. } => vec![Feature::ProvenHistory],
             Self::MoveApp { waits: true, .. }
             | Self::ReleaseApp {
                 judged: Some(_), ..
@@ -1213,6 +1221,20 @@ mod tests {
             let since = Feature::PresentSecrets.since();
             assert_eq!(at(since), Admission::Admitted, "{op}");
         }
+    }
+
+    /// An older node stops at an entry it cannot decode, so a decision is refused below its version.
+    #[test]
+    fn a_decision_on_a_difference_needs_its_cluster_version() {
+        let decide = SystemCmd::DecideDifference {
+            app_id: "a".into(),
+            group: 2,
+            index: 9,
+            right: 1,
+            wrong: [3].into(),
+            proof: Value::Null,
+        };
+        assert_gated(&decide, Feature::ProvenHistory);
     }
 
     /// A later feature's entry is proposed only after the version that brings it

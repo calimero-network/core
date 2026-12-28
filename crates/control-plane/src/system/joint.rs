@@ -606,6 +606,7 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::AcquireRun { .. }
         | SystemCmd::ReleaseRun { .. }
         | SystemCmd::SetReplicas { .. }
+        | SystemCmd::DecideDifference { .. }
         | SystemCmd::RestoreApp { .. }
         | SystemCmd::FinishRestore { .. }
         | SystemCmd::CreateAccount { .. }

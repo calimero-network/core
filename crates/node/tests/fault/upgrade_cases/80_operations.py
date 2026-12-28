@@ -1152,6 +1152,12 @@ not_covered("Ops", "A replica move with steps (`MoveStep`) after a roll of three
             "it needs a fourth node, which only the path with five has: `replica-moves` moves its app there. "
             "`component_files/replica_moves.rs` covers the steps, a restart at each and the files on one build")
 
+not_covered("Ops", "The operator's decision on a difference between an app's replicas "
+            "(`POST /ops/apps/{app}/digest-difference`, `Feature::ProvenHistory`)",
+            "replicas of a healthy build never differ, and the suite does not write to a node's store: `state-digests` "
+            "holds that none is found across the roll. `cluster/differences.rs` covers a difference kept, told, decided "
+            "and refused below its cluster version on one build")
+
 not_covered("Ops", "A granted run receiving the operator's secret value across the roll (`AppIdentity::operator`)",
             "a value is seen only in a run's outbound request, and the process suite's nodes run without an outbound "
             "echo host to receive one; `ops-operator-secrets` carries the secret, its scope and its grant across the "

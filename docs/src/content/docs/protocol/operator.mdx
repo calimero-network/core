@@ -47,7 +47,7 @@ app's upgrade, replica move or restore), `org:<id>` (an organization's run) or
 `__set_org_quotas` (`{ payer, quotas }`), `__set_pools`, `__set_price_table`,
 `__set_joint_accounts` (`{ allowed }`), `__app_names` (`{ names }`, every name),
 `__set_replicas` (`{ replicas }`, the target set sorted; one signature covers
-both writes of the move), `__restore_app` (`{ backup, sha256 }`, with `bundle` and
+both writes of the move), `__digest_difference` (`{ right }`), `__restore_app` (`{ backup, sha256 }`, with `bundle` and
 `computeBundle` for a pinned instance),
 `__set_backup_key` (`{ publicKey }`) and `__recover_holder`
 (`{ holder, slice, apps }`); `args` is the exact JSON text the
@@ -72,6 +72,7 @@ refused by the log. With no key recorded, operator decisions are refused
 | `POST /ops/nodes` | Register a node, signed (`428` first); the system leader then adds it as a learner ([Replication](/protocol/replication/#joining-nodes)). The nodes a cluster starts with are registered at genesis |
 | `DELETE /ops/nodes/{id}` | Remove a node, signed (`428` first; the proof in a JSON body) |
 | `POST /ops/apps/{app}/replicas` | Move an app to a new replica set, onto approved releases only, signed (`428` first) ([Replica moves](/protocol/replication/#replica-moves)) |
+| `POST /ops/apps/{app}/digest-difference` | Name the replica that is right where an app's replicas differ, signed (`428` first); it proves and replaces nothing ([State digests](/protocol/replication/#state-digests)) |
 | `GET /ops/cluster` | The cluster's identity key, which a job node is started with (`merod run --job-node --cluster-identity`) |
 | `GET /ops/job-nodes/{id}/attestation` | Whether the cluster accepts a job node: `admitted` with its release, `refused` (final: a 400 or 404 from the node, a 2xx that does not decode, a failed verification, or a 400 or 404 from the collateral source on the PCK certificate or TCB info request) or `unreachable` (transient: anything else, including any other status from the node and any other collateral failure) with the reason; `404` for an id that is no job node, `503` when this node's directory is stale ([Compute actions](/protocol/compute-actions/#who-attests-a-job-node)) |
 | `GET /ops/nodes/{id}/receipt-key` | The receipt key this node holds for a peer, to check an account proof from any node |

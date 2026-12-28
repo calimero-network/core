@@ -53,7 +53,10 @@ pub use approvals::{
     egress_args, managed_package_args, ApprovedReleases, Deadlines, EgressSet, ManagedPackages,
     OutboundApproved, VersionDeadline,
 };
-pub use apps::{Apps, CHANGED_WHILE_MOVING, MOVE_ENDED, MOVE_REPLACED, MOVE_WAITS};
+pub use apps::{
+    Apps, DifferenceDecision, CHANGED_WHILE_MOVING, MAX_DIFFERING_NODES, MOVE_ENDED, MOVE_REPLACED,
+    MOVE_WAITS,
+};
 pub use byte_caps::ByteCaps;
 pub use compute::Compute;
 pub use deployments::DeploymentTables;
@@ -1030,6 +1033,8 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
     s.formed_groups.clear();
     s.founding.clear();
     s.group_voters.clear();
+    // Every app is restored into a new group, whose replicas start alike.
+    s.apps.difference_decisions.clear();
     let fleet: Vec<u64> = s.replica_nodes().map(|n| n.id).collect();
     let want = replicas.min(fleet.len()).max(1);
     for app in s.apps.records.values_mut() {
@@ -3035,6 +3040,7 @@ impl SystemState {
         if self.cluster_brings(cluster_version::Feature::WaitingMoves) {
             let _note = self.apps.moved_out.remove(app_id);
         }
+        let _decided = self.apps.difference_decisions.remove(app_id);
         self.forget_app_origins(app_id);
         self.forget_operator_grants(&Grantee::App(app_id.to_owned()));
         // A grant from or to the app goes with it. The accounts and apps that name it are
@@ -6768,6 +6774,7 @@ impl SystemCmd {
             Self::AcquireRun { .. } => Area::Compute,
             Self::ReleaseRun { .. } => Area::Compute,
             Self::SetReplicas { .. } => Area::Apps,
+            Self::DecideDifference { .. } => Area::Apps,
             Self::RestoreApp { .. } => Area::Apps,
             Self::FinishRestore { .. } => Area::Apps,
             Self::SetAccess { .. } => Area::Apps,
@@ -7867,6 +7874,22 @@ pub enum SystemCmd {
         /// Which of the move's writes this is; `None` below [`cluster_version::Feature::ReplicaMoveSteps`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         step: Option<MoveStep>,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// The operator names the replica that is right where an app's replicas differ
+    /// (`<app> / __digest_difference / { right }`): every node lets go of the difference
+    /// it stored ([`DifferenceDecision::covers`]). It changes no replica.
+    DecideDifference {
+        app_id: AppId,
+        /// The app's group the difference is in.
+        group: u64,
+        /// The log index the digests were compared at.
+        index: u64,
+        right: u64,
+        /// The nodes whose digest there is another than `right`'s.
+        wrong: BTreeSet<u64>,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,

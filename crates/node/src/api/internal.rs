@@ -1494,6 +1494,25 @@ async fn internal_digests(
     Ok(Json(json!(node.digests_for(caller.node, &ask.groups))))
 }
 
+/// The differences between replicas a peer leading their groups found
+/// (`Node::hear_differences`): only of a group both nodes are members of.
+async fn internal_difference(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(told): Json<crate::node::difference::DifferencesTold>,
+) -> ApiResult {
+    let caller = peer(&node, &headers, key).await?;
+    if !told.is_bounded() {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "too many groups or nodes in one request",
+        ));
+    }
+    node.hear_differences(caller.node, told);
+    Ok(Json(json!({})))
+}
+
 /// This node's runtime (`Config::release`), for a peer judging whether this
 /// node may run a release (`Node::runtime_of_node`).
 async fn internal_runtime(
@@ -1648,6 +1667,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/await-leader", post(internal_await_leader))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
+        .route("/internal/difference", post(internal_difference))
         .route("/internal/call", post(internal_call))
         .route(
             "/internal/upload/{app}/{account}/{upload}",
