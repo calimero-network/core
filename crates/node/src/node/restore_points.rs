@@ -14,6 +14,8 @@
 //! it, and any taken in the last [`RESTORE_POINT_GRACE`]; everything else goes in the sweep, as does
 //! a file past the undo window, so storage stays bounded at about one copy of each
 //! app's state. That copy counts as the app's storage, billed with the rest of its unit.
+//! A node that cannot confirm its group's last switch (cut off from the leader, or installing a
+//! snapshot) keeps each file for as long as one that switch names.
 //!
 //! An undo is seeded by the node that holds the file (`seed_undo`); if that node is
 //! gone, so is the undo (`409 RESTORE_POINT_UNAVAILABLE`, asked before any passkey), and so
@@ -22,10 +24,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use calimero_log::Group;
+use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::watch;
@@ -33,6 +37,7 @@ use tracing::{info, warn};
 
 use super::restore::{noted, Look};
 use super::{off_workers, Node, SegmentPin};
+use crate::app::AppMachine;
 use crate::backup::{stamp, BackupError, FileStamp, Found};
 use crate::error::ApiError;
 use crate::system::cluster_version::Feature;
@@ -57,6 +62,9 @@ pub const RESTORE_POINT_GRACE: Duration = Duration::from_secs(3600);
 /// for one again and again fills no disk.
 pub const MAX_RESTORE_POINTS_PER_APP: usize = 3;
 
+/// How many groups' leaders a sweep asks at once.
+const CONFIRMED_AT_ONCE: usize = 16;
+
 /// How often a node sweeps its restore points.
 pub const RESTORE_POINT_SWEEP_EVERY: Duration = Duration::from_secs(600);
 
@@ -64,8 +72,8 @@ pub const RESTORE_POINT_SWEEP_EVERY: Duration = Duration::from_secs(600);
 const UNAVAILABLE: &str = "RESTORE_POINT_UNAVAILABLE";
 
 /// How long the file an app's record names is kept from the upgrade's logged time, and one its
-/// group alone names ([`Node::unrecorded_point`]) from when it was taken.
-const NAMED_POINT_FOR: Duration = Duration::from_secs(UNDO_WINDOW_SECS + 86_400);
+/// group alone names ([`Node::unrecorded_point`]), or may name, from when it was taken.
+pub(crate) const NAMED_POINT_FOR: Duration = Duration::from_secs(UNDO_WINDOW_SECS + 86_400);
 
 /// How often an undo looks whether the app it seeds is still held.
 const HELD_PAUSE: Duration = Duration::from_millis(200);
@@ -394,7 +402,8 @@ impl Node {
             |a: &AppRecord| Some(a.restore_point.as_ref()?.file.as_ref()?.source.name.clone());
         let named = [
             app.as_ref().and_then(recorded),
-            app.as_ref().and_then(|a| self.unrecorded_point(a)),
+            self.hosted(app_id)
+                .and_then(|g| self.unrecorded_point(app.as_ref()?, &g)),
         ];
         let Ok(files) = std::fs::read_dir(app_dir) else {
             return;
@@ -422,10 +431,10 @@ impl Node {
         }
     }
 
-    /// The file here that the last switch of `app`'s group names, while the app's record does not
+    /// The file here that the last switch of `app`'s `group` names, while the app's record does not
     /// name the code the group runs: a later try of that upgrade records it.
-    fn unrecorded_point(&self, app: &AppRecord) -> Option<String> {
-        self.hosted(&app.app_id)?.read_local(|m, _| {
+    fn unrecorded_point(&self, app: &AppRecord, group: &Group<AppMachine>) -> Option<String> {
+        group.read_local(|m, _| {
             let head = &m.state.component.head;
             let point = &head.switched.as_ref()?.restore_point;
             let recorded = m.state.bundle.as_ref() == Some(&app.bundle)
@@ -437,15 +446,17 @@ impl Node {
     /// Whether the node that took the restore point `file` of `app_id` still has it.
     ///
     /// # Errors
-    /// `503` when that node does not answer.
+    /// `503` when that node does not answer, or could not read it.
     pub(crate) async fn has_restore_point(
         &self,
         app_id: &str,
         file: &RestorePointFile,
     ) -> Result<bool, ApiError> {
         if file.node == self.config.node_id {
-            let here = || self.point_here(app_id, file, crate::backup::find_unread);
-            return Ok(off_workers(here).is_ok());
+            return match off_workers(|| self.point_here(app_id, file, false)) {
+                Err(e) if e.code != UNAVAILABLE => Err(e),
+                found => Ok(found.is_ok()),
+            };
         }
         let Some(addr) = self.sys(|s| s.replica_node(&file.node).map(|n| n.addr.clone())) else {
             return Ok(false);
@@ -694,8 +705,11 @@ impl Node {
             let stamp = off_workers(|| {
                 stamp((self.restore_points_dir().join(app_id)).join(&file.source.name))
             });
-            let found = off_workers(|| self.point_here(app_id, file, crate::backup::find))
-                .map_err(|e| NotWhole::lost(e.message))?;
+            let found =
+                off_workers(|| self.point_here(app_id, file, true)).map_err(|e| NotWhole {
+                    lost: e.code == UNAVAILABLE,
+                    why: e.message,
+                })?;
             let files = (self.files_of_backup(&found)).map_err(|e| NotWhole::lost(e.message))?;
             let all: HashSet<String> = files.iter().flatten().cloned().collect();
             let listed = Arc::new(Listed {
@@ -782,19 +796,36 @@ impl Node {
         (FilesState { state, read, of }, why)
     }
 
-    /// The restore point `file` of `app_id` on this node, as `find` finds it.
+    /// The restore point `file` of `app_id` on this node by its manifest, with `read` by its own
+    /// bytes too.
+    ///
+    /// # Errors
+    /// [`unavailable`] where it is gone or another one, else `503`: a failed read may pass.
     fn point_here(
         &self,
         app_id: &str,
         file: &RestorePointFile,
-        find: fn(&Path, &[u8; 32], &str, &str) -> Result<Found, BackupError>,
+        read: bool,
     ) -> Result<Found, ApiError> {
+        let unread = |e: String| {
+            ApiError::unavailable(&format!("the restore point did not read: {e}; try again"))
+        };
         let dir = self.restore_points_dir();
-        let found = find(&dir, self.cluster_key(), app_id, &file.source.name)
-            .map_err(|e| unavailable(&format!("the restore point is gone: {e}")))?;
-        if found.sha256 != file.source.sha256 {
+        let name = &file.source.name;
+        let found = crate::backup::find_unread(&dir, self.cluster_key(), app_id, name).map_err(
+            |e| match e {
+                BackupError::NotFound(_) => unavailable(&format!("the restore point is gone: {e}")),
+                e => unread(e.to_string()),
+            },
+        )?;
+        let mut logged = found.sha256 == file.source.sha256;
+        if logged && read {
+            let sha256 = crate::backup::file_sha256(&found.path);
+            logged = sha256.map_err(|e| unread(e.to_string()))? == file.source.sha256;
+        }
+        if !logged {
             return Err(unavailable(
-                "the restore point on its node is not the one logged",
+                "the restore point is gone: the file on its node is not the one logged",
             ));
         }
         Ok(found)
@@ -812,7 +843,7 @@ impl Node {
         file: &RestorePointFile,
         check: bool,
     ) -> Result<Value, ApiError> {
-        let found = self.point_here(app_id, file, crate::backup::find_unread)?;
+        let found = self.point_here(app_id, file, false)?;
         // The group's seed reads the rows (`seed_restore`): too slow for the time a check has.
         if found.index == 0 {
             return Err(unavailable("the restore point holds no app state"));
@@ -836,7 +867,8 @@ impl Node {
         check: bool,
     ) -> Result<Value, ApiError> {
         if file.node == self.config.node_id {
-            return self.restore_point_here(app_id, file, check).await;
+            let here = self.restore_point_here(app_id, file, check).await;
+            return here.map_err(|e| unavailable(&e.message));
         }
         let addr = self
             .sys(|s| s.replica_node(&file.node).map(|n| n.addr.clone()))
@@ -879,7 +911,7 @@ impl Node {
             .ok_or_else(|| {
                 ApiError::conflict("no undo of that app into that group is under way here")
             })?;
-        let found = off_workers(|| self.point_here(app_id, &file, crate::backup::find))
+        let found = off_workers(|| self.point_here(app_id, &file, true))
             .inspect_err(|_| self.forget_check(&file.source.sha256))?;
         let me = self
             .shared()
@@ -1040,10 +1072,37 @@ impl Node {
     /// Delete the restore points of this node no app's record names, once
     /// `RESTORE_POINT_GRACE` old, those past the undo window, and the kept states past
     /// [`KEPT_STATE_FOR`] or of an app that is gone; never the file an unfinished restore fills
-    /// its app from. Blocking file work: run off the async workers.
-    pub fn sweep_restore_points(&self) {
+    /// its app from.
+    pub async fn sweep_restore_points(&self) {
         self.files_checks()
             .retain(|_, c| c.runs() || c.until > Instant::now());
+        let unsure = off_workers(|| self.sweep_points(&HashMap::new()));
+        let confirmed: HashMap<_, _> = futures_util::stream::iter(unsure)
+            .map(|app| async move { Some((app.app_id.clone(), self.confirmed_point(&app).await?)) })
+            .buffer_unordered(CONFIRMED_AT_ONCE)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+        off_workers(|| {
+            let _unsure = self.sweep_points(&confirmed);
+            self.sweep_states(&self.kept_states_dir(), |app, _| {
+                app.map_or(Duration::ZERO, |_| KEPT_STATE_FOR)
+            });
+        });
+    }
+
+    /// [`Self::unrecorded_point`] once this node applied all that the group of `app` committed;
+    /// `None` where it cannot confirm that.
+    async fn confirmed_point(&self, app: &AppRecord) -> Option<Option<String>> {
+        let group = self.hosted(&app.app_id)?;
+        let applied = self.applied_confirmed(&group, &app.app_id).await;
+        applied.then(|| self.unrecorded_point(app, &group))
+    }
+
+    /// Sweeps the restore points by `confirmed`, the [`Self::confirmed_point`] of each app. Answers
+    /// the apps missing there, whose files it kept as if their groups' last switches named them.
+    fn sweep_points(&self, confirmed: &HashMap<String, Option<String>>) -> Vec<AppRecord> {
+        let mut unsure = HashMap::new();
         let now = crate::types::now_secs();
         self.sweep_states(&self.restore_points_dir(), |app, name| {
             let recorded = app.and_then(|a| a.restore_point.as_ref()).filter(|p| {
@@ -1053,23 +1112,28 @@ impl Node {
             });
             // An upgrade recorded late names a file older than itself.
             if recorded.is_some_and(|p| now.saturating_sub(p.at) < NAMED_POINT_FOR.as_secs()) {
-                Duration::MAX
-            } else if app.and_then(|a| self.unrecorded_point(a)).as_deref() == Some(name) {
-                NAMED_POINT_FOR
-            } else {
-                RESTORE_POINT_GRACE
+                return Duration::MAX;
+            }
+            let Some(app) = app else {
+                return RESTORE_POINT_GRACE;
+            };
+            match confirmed.get(&app.app_id) {
+                Some(named) if named.as_deref() != Some(name) => RESTORE_POINT_GRACE,
+                Some(_) => NAMED_POINT_FOR,
+                None => {
+                    let _same = unsure.insert(app.app_id.clone(), app.clone());
+                    NAMED_POINT_FOR
+                }
             }
         });
-        self.sweep_states(&self.kept_states_dir(), |app, _| {
-            app.map_or(Duration::ZERO, |_| KEPT_STATE_FOR)
-        });
+        unsure.into_values().collect()
     }
 
     /// Delete each file under `dir` older than `keep` says for its app's record and its name.
     fn sweep_states(
         &self,
         dir: &std::path::Path,
-        keep: impl Fn(Option<&AppRecord>, &str) -> Duration,
+        mut keep: impl FnMut(Option<&AppRecord>, &str) -> Duration,
     ) {
         let Ok(apps) = std::fs::read_dir(dir) else {
             return;

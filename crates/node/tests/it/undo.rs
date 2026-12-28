@@ -719,16 +719,16 @@ async fn what_a_check_found_is_known_for_a_while() {
     calimero_node::testing::slow_disk(data, Duration::from_secs(5));
     let _reading = check(&w, &on).await.unwrap_err();
     tokio::time::sleep(Duration::from_secs(3)).await;
-    me.sweep_restore_points();
+    me.sweep_restore_points().await;
     assert_eq!(files(&w, &on).await["state"], "reading");
     checked(&w, &on).await;
-    me.sweep_restore_points();
+    me.sweep_restore_points().await;
     assert_eq!(files(&w, &on).await["state"], "checked");
     for _ in 0..12 {
         tokio::time::sleep(Duration::from_millis(250)).await;
         let _look = files(&w, &on).await;
     }
-    me.sweep_restore_points();
+    me.sweep_restore_points().await;
     assert_eq!(files(&w, &on).await["state"], "notChecked");
 }
 
@@ -1076,26 +1076,29 @@ async fn a_kept_state_is_swept_after_its_week_or_with_its_app() {
         .data_dir
         .join(calimero_node::node::KEPT_STATES_DIR);
     let state = dir.join(&w.app).join(kept["backup"].as_str().unwrap());
-    let aged = |by: Duration| {
+    let aged = async |by: Duration| {
         let file = std::fs::File::options().write(true).open(&state).unwrap();
         file.set_modified(std::time::SystemTime::now() - by)
             .unwrap();
-        at.sweep_restore_points();
+        at.sweep_restore_points().await;
         state.exists()
     };
     let week = calimero_node::node::KEPT_STATE_FOR;
-    assert!(aged(week - Duration::from_secs(60)), "within its week");
-    assert!(!aged(week), "after it");
+    assert!(
+        aged(week - Duration::from_secs(60)).await,
+        "within its week"
+    );
+    assert!(!aged(week).await, "after it");
 
     std::fs::create_dir_all(state.parent().unwrap()).unwrap();
     std::fs::write(&state, b"kept").unwrap();
-    assert!(aged(Duration::ZERO));
+    assert!(aged(Duration::ZERO).await);
     let _gone = w.alice.apps().delete(&w.app).await.unwrap();
     poll::until(poll::EVENTUALLY, "the deletion reached the node", || {
         at.sys(|s| !s.apps.records.contains_key(&w.app))
     })
     .await;
-    assert!(!aged(Duration::ZERO), "with its app");
+    assert!(!aged(Duration::ZERO).await, "with its app");
 }
 
 /// A restore point an upgrade that did not run left is kept as a new one is when the next upgrade
@@ -1132,7 +1135,7 @@ async fn a_restore_point_taken_again_is_not_swept_before_its_upgrade_is_recorded
         })
         .await;
         let taken = files();
-        at.sweep_restore_points();
+        at.sweep_restore_points().await;
         let kept = dir.exists().then(&files).unwrap_or_default();
         calimero_node::testing::hold_upgrade_records(&data, false);
         (taken, kept)
@@ -2454,13 +2457,13 @@ async fn a_restore_points_file_is_not_swept_while_an_undo_fills_from_it() {
     let swept = async {
         let aged = std::fs::File::options().write(true).open(&file).unwrap();
         aged.set_modified(long_ago).unwrap();
-        at.sweep_restore_points();
+        at.sweep_restore_points().await;
     };
     let (undone, _, ()) = undo_held(&mut w, (0, &on), UndoStep::Seed, swept).await;
     let undone = undone.unwrap();
     assert_eq!(undone["restored"], true, "{undone}");
     brought_back(&w, 0, &was, &bytes).await;
-    at.sweep_restore_points();
+    at.sweep_restore_points().await;
     assert!(!file.exists(), "it is swept once the restore ended");
 }
 
@@ -2823,22 +2826,26 @@ async fn record(w: &egress::World) -> Value {
     w.alice.apps().get(&w.app).await.map(wire).unwrap()
 }
 
+/// Where the manifest of the restore point `file` is on the node that holds it.
+fn manifest_of(w: &egress::World, file: &RestorePointFile) -> std::path::PathBuf {
+    let dir = data_dir(w, holder(w, file)).join(calimero_node::node::RESTORE_POINTS_DIR);
+    let name = &file.source.name;
+    let manifest = format!("{name}{}", calimero_node::backup::MANIFEST_SUFFIX);
+    dir.join(&w.app).join(manifest)
+}
+
 /// Makes the restore point `file` look `days` old on node `at` and sweeps: whether it is there still.
-fn stays(w: &egress::World, file: &RestorePointFile, days: f64) -> bool {
+async fn stays(w: &egress::World, file: &RestorePointFile, days: f64) -> bool {
     let at = holder(w, file);
     let dir = data_dir(w, at).join(calimero_node::node::RESTORE_POINTS_DIR);
     let path = dir.join(&w.app).join(&file.source.name);
     let then = std::time::SystemTime::now() - Duration::from_secs_f64(days * 86_400.0);
-    let manifest = path.with_file_name(format!(
-        "{}{}",
-        file.source.name,
-        calimero_node::backup::MANIFEST_SUFFIX
-    ));
+    let manifest = manifest_of(w, file);
     for path in [&path, &manifest] {
         let aged = std::fs::File::options().write(true).open(path).unwrap();
         aged.set_modified(then).unwrap();
     }
-    node(w, at).sweep_restore_points();
+    node(w, at).sweep_restore_points().await;
     path.exists() && manifest.exists()
 }
 
@@ -2853,21 +2860,24 @@ async fn an_upgrade_recorded_late_is_undone_to_before_its_switch() {
     let (was, point) = switched_unanswered(&mut w, &on, "1.1.0").await;
     let point = point.expect("the switch names its restore point");
     assert_eq!(record(&w).await["release"]["version"], "1.0.0");
-    assert!(stays(&w, &point, 0.1), "past the hour of an unnamed one");
+    assert!(
+        stays(&w, &point, 0.1).await,
+        "past the hour of an unnamed one"
+    );
     // Tries that end before they record anything take newer ones.
     for i in 0..5 {
         let _file = put(&w, &[i; 10]).await;
         let refused = json!({ "version": "1.1.0", "migrate": "none" });
         let _e = upgrade_as(&mut w, &on, refused).await.unwrap_err();
     }
-    assert!(stays(&w, &point, 7.0), "beside newer ones");
+    assert!(stays(&w, &point, 7.0).await, "beside newer ones");
 
     let id = json!({ "id": w.file });
     let forgotten = (w.alice.apps()).call(&w.app, "forgetFile", Some(id), None, None, None);
     let _forgotten = forgotten.await.unwrap();
     let _up = upgrade(&mut w, &on).await.unwrap();
     assert_eq!(restore_point(&w).await, point);
-    assert!(stays(&w, &point, 14.0), "kept from its record on");
+    assert!(stays(&w, &point, 14.0).await, "kept from its record on");
     let plan = w.alice.apps().undo_view(&w.app).await.map(wire).unwrap();
     let lost = &plan["apps"][0]["lostWrites"];
     assert_eq!(lost["any"], true, "{plan}");
@@ -2884,8 +2894,8 @@ async fn an_unrecorded_restore_point_is_not_kept_for_ever() {
     let on = alice_on(&w, 0).await;
     let (_was, point) = switched_unanswered(&mut w, &on, "1.1.0").await;
     let point = point.unwrap();
-    assert!(stays(&w, &point, 7.9));
-    assert!(!stays(&w, &point, 8.1));
+    assert!(stays(&w, &point, 7.9).await);
+    assert!(!stays(&w, &point, 8.1).await);
     let _up = upgrade(&mut w, &on).await.unwrap();
     let app = record(&w).await;
     assert_eq!(app["release"]["version"], "1.1.0", "{app}");
@@ -2893,13 +2903,13 @@ async fn an_unrecorded_restore_point_is_not_kept_for_ever() {
 
     let (_was, point) = switched_unanswered(&mut w, &on, "1.2.0").await;
     let point = point.unwrap();
-    assert!(stays(&w, &point, 0.1));
+    assert!(stays(&w, &point, 0.1).await);
     let _gone = w.alice.apps().delete(&w.app).await.unwrap();
     poll::until(poll::EVENTUALLY, "the app is gone", || {
         node(&w, 0).sys(|s| !s.apps.records.contains_key(&w.app))
     })
     .await;
-    assert!(!stays(&w, &point, 0.1), "with its app");
+    assert!(!stays(&w, &point, 0.1).await, "with its app");
 }
 
 /// The restore point of a try that never switched the app is no later try's.
@@ -2943,6 +2953,32 @@ async fn an_undo_while_the_record_is_behind_leaves_no_stale_restore_point() {
     undone(&mut w, first, &bytes).await;
 }
 
+/// ... also where the undo lands while that upgrade waits for the record of the switch: it is to be
+/// tried again, on the new group.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_undo_while_an_upgrade_waits_for_the_record_has_it_tried_again() {
+    let mut w = upgradable_in(common::Cluster::start(1).await).await;
+    release(&w, "1.2.0").await;
+    let (dave, mut dave_pk) = second_admin(&mut w, 0).await;
+    let on = alice_on(&w, 0).await;
+    let _up = upgrade(&mut w, &on).await.unwrap();
+    let (_was, _stale) = switched_unanswered(&mut w, &on, "1.2.0").await;
+    calimero_node::testing::record_wait(&data_dir(&w, 0), Duration::from_secs(8));
+    let app = w.app.clone();
+    let undo = async {
+        tokio::time::sleep(Duration::from_secs(2)).await; // the upgrade waits by then
+        dave.apps().undo(&app, None, None, Some(&mut dave_pk)).await
+    };
+    let late = json!({ "version": "1.2.0" });
+    let (up, undone) = tokio::join!(upgrade_as(&mut w, &on, late), undo);
+    assert_eq!(undone.map(wire).unwrap()["restored"], true);
+    let up = up.unwrap_err();
+    assert!(up.is_unavailable(), "{up}");
+    assert!(up.to_string().contains("moved to a new group"), "{up}");
+    let app = record(&w).await;
+    assert_eq!(app["release"]["version"], "1.0.0", "{app}");
+}
+
 /// A backup taken while the record is behind, on a node short of disk, restores the app on the code
 /// its group ran, with nothing left of the switch in the group it left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -2956,7 +2992,7 @@ async fn an_app_whose_record_is_behind_is_backed_up_and_restored() {
     let switched = runs_code(&w);
     calimero_node::testing::low_disk(&data_dir(&w, 0), true);
     let report = node(&w, 0).backup_everything().await.unwrap();
-    assert!(stays(&w, &point, 0.1), "{report:?}");
+    assert!(stays(&w, &point, 0.1).await, "{report:?}");
     calimero_node::testing::low_disk(&data_dir(&w, 0), false);
 
     let ops = w.c.client(0);
@@ -2967,7 +3003,7 @@ async fn an_app_whose_record_is_behind_is_backed_up_and_restored() {
     let app = record(&w).await;
     assert_eq!(app["bundle"].as_str(), switched.as_deref(), "{app}");
     assert!(app["restorePoint"].is_null(), "{app}");
-    assert!(!stays(&w, &point, 0.1), "its group is gone");
+    assert!(!stays(&w, &point, 0.1).await, "its group is gone");
 }
 
 /// The next try on another node asks the one that holds the restore point: named while it is there,
@@ -3054,4 +3090,146 @@ async fn a_switch_names_no_restore_point_below_the_cluster_version_that_brings_i
     let app = record(&w).await;
     assert_eq!(app["release"]["version"], "1.1.0", "{app}");
     assert!(app["restorePoint"].is_null(), "{app}");
+}
+
+/// Two releases of the same code, upgraded to at once through two nodes: the second is recorded
+/// once the first is, and undoing it leaves the app on the code its record names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn two_releases_of_one_code_at_once_leave_the_record_on_the_groups_code() {
+    let mut w = upgradable().await;
+    let mut wasm = common::component("fixture-files").to_vec();
+    wasm.extend_from_slice(&[0, 6, 5]);
+    wasm.extend_from_slice(b"1.1.0");
+    release_of(&w, "1.1.1", &wasm).await;
+    let (dave, mut dave_pk) = second_admin(&mut w, 1).await;
+    let on = alice_on(&w, 0).await;
+    let was = runs_code(&w);
+    // The second gives up on its own release's record after this, and has yet to look again.
+    let waits = Duration::from_secs(4);
+    calimero_node::testing::record_wait(&data_dir(&w, 1), waits);
+    let first = data_dir(&w, 0);
+    calimero_node::testing::hold_upgrade_records(&first, true);
+    let hosted = node(&w, 0).hosted(&w.app).unwrap();
+    let app = w.app.clone();
+    let second = async {
+        poll::until(poll::EVENTUALLY, "it switched", || {
+            hosted.read_local(|m, _| m.state.bundle.clone()) != was
+        })
+        .await;
+        let apps = dave.apps();
+        let up = apps.upgrade(
+            &app,
+            typed(json!({ "version": "1.1.1" })),
+            Some(&mut dave_pk),
+        );
+        let recorded = async {
+            tokio::time::sleep(waits / 2).await;
+            calimero_node::testing::hold_upgrade_records(&first, false);
+        };
+        tokio::join!(up, recorded).0
+    };
+    let (one, two) = tokio::join!(upgrade(&mut w, &on), second);
+    let _both = (one.unwrap(), two.unwrap());
+    let app = record(&w).await;
+    assert_eq!(app["release"]["version"], "1.1.1", "{app}");
+    let from = &app["restorePoint"]["fromRelease"]["version"];
+    assert_eq!(from, "1.1.0", "{app}");
+    assert!(app["restorePoint"]["file"].is_null(), "{app}");
+    let undone = (w.alice.apps()).undo(&w.app, None, None, Some(&mut w.alice_pk));
+    let _undone = undone.await.unwrap();
+    let app = record(&w).await;
+    assert_eq!(app["release"]["version"], "1.1.0", "{app}");
+    assert_eq!(app["bundle"].as_str(), runs_code(&w).as_deref(), "{app}");
+    let _up = upgrade_as(&mut w, &on, json!({ "version": "1.1.1" })).await;
+    let _up = _up.unwrap();
+}
+
+/// A restore point that does not read as an upgrade is recorded late is not one that is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_recorded_late_keeps_a_restore_point_that_does_not_read_now() {
+    let mut w = upgradable().await;
+    let on = alice_on(&w, 0).await;
+    let (_was, point) = switched_unanswered(&mut w, &on, "1.1.0").await;
+    let point = point.unwrap();
+    let other = alice_on(&w, (holder(&w, &point) + 1) % 3).await;
+    let manifest = manifest_of(&w, &point);
+    let aside = manifest.with_extension("aside");
+    std::fs::rename(&manifest, &aside).unwrap();
+    std::fs::create_dir(&manifest).unwrap(); // reads as an error
+    let up = upgrade(&mut w, &other).await;
+    std::fs::remove_dir(&manifest).unwrap();
+    std::fs::rename(&aside, &manifest).unwrap();
+    let _up = up.unwrap();
+    assert_eq!(restore_point(&w).await, point);
+}
+
+/// The node that holds a switch's restore point does not know of the switch, cut off from the app's
+/// group and then while it installs a snapshot: it keeps the file, until it caught up and no switch
+/// names it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_is_behind_keeps_the_restore_points_it_took() {
+    use calimero_node::component::{encode_entry, ComponentCmd};
+    let mut w = upgradable().await;
+    let leader = poll::found(poll::EVENTUALLY, "a leader", || w.c.app_leader(&w.app)).await;
+    let at = (leader + 1) % 3;
+    let on = alice_on(&w, at).await;
+    let dir = data_dir(&w, at).join(calimero_node::node::RESTORE_POINTS_DIR);
+    let group = group_of(&w, at);
+    let mut points: Vec<RestorePointFile> = Vec::new();
+    for i in 0..2 {
+        let _file = put(&w, &[i; 10]).await;
+        let refused = json!({ "version": "1.1.0", "migrate": "none" });
+        let _e = upgrade_as(&mut w, &on, refused).await.unwrap_err();
+        let names = std::fs::read_dir(dir.join(&w.app)).unwrap();
+        let mut names = names.map(|f| f.unwrap().file_name().into_string().unwrap());
+        let new = names.find(|n| {
+            !n.ends_with(calimero_node::backup::MANIFEST_SUFFIX)
+                && points.iter().all(|p| p.source.name != *n)
+        });
+        let source = json!({ "name": new.unwrap(), "sha256": "", "index": 1 });
+        let of = json!({ "node": node(&w, at).config.node_id, "group": group, "source": source });
+        points.push(typed(of));
+    }
+    let [point, unnamed] = &points[..] else {
+        panic!("{points:?}")
+    };
+
+    calimero_node::testing::hold_raft(&w.c.urls[at], group, true);
+    let bundle = node(&w, leader).sys(|s| {
+        let release = &s.packages.records[egress::PACKAGE].versions["1.1.0"];
+        release.app_parts()[""].clone()
+    });
+    let leads = node(&w, leader).hosted(&w.app).unwrap();
+    let switch = |m: &calimero_node::app::AppMachine, _: u64| {
+        calimero_log::Proposal::Append(encode_entry(&ComponentCmd::Upgrade {
+            bundle: bundle.clone(),
+            compute_bundle: None,
+            job_delivery: None,
+            base_index: m.state.last_index,
+            restore_point: Some(point.clone()),
+            ts_ms: 1,
+        }))
+    };
+    let switched = leads.propose(switch, calimero_log::testing::soon());
+    let index = switched.await.unwrap().index;
+    assert!(stays(&w, point, 0.1).await, "cut off");
+
+    for i in [leader, (leader + 2) % 3] {
+        common::cut_log(&*node(&w, i).hosted(&w.app).unwrap(), index).await;
+    }
+    let behind = Arc::clone(node(&w, at));
+    let copy = behind.hosted(&w.app).unwrap();
+    let stop_reading = common::read_until_told(Arc::clone(&copy));
+    calimero_node::testing::hold_raft(&w.c.urls[at], group, false);
+    poll::until(poll::EVENTUALLY, "it installs", || copy.installing()).await;
+    assert!(stays(&w, point, 0.1).await, "installing");
+    stop_reading();
+
+    poll::until(poll::EVENTUALLY, "it caught up", || {
+        (behind.hosted(&w.app)).is_some_and(|g| g.applied() >= index)
+    })
+    .await;
+    assert!(!stays(&w, unnamed, 0.1).await, "no switch names it");
+    assert!(stays(&w, point, 7.9).await, "the switch names it");
+    assert!(!stays(&w, point, 8.1).await);
 }

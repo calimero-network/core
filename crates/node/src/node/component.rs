@@ -4945,6 +4945,7 @@ impl Node {
                     job_delivery: target.abi.job_delivery_method().map(str::to_owned),
                     base_index: m.state.last_index,
                     restore_point: restore_point.clone(),
+                    ts_ms: restore_point.as_ref().map_or(0, |_| self.stamp(m)),
                 };
                 let (entry, _replaced) = entry_bytes(&mut cmd);
                 Proposal::Append(entry)

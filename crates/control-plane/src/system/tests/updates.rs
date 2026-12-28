@@ -844,6 +844,39 @@ fn an_upgrade_recorded_twice_keeps_its_first_restore_point() {
     }
 }
 
+/// From the cluster version that names restore points in the switch, an upgrade to the code the app's
+/// record names already keeps no file, which holds the state of the code before that.
+#[test]
+fn a_restore_point_beside_code_the_record_names_already_keeps_no_file() {
+    let up = |version: &str| {
+        let mut cmd = classified_upgrade("cora", version, Some(green()), 50);
+        if let SystemCmd::UpgradeApp {
+            bundle,
+            restore_point,
+            ..
+        } = &mut cmd
+        {
+            *bundle = "b3".into();
+            *restore_point = Some(taken_on(1, 3));
+        }
+        cmd
+    };
+    for (cluster, kept) in [
+        (WHOLE_UNDOS, true),
+        (Feature::NamedRestorePoints.since(), false),
+    ] {
+        let mut m = auto_fixture();
+        *m.state.cluster_version = Some(cluster.into());
+        let _ok = m.run_unproven(up("1.0.1")).unwrap();
+        let point = |m: &SystemMachine| m.state.apps.records["inst"].restore_point.clone();
+        assert!(point(&m).unwrap().file.is_some(), "{cluster}: other code");
+        let _ok = m.run_unproven(up("1.0.2")).unwrap();
+        let point = point(&m).unwrap();
+        assert_eq!(point.from_release.unwrap().version, "1.0.1", "{cluster}");
+        assert_eq!(point.file.is_some(), kept, "{cluster}");
+    }
+}
+
 /// An undo goes back only to a release that is still installed: a developer who
 /// uninstalls a release it no longer offers takes it from the customers' undo too, even
 /// where another release ships the same WASM and the bundle stays.

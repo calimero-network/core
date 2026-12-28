@@ -534,6 +534,7 @@ the restore point the switch named ([below](#restore-points-and-undo)).
 Where none is left, it is not recorded, as it could not be undone: the leader notes it on the app once
 (`lastUpgrade.error`: `NO_UNDO_LEFT`, with the release the app runs and the one its record names) and updates that app
 no more on its own until an owner or admin upgraded it to the release it runs, which repairs the record without an undo.
+An instance of a deployment moves only to the release that offers, so its record can be repaired that way only while the deployment offers the release it runs.
 The backoff and the verdicts are not replicated: a new leader starts without them, which only means
 the work is done again. The record says `lastUpgrade.auto: true`.
 An update whose release creates a member the app lacks creates it first, linked before the app moves, and the class counts it with what it creates in turn, so a member that sends data out (`memberAdded`), or creates one that does, makes the update red and it waits for a person.
@@ -592,8 +593,12 @@ The next upgrade to that release, a person's or one on its own, on any node,
 finds the code there, switches nothing and records the upgrade with that point,
 never with the newer one it took itself, whose state is the new code's already.
 It must be of the app's present group and of the code its record names. Where the node that took it
-says it is gone, a person's upgrade is recorded without an undo; where that node does not answer,
-a person's names the point all the same, and an update on its own is tried again later.
+says it is gone (not there, or another file than the one logged), a person's upgrade is recorded without an undo.
+Where that node does not answer or cannot read the file,
+a person's names the point all the same, and an update on its own is tried again until 8 days after the switch, when that
+node would have dropped the file: then it is noted as `NO_UNDO_LEFT`.
+Where another upgrade recorded the same code meanwhile, as a release that shares it, the later one keeps no file, as any
+move between releases of the same code; the entry's apply sees to that too.
 The undo's window starts when the upgrade is recorded, and the undo goes back to
 before the switch: all the app wrote after the switch is lost, also what it wrote before the
 record, and `lostWrites` counts it.
@@ -711,8 +716,10 @@ offers: the undo is the customer's way back for a week. The record says `lastUpg
 
 Storage stays bounded: a node keeps, per app, the file the app's record names
 until a day after its undo window, the one its group's last switch names while the record does not name that code
-yet, for 8 days at most and only on a replica of the app, and those taken in the last hour (an upgrade not logged yet), and sweeps the
-rest every 10 minutes (`RESTORE_POINT_SWEEP_EVERY`). A restore point is a copy of the app's state on one replica, counted as
+yet, for 8 days at most, and those taken in the last hour (an upgrade not logged yet), and sweeps the
+rest every 10 minutes (`RESTORE_POINT_SWEEP_EVERY`).
+The hour counts only once the node confirmed with the group's leader that it knows the last switch: cut off from the group, installing
+a snapshot or no longer a replica of the app, it keeps each file for the 8 days. A restore point is a copy of the app's state on one replica, counted as
 the app's storage and billed with the rest of its unit (to the developer, for an
 instance of a deployment). If the node that holds it is gone, so is the undo.
 

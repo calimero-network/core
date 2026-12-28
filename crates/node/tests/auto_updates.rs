@@ -1818,10 +1818,45 @@ async fn an_update_whose_answer_was_lost_is_recorded_with_its_restore_point() {
     assert_eq!(read(&alice, &app, "k").await, json!("before"));
 }
 
-/// While the node with the restore point is down the new leader records no update, and notes no
-/// failure; once that node is back, the update is recorded with the point.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_update_waits_for_the_node_that_holds_its_restore_point() {
+/// A cluster whose app switched to 1.1.0 unrecorded, and whose node `at` that holds the restore
+/// point `point` is down.
+struct HolderDown {
+    c: Cluster,
+    alice: calimero_client::Client,
+    app: String,
+    point: Value,
+    at: usize,
+    config: calimero_node::Config,
+}
+
+impl HolderDown {
+    fn left(&self) -> &calimero_node::Node {
+        &self.c.nodes[(self.at + 1) % 3].as_ref().unwrap().node
+    }
+
+    fn record(&self) -> Value {
+        self.left().sys(|s| json!(s.apps.records[&self.app]))
+    }
+
+    /// Several tries from `later` on, as one may end before it asks for the restore point: the
+    /// time of the last.
+    async fn tries(&self, mut later: u64) -> u64 {
+        for _ in 0..3 {
+            later += 2 * calimero_node::node::AUTO_UPDATE_RETRY_MAX_SECS;
+            shift_clock(&self.c, later);
+            assert_eq!(pass(&self.c).await, 0);
+            tries_ended(&self.c).await;
+        }
+        later
+    }
+}
+
+async fn tries_ended(c: &Cluster) {
+    let idle = || (c.nodes.iter().flatten()).all(|r| r.node.auto_updates_running().is_empty());
+    harness::poll::until(harness::poll::EVENTUALLY, "the try ended", idle).await;
+}
+
+async fn holder_down() -> HolderDown {
     let mut c = Cluster::start(3).await;
     short_record_waits(&c);
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
@@ -1857,19 +1892,34 @@ async fn an_update_waits_for_the_node_that_holds_its_restore_point() {
     harness::poll::until(harness::poll::EVENTUALLY, "another node leads", led).await;
     let led = || c.app_leader(&app).is_some();
     harness::poll::until(harness::poll::EVENTUALLY, "the app has a leader", led).await;
-    // Several tries, as one may end before it asks for the restore point.
-    let mut later = DAY + 600;
-    for _ in 0..3 {
-        later += 2 * calimero_node::node::AUTO_UPDATE_RETRY_MAX_SECS;
-        shift_clock(&c, later);
-        assert_eq!(pass(&c).await, 0);
-        let idle = || (c.nodes.iter().flatten()).all(|r| r.node.auto_updates_running().is_empty());
-        harness::poll::until(harness::poll::EVENTUALLY, "the try ended", idle).await;
+    HolderDown {
+        c,
+        alice,
+        app,
+        point,
+        at,
+        config,
     }
-    let record = || left.sys(|s| json!(s.apps.records[&app]));
-    assert_eq!(record()["release"]["version"], "1.0.0", "{}", record());
-    assert!(record()["lastUpgrade"].is_null(), "{}", record());
+}
 
+/// While the node with the restore point is down the new leader records no update, and notes no
+/// failure; once that node is back, the update is recorded with the point.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_waits_for_the_node_that_holds_its_restore_point() {
+    let down = holder_down().await;
+    let later = down.tries(DAY + 600).await;
+    let record = down.record();
+    assert_eq!(record["release"]["version"], "1.0.0", "{record}");
+    assert!(record["lastUpgrade"].is_null(), "{record}");
+
+    let HolderDown {
+        mut c,
+        alice,
+        app,
+        point,
+        at,
+        config,
+    } = down;
     let back = harness::poll::eventually(harness::poll::EVENTUALLY, "it is back", || {
         calimero_node::run(config.clone())
     });
@@ -1887,6 +1937,55 @@ async fn an_update_waits_for_the_node_that_holds_its_restore_point() {
     assert_eq!(moved["restorePoint"]["file"], point, "{moved}");
 }
 
+/// ... and where it never comes back, a person is asked to repair the record once that node would
+/// have dropped the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_whose_restore_points_node_stays_down_waits_for_a_person_in_the_end() {
+    let down = holder_down().await;
+    let _later = down.tries(8 * DAY).await;
+    let record = down.record();
+    assert!(record["lastUpgrade"].is_null(), "too early: {record}");
+    let _later = down.tries(9 * DAY + 1200).await;
+    let noted = || !down.record()["lastUpgrade"].is_null();
+    harness::poll::until(harness::poll::EVENTUALLY, "it is noted", noted).await;
+    let record = down.record();
+    let code = &record["lastUpgrade"]["error"]["code"];
+    assert_eq!(code, "NO_UNDO_LEFT", "{record}");
+    assert_eq!(record["release"]["version"], "1.0.0", "{record}");
+}
+
+/// A restore point that does not read once is asked for again, and the update recorded with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_waits_for_a_restore_point_that_does_not_read() {
+    let (c, alice, _pk, app) = before_its_update().await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    node.lose_next_switch_answer();
+    shift_clock(&c, DAY + 600);
+    assert_eq!(pass(&c).await, 0);
+    let named = || switched_with(node, &app);
+    let point = harness::poll::found(harness::poll::EVENTUALLY, "it switched", named).await;
+    let name = point["source"]["name"].as_str().unwrap();
+    let manifest = (node.config.data_dir)
+        .join(calimero_node::node::RESTORE_POINTS_DIR)
+        .join(&app)
+        .join(format!("{name}{}", calimero_node::backup::MANIFEST_SUFFIX));
+    let aside = manifest.with_extension("aside");
+    std::fs::rename(&manifest, &aside).unwrap();
+    std::fs::create_dir(&manifest).unwrap(); // reads as an error
+    shift_clock(&c, DAY + 600 + 120); // past the first backoff
+    assert_eq!(pass(&c).await, 0);
+    tries_ended(&c).await;
+    std::fs::remove_dir(&manifest).unwrap();
+    std::fs::rename(&aside, &manifest).unwrap();
+    let record = node.sys(|s| json!(s.apps.records[&app]));
+    assert!(record["lastUpgrade"].is_null(), "{record}");
+
+    shift_clock(&c, 2 * DAY);
+    let _applied = pass(&c).await;
+    let moved = get_until(&alice, &format!("apps/{app}"), 15, updated).await;
+    assert_eq!(moved["restorePoint"]["file"], point, "{moved}");
+}
+
 /// An app that runs 1.1.0 while its record names 1.0.0, with no restore point left: the update is
 /// noted as failed once and tried no more, also with a newer release there, until a person's
 /// upgrade repaired the record.
@@ -1901,7 +2000,8 @@ async fn waits_for_a_person(c: &Cluster, w: (calimero_client::Client, SoftAuthen
     assert_eq!(last["error"]["code"], "NO_UNDO_LEFT", "{noted}");
     let why =
         "the app runs com.test.auto@1.1.0, its record names com.test.auto@1.0.0, and no undo \
-               is left; upgrade it to com.test.auto@1.1.0 by hand to repair the record";
+               is left; an upgrade to com.test.auto@1.1.0 by hand repairs the record, for an \
+               instance of a deployment only while that offers com.test.auto@1.1.0";
     assert_eq!(last["error"]["message"], why);
     assert_eq!(noted["release"]["version"], "1.0.0", "{noted}");
 
@@ -1982,6 +2082,7 @@ async fn switched_by_another(named: impl Fn(u64) -> Option<RestorePointFile>) {
             job_delivery: None,
             base_index: m.state.last_index,
             restore_point: named(group.id()),
+            ts_ms: 1,
         }))
     };
     let _p = (group.propose(switch, calimero_log::testing::soon()).await).unwrap();

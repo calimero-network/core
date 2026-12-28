@@ -26,6 +26,7 @@ fn delivering() -> World {
         job_delivery: Some(METHOD.into()),
         base_index: w.last,
         restore_point: None,
+        ts_ms: 0,
     });
     assert!(a.status == Status::Ok, "{a:?}");
     w
@@ -62,6 +63,7 @@ fn the_running_releases_job_delivery_method_is_in_the_head() {
         job_delivery: None,
         base_index: w.last,
         restore_point: None,
+        ts_ms: 0,
     });
     assert!(a.status == Status::Ok, "{a:?}");
     assert_eq!(head(&w), None, "a release without one leaves none");
@@ -152,6 +154,7 @@ pub(super) fn queued() -> (World, FileMark) {
         job_delivery: Some(METHOD.into()),
         base_index: w.last,
         restore_point: None,
+        ts_ms: 0,
     });
     assert!(a.status == Status::Ok, "{a:?}");
     let f = file_mark(4);
@@ -483,6 +486,7 @@ fn upgrade(w: &mut World, job_delivery: Option<&str>) {
         job_delivery: job_delivery.map(str::to_owned),
         base_index: w.last,
         restore_point: None,
+        ts_ms: 0,
     });
     assert!(a.status == Status::Ok, "{a:?}");
 }

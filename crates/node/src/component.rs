@@ -848,6 +848,9 @@ pub enum ComponentCmd {
         /// The restore point taken for it (`Feature::NamedRestorePoints`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restore_point: Option<RestorePointFile>,
+        /// The entry timestamp, beside a `restore_point`.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        ts_ms: u64,
     },
     /// An uploaded file (its ciphertext is on the replicas already): the app holds it, idle
     /// until a value refers to it ([`blobs`]). The node's own command, built when a call's body is kept.
@@ -1224,6 +1227,8 @@ pub struct Switched {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_bundle: Option<String>,
     pub restore_point: RestorePointFile,
+    /// The switch's entry timestamp.
+    pub ts_ms: u64,
 }
 
 /// A component's host records, outside the keys the app sees, kept in the group's `Head`,
@@ -2186,6 +2191,7 @@ impl AppMachine {
                 job_delivery,
                 base_index,
                 restore_point,
+                ts_ms,
             }) => {
                 let a = self.apply_component_outcome(
                     tx,
@@ -2208,6 +2214,7 @@ impl AppMachine {
                                 bundle,
                                 compute_bundle: left_compute,
                                 restore_point,
+                                ts_ms,
                             });
                 }
                 a
@@ -5971,6 +5978,7 @@ mod tests {
                 job_delivery: None,
                 base_index: base,
                 restore_point,
+                ts_ms: 1000 + base,
             })
             .unwrap()
         };
@@ -5983,6 +5991,7 @@ mod tests {
             bundle: "b1".into(),
             compute_bundle: Some("b1c".into()),
             restore_point: point("p2"),
+            ts_ms: 1001,
         };
         assert_eq!(switched(&rig), Some(left.clone()));
         let _ = rig.apply(3, &upgrade("b3", 1, Some(point("p3"))));
@@ -6001,6 +6010,7 @@ mod tests {
                 job_delivery: None,
                 base_index: base,
                 restore_point: None,
+                ts_ms: 0,
             })
             .unwrap()
         };
@@ -6477,6 +6487,7 @@ mod tests {
             job_delivery: None,
             base_index: 3,
             restore_point: None,
+            ts_ms: 0,
         });
         let _ = r.apply(4, &upgrade);
         let c = rx.try_recv().expect("an upgrade");
