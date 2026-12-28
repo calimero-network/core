@@ -248,6 +248,9 @@ same index hold the same digest exactly when they hold the same rows.
   any index. A learner does not count, nor does a replica whose state came from a
   snapshot taken after the last proven index, or from one it does not know of,
   unless every voter answered with the same digest.
+- **Across releases**: replicas compare only digests of the same
+  `DIGEST_VERSION`, raised with any change to a row's stored shape; a peer on a
+  release before digests answers `404` and is not compared.
 - **Kept until the operator decides.** The leader stores each app's difference
   (the index and each replica's digest there) in its own store and tells the
   app's other replicas, which store it too (`POST /internal/difference`), so it
@@ -258,9 +261,6 @@ same index hold the same digest exactly when they hold the same rows.
   names the wrong replicas, so those are not reported anew while the operator
   moves the app off them; it proves no state. Deleting the app or restoring it
   into a new group ends the difference too.
-- **Across releases**: replicas compare only digests of the same
-  `DIGEST_VERSION`, raised with any change to a row's stored shape; a peer on a
-  release before digests answers `404` and is not compared.
 
 The system groups (root, the tenant groups, the session groups) are covered
 alike: their state is rows too ([The system group's tables](/protocol/storage/#the-system-groups-tables)).

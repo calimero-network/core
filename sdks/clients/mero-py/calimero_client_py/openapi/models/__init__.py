@@ -56,6 +56,8 @@ from .app_created import AppCreated
 from .app_created_links import AppCreatedLinks
 from .app_delegate_body import AppDelegateBody
 from .app_deleted import AppDeleted
+from .app_difference import AppDifference
+from .app_difference_sides_item import AppDifferenceSidesItem
 from .app_entry import AppEntry
 from .app_error import AppError
 from .app_event import AppEvent
@@ -345,6 +347,7 @@ from .deployment_transfer_cancelled import DeploymentTransferCancelled
 from .deployment_transfer_offer_body import DeploymentTransferOfferBody
 from .deployment_transfer_type_0 import DeploymentTransferType0
 from .deployment_transferred_type_0 import DeploymentTransferredType0
+from .difference_decided import DifferenceDecided
 from .egress_set import EgressSet
 from .egress_view import EgressView
 from .egress_view_egress import EgressViewEgress
@@ -465,6 +468,7 @@ from .ops_cluster_owner_body import OpsClusterOwnerBody
 from .ops_deployment import OpsDeployment
 from .ops_deployment_owner import OpsDeploymentOwner
 from .ops_deployment_owner_kind import OpsDeploymentOwnerKind
+from .ops_digest_difference_body import OpsDigestDifferenceBody
 from .ops_groups import OpsGroups
 from .ops_groups_items_item import OpsGroupsItemsItem
 from .ops_instance_cap_set_body import OpsInstanceCapSetBody
@@ -902,6 +906,8 @@ __all__ = (
     "AppCreatedLinks",
     "AppDelegateBody",
     "AppDeleted",
+    "AppDifference",
+    "AppDifferenceSidesItem",
     "AppEntry",
     "AppError",
     "AppEvent",
@@ -1165,6 +1171,7 @@ __all__ = (
     "DeploymentTransferOfferBody",
     "DeploymentTransferredType0",
     "DeploymentTransferType0",
+    "DifferenceDecided",
     "EgressSet",
     "EgressView",
     "EgressViewEgress",
@@ -1283,6 +1290,7 @@ __all__ = (
     "OpsDeployment",
     "OpsDeploymentOwner",
     "OpsDeploymentOwnerKind",
+    "OpsDigestDifferenceBody",
     "OpsGroups",
     "OpsGroupsItemsItem",
     "OpsInstanceCapSetBody",

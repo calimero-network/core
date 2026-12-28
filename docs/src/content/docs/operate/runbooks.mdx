@@ -1266,6 +1266,12 @@ the index and which nodes agreed there, the largest side first.
    are not reported again as a new difference; another replica that differs is, and
    so is one of them that left the app and was added again. Below cluster version
    1.0.16 it answers `409 FEATURE_NOT_ACTIVE`; the steps below work without it.
+
+   Decide before you move the app. Once it is on none of the nodes the difference
+   names, no replica can be named right: the decision answers `409 DIGEST_UNKNOWN`
+   and the difference stays. What ends it then is to [restore the
+   app](#restore-an-app) from a backup, which puts it into a new group, or to delete
+   the app.
 3. Move the app off the replica that differs (`ops move`, [Move an app's
    replicas](#move-an-apps-replicas)) to a healthy node: the new replica starts
    from a snapshot of the leader, and the old one drops the group.

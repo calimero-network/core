@@ -747,7 +747,19 @@ async fn ops_digest_difference(
             "no difference between this app's replicas is waiting for a decision",
         ));
     };
-    if !hosted.is_some_and(|st| st.voters.contains(&b.right)) {
+    let voters = hosted.map(|st| st.voters).unwrap_or_default();
+    if !difference.digests.keys().any(|id| voters.contains(id)) {
+        return Err(ApiError::new(
+            409,
+            "DIGEST_UNKNOWN",
+            &format!(
+                "no voter of this app is known to have had a state at index {}, where its replicas differed: \
+                 none can be named right. Restore the app from a backup, which puts it into a new group, or delete it",
+                difference.index
+            ),
+        ));
+    }
+    if !voters.contains(&b.right) {
         return Err(ApiError::bad_request(
             "NOT_A_VOTER",
             &format!("node {} is no voter of this app", b.right),

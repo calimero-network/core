@@ -130,6 +130,7 @@ from .openapi.api.ops import ops_deployer_revoke_delete as _ops_deployer_revoke_
 from .openapi.api.ops import ops_deployer_revoke_post as _ops_deployer_revoke_post
 from .openapi.api.ops import ops_deployment as _ops_deployment
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
+from .openapi.api.ops import ops_digest_difference as _ops_digest_difference
 from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_instance_cap_get as _ops_instance_cap_get
 from .openapi.api.ops import ops_instance_cap_set as _ops_instance_cap_set
@@ -392,6 +393,7 @@ from .openapi.models import OperatorSecretChange
 from .openapi.models import OpsAppNamesSetBody
 from .openapi.models import OpsBuildBody
 from .openapi.models import OpsClusterOwnerBody
+from .openapi.models import OpsDigestDifferenceBody
 from .openapi.models import OpsInstanceCapSetBody
 from .openapi.models import OpsJointAccountsSetBody
 from .openapi.models import OpsManagedPackageSetBody
@@ -3820,6 +3822,14 @@ _OPS_DEPLOYMENTS_GRANTED = Operation(
     answer="json",
     operator=True,
 )
+_OPS_DIGEST_DIFFERENCE = Operation(
+    _ops_digest_difference,
+    "ops_digest_difference",
+    body=OpsDigestDifferenceBody,
+    answer="json",
+    operator=True,
+    leader=True,
+)
 _OPS_GROUPS = Operation(
     _ops_groups,
     "ops_groups",
@@ -4360,6 +4370,28 @@ class Ops(Group):
         """
         return self._run(
             _OPS_DEPLOYMENTS_GRANTED, (), {}, {}, operator_proof=operator_proof
+        )
+
+    def digest_difference(self, *, app, right, operator_proof=None):
+        """Decide which of an app's differing replicas is right (`POST /ops/apps/{app}/digest-difference`, `ops_digest_difference`).
+
+        Signed over `<app> / __digest_difference / { right }`: `right` is a voter of the app whose digest is known where the replicas' states differed (`difference` in `GET /ops/status`). Every node lets go of the difference it stored. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIGEST_UNKNOWN` also once the app was moved off every node the difference names: restore the app from a backup, into a new group, or delete it. A node that knows of no difference names the app group's leader (`421`).
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            app: path
+            right: body `right`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: DifferenceDecided
+        """
+        return self._run(
+            _OPS_DIGEST_DIFFERENCE,
+            (app,),
+            {},
+            {"right": right},
+            operator_proof=operator_proof,
         )
 
     def groups(self, *, cursor=UNSET, limit=UNSET):

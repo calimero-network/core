@@ -28,9 +28,14 @@ struct Setup {
 
 impl Setup {
     /// Dense, never sparse (`CALIMERO_TEST_SPARSE`): it picks the app's replicas and the node off it
-    /// among the first four nodes.
+    /// among the first nodes.
     async fn new(configure: impl Fn(&mut calimero_node::Config)) -> Self {
-        let c = Cluster::start_dense_with(4, configure).await;
+        Self::on_nodes(4, configure).await
+    }
+
+    /// [`Self::new`] on a cluster of `n` nodes.
+    async fn on_nodes(n: usize, configure: impl Fn(&mut calimero_node::Config)) -> Self {
+        let c = Cluster::start_dense_with(n as u64, configure).await;
         let (alice, _pk) = signed_up(&c, 0, "alice").await;
         let (app, _ctx) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
         set_through(&alice, &app, "k", "v").await.unwrap();
@@ -39,7 +44,7 @@ impl Setup {
             Duration::from_secs(30),
             "the app is on three nodes",
             || async {
-                let on: Vec<usize> = (0..4).filter(on).collect();
+                let on: Vec<usize> = (0..n).filter(on).collect();
                 (on.len() == 3 && c.app_leader(&app).is_some())
                     .then_some(())
                     .ok_or(on)
@@ -47,8 +52,8 @@ impl Setup {
         )
         .await;
         let leader = c.app_leader(&app).unwrap();
-        let followers: Vec<usize> = (0..4).filter(on).filter(|i| *i != leader).collect();
-        let off = (0..4).find(|i| !on(i)).unwrap();
+        let followers: Vec<usize> = (0..n).filter(on).filter(|i| *i != leader).collect();
+        let off = (0..n).find(|i| !on(i)).unwrap();
         let node = &c.nodes[leader].as_ref().unwrap().node;
         let group = node.hosted(&app).unwrap().id();
         Self {
@@ -337,6 +342,36 @@ async fn a_decision_is_judged_on_the_app_as_its_organization_has_it() {
     hold_mirror(&org, false);
     let _restored = restore.await.unwrap().unwrap();
     let refused = decided.unwrap_err();
-    assert_eq!(refused.code(), Some("NOT_LEADER"), "{refused}");
+    // `UNAVAILABLE` until the new log has a leader to name.
+    let code = refused.code();
+    assert!(
+        matches!(code, Some("NOT_LEADER" | "UNAVAILABLE")),
+        "{refused}"
+    );
     assert!(!logged);
+}
+
+/// Once the app was moved off every node its difference names, no replica can be named right: the
+/// refusal says what is left to do, and the difference stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_difference_among_nodes_the_app_left_is_not_decided() {
+    let s = Setup::on_nodes(5, |_| {}).await;
+    let two = digests(&[(s.followers[0], 1), (s.followers[1], 9)]);
+    s.node(s.leader).note_difference(s.group, 5, &two);
+    let mut stay: Vec<usize> = (0..5).filter(|i| !s.followers.contains(i)).collect();
+    let target: Vec<u64> = stay.iter().map(|i| id(*i)).collect();
+    let path = format!("ops/apps/{}/replicas", s.app);
+    let ops = ops_at(&s.c, s.leader).await;
+    let _moved = ops_signed(&ops, &path, json!({ "replicas": target }))
+        .await
+        .unwrap();
+    stay.extend(s.followers);
+    for right in stay {
+        let refused = s.decide(s.leader, id(right)).await.unwrap_err();
+        assert_eq!(refused.code(), Some("DIGEST_UNKNOWN"), "{refused}");
+        let said = refused.to_string();
+        assert!(said.contains("Restore the app from a backup"), "{said}");
+        assert!(said.contains("or delete it"), "{said}");
+    }
+    assert!(s.node(s.leader).differs(s.group));
 }

@@ -334,7 +334,7 @@ impl Feature {
             Self::SessionMoves => "1.0.14",
             // Above 1.0.14, which builds without `NamedRestorePoints` advertise.
             Self::NamedRestorePoints => "1.0.15",
-            // Above 1.0.15, the newest version a feature built beside it already takes.
+            // Above 1.0.15, which builds without `ProvenHistory` advertise.
             Self::ProvenHistory => "1.0.16",
             // Above 1.0.16, which builds without the writer of pieces advertise.
             Self::BackupPieces => "1.0.17",

@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.AppDifference
 import com.calimero.mero.api.models.GroupBackup
 import com.calimero.mero.api.models.GroupStatus
 
@@ -36,6 +37,7 @@ import kotlinx.serialization.Contextual
  * @param app 
  * @param status 
  * @param backup 
+ * @param difference 
  */
 @Serializable
 
@@ -48,7 +50,10 @@ data class OpsStatusItemsInner (
     val status: GroupStatus,
 
     @SerialName(value = "backup")
-    val backup: GroupBackup? = null
+    val backup: GroupBackup? = null,
+
+    @SerialName(value = "difference")
+    val difference: AppDifference? = null
 
 ) {
 

@@ -5530,7 +5530,7 @@ export interface components {
         OperatorSecretCleared: {
             name: string;
         };
-        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. */
+        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. An item's `difference` says that the app's replicas' states differed and the operator has not decided which is right (`POST /ops/apps/{app}/digest-difference`). */
         OpsStatus: {
             /** Format: int64 */
             node: number;
@@ -5540,6 +5540,7 @@ export interface components {
                 app: string;
                 status: components["schemas"]["GroupStatus"];
                 backup?: components["schemas"]["GroupBackup"];
+                difference?: components["schemas"]["AppDifference"];
             }[];
             next: string | null;
             nodes: components["schemas"]["NodeRecord"][];
@@ -5570,6 +5571,15 @@ export interface components {
             groups: number;
             /** Format: int64 */
             good: number;
+        };
+        /** @description The log index an app's replicas had different states at, and the nodes that agreed with each other there with their state digest (hex), the largest side first. */
+        AppDifference: {
+            /** Format: int64 */
+            index: number;
+            sides: {
+                digest: string;
+                nodes: number[];
+            }[];
         };
         /** @description A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied. */
         GroupBackup: {
@@ -5688,6 +5698,17 @@ export interface components {
         ReplicasSet: {
             status: components["schemas"]["GroupStatus"];
             unchanged: boolean;
+        };
+        /** @description What `POST /ops/apps/{app}/digest-difference` answers: the log index of the difference, the node taken for right, the replicas whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`). */
+        DifferenceDecided: {
+            app: string;
+            /** Format: int64 */
+            index: number;
+            /** Format: int64 */
+            right: number;
+            replace: number[];
+            proven: boolean;
+            next: string;
         };
         /** @description `GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none). */
         RunList: {

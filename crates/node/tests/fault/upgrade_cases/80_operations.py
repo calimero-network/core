@@ -975,9 +975,9 @@ class DigestDifference(DeepCase):
                 "digest-difference` follows; the app keeps its data")
 
     def populate(self, w):
-        dex = person(w, "dex")
-        app = dex.deploy(kv_wasm(w), "agreeing")
-        dex.call(app, "set", {"key": "kept", "value": "v"})
+        petra = person(w, "petra")
+        app = petra.deploy(kv_wasm(w), "agreeing")
+        petra.call(app, "set", {"key": "kept", "value": "v"})
         return {"app": app}
 
     def check(self, w, s):
@@ -1000,7 +1000,7 @@ class DigestDifference(DeepCase):
             until("meroctl asks the leader", lambda: refused(
                 "NO_DIFFERENCE", lambda: w.fleet.operate("digest-difference", app, "--right", str(right)),
                 "meroctl's decision on no difference"), 30)
-        eq(person(w, "dex").result(app, "get", {"key": "kept"}), "v", "what the app holds")
+        eq(person(w, "petra").result(app, "get", {"key": "kept"}), "v", "what the app holds")
 
 
 INVITE_DAYS = 30
