@@ -461,6 +461,15 @@ fn a_sighting_joined_by_an_unchecked_report_is_unconfirmed() {
     let held = record(&m, 2);
     assert_eq!((held.open.len(), held.open[0].nodes().count()), (1, 7));
     assert!(held.open[0].confirmed.is_empty(), "nor by a later one");
+    let mut cmd = report(2, 5, 1, &[(1, A), (3, B)]);
+    if let SystemCmd::ReportDifference { confirmed, .. } = &mut cmd {
+        *confirmed = Some(7);
+    }
+    let _ok = m.run(cmd).unwrap();
+    assert!(
+        record(&m, 2).open[1].confirmed.is_empty(),
+        "it is not named"
+    );
 }
 
 /// What the operator signs of a sighting changes with each part of it but its reporters.
@@ -538,6 +547,76 @@ fn an_agreement_within_a_side_ends_nothing() {
     let _ok = m.run(agreement(170, &[3], 4)).unwrap();
     let _ok = m.run(checked(2, 180, 1, &three)).unwrap();
     assert_eq!(record(&m, 2).open.len(), 2);
+}
+
+/// [`checked`] from a node that knows of these later agreements.
+fn told(index: u64, of: &[(u64, &str)], since: &[(u64, u64)]) -> SystemCmd {
+    let mut cmd = checked(2, index, 1, of);
+    if let SystemCmd::ReportDifference { agreed, .. } = &mut cmd {
+        *agreed = since.iter().copied().collect();
+    }
+    cmd
+}
+
+/// An agreement counts however root heard of it: with the first report, with one that goes on or
+/// joins another, or by what was decided before.
+#[test]
+fn an_agreement_told_with_a_report_counts() {
+    let two = [(1, A), (3, B)];
+    let shown_after = |cmds: &[SystemCmd], last: &[(u64, &str)]| {
+        let (mut m, ..) = proven_cluster();
+        for cmd in cmds {
+            let _ok = m.run(cmd.clone()).unwrap();
+        }
+        let _ok = m.run(checked(2, 12, 1, last)).unwrap();
+        let open = record(&m, 2).open;
+        open.iter().map(|s| s.index).collect::<Vec<_>>()
+    };
+    let first = [told(5, &two, &[(3, 10)])];
+    assert_eq!(shown_after(&first, &two), [5, 12]);
+    let goes_on = [told(5, &two, &[]), told(8, &two, &[(3, 10)])];
+    assert_eq!(shown_after(&goes_on, &two), [5, 12]);
+    let other = [(1, A), (2, C)];
+    let joins = [told(5, &two, &[]), told(5, &other, &[(2, 10)])];
+    assert_eq!(shown_after(&joins, &other), [5, 12]);
+}
+
+/// What was known of a node decided wrong outlasts a later decision on it.
+#[test]
+fn an_agreement_after_a_decision_outlasts_the_next_one() {
+    let wrong_at_5 = |of: &[(u64, &str)]| {
+        let (mut m, ..) = proven_cluster();
+        let _ok = m.run(checked(2, 5, 1, of)).unwrap();
+        let cmd = decide(&m, 2, 5, A);
+        let _ok = m.run(cmd).unwrap();
+        m
+    };
+    let open = |m: &SystemMachine| {
+        let open = record(m, 2).open;
+        open.iter().map(|s| s.index).collect::<Vec<_>>()
+    };
+    let three = [(1, A), (2, B), (3, C)];
+
+    let mut m = wrong_at_5(&[(1, A), (3, B)]);
+    let _ok = m.run(agreement(10, &[3], 1)).unwrap();
+    let _ok = m.run(checked(2, 7, 1, &three)).unwrap();
+    let _ok = m.run(checked(2, 12, 1, &[(1, A), (3, C)])).unwrap();
+    assert_eq!(open(&m), [7, 12], "one told late does not hide it");
+
+    let mut m = wrong_at_5(&[(1, A), (3, B)]);
+    let _ok = m.run(checked(2, 7, 1, &three)).unwrap();
+    let alike = [(1, A), (2, C), (3, C)];
+    let _ok = m.run(told(8, &alike, &[(3, 10)])).unwrap();
+    let cmd = decide(&m, 2, 7, A);
+    let _ok = m.run(cmd).unwrap();
+    let _ok = m.run(checked(2, 12, 1, &[(1, A), (3, C)])).unwrap();
+    assert_eq!(open(&m), [8, 12]);
+
+    // Two found wrong that agree may both still be.
+    let mut m = wrong_at_5(&[(1, A), (2, B), (3, B)]);
+    let _ok = m.run(agreement(10, &[2, 3], 2)).unwrap();
+    let _ok = m.run(checked(2, 12, 1, &[(1, A), (3, C)])).unwrap();
+    assert!(!record(&m, 2).is_open());
 }
 
 /// The lowest agreement after a decision counts: one at a made-up index hides nothing before it.

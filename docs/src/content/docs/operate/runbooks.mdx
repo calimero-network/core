@@ -1225,10 +1225,10 @@ What still differs is reported again.
 **An earlier group of the app**, which it left by a move, a restore or an undo, is decided on
 in the same way, with `--right` or `--none-right`, and `--raft` where more than one group has a
 difference. An item with `logged: false` and `current: false` is only on the node it names
-(`node`): root does not know that the app ran on that group. Close it there:
+(`node`): root does not know that the app ran on that group. Close it there, with its `group` as `--raft`:
 
 ```bash
-meroctl --node <that node's URL> ops digest-difference <app> --none-right --raft <group>
+meroctl --node https://node-1.example.cloud ops digest-difference <app> --none-right --raft 42
 ```
 
 The `calimero_group_diverged` series goes away once a comparison agrees again
