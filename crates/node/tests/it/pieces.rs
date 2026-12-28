@@ -14,7 +14,6 @@ use calimero_node::backup::copy::{self, Copy, CopyManifest};
 use calimero_node::backup::pack::{Content, Pack, Row};
 use calimero_node::backup::GroupBackup;
 use calimero_node::node::pieces::{CopyReason, Step};
-use calimero_node::node::SYSTEM_GROUP;
 use calimero_node::system::cluster_version::Feature;
 use calimero_node::system::SystemCmd;
 use calimero_node::{testing, Config, Node, Running};
@@ -22,7 +21,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::common::egress;
-use crate::harness::poll::{eventually, found, until, EVENTUALLY};
+use crate::harness::poll::{found, until, EVENTUALLY};
 use crate::harness::{kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
 
 /// A minute that no row of every app is due in, if the last was in the one before.
