@@ -304,6 +304,34 @@ fn a_later_decision_for_a_node_ends_what_an_earlier_one_said_of_it() {
     assert!(record(&m, 2).is_open());
 }
 
+/// A proof given before a decision counts no more from the first index they differed at: a later
+/// decision, or a report that comes after one, does not make that index a later one.
+#[test]
+fn a_record_keeps_the_lowest_index_and_tells_two_decisions_apart() {
+    let (mut m, ..) = proven_cluster();
+    let _ok = m.run(report(2, 20, 1, &[(1, A), (3, B)])).unwrap();
+    let cmd = decide(&m, 2, 20, A);
+    let _ok = m.run(cmd).unwrap();
+    let first = record(&m, 2);
+    assert_eq!(first.from, Some(20));
+    // The same node at a lower index, told late: nothing to decide, and it counts from there.
+    let _ok = m.run(report(2, 9, 2, &[(2, A), (3, B)])).unwrap();
+    assert!(!record(&m, 2).is_open());
+    assert_eq!(record(&m, 2).from, Some(9));
+    let _ok = m.run(report(2, 40, 1, &[(1, B), (2, A)])).unwrap();
+    let cmd = decide(&m, 2, 40, A);
+    let _ok = m.run(cmd).unwrap();
+    let second = record(&m, 2);
+    assert_eq!(second.from, Some(9));
+    assert!(second.decided_at > first.decided_at, "both at one time");
+    let mut more_than_it_holds = report(2, 50, 1, &[(1, B), (2, A)]);
+    if let SystemCmd::ReportDifference { more, .. } = &mut more_than_it_holds {
+        *more = true;
+    }
+    let _ok = m.run(more_than_it_holds).unwrap();
+    assert_eq!(record(&m, 2).from, Some(0));
+}
+
 /// An open record outlasts a move, its undo, a restore and a new founding, a closed one stays a
 /// closed one, and both go with the app.
 #[test]

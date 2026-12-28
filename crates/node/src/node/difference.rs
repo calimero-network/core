@@ -338,7 +338,8 @@ impl Node {
     fn root_has(&self, group: GroupId, sighting: &Sighting) -> bool {
         self.sys(|s| {
             let record = s.apps.differences.get(&group);
-            record.is_some_and(|r| r.full || r.knows(sighting))
+            let full = |r: &DifferenceRecord| r.full && r.reaches(sighting.index);
+            record.is_some_and(|r| full(r) || r.holds(sighting))
         })
     }
 
