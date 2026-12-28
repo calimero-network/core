@@ -111,7 +111,7 @@ impl BackupHolds {
     }
 
     /// Whether `group`'s log is kept for a backup now, so that its size has to be known.
-    fn holds(&self, group: GroupId) -> bool {
+    pub(crate) fn holds(&self, group: GroupId) -> bool {
         self.of(group, 0).is_some_and(|hold| hold.most > 0)
     }
 

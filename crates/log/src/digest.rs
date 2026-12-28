@@ -195,6 +195,10 @@ impl Recorded {
         self.0.range(from..).map(|(_, at)| *at).collect()
     }
 
+    fn has(&self, at: DigestAt) -> bool {
+        self.0.iter().any(|(_, kept)| *kept == at)
+    }
+
     /// Those after `index`.
     fn after(&self, index: u64) -> Vec<DigestAt> {
         let from = self.0.partition_point(|(_, at)| at.index <= index);
@@ -212,6 +216,26 @@ pub(crate) const INSTALLED_META: &str = "installed";
 pub(crate) struct Installed {
     pub index: u64,
     pub generation: u32,
+    /// The last index a majority had this state at ([`Group::note_proven`]). Gone with the state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proven: Option<u64>,
+}
+
+impl Installed {
+    pub(crate) const fn new(index: u64, generation: u32) -> Self {
+        Self {
+            index,
+            generation,
+            proven: None,
+        }
+    }
+}
+
+/// A replica's own [`Digests`], and the last index its present state was proven at.
+#[derive(Clone, Debug)]
+pub struct OwnDigests {
+    pub digests: Digests,
+    pub proven: Option<u64>,
 }
 
 /// Where a group's log ends on one replica ([`Group::log_end`]).
@@ -227,19 +251,42 @@ impl<M: Machine> Group<M> {
     /// [`Group::digests`] with every recorded digest this replica still keeps after `index`, and
     /// the snapshot its state came from.
     #[must_use]
-    pub fn digests_after(&self, index: u64) -> Option<Digests> {
+    pub fn digests_after(&self, index: u64) -> Option<OwnDigests> {
         if M::IN_MEMORY {
             return None;
         }
         let st = read_applied(&self.shared).unwrap_or_else(std::sync::PoisonError::into_inner);
-        Some(Digests {
+        let digests = Digests {
             version: DIGEST_VERSION,
-            applied: DigestAt {
-                index: st.applied_index(),
-                digest: st.digest,
-            },
+            applied: st.digest_at(),
             recorded: st.recorded.after(index),
-            installed: st.installed,
+            installed: st.installed.map(|from| from.index),
+        };
+        // Read under one lock with the digests: it is said of this state alone.
+        let proven = st.installed.and_then(|from| from.proven);
+        Some(OwnDigests { digests, proven })
+    }
+
+    /// Remember that a majority of the voters had this state at `at`, until another state takes its
+    /// place. Nothing is kept where this state is not known to have had that digest there.
+    pub fn note_proven(&self, at: DigestAt) -> eyre::Result<()> {
+        crate::store::wait_off_workers(|| {
+            let mut st = (self.shared.write()).unwrap_or_else(std::sync::PoisonError::into_inner);
+            let had = st.digest_at() == at || st.recorded.has(at);
+            let from = st.installed.filter(|from| from.proven < Some(at.index));
+            let Some(from) = from.filter(|_| had) else {
+                return Ok(());
+            };
+            let from = Installed {
+                proven: Some(at.index),
+                ..from
+            };
+            let db = &self.reopen.db;
+            let mut tx = crate::store::Transaction::default();
+            db.stage_meta(&mut tx, self.id, INSTALLED_META, &from)?;
+            db.commit(&tx, false)?;
+            st.installed = Some(from);
+            Ok(())
         })
     }
 
