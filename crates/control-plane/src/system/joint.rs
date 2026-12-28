@@ -690,6 +690,7 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::UnbindInvite { .. }
         | SystemCmd::SetDelegation { .. }
         | SystemCmd::LinkApp { .. }
+        | SystemCmd::SetEmbedSites { .. }
         | SystemCmd::UpgradeFailed { .. }
         | SystemCmd::StartUpgradeRun { .. }
         | SystemCmd::FinishUpgradeRun { .. }

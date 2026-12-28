@@ -206,6 +206,23 @@ pub enum ContextCmd {
     /// public links.
     #[command(subcommand)]
     PublicLink(PublicLinkCmd),
+    /// The websites that may frame the pages the instance's release marks
+    /// (`frontend.embed`), and whether its organization allows embedding; with `--site` or
+    /// `--none`, replace them (its owner or an admin of its organization, with a passkey:
+    /// `--dev-passkey` on a development cluster).
+    EmbedSites {
+        #[arg(value_name = "INSTANCE")]
+        context: String,
+        /// A website that may frame them: `https://` and a DNS name, its leftmost label
+        /// optionally `*`; repeat for each (at most 16). Replaces the list.
+        #[arg(long = "site", value_name = "ORIGIN", conflicts_with = "none")]
+        sites: Vec<String>,
+        /// Empty the list: no website frames the instance's pages.
+        #[arg(long)]
+        none: bool,
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -683,6 +700,22 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             let out = apps.public_link_revoke(&app, &link, pk.get()).await;
             pk.save()?;
             to_json(&out?)?
+        }
+        ContextCmd::EmbedSites {
+            context,
+            sites,
+            none,
+            dev_passkey,
+        } => {
+            let app = env.app(&context).await?;
+            if sites.is_empty() && !none {
+                to_json(&apps.embed_sites_get(&app).await?)?
+            } else {
+                let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
+                let out = apps.embed_sites_set(&app, sites, pk.get()).await;
+                pk.save()?;
+                to_json(&out?)?
+            }
         }
         ContextCmd::Presence(PresenceCmd::List { context }) => {
             to_json(&apps.presence_get(&env.app(&context).await?).await?)?

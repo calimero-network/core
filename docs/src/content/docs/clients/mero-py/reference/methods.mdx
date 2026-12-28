@@ -41,6 +41,8 @@ Generated from core's `docs/public/openapi.json`.
 | `delegations(app, cursor=…, limit=…)` | `GET /apps/{app}/delegations` | What you let an app do as you |
 | `delete(app)` | `DELETE /apps/{app}` | Delete an app. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `409 UNIT_MEMBER` |
 | `egress(app)` | `GET /apps/{app}/egress` | Where an app's unit may send data |
+| `embed_sites_get(app)` | `GET /apps/{app}/embed-sites` | The websites that may frame an instance's pages |
+| `embed_sites_set(app, sites, confirm=None)` | `PUT /apps/{app}/embed-sites` | Name the websites that may frame an instance's pages. **passkey**. *Refusals:* `400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `export_app(app, joint_account=…, to=…, confirm=None)` | `POST /apps/{app}/export` | Export the whole app. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 JOINT_APPROVALS_NEEDED`, `409 NOT_SUPPORTED`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 TOO_MANY_EXPORTS`, `503 BUSY` |
 | `export_log(app, cursor=…, limit=…)` | `GET /apps/{app}/export/log` | An app's export log |
 | `export_ref(app, reference, joint_account=…, to=…, confirm=None)` | `POST /apps/{app}/export/{reference}` | Export one file of the app. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 JOINT_APPROVALS_NEEDED`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 TOO_MANY_EXPORTS`, `503 BUSY` |
@@ -278,7 +280,7 @@ Generated from core's `docs/public/openapi.json`.
 | `rename(org, name, confirm=None)` | `POST /orgs/{org}/name` | Rename an organization. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `set_backup_key(org, public_key, confirm=None)` | `POST /orgs/{org}/backup-key` | Set the organization's backup key. **passkey**. *Refusals:* `400 BAD_BACKUP_KEY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `set_member(org, account, role, confirm=None)` | `POST /orgs/{org}/members` | Set a member's role. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `settings(org, allow_guests=…, allow_public_links=…, confirm=None)` | `POST /orgs/{org}/settings` | Change the organization's settings. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `settings(org, allow_guests=…, allow_public_links=…, allow_embedding=…, confirm=None)` | `POST /orgs/{org}/settings` | Change the organization's settings. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `team_create(org, name, parent=…, join)` | `POST /orgs/{org}/teams` | Create a team. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
 | `team_delete(org, team, keep_apps=…, confirm=None)` | `DELETE /orgs/{org}/teams/{team}` | Delete a team. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `team_get(org, team)` | `GET /orgs/{org}/teams/{team}` | One team |
