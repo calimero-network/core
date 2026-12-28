@@ -283,19 +283,29 @@ impl Node {
         DifferenceState { found, root_index }
     }
 
-    /// What stands against the proofs of `group`'s states: root's record as this node has it, and
-    /// what this node found that root's log does not have yet.
+    /// What stands against the proofs of the states `app` had in `group`: root's records as this
+    /// node has them, and what this node found that root's log does not have yet. A difference in a
+    /// group the app left counts from the first entry on: an undo or a restore brought its state.
     #[must_use]
-    pub fn doubt_of(&self, group: GroupId) -> Option<Doubt> {
-        // Read before root's record, which has what leaves this node's row.
-        let own = self.unreported_differences().remove(&group);
-        let root = self.sys(|s| s.apps.differences.get(&group).cloned());
-        let from = [&own, &root].into_iter().flatten();
-        let from = from.map(|r| r.from.unwrap_or(0)).min()?;
-        Some(Doubt {
-            from,
-            decided_at: root.as_ref().and_then(|r| r.decided_at),
-            open: own.is_some() || root.is_some_and(|r| r.is_open()),
+    pub fn doubt_of(&self, app: &str, group: GroupId) -> Option<Doubt> {
+        let here = |of: &BTreeMap<GroupId, DifferenceRecord>| -> Vec<Doubt> {
+            let of = of.range(..=group).filter(|(_, r)| r.app == app);
+            let doubt = |(g, r): (&GroupId, &DifferenceRecord)| Doubt {
+                from: r.from.filter(|_| *g == group).unwrap_or(0),
+                decided_at: r.decided_at,
+                open: r.is_open(),
+            };
+            of.map(doubt).collect()
+        };
+        // Read before root's records, which have what leaves this node's row.
+        let own = here(&self.unreported_differences());
+        let all = own
+            .into_iter()
+            .chain(self.sys(|s| here(&s.apps.differences)));
+        all.reduce(|a, b| Doubt {
+            from: a.from.min(b.from),
+            decided_at: a.decided_at.max(b.decided_at),
+            open: a.open || b.open,
         })
     }
 
@@ -317,7 +327,7 @@ impl Node {
                 group,
                 founding: founding.clone(),
             };
-            Some((of, self.doubt_of(group)?))
+            Some((of, self.doubt_of(app, group)?))
         });
         doubts.collect()
     }
@@ -360,7 +370,7 @@ impl Node {
     pub fn unreported_differences(&self) -> BTreeMap<GroupId, DifferenceRecord> {
         let mut kept = lock(&self.differences.kept).clone();
         kept.retain(|group, r| {
-            r.open.retain(|s| !self.root_has(*group, s));
+            r.open.retain(|s| self.is_to_report(*group, s));
             r.is_open()
         });
         kept
@@ -375,6 +385,15 @@ impl Node {
         })
     }
 
+    fn had_part_in(&self, sighting: &Sighting) -> bool {
+        sighting.digest_of(self.config.node_id).is_some()
+    }
+
+    /// Whether root's log lacks `sighting` and would take it from this node.
+    fn is_to_report(&self, group: GroupId, sighting: &Sighting) -> bool {
+        self.had_part_in(sighting) && !self.root_has(group, sighting)
+    }
+
     fn root_has(&self, group: GroupId, sighting: &Sighting) -> bool {
         self.sys(|s| {
             let record = s.apps.differences.get(&group);
@@ -384,14 +403,16 @@ impl Node {
     }
 
     /// Store that `group`'s replicas, this node among them, had these `digests` at `index`, unless
-    /// they agree or root's log says so already.
+    /// they agree or root's log says so already. One this node had no part in is not kept: root takes
+    /// no report of it, so nobody could ever decide on it.
     pub fn note_difference(
         &self,
         group: GroupId,
         index: u64,
         digests: &BTreeMap<NodeId, StateDigest>,
     ) {
-        if let Some(found) = sighting(index, digests.iter().map(|(id, d)| (*id, *d))) {
+        let found = sighting(index, digests.iter().map(|(id, d)| (*id, *d)));
+        if let Some(found) = found.filter(|f| self.had_part_in(f)) {
             self.note(group, found, &[]);
         }
     }
@@ -622,7 +643,7 @@ impl Node {
         let mut kept = lock(&self.differences.kept);
         let before = kept.clone();
         kept.retain(|group, r| {
-            r.open.retain(|s| !self.root_has(*group, s));
+            r.open.retain(|s| self.is_to_report(*group, s));
             !r.open.is_empty()
         });
         if *kept != before || self.differences.unsaved.load(Relaxed) {

@@ -256,6 +256,12 @@ impl CheckedGroup {
         }
     }
 
+    /// Whether it was judged by the app's whole states, and not by its pieces.
+    pub(crate) fn is_of_states(&self) -> bool {
+        let opened = self.opened.as_ref();
+        opened.is_none_or(|o| o.files[0].is_some())
+    }
+
     /// Has no segment dropped: a pack may list one that no whole state does.
     pub(crate) fn keep_segments(&mut self) {
         self.written = None;
@@ -702,7 +708,7 @@ pub fn keep_cluster_key(
 }
 
 /// Opens the plain file at `path`: a pipe there would keep whoever reads it waiting.
-fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     let mut options = std::fs::File::options();

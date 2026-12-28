@@ -9964,6 +9964,7 @@ impl Node {
         }
         let in_pieces = self.backs_apps_up_in_pieces();
         let mut covered: Vec<Covered> = Vec::new();
+        let mut beside: BTreeMap<String, crate::backup::GroupBackup> = BTreeMap::new();
         let mut until = None;
         for ((item, ours), fresh) in listed.iter().zip(ours).zip(fresh) {
             let caught_up = fresh == Some(true);
@@ -9995,9 +9996,15 @@ impl Node {
                 }
                 let before = last.as_ref().and_then(|l| l.groups.get(app));
                 let found = off_workers(|| self.checked_pieces(app, g, before));
-                let _none = checked.groups.insert(subject.clone(), found);
-                report.backed_up.push(subject);
-                continue;
+                // Its whole states go on until there is a full copy: until then they are all there is.
+                if !before.is_some_and(CheckedGroup::is_of_states)
+                    || !self.awaits_first_copy(app, g)
+                {
+                    let _none = checked.groups.insert(subject.clone(), found);
+                    report.backed_up.push(subject);
+                    continue;
+                }
+                let _none = beside.insert(subject.clone(), found.found);
             }
             let mut fault = (!caught_up).then_some(reason::BEHIND);
             if !caught_up {
@@ -10167,6 +10174,9 @@ impl Node {
             let mut newest = newest;
             if c.app && in_pieces {
                 newest.keep_segments();
+            }
+            if let Some(found) = beside.remove(&c.subject) {
+                newest.found = found;
             }
             let _none = checked.groups.insert(c.subject, newest);
         }

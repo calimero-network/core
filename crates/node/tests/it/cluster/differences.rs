@@ -7,7 +7,7 @@ use calimero_log::{Comparison, StateDigest};
 use calimero_node::node::difference::{Found, Missing};
 use calimero_node::node::digests::DigestsAsk;
 use calimero_node::node::Node;
-use calimero_node::system::{DifferenceRecord, SystemCmd};
+use calimero_node::system::{DifferenceRecord, Sighting, SystemCmd};
 use calimero_node::testing;
 
 use super::raft::write_outside_the_log;
@@ -681,10 +681,20 @@ async fn a_difference_the_disk_did_not_take_is_written_again() {
     testing::fail_differences(&data, false);
     let _agree = node.compare_digests().await;
     assert_eq!(s.stored(by)[&s.group].open.len(), 1);
+    // Beside one this node had no part in, which nobody could decide on.
+    let mut stored = s.stored(by);
+    let foreign = [(id(other), "01".repeat(32)), (id(s.off), "09".repeat(32))];
+    let foreign = Sighting::of(7, calimero_log::DIGEST_VERSION, &foreign.into());
+    let record = stored.get_mut(&s.group).unwrap();
+    record.open.push(foreign.unwrap());
+    (node.engine.put_node_meta("unreported_differences", &stored)).unwrap();
     drop(node);
     s.c.stop(by).await;
     s.c.start_again(by).await;
     assert!(s.node(by).differs(s.group), "it outlasts a restart");
+    assert_eq!(s.unreported(by).unwrap().open.len(), 1);
+    let _compared = s.node(by).compare_digests().await;
+    assert_eq!(s.stored(by)[&s.group].open.len(), 1);
 
     // More than a record keeps: root's says so too.
     for i in (17..40_u64).filter(|i| *i != 32) {

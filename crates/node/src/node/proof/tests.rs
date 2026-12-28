@@ -556,3 +556,25 @@ fn a_copy_is_proven_at_its_index_or_on_both_sides_of_it() {
     let differs = ask(all(1), wrong, 32);
     assert!(matches!(differs, Err(Outcome::Differ { index: 48, .. })));
 }
+
+/// A voter's answer may be large, and there are many groups.
+#[tokio::test(start_paused = true)]
+async fn a_group_said_to_have_more_digests_than_a_node_keeps_is_left_out() {
+    let until = Instant::now() + DIGEST_WAIT;
+    let most = DIGEST_KEPT_MOST as u64;
+    let heard = ask_all(vec![(1, 0), (2, 0)], until, |ask| async move {
+        let of = |group: &GroupId| {
+            let mut one = says(2, &[(16, "s")]);
+            let d = one.digests.applied;
+            let recorded = 0..most + group - 1;
+            one.digests.recorded = recorded.map(|index| DigestAt { index, ..d }).collect();
+            (*group, one)
+        };
+        Some(DigestsAnswer {
+            groups: ask.groups.iter().map(of).collect(),
+            ..DigestsAnswer::default()
+        })
+    })
+    .await;
+    assert_eq!(heard.into_keys().collect::<Vec<_>>(), [1]);
+}

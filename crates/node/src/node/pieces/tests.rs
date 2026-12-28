@@ -56,6 +56,7 @@ fn pack(dir: &Path, name: &str, rows: &[Said]) {
                 state_bytes: 1,
                 state_rows: 1,
                 at: 1,
+                guessed: true,
             },
         });
         let row = RowOf {
@@ -63,6 +64,7 @@ fn pack(dir: &Path, name: &str, rows: &[Said]) {
             committed: Some(id(*committed)),
             complete: *complete,
             at: Some(1),
+            guessed: true,
             confirmed_at: complete.then_some(1),
             proof: None,
             proving: Proving::NotYet,
@@ -77,9 +79,10 @@ fn pack(dir: &Path, name: &str, rows: &[Said]) {
 #[test]
 fn the_time_of_an_entry_is_that_of_the_pack_or_copy_that_ends_at_it() {
     let mut chain = since(1, 1);
-    chain.applied_at = Some(1_000);
-    assert_eq!(chain.when_applied(id(20)), Some(1_000));
-    assert_eq!(chain.when_applied(id(10)), Some(900), "the copy's");
+    let known = |at| Applied { at, guessed: false };
+    chain.applied_at = Some(known(1_000));
+    assert_eq!(chain.when_applied(id(20)), Some(known(1_000)));
+    assert_eq!(chain.when_applied(id(10)), Some(known(900)), "the copy's");
     assert_eq!(chain.when_applied(id(21)), None);
 
     let dir = tempfile::tempdir().unwrap();
@@ -90,8 +93,13 @@ fn the_time_of_an_entry_is_that_of_the_pack_or_copy_that_ends_at_it() {
     ];
     pack(dir.path(), "9.1.00000000000000aa.pack", &rows);
     let chains = read_chains(&place(dir.path(), 1)).unwrap();
-    assert_eq!(chains[&a].when_applied(id(4)), Some(1));
-    assert_eq!(chains[&b].when_applied(id(7)), Some(1), "without a piece");
+    // [`pack`] says of every time that it is guessed: after a start it still is.
+    let guess = Some(Applied {
+        at: 1,
+        guessed: true,
+    });
+    assert_eq!(chains[&a].when_applied(id(4)), guess);
+    assert_eq!(chains[&b].when_applied(id(7)), guess, "without a piece");
 }
 
 /// The app wrote its last entry long before the copy: the copy is as old as its writing.
@@ -102,10 +110,14 @@ fn a_copy_is_as_old_as_its_writing_and_not_as_its_last_entry() {
     let name = copy::write_one(dir.path(), &KEY, of.clone(), id(10), (b"k", b"v"));
     for (confirmed_at, written) in [(Some(900), 900), (Some(90), 100), (None, 100)] {
         copy::reseal(dir.path(), &KEY, &name, |m| {
-            (m.at, m.confirmed_at) = (100, confirmed_at);
+            (m.at, m.guessed, m.confirmed_at) = (100, true, confirmed_at);
         });
         let own = own_copy(&place(dir.path(), 1), &of).unwrap();
-        assert_eq!((own.applied_at, own.at), (100, written));
+        let guess = Applied {
+            at: 100,
+            guessed: true,
+        };
+        assert_eq!((own.applied_at, own.at), (guess, written));
     }
 }
 
@@ -219,7 +231,10 @@ fn since(bytes: u64, work: u64) -> Chain {
             proof: Some(proof_of(10, digest(10))),
             as_kept: true,
             last: id(10),
-            applied_at: 900,
+            applied_at: Applied {
+                at: 900,
+                guessed: false,
+            },
             at: 900,
             digest_version: DIGEST_VERSION,
             bytes: 1,
@@ -243,7 +258,7 @@ fn a_full_copy_is_due_by_time_size_and_work() {
     assert!(small.copy_due(1, 1_000 + week));
     // Nothing written since: never.
     let mut idle = small.clone();
-    (idle.since, idle.gap) = (Vec::new(), true);
+    (idle.since, idle.gap) = (Vec::new(), Some(id(20)));
     assert!(!idle.copy_due(1, u64::MAX));
 
     let due = |bytes, work, state| since(bytes, work).copy_due(state, 1_000);
@@ -255,12 +270,9 @@ fn a_full_copy_is_due_by_time_size_and_work() {
     assert!(due(0, units(10), 5) && !due(0, units(10) - 1, 5));
 
     let mut chain = small.clone();
-    chain.gap = true;
+    chain.gap = Some(id(15));
     assert!(chain.copy_due(1, 1_000), "after a gap");
-    chain.gap = false;
-    chain.new_group = true;
-    assert!(chain.copy_due(1, 1_000), "for a new group");
-    chain.new_group = false;
+    chain.gap = None;
     chain.copy.as_mut().unwrap().digest_version += 1;
     assert!(chain.copy_due(1, 1_000), "nothing compares with it");
     let quiet = Chain {
@@ -268,9 +280,8 @@ fn a_full_copy_is_due_by_time_size_and_work() {
         ..chain.clone()
     };
     assert!(quiet.copy_due(1, 1_000), "though the app is quiet");
-    // The first of a node that began to write for the app.
     chain.copy = None;
-    assert!(!chain.copy_due(1, 1_000 + 599) && chain.copy_due(1, 1_000 + 600));
+    assert!(chain.copy_due(1, 1_000), "the first of a node that began");
 }
 
 /// The copy of [`since`] is at entry 10 and was made at 900.
@@ -339,15 +350,17 @@ fn a_date_to_come_blocks_no_copy() {
 }
 
 #[test]
-fn an_app_whose_copy_is_gone_is_due_for_one_as_if_it_had_none() {
+fn an_app_whose_copy_is_gone_is_due_for_one_ten_minutes_later() {
     let mut chain = since(1, 1);
     chain.since.clear();
     assert!(!chain.lacks_copy());
     chain.copy_gone(2_000);
     assert!(chain.lacks_copy());
     assert!(!chain.copy_due(1, 2_000 + 599) && chain.copy_due(1, 2_000 + 600));
+    chain.copied(since(1, 1).copy.unwrap(), 3_000);
+    assert!(!chain.lacks_copy());
     let mut gap = since(1, 1);
-    gap.gap = true;
+    gap.gap = Some(id(15));
     assert!(gap.lacks_copy(), "no copy its pieces go on from");
 }
 
@@ -356,16 +369,49 @@ fn an_app_whose_copy_is_gone_is_due_for_one_as_if_it_had_none() {
 fn a_mark_without_a_piece_waits_for_a_copy() {
     let mut chain = since(1, 1);
     chain.mark = Some(id(12));
-    chain.go_on_from(id(20), 1_000, true);
+    chain.go_on_from(id(20), 1_000);
     assert_eq!(
         (chain.mark, chain.digest, chain.gap),
-        (Some(id(20)), None, true)
+        (Some(id(20)), None, Some(id(20)))
     );
     assert!(chain.copy_due(1, 1_000));
-    // The first of the app: its copy is due ten minutes later, though nothing more is written.
+    // One that was begun before does not hold the state there, and does not end the wait.
+    let of = |last| Copied {
+        last: id(last),
+        ..chain.copy.clone().unwrap()
+    };
+    let (early, after) = (of(19), of(20));
+    chain.copied(early, 1_000);
+    assert!(chain.lacks_copy() && chain.copy_due(1, 1_000));
+    chain.copied(after, 1_000);
+    assert!(!chain.lacks_copy());
+    // The first of the app, though nothing more is written.
     let mut first = Chain::default();
-    first.go_on_from(id(20), 1_000, false);
-    assert!(!first.copy_due(1, 1_599) && first.copy_due(1, 1_600));
+    first.go_on_from(id(20), 1_000);
+    assert!(first.copy_due(1, 1_000));
+}
+
+/// The names of the packs a node wrote for one minute say nothing of their order.
+#[test]
+fn packs_of_one_minute_are_read_as_their_entries_go_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = history("a", 5, "f0");
+    let rows = [
+        ("cc", Some((0, 4)), 4, true),
+        ("bb", Some((5, 6)), 9, false),
+        ("aa", Some((7, 9)), 9, true),
+    ];
+    for (name, piece, committed, complete) in rows {
+        let name = format!("9.1.00000000000000{name}.pack");
+        pack(
+            dir.path(),
+            &name,
+            &[(a.clone(), piece, committed, complete)],
+        );
+    }
+    let chain = read_chains(&place(dir.path(), 1)).unwrap()[&a].clone();
+    assert_eq!((chain.mark, chain.gap), (Some(id(9)), None));
+    assert_eq!(chain.told, Some((id(9), true)));
 }
 
 #[test]
@@ -409,7 +455,11 @@ fn the_directory_says_what_a_full_copy_waits_for() {
     pack(at, "10.1.00000000000000aa.pack", &of_both(5, 7, 9));
     let chains = read_chains(&place(at, 1)).unwrap();
     let (a, b) = (&chains[&a], &chains[&b]);
-    assert!(b.gap && !a.gap);
+    assert_eq!(
+        (a.gap, b.gap),
+        (Some(id(0)), Some(id(6))),
+        "or from the start"
+    );
     let [hour] = &a.since[..] else {
         panic!("{:?}", a.since);
     };
@@ -537,6 +587,7 @@ fn the_packs_tell_what_stands_against_a_proof() {
         committed: None,
         complete: false,
         at: None,
+        guessed: false,
         confirmed_at: None,
         proving: Proving::Differ,
         proof: None,

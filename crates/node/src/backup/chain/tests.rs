@@ -64,6 +64,7 @@ fn copy(last: LogId, proof: Option<Proof>) -> CopyAt {
             state_bytes: 1,
             state_rows: 1,
             at: applied(last.index),
+            guessed: false,
             confirmed_at: None,
             file_bytes: 0,
             sha256: String::new(),
@@ -131,6 +132,7 @@ fn row(s: Says) -> RowAt {
             state_bytes: 1,
             state_rows: 1,
             at: s.at,
+            guessed: false,
         },
     });
     w.app(RowOf {
@@ -138,6 +140,7 @@ fn row(s: Says) -> RowAt {
         committed: Some(id(term, s.committed)),
         complete: s.complete,
         at: Some(s.at),
+        guessed: false,
         confirmed_at: s.complete.then_some(s.minute * 60 + 40),
         proving: match s.proving {
             Proving::Proven if s.proof.is_none() => Proving::NotYet,
@@ -1228,10 +1231,24 @@ fn the_latest_doubt_counts_and_no_other() {
 #[test]
 fn a_doubt_known_beside_the_backups_counts() {
     let rows: Vec<_> = minutes().into_iter().map(row).collect();
-    for (group, proven) in [(5, None), (4, Some(20))] {
-        let known = [(history(group, "f0"), doubt(11, None, true))];
+    for (group, founding, proven) in [
+        (5, "f0", None),
+        (6, "f0", Some(20)),
+        (4, "f1", Some(20)),
+        // The app's state came from there, whatever the index was.
+        (4, "f0", None),
+    ] {
+        let known = [(history(group, founding), doubt(41, None, true))];
+        let own = [(history(group, founding), doubt(11, None, true))];
+        let known = if group == 5 { own } else { known };
         let b = Backups::new(good(), rows.clone(), &known, DIGEST_VERSION);
-        assert_eq!(proven_up_to(&b, 1), proven, "group {group}");
+        assert_eq!(proven_up_to(&b, 1), proven, "group {group} of {founding}");
+    }
+    for (decided_at, proven) in [(None, false), (Some(7), true)] {
+        let rows = doubted([None; 4], decided_at).into_iter().map(row);
+        let known = [(history(4, "f0"), doubt(41, Some(7), false))];
+        let b = Backups::new(good(), rows.collect(), &known, DIGEST_VERSION);
+        assert_eq!(plan(&b, 4).is_ok(), proven, "{decided_at:?}");
     }
 }
 

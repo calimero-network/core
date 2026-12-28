@@ -56,9 +56,8 @@ const COPY_EVERY: u64 = 7 * DAY;
 /// The least time between two copies made for another reason than what was written since, in seconds:
 /// one another part of the node asks for, and one after a copy that was never proven.
 const COPY_AGAIN_AFTER: u64 = DAY;
-/// How long a node that began to write for an app waits before its first full copy, in seconds: it
-/// may not keep the app.
-const COPY_AFTER_WRITING_FOR: u64 = 10 * 60;
+/// How long after an app's full copy went from the directory another is due, in seconds.
+const COPY_GONE_FOR: u64 = 10 * 60;
 /// How long an app has no new entry before its copy is of its last one, whatever that is.
 const COPY_QUIET: Duration = Duration::from_secs(10);
 /// A copy is due once the pieces since the last are larger than ten times the state, or than the first
@@ -155,14 +154,15 @@ struct Chain {
     copy: Option<Copied>,
     /// The pieces since, by the hour.
     since: Vec<Since>,
-    /// Whether the pieces since are not all there, and whether the group is new: either way a full
-    /// copy is due whatever the pieces are.
-    gap: bool,
-    new_group: bool,
+    /// The last entry after that copy that pieces do not go on to: only a copy that holds it is one
+    /// to build from.
+    gap: Option<LogId>,
+    /// Whether the copy there was went from the directory.
+    copy_went: bool,
     /// When the newest piece was written, Unix seconds.
     at: Option<u64>,
-    /// When the entry at the mark was applied, or later; Unix seconds.
-    applied_at: Option<u64>,
+    /// When the entry at the mark was applied.
+    applied_at: Option<Applied>,
     /// Since when there is a state after the newest proven one, Unix seconds.
     unproven_since: Option<u64>,
     /// The segments of the files the state lists.
@@ -177,6 +177,14 @@ struct Chain {
     asked: Option<CopyReason>,
     /// Why the last full copy that was due was not written, one of [`reason`]'s.
     copy_fault: Option<&'static str>,
+}
+
+/// When an entry was applied, Unix seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Applied {
+    at: u64,
+    /// Not known: by `at` at the latest.
+    guessed: bool,
 }
 
 /// Why another part of the node asks for a full copy before it is due.
@@ -203,8 +211,9 @@ struct Copied {
     /// sides of it, which is of kept digests, hold for it. Not known since the start.
     as_kept: bool,
     last: LogId,
-    /// When its last entry was applied, and when it was written: Unix seconds.
-    applied_at: u64,
+    /// When its last entry was applied.
+    applied_at: Applied,
+    /// When it was written, Unix seconds.
     at: u64,
     digest_version: u32,
     bytes: u64,
@@ -227,14 +236,14 @@ struct Ready {
     of: History,
     committed: LogId,
     complete: bool,
-    at: u64,
+    applied_at: Applied,
     confirmed_at: Option<u64>,
     proof: Option<Proof>,
     proving: Proving,
     doubt: Option<Doubt>,
     new: Option<New>,
     /// Where the next piece goes on from, when the log did not reach the mark.
-    base: Option<Base>,
+    base: Option<LogId>,
 }
 
 /// What the voters and root say of some groups.
@@ -245,25 +254,17 @@ struct Judged {
     differ: BTreeSet<GroupId>,
 }
 
-/// The last applied entry, where the state here did not come from the entries before it.
-struct Base {
-    at: LogId,
-    gap: bool,
-    new_group: bool,
-}
-
 /// The entries after the mark, or where to go on instead.
 enum Next {
     New(Box<New>),
-    Base(Base),
+    /// The last applied entry, where the state here did not come from the entries before it.
+    Base(LogId),
 }
 
 /// The entries after an app's mark.
 struct New {
-    /// Whether the log goes on from the mark no more.
-    gap: bool,
-    /// Whether the log is one that this node led from its start.
-    new_group: bool,
+    /// The last entry the log no longer has, where it does not go on from the mark.
+    gap: Option<LogId>,
     segments: Arc<[SegmentHash]>,
     /// The work its entries are, once they were read.
     work: Cell<u64>,
@@ -409,7 +410,7 @@ fn segments_of(g: &AppGroup) -> eyre::Result<Arc<[SegmentHash]>> {
 }
 
 fn open(place: &Place<'_>, name: &str) -> eyre::Result<Pack<BufReader<std::fs::File>>> {
-    let file = BufReader::new(std::fs::File::open(place.dir.join(name))?);
+    let file = BufReader::new(crate::backup::open_file(&place.dir.join(name))?);
     Pack::open(file, place.key, name, crate::RELEASE_VERSION)
 }
 
@@ -450,28 +451,42 @@ fn read_chains(place: &Place<'_>) -> eyre::Result<BTreeMap<History, Chain>> {
     }
     own.sort();
     let newest = own.last().map(|(minute, _)| *minute);
-    for (minute, name) in own {
-        // Only a pack of the last minute may be one that was not read back yet.
-        let read = (Some(minute) == newest).then(|| read_back(place, &name).map(drop));
-        let pack = read.unwrap_or(Ok(())).and_then(|()| open(place, &name));
-        let pack = match pack {
-            Ok(pack) => pack,
-            Err(e) => {
-                let error_kind = crate::log_safe::kind(e.as_ref());
-                warn!(pack = %name, %error_kind, "a pack of this node does not read: its entries are written again");
-                continue;
-            }
-        };
-        for n in 0..pack.apps() {
-            let Ok(row) = pack.row(n) else { continue };
+    for of_minute in own.chunk_by(|a, b| a.0 == b.0) {
+        let mut rows = Vec::new();
+        for (minute, name) in of_minute {
+            // Only a pack of the last minute may be one that was not read back yet.
+            let read = (Some(*minute) == newest).then(|| read_back(place, name).map(drop));
+            let pack = read.unwrap_or(Ok(())).and_then(|()| open(place, name));
+            let pack = match pack {
+                Ok(pack) => pack,
+                Err(e) => {
+                    let error_kind = crate::log_safe::kind(e.as_ref());
+                    warn!(pack = %name, %error_kind, "a pack of this node does not read: its entries are written again");
+                    continue;
+                }
+            };
+            let all = 0..pack.apps();
+            rows.extend(all.filter_map(|n| Some((pack.row(n).ok()?.clone(), pack.piece_bytes(n)))));
+        }
+        // Their names do not tell which of one minute was written first.
+        rows.sort_by_key(|(row, _)| reach(row));
+        for (row, bytes) in rows {
             let chain = chains.entry(row.of.clone()).or_insert_with(|| Chain {
                 copy: own_copy(place, &row.of),
                 ..Chain::default()
             });
-            chain.add(row, minute * 60, pack.piece_bytes(n));
+            chain.add(&row, of_minute[0].0 * 60, bytes);
         }
     }
     Ok(chains)
+}
+
+/// How far the log had come when its node wrote `row`: of two rows the later one has the greater.
+fn reach(row: &pack::Row) -> impl Ord {
+    let held = row.pieces.last().map(|p| p.last);
+    let held = held.or(row.committed.filter(|_| row.complete));
+    let proof = row.proof.as_ref().map(|p| (p.at.index, p.decided_at));
+    (held, row.committed, proof)
 }
 
 impl Copied {
@@ -494,7 +509,10 @@ impl Copied {
             proof,
             as_kept: false,
             last: m.last,
-            applied_at: m.at,
+            applied_at: Applied {
+                at: m.at,
+                guessed: m.guessed,
+            },
             at: m.confirmed_at.map_or(m.at, |at| at.max(m.at)),
             digest_version: m.digest_version,
             bytes: m.state_bytes,
@@ -533,20 +551,26 @@ impl Chain {
                 // What its entries wrote is not in the table: a row each.
                 let entries = row.pieces.iter().map(|p| p.entries).sum::<u64>();
                 self.count(at, piece.last, bytes, entries * (ENTRY_WORK + 1));
-                let goes_on = row.pieces.first().is_some_and(|p| p.before == self.mark);
-                self.gap |= self.mark.is_some() && !goes_on;
             }
+            let before = row.pieces.first().and_then(|p| p.before);
+            self.note_gap(before.filter(|b| Some(*b) > self.mark));
             self.mark = Some(piece.last);
             self.digest = Some(piece.end.digest);
             self.at = Some(at);
-            self.applied_at = Some(piece.end.at);
+            self.applied_at = Some(Applied {
+                at: piece.end.at,
+                guessed: piece.end.guessed,
+            });
         }
         if let Some(end) = row
             .committed
             .filter(|c| row.complete && Some(*c) > self.mark)
         {
-            self.go_on_from(end, at, self.mark.is_some());
-            self.applied_at = row.at;
+            self.go_on_from(end, at);
+            self.applied_at = row.at.map(|at| Applied {
+                at,
+                guessed: row.guessed,
+            });
         }
         self.judge_proof(proven, at);
     }
@@ -555,15 +579,14 @@ impl Chain {
     fn wrote(&mut self, ready: Ready, at: u64, bytes: u64) {
         let proven = self.proven_at();
         self.told = Some((ready.committed, ready.complete));
-        self.applied_at = Some(ready.at);
+        self.applied_at = Some(ready.applied_at);
         self.doubt = ready.doubt;
         if ready.proof.is_some() {
             self.proof = ready.proof;
         }
         if let Some(new) = ready.new {
             self.count(at, new.last, bytes, new.work.get());
-            self.gap |= new.gap;
-            self.new_group |= new.new_group;
+            self.note_gap(new.gap);
             self.mark = Some(new.last);
             self.digest = Some(new.end.digest);
             self.at = Some(at);
@@ -571,21 +594,27 @@ impl Chain {
             self.segments = Some(new.segments);
         }
         if let Some(base) = ready.base {
-            self.new_group |= base.new_group;
-            self.go_on_from(base.at, at, base.gap);
+            self.go_on_from(base, at);
         }
         self.judge_proof(proven, at);
     }
 
-    /// The next piece goes on from `mark`; whether entries before it are missing. Only a full copy
-    /// after it holds the state there.
-    fn go_on_from(&mut self, mark: LogId, at: u64, gap: bool) {
+    /// The next piece goes on from `mark`, up to which the pieces do not go. Only a full copy after
+    /// it holds the state there.
+    fn go_on_from(&mut self, mark: LogId, at: u64) {
         if Some(mark) > self.copy.as_ref().map(|c| c.last) {
             self.count(at, mark, 0, 0);
-            self.gap |= gap;
         }
+        self.note_gap(Some(mark));
         (self.mark, self.at) = (Some(mark), Some(at));
         (self.digest, self.parts, self.segments) = (None, None, None);
+    }
+
+    /// Notes that no piece ends at `before`, which the next goes on from, unless the copy holds it.
+    fn note_gap(&mut self, before: Option<LogId>) {
+        if before > self.copy.as_ref().map(|c| c.last) {
+            self.gap = self.gap.max(before);
+        }
     }
 
     /// Notes at `at` whether the mark is proven, where the newest proof was of `before`.
@@ -642,21 +671,22 @@ impl Chain {
             // A clock that was ahead dated some later than now.
             hour.at = hour.at.max(copy.at).min(now);
         }
-        self.copy = Some(copy);
+        self.gap.take_if(|gap| *gap <= copy.last);
+        (self.copy, self.copy_went) = (Some(copy), false);
         (self.asked, self.copy_fault) = (None, None);
     }
 
-    /// Its full copy is gone: another is due as for an app that has none, though it stays quiet.
+    /// Its full copy is gone: another is due in a while, though the app stays quiet.
     fn copy_gone(&mut self, now: u64) {
-        self.copy = None;
+        (self.copy, self.copy_went) = (None, true);
         if let (Some(mark), true) = (self.mark, self.since.is_empty()) {
             self.count(now, mark, 0, 0);
         }
     }
 
-    /// Whether no full copy is one its newest pieces go on from.
+    /// Whether no full copy is one its newest pieces go on from: its newest minute cannot be built.
     const fn lacks_copy(&self) -> bool {
-        self.copy.is_none() || self.gap || self.new_group
+        self.copy.is_none() || self.gap.is_some()
     }
 
     /// Whether a full copy is due at `now`, for a state of `state` bytes. Of an app that wrote nothing
@@ -669,7 +699,7 @@ impl Chain {
         let Some(first) = self.since.first() else {
             return false;
         };
-        if self.gap || self.new_group {
+        if self.lacks_copy() && !self.copy_went {
             return true;
         }
         if self.asked.is_some() || self.never_proven(now) {
@@ -680,7 +710,7 @@ impl Chain {
         let large = state.saturating_mul(10);
         let after = match self.copy {
             Some(_) => COPY_EVERY,
-            None => COPY_AFTER_WRITING_FOR,
+            None => COPY_GONE_FOR,
         };
         is_old(first.at, after, now)
             || bytes > large.clamp(COPY_FROM_BYTES, COPY_AT_MOST_BYTES)
@@ -707,8 +737,8 @@ impl Chain {
         granted
     }
 
-    /// When `last` was applied, or later, where the last pack or the full copy ends at it.
-    fn when_applied(&self, last: LogId) -> Option<u64> {
+    /// When `last` was applied, where the last pack or the full copy ends at it.
+    fn when_applied(&self, last: LogId) -> Option<Applied> {
         let of_copy = self.copy.as_ref().filter(|c| c.last == last);
         self.applied_at
             .filter(|_| self.mark == Some(last))
@@ -1068,7 +1098,7 @@ impl Node {
             return CheckedGroup::default();
         };
         let now = self.backup_clock();
-        let differs = self.differs(g.id());
+        let differs = self.doubt_of(app, g.id()).is_some_and(|d| d.open);
         let mut state = self.pieces.state();
         let failed = state.failed.contains(app) || state.failed_in_a_row >= FAILED_IN_A_ROW;
         let mode = state.mode;
@@ -1081,8 +1111,8 @@ impl Node {
             Some(reason::LOW_DISK)
         } else if failed || chain.mark.is_none() {
             Some(reason::FAILED)
-        } else if chain.gap {
-            Some(reason::GAP)
+        } else if chain.lacks_copy() {
+            Some(chain.copy_fault.unwrap_or(reason::GAP))
         } else if differs {
             Some(reason::DIFFERS)
         } else if let Some(fault) = chain.copy_fault {
@@ -1106,6 +1136,14 @@ impl Node {
             }),
         };
         CheckedGroup::of_pieces(g.id(), found, segments, last)
+    }
+
+    /// Whether this node has not written a full copy yet that the app's pieces go on from.
+    pub(super) fn awaits_first_copy(&self, app: &str, g: &AppGroup) -> bool {
+        let of = self.history(app, g);
+        let state = self.pieces.state();
+        let chain = of.and_then(|of| state.chains.get(&of));
+        chain.is_none_or(|c| c.copy.is_none() && !c.copy_went)
     }
 
     /// How long an app has no new entry before a full copy waits for none.
@@ -1220,7 +1258,7 @@ impl Node {
         let mut doubts = BTreeMap::new();
         for of in of {
             // After the voters answered: a proof from before it does not name its decision.
-            let mut doubt = self.doubt_of(of.group);
+            let mut doubt = self.doubt_of(&of.app, of.group);
             if let Some(chain) = self.pieces.state().chains.get_mut(of) {
                 doubt = both(doubt, chain.doubt);
                 chain.settle(found[&of.group], doubt, now);
@@ -1301,12 +1339,13 @@ impl Node {
                 Next::Base(base) => (None, Some(base)),
             }
         };
-        let last = (new.as_ref().map(|n| n.last))
-            .or(base.as_ref().map(|b| b.at))
-            .or(chain.mark);
+        let last = (new.as_ref().map(|n| n.last)).or(base).or(chain.mark);
         let last = last.ok_or_else(|| eyre::eyre!("an app without an entry"))?;
-        let at = match &new {
-            Some(new) => new.end.at,
+        let applied_at = match &new {
+            Some(new) => Applied {
+                at: new.end.at,
+                guessed: new.end.guessed,
+            },
             None => self.applied_at(&group, last, chain),
         };
         // Only a majority's word: a leader cut off from it may hold entries that never count.
@@ -1319,20 +1358,25 @@ impl Node {
             of,
             committed: end.map_or(last, |end| end.max(last)),
             complete,
-            at,
+            applied_at,
             confirmed_at: complete.then_some(asked_at),
             new,
             base,
         })
     }
 
-    /// When this node applied `last`, an entry of `g` it has, or later but never earlier; Unix
-    /// seconds.
-    fn applied_at(&self, g: &AppGroup, last: LogId, chain: &Chain) -> u64 {
+    /// When this node applied `last`, an entry of `g` it has.
+    fn applied_at(&self, g: &AppGroup, last: LogId, chain: &Chain) -> Applied {
         chain.when_applied(last).unwrap_or_else(|| {
-            // The clock after the span: what passes between them makes it later.
-            let ago = g.since_applied().unwrap_or_default().as_secs();
-            self.backup_clock().saturating_sub(ago)
+            let newest = g.since_applied();
+            let ago = newest.filter(|(newest, _)| *newest == last);
+            // The clock after the span and the entry: what passes between them makes it later, and
+            // a reader takes a guess that is too early for the truth.
+            let now = self.backup_clock();
+            Applied {
+                at: now.saturating_sub(ago.map_or(0, |(_, ago)| ago.as_secs())),
+                guessed: ago.is_none(),
+            }
         })
     }
 
@@ -1346,8 +1390,7 @@ impl Node {
     ) -> eyre::Result<Next> {
         let applied = digests.applied.index;
         let mut before = chain.mark;
-        let new_group = before.is_none() && self.is_new(of, g);
-        let mut gap = false;
+        let mut gap = None;
         let read = |from: Option<LogId>| {
             let from = from.map(|b| b.index);
             self.engine.applied_entries(g.id(), from, 1)
@@ -1360,36 +1403,38 @@ impl Node {
             "the state here is older than the last pack"
         );
         if !some(&first) {
-            gap = chain.mark.is_some();
             warn!(app = %of.app, "the log does not reach back to the last pack");
             // Anew: the engine may have let go of this one.
             self.release_log(g.id());
             before = g.metrics().purged;
+            gap = before;
             if before.is_none() || !some(&read(before)?) {
                 let at = g.metrics().last_applied;
                 let at = at.ok_or_else(|| eyre::eyre!("an app without an entry"))?;
-                return Ok(Next::Base(Base { at, gap, new_group }));
+                return Ok(Next::Base(at));
             }
         }
         let after = before.map(|b| b.index);
         let last = self.id_at(g, applied);
         let last = last.ok_or_else(|| eyre::eyre!("the last applied entry is not in the log"))?;
-        let parts: BTreeSet<SegmentHash> = segments_of(g)?.iter().copied().collect();
-        let segments: BTreeSet<SegmentHash> = parts.iter().chain(listed).copied().collect();
-        let segments: Arc<[SegmentHash]> = segments.into_iter().collect();
+        let read = segments_of(g)?;
+        let parts: BTreeSet<SegmentHash> = read.iter().chain(listed).copied().collect();
+        let segments: Arc<[SegmentHash]> = parts.iter().copied().collect();
         if let Some(dir) = &self.config.backup_dir {
             let last = self.backups_checked();
             let last = last.as_ref().and_then(|l| l.groups.get(&of.app));
             self.hold_for_backup(dir, &of.app, segments.to_vec(), last)?;
         }
-        let known = chain.parts.clone().unwrap_or_default();
+        // Not known since the start, or of a mark this piece does not go on from: it lists them all.
+        let known = chain.parts.clone().filter(|_| before == chain.mark);
+        let known = known.unwrap_or_default();
         let hashes = |of: BTreeSet<&SegmentHash>| of.into_iter().map(|h| h.to_bytes()).collect();
         let state_bytes = self.engine.state_bytes(g.id())?.unwrap_or_default();
+        let applied_at = self.applied_at(g, last, chain);
         Ok(Next::New(Box::new(New {
             gap,
-            new_group,
-            segments,
             work: Cell::new(0),
+            segments,
             before,
             last,
             added: hashes(parts.difference(&known).collect()),
@@ -1401,31 +1446,13 @@ impl Node {
                 digest_version: digests.version,
                 state_bytes,
                 state_rows: chain.rows_in(state_bytes),
-                at: self.applied_at(g, last, chain),
+                at: applied_at.at,
+                guessed: applied_at.guessed,
             },
             digests: (digests.recorded.into_iter())
                 .filter(|d| Some(d.index) > after && d.index <= applied)
                 .collect(),
         })))
-    }
-
-    /// Whether `g`, of which this node wrote nothing yet, is a new group and not one it took over:
-    /// it led it from the first entry on, or wrote for the app in the group before.
-    fn is_new(&self, of: &History, g: &AppGroup) -> bool {
-        let wrote_before = |h: &History| h.app == of.app && h.founding == of.founding;
-        if self.pieces.state().chains.keys().any(wrote_before) {
-            return true;
-        }
-        let m = g.metrics();
-        // The first is the members a group begins with, which no leader wrote.
-        match self.engine.applied_entries(g.id(), Some(0), 1) {
-            Ok(LogRead::Entries { entries, .. }) => entries.first().is_some_and(|e| {
-                e.log_id.leader_id.node_id == self.config.node_id
-                    && m.last_applied
-                        .is_some_and(|l| l.leader_id == e.log_id.leader_id)
-            }),
-            _ => false,
-        }
     }
 
     /// Writes `ready` into as many packs as it takes, and moves the marks of each once it was read
@@ -1525,7 +1552,8 @@ impl Node {
                 of: r.of.clone(),
                 committed: Some(r.committed),
                 complete: r.complete,
-                at: Some(r.at),
+                at: Some(r.applied_at.at),
+                guessed: r.applied_at.guessed,
                 confirmed_at: r.confirmed_at,
                 proof: r.proof.clone(),
                 proving: r.proving,
@@ -1685,6 +1713,13 @@ impl Node {
                 let known = self.recorded_difference(&of.app, of.group, root).await;
                 answers = known.root_index.is_some() || known.found == Found::Open;
                 (state, root) = (known.found, known.root_index.or(root));
+                // One of a group before it counts here too: its state came from there.
+                state = match self.doubt_of(&of.app, of.group) {
+                    Some(d) if d.open && is_settled(state) => Found::Open,
+                    Some(d) if is_settled(state) => (d.decided_at)
+                        .map_or(state, |decided_at_ms| Found::Closed { decided_at_ms }),
+                    _ => state,
+                };
             }
             let _group = found.insert(of.group, state);
         }
@@ -1720,11 +1755,21 @@ impl Node {
             return failed;
         };
         let _one = self.pieces.copying.lock().await;
-        for item in self.backup_groups(false) {
+        let mut due: Vec<_> = (self.backup_groups(false).into_iter())
+            .filter_map(|item| {
+                let Listed::App(app, g) = &item else {
+                    return None;
+                };
+                Some((self.history(app, g)?, item))
+            })
+            .collect();
+        // First those of which no minute can be built until then.
+        due.sort_by_key(|(of, _)| {
+            let state = self.pieces.state();
+            !state.chains.get(of).is_some_and(Chain::lacks_copy)
+        });
+        for (of, item) in due {
             let Listed::App(app, g) = &item else { continue };
-            let Some(of) = self.history(app, g) else {
-                continue;
-            };
             let uploads = self.pieces.state().uploads;
             let due = |c: &Chain| {
                 let state = self.engine.state_bytes(g.id()).ok().flatten();
@@ -1748,14 +1793,6 @@ impl Node {
 
     /// Writes a full copy of what this node has applied of `g`.
     async fn write_copy(&self, dir: &Path, of: &History, g: &AppGroup) -> eyre::Result<()> {
-        let due = {
-            let mut state = self.pieces.state();
-            let chain = state.chains.get_mut(of);
-            // A gap from here on is not in it.
-            chain.map_or((false, false), |c| {
-                (std::mem::take(&mut c.gap), std::mem::take(&mut c.new_group))
-            })
-        };
         let (wrote, proof) = match self.copy_of(dir, of, g).await {
             Ok((copy, proof)) => (Ok(copy), proof),
             Err(e) => (Err(e), None),
@@ -1769,8 +1806,6 @@ impl Node {
                     } else {
                         reason::FAILED
                     });
-                    chain.gap |= due.0;
-                    chain.new_group |= due.1;
                 }
             }
         }
@@ -1810,7 +1845,7 @@ impl Node {
         let last = self.id_at(g, index);
         let last = last.ok_or_else(|| eyre::eyre!("the state's last entry is not in the log"))?;
         let chain = self.pieces.state().chains.get(of).cloned();
-        let at = self.applied_at(g, last, &chain.unwrap_or_default());
+        let applied_at = self.applied_at(g, last, &chain.unwrap_or_default());
         let copied = off_workers(|| {
             let key = &self.cluster_key;
             // Twice through one sealed file: a copy is named by the digest of its rows.
@@ -1838,7 +1873,8 @@ impl Node {
                 digest_version: DIGEST_VERSION,
                 state_bytes: 0,
                 state_rows: 0,
-                at,
+                at: applied_at.at,
+                guessed: applied_at.guessed,
                 confirmed_at: end.filter(|end| *end <= last).map(|_| asked_at),
                 file_bytes: 0,
                 sha256: String::new(),

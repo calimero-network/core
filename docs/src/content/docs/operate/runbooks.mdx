@@ -335,8 +335,11 @@ status` then says what is wrong, beside the reasons above:
 - `failed`: the app could not be read, or no pack could be written three times in a row (log line `no
   pack of the apps' entries could be written`). Look for a full or read-only disk. The entries wait in
   the log and go into the next pack.
-- `gap`: entries left the log before they were in a pack. The node writes a full copy at once, and
-  minutes from then on can be built; those in the gap cannot.
+- `gap`: the node has no full copy that the app's packs go on from. It has just begun to write for the
+  app, or entries left the log before they were in a pack, or the copy went from the directory.
+  The node writes one at once (10 minutes after one went), and minutes from then on can be built from its files; those in the gap cannot.
+  A new app, a restored one and one with a new leader say so for a minute or two.
+  Where it stays, look for `a full copy was not written` in the log.
 - `differs`: the replicas have different states ([A replica's state differs](#a-replicas-state-differs)).
 - `notProven`: for 10 minutes no majority of the app's voters confirmed a state, or this node could not
   catch up with the system group. Look for voters that are down or far behind.
@@ -1289,7 +1292,12 @@ meroctl ops differences
 **No replica was right**, or the app was moved off every node that was
 (`409 RIGHT_SIDE_LEFT`): [restore the app](#restore-an-app) from a backup made
 before the index shown, which puts it into a new group. Then close the old group's
-record. `--none-right` before the restore answers `409 STILL_IN_GROUP`:
+record. `--none-right` before the restore answers `409 STILL_IN_GROUP`.
+
+Before you close it after any undo or restore, find out which replica the present state came from.
+If that was the wrong one, restore again, from a minute that is proven.
+Until you decide, no backup of the app counts as proven and `ops status` says `differs`, also when the restored
+state is from before the difference; `ops differences` names the earlier group:
 
 ```bash
 meroctl ops digest-difference <app> --none-right

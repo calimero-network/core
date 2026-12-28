@@ -2032,13 +2032,13 @@ impl<M: Machine> Group<M> {
         *self.applied_rx.borrow()
     }
 
-    /// How long ago this node applied the last entry it has, at least. `None`: before it started, or
-    /// it took the state from a snapshot.
+    /// The last entry this node applied, and how long ago at least. `None`: before it started, or it
+    /// took the state from a snapshot.
     #[must_use]
-    pub fn since_applied(&self) -> Option<Duration> {
+    pub fn since_applied(&self) -> Option<(types::LogId, Duration)> {
         let st =
             machine::read_applied(&self.shared).unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.applied_at.map(|at| at.elapsed())
+        st.last_applied.zip(st.applied_at.map(|at| at.elapsed()))
     }
 
     /// Whether this node leads, or has applied the committed membership that names it a voter.
@@ -2708,6 +2708,8 @@ impl<M: Machine> Group<M> {
                 if at.is_multiple_of(digest::DIGEST_EVERY) {
                     return true;
                 }
+                let ago = self.since_applied().map(|(_, ago)| ago);
+                let quiet = quiet.saturating_sub(ago.unwrap_or_default());
                 match tokio::time::timeout(quiet, applied.changed()).await {
                     Ok(Ok(())) => {}
                     Ok(Err(_)) | Err(_) => return false,

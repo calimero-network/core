@@ -6,7 +6,7 @@ use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::ops::RangeInclusive;
 
-use calimero_log::digest::DIGEST_EVERY;
+use calimero_log::digest::{DIGEST_EVERY, DIGEST_KEPT_MOST};
 use calimero_log::types::LogId;
 use calimero_log::{DigestAt, GroupId, NodeId, StateDigest};
 use futures_util::StreamExt;
@@ -214,7 +214,8 @@ fn not_led(own: &BTreeMap<GroupId, Heard>, groups: &[GroupId]) -> Vec<(GroupId, 
 }
 
 /// Ask one voter for `groups`, in their order, each with the index after which its digests are
-/// wanted, until it has said all, `post` answers `None` or it is `until`.
+/// wanted, until it has said all, `post` answers `None` or it is `until`. What it says of a group
+/// with more digests than a node keeps is left out.
 async fn ask_all<F: Future<Output = Option<DigestsAnswer>>>(
     groups: Vec<(GroupId, u64)>,
     until: Instant,
@@ -238,7 +239,9 @@ async fn ask_all<F: Future<Output = Option<DigestsAnswer>>>(
         }
         left.retain(|(g, _)| !after.contains_key(g) || answer.rest.contains(g));
         let asked = answer.groups.into_iter();
-        heard.extend(asked.filter(|(g, _)| after.contains_key(g)));
+        heard.extend(asked.filter(|(g, h)| {
+            after.contains_key(g) && h.digests.recorded.len() <= DIGEST_KEPT_MOST
+        }));
     }
     heard
 }

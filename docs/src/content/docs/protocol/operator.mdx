@@ -485,9 +485,11 @@ committed entry, and both are complete; else a build refuses it.
 **A full copy** (`backup::copy`) is `{app}/`'s own file, one at a time on a node, beside the pass. It
 is due 7 days after the first piece since the last one, or sooner when the pieces are larger than ten
 times the state (at least 256 MiB, at most 10 GiB) or are much work to replay; at once after a gap,
-for a new group and where the digest's version changed; and a day after one that was never proven,
-once a later state is. It is begun only where 5 % of the disk stay free after it, as whole states are. A node that begins to write for
-an app waits 10 minutes with the first. An app that wrote nothing gets none, unless its last copy is gone from the directory or of
+where the node has none of the app's log yet, and where the digest's version changed; and a day after one that was never proven,
+once a later state is. It is begun only where 5 % of the disk stay free after it, as whole states are.
+Copies the pieces wait for are written before the others.
+One that went from the directory is written again 10 minutes later.
+An app that wrote nothing gets none, unless its last copy is gone from the directory or of
 another digest version. A copy of a state that has a good one already is not written again.
 
 A copy is of an entry whose number is a multiple of 16, as every replica keeps the digest of those, or of
@@ -504,13 +506,19 @@ So each row also says what stands against the app's proofs, its `doubt`: the low
 A proof names the last decision its node knew of.
 A proof of an entry before `from` stays good; one of a later entry counts only while no difference is open and when it names the last decision.
 Decisions are compared as root's log orders them, never by a node's clock.
+After an undo or a restore the app runs in a new group, whose state came from the group before.
+So a difference in an earlier group also counts in the later ones, from their first entry on, until the operator decides on it there.
+This holds up the proofs too when the restored state is from before the difference.
+A proof says that the replicas have had the same state since the group began, not that the state it began with was right.
 A doubt that changed gives the app a row in the next pack, also when it wrote nothing.
 
 A row says that the log was complete only when a majority of the voters confirmed where it ends. A
 leader cut off from them goes on writing, and none of those minutes can be built from its packs.
 
 When the log no longer reaches back to the mark, the app has a gap: the next piece begins at the
-oldest entry there is, or after the last applied one when the state did not come from the log. A group that the node drops while it writes for it, after a restore, an undo
+oldest entry there is, or after the last applied one when the state did not come from the log.
+Its status is `gap` until a full copy holds the entry the pieces go on after, and so is that of an app of which the node has no full copy yet: no minute can be built from its files before.
+A node that wrote whole states of an app goes on with them beside the pieces until that first copy is written. A group that the node drops while it writes for it, after a restore, an undo
 or a move, gets a last piece first, for 30 seconds at most.
 
 `GET /ops/status` tells `index` and `writtenAt` of the app's last piece, and in `backup.pieces` the
@@ -570,7 +578,7 @@ Where a copy or a pack shows a later entry of the minute, the state goes up to t
 
 A file in `pieces/` whose name has another form is not opened: `unread` counts those files and does not repeat their names.
 
-For each app a pack says when the node applied the app's last entry, up to when it knows that nothing came after
+For each app a pack says when the node applied the app's last entry (`guessed` where it knows only by when at the latest), up to when it knows that nothing came after
 it, and whether the state is proven, not yet proven, or differs between the replicas.
 The times are by the clock of the node that wrote the pack.
 Where two nodes give one entry different times, the later counts.
