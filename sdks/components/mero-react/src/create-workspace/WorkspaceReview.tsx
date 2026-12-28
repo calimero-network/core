@@ -13,7 +13,8 @@ import {
   actionGroups,
   codeLine,
   dataStatements,
-  exceptions,
+  openAccess,
+  outsideHosts,
   rawFacts,
   shortSigner,
   summarize,
@@ -240,19 +241,24 @@ function Diverged({ divergence }: { divergence: "release" | "code" }) {
 }
 
 const STATUS: Record<ShieldKind, string> = { verified: "Verified", checking: "Checking…", unsealed: "Not sealed", refused: "Refused" };
+const AS_LISTED = "As this test server lists the app:";
 /** Summary lines that the exceptions under "Your data" already name. */
 const IN_EXCEPTIONS = new Set<SummaryLine["id"]>(["public", "publicCalls", "outside"]);
 
 /** The visible review: the app, where it runs, what happens to the data and what the app can do. Everything else waits under Technical details. */
-function ReviewBody({ review, release, cluster, noun }: { review: Review; release: ReviewRelease | UnreleasedApp; cluster?: string; noun: string }) {
+function ReviewBody({ review, release, cluster, noun, publicAccess }: { review: Review; release: ReviewRelease | UnreleasedApp; cluster?: string; noun: string; publicAccess?: string }) {
   const { client, state, loaded, retry } = review;
   const view = describeShield(state, { code: null });
   const card = loaded.status === "ready" ? loaded.card : null;
   const sealed = view.kind === "verified";
   const nodeRelease = state.status === "verified" && !state.mock ? state.release : undefined;
   const code = card ? codeLine(card, null, sealed) : null;
-  const risks = card ? exceptions(card, sealed) : [];
-  const summary = card ? summarize(card, sealed).filter((line) => !(risks.length > 0 && IN_EXCEPTIONS.has(line.id))) : [];
+  const open = card ? openAccess(card) : [];
+  const hosts = card ? outsideHosts(card, sealed) : [];
+  const explained = open.length > 0 && publicAccess;
+  const risks = explained ? hosts : [...open, ...hosts];
+  const summary = card ? summarize(card, sealed).filter((line) => !(open.length + hosts.length > 0 && IN_EXCEPTIONS.has(line.id))) : [];
+  const nothingToSay = !!card?.abi && summary.length === 0;
   const statements = dataStatements(view.kind, "creator", noun);
   const unreleased = loaded.status === 'none';
   const unknown = unreleased
@@ -317,10 +323,29 @@ function ReviewBody({ review, release, cluster, noun }: { review: Review; releas
                 <span>{view.sub}</span>
               </p>
             )}
-            {risks.length > 0 && (
+            {open.length + hosts.length > 0 && (
               <>
-                {!sealed && <p className="mero-cw-review__muted">As this test server lists the app:</p>}
+                {!sealed && risks.length > 0 && <p className="mero-cw-review__muted">{AS_LISTED}</p>}
                 <ul className="mero-cw-review__except">
+                  {explained && (
+                    <li>
+                      <Icon name="warn" />
+                      <div>
+                        <span data-publisher="">{publicAccess}</span>
+                        <details className="mero-cw-review__more">
+                          <summary>
+                            <span>{`Show details (${open.length})`}</span>
+                          </summary>
+                          {!sealed && <p className="mero-cw-review__sub">{AS_LISTED}</p>}
+                          <ul>
+                            {open.map((text) => (
+                              <li key={text}>{text}</li>
+                            ))}
+                          </ul>
+                        </details>
+                      </div>
+                    </li>
+                  )}
                   {risks.map((text) => (
                     <li key={text}>
                       <Icon name="warn" />
@@ -335,32 +360,34 @@ function ReviewBody({ review, release, cluster, noun }: { review: Review; releas
         )}
       </Section>
 
-      <Section title="What it can do">
-        {loaded.status === "loading" && (
-          <p className="mero-cw-review__muted" role="status">
-            Loading what this app can do…
-          </p>
-        )}
-        {loaded.status === "error" && <p className="mero-cw-review__muted">Not available until the review loads.</p>}
-        {unreleased && <p className="mero-cw-review__muted">This app has no published release yet, so there is no signed review to show.</p>}
-        {loaded.status === "refused" && <p className="mero-cw-review__muted">Not available: this node did not pass its check.</p>}
-        {card && summary.length > 0 && (
-          <ul className="mero-cw-review__sum">
-            {summary.map((line) => (
-              <li key={line.id} data-tone={line.tone}>
-                <span className="mero-cw-review__ic">
-                  <Icon name={SUMMARY_ICON(line)} />
-                </span>
-                <span className="mero-cw-review__tx">
-                  <b>{line.title}</b>
-                  <span>{line.detail}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {card && !card.abi && <p className="mero-cw-review__muted">This app publishes no action list.</p>}
-      </Section>
+      {!nothingToSay && (
+        <Section title="What it can do">
+          {loaded.status === "loading" && (
+            <p className="mero-cw-review__muted" role="status">
+              Loading what this app can do…
+            </p>
+          )}
+          {loaded.status === "error" && <p className="mero-cw-review__muted">Not available until the review loads.</p>}
+          {unreleased && <p className="mero-cw-review__muted">This app has no published release yet, so there is no signed review to show.</p>}
+          {loaded.status === "refused" && <p className="mero-cw-review__muted">Not available: this node did not pass its check.</p>}
+          {card && summary.length > 0 && (
+            <ul className="mero-cw-review__sum">
+              {summary.map((line) => (
+                <li key={line.id} data-tone={line.tone}>
+                  <span className="mero-cw-review__ic">
+                    <Icon name={SUMMARY_ICON(line)} />
+                  </span>
+                  <span className="mero-cw-review__tx">
+                    <b>{line.title}</b>
+                    <span>{line.detail}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {card && !card.abi && <p className="mero-cw-review__muted">This app publishes no action list.</p>}
+        </Section>
+      )}
 
       <section className="mero-cw-review__tech" aria-label="Technical details">
         <details className="mero-cw-review__more">
@@ -441,6 +468,8 @@ export interface WorkspaceReviewProps {
   local?: boolean;
   /** What is being created, in the sentences around the review. Default `workspace`. */
   noun?: string;
+  /** The app's own sentence for what works in it without signing in: shown over the list of its public methods, which stays one click away. */
+  publicAccess?: string;
   /** The package release the workspace will run. */
   release: ReviewRelease | UnreleasedApp;
   /** The workspace is being created: both buttons wait. */
@@ -457,7 +486,7 @@ export interface WorkspaceReviewProps {
  * card and the node's own check. Read by the person before "Create workspace",
  * which stays disabled while the node has refused its check.
  */
-export function WorkspaceReview({ client, cluster, noun = "workspace", release, creating = false, disabled = false, onBack, onCreate }: WorkspaceReviewProps) {
+export function WorkspaceReview({ client, cluster, noun = "workspace", publicAccess, release, creating = false, disabled = false, onBack, onCreate }: WorkspaceReviewProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), []);
   const review = useReview(client, release);
@@ -468,7 +497,7 @@ export function WorkspaceReview({ client, cluster, noun = "workspace", release, 
         Review before creating
       </h2>
       <p className="mero-cw-review__lede">{`What this app can do with your ${noun}, and where it runs.`}</p>
-      <ReviewBody review={review} release={release} cluster={cluster} noun={noun} />
+      <ReviewBody review={review} release={release} cluster={cluster} noun={noun} publicAccess={publicAccess} />
       {refused && <p className="mero-cw-review__muted" role="note">Create is unavailable: this node did not pass its check.</p>}
       <div className="mero-cw-review__buttons">
         <button type="button" className="mero-cw-review__btn" disabled={creating} onClick={onBack}>
