@@ -20,11 +20,22 @@ pub const MAX_EVENT_STREAMS_PER_ACCOUNT: usize = 64;
 /// quarter of [`MAX_EVENT_STREAMS`], so the subscribers of one app leave room for the others.
 pub const MAX_EVENT_STREAMS_PER_APP: usize = MAX_EVENT_STREAMS / 4;
 
+/// The most presence streams the visitors of one public link hold open on one node, besides the
+/// share of callers without an account they count toward
+/// ([Visitors](https://calimero-network.github.io/core/protocol/presence/#visitors)).
+pub const MAX_VISITOR_STREAMS_PER_LINK: usize = 256;
+
+/// The most presence streams one visitor (a link and a key) holds open on one node.
+pub const MAX_STREAMS_PER_VISITOR: usize = 4;
+
 /// Which share a refused stream would have gone past.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Full {
-    /// The account's ([`MAX_EVENT_STREAMS_PER_ACCOUNT`]).
+    /// The account's ([`MAX_EVENT_STREAMS_PER_ACCOUNT`]), or the share of callers without one.
     Account,
+    /// A visitor's ([`MAX_STREAMS_PER_VISITOR`]) or its link's
+    /// ([`MAX_VISITOR_STREAMS_PER_LINK`]).
+    Visitor,
     /// The app's ([`MAX_EVENT_STREAMS_PER_APP`]).
     App,
     /// The node's ([`MAX_EVENT_STREAMS`]).
@@ -40,6 +51,10 @@ struct Counts {
     by_app: HashMap<String, usize>,
     /// Streams of callers without an account, by app; entries only while one is open.
     anonymous: HashMap<String, usize>,
+    /// Visitors' streams by link, and by link and key (`link key`); entries only while one is
+    /// open. Each is also one of `anonymous`.
+    by_link: HashMap<String, usize>,
+    by_visitor: HashMap<String, usize>,
 }
 
 /// The shares of streams allowed: node, account, app, callers without an account per app, and
@@ -121,8 +136,41 @@ impl EventStreams {
         account: Option<&str>,
         app: &str,
     ) -> Result<StreamSlot, Full> {
+        self.take_as(shares, account, None, app)
+    }
+
+    /// A slot for one stream of the visitor `key` of public link `link` on `app`: at most
+    /// [`MAX_STREAMS_PER_VISITOR`] for it and [`MAX_VISITOR_STREAMS_PER_LINK`] for its link,
+    /// each also one of the share of callers without an account.
+    ///
+    /// # Errors
+    /// [`Full::Visitor`], or the share past which a caller without an account would go.
+    pub fn take_visitor(
+        self: &Arc<Self>,
+        link: &str,
+        key: &str,
+        app: &str,
+    ) -> Result<StreamSlot, Full> {
+        self.take_as(self.1, None, Some((link, key)), app)
+    }
+
+    fn take_as(
+        self: &Arc<Self>,
+        shares: Shares,
+        account: Option<&str>,
+        visitor: Option<(&str, &str)>,
+        app: &str,
+    ) -> Result<StreamSlot, Full> {
         let (node, per_account, per_app, per_anonymous, anonymous_node) = shares;
         let mut c = self.counts();
+        let visitor = visitor.map(|(link, key)| (link.to_owned(), format!("{link} {key}")));
+        if let Some((link, id)) = &visitor {
+            if c.by_link.get(link).copied().unwrap_or(0) >= MAX_VISITOR_STREAMS_PER_LINK
+                || c.by_visitor.get(id).copied().unwrap_or(0) >= MAX_STREAMS_PER_VISITOR
+            {
+                return Err(Full::Visitor);
+            }
+        }
         let (held, share) = match account {
             Some(a) => (c.by_account.get(a), per_account),
             None => (c.anonymous.get(app), per_anonymous),
@@ -145,9 +193,14 @@ impl EventStreams {
             None => (&mut c.anonymous, app),
         };
         *by.0.entry(by.1.to_owned()).or_default() += 1;
+        if let Some((link, id)) = &visitor {
+            *c.by_link.entry(link.clone()).or_default() += 1;
+            *c.by_visitor.entry(id.clone()).or_default() += 1;
+        }
         Ok(StreamSlot {
             streams: Arc::clone(self),
             account: account.map(str::to_owned),
+            visitor,
             app: app.to_owned(),
         })
     }
@@ -157,6 +210,8 @@ impl EventStreams {
 pub struct StreamSlot {
     streams: Arc<EventStreams>,
     account: Option<String>,
+    /// A visitor's: its link, and its link and key.
+    visitor: Option<(String, String)>,
     app: String,
 }
 
@@ -179,6 +234,10 @@ impl Drop for StreamSlot {
         match &self.account {
             Some(a) => release(&mut c.by_account, a),
             None => release(&mut c.anonymous, &self.app),
+        }
+        if let Some((link, id)) = &self.visitor {
+            release(&mut c.by_link, link);
+            release(&mut c.by_visitor, id);
         }
     }
 }
@@ -260,6 +319,35 @@ mod tests {
             .expect("an account still starts");
         drop(anon);
         let _again = s.take(None, "app4").expect("the dropped slots are back");
+    }
+
+    #[test]
+    fn a_visitor_and_a_link_have_shares_of_their_own_inside_the_anonymous_one() {
+        let s = Arc::new(EventStreams::default());
+        let held: Vec<_> = (0..MAX_STREAMS_PER_VISITOR)
+            .map(|_| s.take_visitor("l1", "k1", "app").expect("within its share"))
+            .collect();
+        assert_eq!(s.take_visitor("l1", "k1", "app").err(), Some(Full::Visitor));
+        let _other = s
+            .take_visitor("l1", "k2", "app")
+            .expect("another visitor of the link");
+        let link: Vec<_> = (0..MAX_VISITOR_STREAMS_PER_LINK)
+            .map(|n| {
+                s.take_visitor("l2", &format!("k{n}"), "app")
+                    .expect("within the link's share")
+            })
+            .collect();
+        assert_eq!(
+            s.take_visitor("l2", "late", "app").err(),
+            Some(Full::Visitor)
+        );
+        drop(held);
+        drop(link);
+        let _again = s
+            .take_visitor("l1", "k1", "app")
+            .expect("the dropped slots are back");
+        assert_eq!(s.counts().by_link.len(), 1);
+        assert_eq!(s.counts().anonymous.get("app"), Some(&2));
     }
 
     #[test]

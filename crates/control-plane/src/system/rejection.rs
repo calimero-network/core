@@ -71,6 +71,8 @@ pub enum RejectionKind {
     OneApproval,
     /// `409 APPROVAL_PENDING`: [`super::APPROVAL_PENDING`].
     ApprovalPending,
+    /// `409 JOINT_ACCOUNTS_OFF`: [`super::JOINT_ACCOUNTS_OFF`].
+    JointAccountsOff,
     /// `409 AUTO_UPDATE_REFUSED`: [`super::AUTO_UPDATE_REFUSED`].
     AutoUpdateRefused,
     /// `409 HOLD_NOT_OVER`: [`super::HOLD_NOT_OVER`].
@@ -107,6 +109,12 @@ pub enum RejectionKind {
     LineageOlderRelease,
     /// `409 OPERATOR_SECRET_VERSION`: [`super::OPERATOR_SECRET_VERSION`].
     OperatorSecretVersion,
+    /// `409 CHANGE_PENDING`: [`super::CHANGE_PENDING`].
+    ChangePending,
+    /// `409 CHANGE_NOT_READY`: [`super::CHANGE_NOT_READY`].
+    ChangeNotReady,
+    /// `403 PASSKEY_TOO_NEW`: [`super::PASSKEY_TOO_NEW`].
+    PasskeyTooNew,
 }
 
 impl RejectionKind {
@@ -136,6 +144,7 @@ impl RejectionKind {
         Self::UpgradeClassMismatch,
         Self::OneApproval,
         Self::ApprovalPending,
+        Self::JointAccountsOff,
         Self::AutoUpdateRefused,
         Self::HoldNotOver,
         Self::RestorePointRequired,
@@ -154,6 +163,9 @@ impl RejectionKind {
         Self::OutsideLineage,
         Self::LineageOlderRelease,
         Self::OperatorSecretVersion,
+        Self::ChangePending,
+        Self::ChangeNotReady,
+        Self::PasskeyTooNew,
     ];
 
     /// The code the API answers it with, and `apply`'s answer carries.
@@ -184,6 +196,7 @@ impl RejectionKind {
             Self::UpgradeClassMismatch => "UPGRADE_CLASS_MISMATCH",
             Self::OneApproval => "ONE_APPROVAL",
             Self::ApprovalPending => "APPROVAL_PENDING",
+            Self::JointAccountsOff => "JOINT_ACCOUNTS_OFF",
             Self::AutoUpdateRefused => "AUTO_UPDATE_REFUSED",
             Self::HoldNotOver => "HOLD_NOT_OVER",
             Self::RestorePointRequired => "RESTORE_POINT_REQUIRED",
@@ -202,6 +215,9 @@ impl RejectionKind {
             Self::OutsideLineage => "OUTSIDE_LINEAGE",
             Self::LineageOlderRelease => "LINEAGE_OLDER_RELEASE",
             Self::OperatorSecretVersion => "OPERATOR_SECRET_VERSION",
+            Self::ChangePending => "CHANGE_PENDING",
+            Self::ChangeNotReady => "CHANGE_NOT_READY",
+            Self::PasskeyTooNew => "PASSKEY_TOO_NEW",
         }
     }
 
@@ -216,7 +232,8 @@ impl RejectionKind {
             | Self::TeamNotSeen
             | Self::InviteCreatorLacks
             | Self::OperatorManaged
-            | Self::NotHandingOver => 403,
+            | Self::NotHandingOver
+            | Self::PasskeyTooNew => 403,
             Self::UndeclaredSecret | Self::NotFound | Self::NoTransfer => 404,
             Self::QuotaExceeded => 429,
             Self::ReleaseDeadline
@@ -231,6 +248,7 @@ impl RejectionKind {
             | Self::UpgradeClassMismatch
             | Self::OneApproval
             | Self::ApprovalPending
+            | Self::JointAccountsOff
             | Self::AutoUpdateRefused
             | Self::HoldNotOver
             | Self::RestorePointRequired
@@ -246,7 +264,9 @@ impl RejectionKind {
             | Self::OffersNotUsable
             | Self::OutsideLineage
             | Self::LineageOlderRelease
-            | Self::OperatorSecretVersion => 409,
+            | Self::OperatorSecretVersion
+            | Self::ChangePending
+            | Self::ChangeNotReady => 409,
         }
     }
 
@@ -441,7 +461,7 @@ mod tests {
     /// `node::rejected` answered for it when it matched the message.
     #[test]
     fn each_named_refusal_keeps_its_status_and_code() {
-        let named: [(&Rejection, u16, &str); 38] = [
+        let named: [(&Rejection, u16, &str); 39] = [
             (&system::NOT_A_DEPLOYER, 403, "DEPLOY_NOT_GRANTED"),
             (&system::GUESTS_NOT_ALLOWED, 409, "GUESTS_NOT_ALLOWED"),
             (&system::CANNOT_GRANT_UNHELD, 403, "CANNOT_GRANT_UNHELD"),
@@ -475,6 +495,7 @@ mod tests {
             ),
             (&system::ONE_APPROVAL, 409, "ONE_APPROVAL"),
             (&system::APPROVAL_PENDING, 409, "APPROVAL_PENDING"),
+            (&system::JOINT_ACCOUNTS_OFF, 409, "JOINT_ACCOUNTS_OFF"),
             (&system::AUTO_UPDATE_REFUSED, 409, "AUTO_UPDATE_REFUSED"),
             (&system::HOLD_NOT_OVER, 409, "HOLD_NOT_OVER"),
             (

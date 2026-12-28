@@ -71,6 +71,12 @@ pub struct EventOut {
     pub kind: String,
     pub data: Value,
     pub audience: Audience,
+    /// The key of the public link visitor whose run emitted a `caller` event: the leader sets
+    /// it only once the cluster version brings `visitorEvents`, so an older replica never
+    /// meets it
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
 }
 
 /// What running an invocation produced, as the log stores it.
@@ -207,13 +213,23 @@ pub struct FileMark {
     pub content_type: Option<String>,
 }
 
-/// The byte body of a call: its file's mark and the account that sent it. The entry that
-/// carries it records the file and charges its bytes; a call that did not end `Ok` carries none.
+/// The byte body of a call: its file's mark and who sent it. The entry that carries it records
+/// the file and charges its bytes; a call that did not end `Ok` carries none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallBody {
     pub mark: FileMark,
+    /// Who the file is recorded as sent by: an account (a person's body, or an API key's), the
+    /// public link a visitor sent it through ([`link_uploader`]), or the app or job a ref came
+    /// from (`app:`, `job:`).
     pub uploader: String,
+    /// For a body a public link's visitor sent: the visitor's key, the link being the
+    /// `uploader`. Absent for every other body, so an account's entry is written as before and
+    /// one logged before reads unchanged; carried only once the cluster version brings
+    /// `visitorBodies`
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
     /// For a delivered ref: the apps its bytes came from, the sending app among them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
@@ -221,6 +237,13 @@ pub struct CallBody {
     /// record's sources and is charged nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub known: bool,
+}
+
+/// The uploader a public link's visitors' bodies are recorded and budgeted under: the link,
+/// never the visitor's key, which a visitor mints for free.
+#[must_use]
+pub fn link_uploader(link: &str) -> String {
+    format!("link:{link}")
 }
 
 impl FileMark {
@@ -470,6 +493,7 @@ impl Outcome {
                 kind: e.name,
                 data,
                 audience: crate::types::audience_of(e.audience),
+                visitor: None,
             });
         }
         let mut sent = Vec::with_capacity(xcalls.len());
@@ -620,6 +644,10 @@ pub struct CallEntry {
     /// carries app data: the idempotency record keeps them, so a replay is judged on the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened: Option<Vec<String>>,
+    /// The entry was written under the logged version that brings `Feature::RingReplayEvents`:
+    /// a `node:` key's record keeps where the call's events sit in the event ring, not a copy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ring_events: bool,
     /// The app a person's call came through (`CallRequest::via`), as the leader ran it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
@@ -997,6 +1025,19 @@ struct IdemRecord {
     opened: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     logged: bool,
+    /// Where the answer's events sit in the app's event ring, when the record keeps that and not
+    /// a copy of them (`applied.events` is then empty): a `node:` key's record of an entry marked
+    /// `ring_events`. A replay reads them back from the ring
+    /// ([Idempotency](https://calimero-network.github.io/core/protocol/write-path/#idempotency)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ring: Option<RingSpan>,
+}
+
+/// A run of events in the app's event ring: the first's position and how many.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct RingSpan {
+    first: u64,
+    count: u32,
 }
 
 /// What an idempotency key was spent on: the answer, the byte body's hash, the call's
@@ -1339,8 +1380,22 @@ impl AppMachine {
         let group = self.state.kv.group()?;
         let raw = group.get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
         let record = crate::stored::read::<IdemRecord>(&raw).ok()?;
+        let mut applied = record.applied;
+        if let Some(span) = record.ring {
+            let index = applied.index;
+            applied.events = (self.ring_events(span.first, span.count))
+                .into_iter()
+                .filter(|rec| rec.index == index)
+                .map(|rec| EventOut {
+                    kind: rec.kind,
+                    data: rec.data,
+                    audience: rec.audience.unwrap_or(Audience::All),
+                    visitor: rec.visitor,
+                })
+                .collect();
+        }
         Some(Spent {
-            applied: record.applied,
+            applied,
             body_hash: record.body_hash,
             call_hash: record.call_hash,
             opened: record.opened,
@@ -1419,6 +1474,7 @@ impl AppMachine {
                     accounts: vec![account.to_owned()],
                 }),
                 caller: Some(account.to_owned()),
+                visitor: None,
             },
         );
     }
@@ -1619,6 +1675,7 @@ impl AppMachine {
                         data: e.data.clone(),
                         audience: Some(e.audience.clone()),
                         caller: caller.map(str::to_owned),
+                        visitor: e.visitor.clone(),
                     },
                 );
             }
@@ -1648,18 +1705,29 @@ impl AppMachine {
         caller: &Caller,
         key: &str,
         (applied, body_hash, call_hash): (&Applied, Option<String>, Option<String>),
-        (opened, logged): (Option<&[String]>, bool),
+        (opened, logged, ring_events): (Option<&[String]>, bool, bool),
     ) {
         let id = idem_key(caller, key);
         // The class (and so the TTL) is the call's key's prefix.
         let class = idempotency::class_of(key);
+        let mut applied = applied.clone();
+        // A `node:` key serves quick retries, the node's own or an SDK's (`node:c-…`), so its record
+        // points at the ring's events; a retry after the ring dropped them answers without them.
+        let ring = (ring_events && class == 1)
+            .then(|| self.ring_span(applied.events.len()))
+            .flatten()
+            .map(|(first, count)| RingSpan { first, count });
+        if ring.is_some() {
+            applied.events = Vec::new();
+        }
         let record = IdemRecord {
-            applied: applied.clone(),
+            applied,
             expires_ms: ts_ms.saturating_add(idempotency::ttl_ms(class)),
             body_hash,
             call_hash,
             opened: opened.map(<[String]>::to_vec),
             logged,
+            ring,
         };
         match crate::stored::row(&record) {
             Ok(v) => idempotency::record(
@@ -1771,7 +1839,7 @@ impl AppMachine {
                 &Caller::System,
                 key,
                 (applied, None, None),
-                (None, false),
+                (None, false, false),
             );
         }
     }
@@ -2034,7 +2102,11 @@ impl AppMachine {
                         call.body_hash.clone(),
                         Some(call_hash(&call.method, &call.args)),
                     );
-                    let opened = (call.opened.as_deref(), call.egressed.is_some());
+                    let opened = (
+                        call.opened.as_deref(),
+                        call.egressed.is_some(),
+                        call.ring_events,
+                    );
                     self.remember_component(tx, call.ts_ms, &call.caller, key, spent, opened);
                 }
                 if let (Some(e), false) = (&call.egressed, a.conflict) {
@@ -2522,13 +2594,7 @@ impl host::Directory for SysDirectory {
     /// release created with it) hold this one, as the system state stands. An attached app
     /// is no member; an instance deleted since names none.
     fn unit_of(&self) -> Option<String> {
-        self.with(|s, a| {
-            s.apps
-                .records
-                .values()
-                .find(|p| p.app_id != a.app_id && p.links.values().any(|l| *l == a.app_id))
-                .map(|p| p.app_id.clone())
-        })
+        self.with(|s, a| s.unit_parent(&a.app_id).map(str::to_owned))
     }
 
     /// The scope of `account`'s grant ([`crate::system::SystemState::grant_scope`]), as JSON
@@ -2844,6 +2910,7 @@ mod tests {
                     body_hash: None,
                     egressed: None,
                     opened: None,
+                    ring_events: false,
                     via: None,
                     max_usage: None,
                     method: "addNote".into(),
@@ -3105,6 +3172,7 @@ mod tests {
                 body_hash: None,
                 egressed: None,
                 opened: None,
+                ring_events: false,
                 via: None,
                 max_usage: None,
                 method: "m".into(),
@@ -3344,6 +3412,7 @@ mod tests {
             body_hash: None,
             egressed: None,
             opened: None,
+            ring_events: false,
             via: None,
             max_usage: None,
             method: "m".into(),
@@ -3607,6 +3676,7 @@ mod tests {
             call_hash: Some("h".into()),
             opened: None,
             logged: false,
+            ring: None,
         };
         let prev = PrevRecord {
             applied,
@@ -3671,6 +3741,54 @@ mod tests {
         }
         assert!(!r.apply(2, &current).conflict);
         assert_eq!(held(&r), [fid(1)]);
+    }
+
+    /// A call body as entries logged it before visitors' bodies (no `visitor`) reads unchanged,
+    /// and an account's body is written in the same bytes as then; a visitor's carries its key.
+    #[test]
+    fn a_call_body_logged_before_visitors_bodies_reads_unchanged() {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Before {
+            mark: FileMark,
+            uploader: String,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            sources: Vec<String>,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            known: bool,
+        }
+        let before = Before {
+            mark: FileMark::fixture(1, 5),
+            uploader: "acct".into(),
+            sources: Vec::new(),
+            known: true,
+        };
+        let logged = crate::stored::entry(&before).unwrap();
+        let read: CallBody = crate::stored::read(&logged).unwrap();
+        assert_eq!(
+            read,
+            CallBody {
+                mark: FileMark::fixture(1, 5),
+                uploader: "acct".into(),
+                visitor: None,
+                sources: Vec::new(),
+                known: true,
+            }
+        );
+        assert_eq!(
+            crate::stored::entry(&read).unwrap(),
+            logged,
+            "the same bytes"
+        );
+        let visitor = CallBody {
+            uploader: link_uploader("l1"),
+            visitor: Some("k1".into()),
+            ..read
+        };
+        let again: CallBody =
+            crate::stored::read(&crate::stored::entry(&visitor).unwrap()).unwrap();
+        assert_eq!(again, visitor);
+        assert_eq!(again.uploader, "link:l1");
     }
 
     /// An app entry this replica cannot decode (a later release's command) fails its
@@ -4557,6 +4675,133 @@ mod tests {
                 "{key}: a caller's record was evicted by node: keys"
             );
         }
+    }
+
+    /// A call with `key` and two events of `bytes` each, its entry marked `ring_events` or not.
+    fn call_with_events(base: u64, key: &str, bytes: usize, ring_events: bool) -> Vec<u8> {
+        let mut cmd: ComponentCmd = decode_entry(&call(base, Some(key), Vec::new())).unwrap();
+        if let ComponentCmd::Call(c) = &mut cmd {
+            c.ring_events = ring_events;
+            c.outcome.events = (0..2)
+                .map(|n| EventOut {
+                    kind: format!("Set{n}"),
+                    data: json!({ "value": "v".repeat(bytes) }),
+                    audience: Audience::All,
+                    visitor: None,
+                })
+                .collect();
+        }
+        encode_entry(&cmd)
+    }
+
+    /// The stored idempotency record of account `a`'s `key`.
+    fn stored_record(r: &Rig, key: &str) -> IdemRecord {
+        let who = Caller::Account {
+            account: "a".into(),
+        };
+        let group = r.machine.state.kv.group().unwrap();
+        let raw = group
+            .get_hidden(rows::CIDEM, idem_key(&who, key).as_bytes())
+            .unwrap();
+        crate::stored::read(&raw).unwrap()
+    }
+
+    fn replayed_events(r: &Rig, key: &str) -> Vec<String> {
+        let who = Caller::Account {
+            account: "a".into(),
+        };
+        let applied = r.machine.component_replay(&who, key).unwrap();
+        applied.events.iter().map(|e| e.kind.clone()).collect()
+    }
+
+    /// A `node:` key's record of an entry marked `ring_events` keeps where the call's events
+    /// sit in the event ring, not a second copy of them, and its replay answers the same events,
+    /// read back from the ring. Each event is then stored once
+    /// ([Idempotency](https://calimero-network.github.io/core/protocol/write-path/#idempotency)).
+    #[test]
+    fn a_node_keys_record_points_at_the_event_ring_and_replays_its_events() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &call_with_events(1, "node:c-old", 1_000, false));
+        let _b = r.apply(3, &call_with_events(2, "node:c-new", 1_000, true));
+        // A later call's events, so the replay must pick out its own.
+        let _c = r.apply(4, &call_with_events(3, "node:c-next", 1_000, true));
+
+        let old = stored_record(&r, "node:c-old");
+        assert_eq!(
+            old.applied.events.len(),
+            2,
+            "an unmarked entry keeps its copy"
+        );
+        assert_eq!(old.ring, None);
+        let new = stored_record(&r, "node:c-new");
+        assert!(new.applied.events.is_empty(), "the copy is gone");
+        assert_eq!(new.ring, Some(RingSpan { first: 2, count: 2 }));
+        let size = |rec: &IdemRecord| crate::stored::row(rec).unwrap().len();
+        assert!(
+            size(&new) + 2_000 < size(&old),
+            "{} bytes against {}",
+            size(&new),
+            size(&old)
+        );
+
+        assert_eq!(replayed_events(&r, "node:c-new"), ["Set0", "Set1"]);
+        assert_eq!(replayed_events(&r, "node:c-next"), ["Set0", "Set1"]);
+        let applied = r
+            .machine
+            .component_replay(
+                &Caller::Account {
+                    account: "a".into(),
+                },
+                "node:c-new",
+            )
+            .unwrap();
+        assert_eq!(applied.index, 3);
+        assert_eq!(
+            applied.events[0].data["value"].as_str().unwrap().len(),
+            1_000
+        );
+    }
+
+    /// A retry that comes after the event ring dropped the call's events still answers the call's
+    /// status and index, with only the events the ring holds, never another call's.
+    #[test]
+    fn a_node_keys_replay_answers_without_the_events_the_ring_dropped() {
+        let mut r = Rig::new();
+        let later = |base: u64, key: &str, count: usize| {
+            let mut cmd: ComponentCmd =
+                decode_entry(&call_with_events(base, key, 1, true)).unwrap();
+            if let ComponentCmd::Call(c) = &mut cmd {
+                c.outcome.events = vec![c.outcome.events[0].clone(); count];
+            }
+            encode_entry(&cmd)
+        };
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &call_with_events(1, "node:c-early", 1, true));
+
+        let _b = r.apply(3, &later(2, "node:c-fill", crate::app::EVENT_RING - 1));
+        assert_eq!(replayed_events(&r, "node:c-early"), ["Set1"]);
+
+        let _c = r.apply(4, &later(3, "node:c-last", 1));
+        assert!(replayed_events(&r, "node:c-early").is_empty());
+        let who = Caller::Account {
+            account: "a".into(),
+        };
+        let applied = r.machine.component_replay(&who, "node:c-early").unwrap();
+        assert_eq!((applied.status, applied.index), (Status::Ok, 2));
+    }
+
+    /// A caller's own key keeps its copy of the events even on a marked entry: its record lives
+    /// 24 hours, past what the event ring holds.
+    #[test]
+    fn a_callers_record_keeps_its_events_on_a_marked_entry() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &call_with_events(1, "mine", 10, true));
+        let rec = stored_record(&r, "mine");
+        assert_eq!(rec.applied.events.len(), 2);
+        assert_eq!(rec.ring, None);
+        assert_eq!(replayed_events(&r, "mine"), ["Set0", "Set1"]);
     }
 
     /// The idempotency cap never takes a class below its floor. A burst of keyless

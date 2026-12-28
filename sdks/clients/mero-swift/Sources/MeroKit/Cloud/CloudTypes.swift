@@ -425,9 +425,11 @@ public struct AccountInfo: Sendable, Equatable {
 /// read without a session, so an app can say "invite only" before any
 /// passkey prompt. (== mero-js `SignUpPolicy`.)
 public struct SignUpPolicy: Codable, Sendable, Equatable {
-    /// `open` (anyone), `invite` (an organization or sign-up invite), `closed` (a sign-up invite only).
+    /// `open` (anyone), `deployments` (through a deployment whose sign-up setting admits it, or an
+    /// invite), `invite` (an organization or sign-up invite), `closed` (a sign-up invite only).
     public enum Policy: String, Codable, Sendable, Equatable {
         case open
+        case deployments
         case invite
         case closed
     }
@@ -439,12 +441,19 @@ public struct SignUpPolicy: Codable, Sendable, Equatable {
     public var signUpInvites: Bool
     /// Whether a sign-up without an invite is refused.
     public var inviteRequired: Bool
+    /// Under `deployments`: a sign-up names a deployment whose sign-up setting admits it, or
+    /// carries an invite. Absent on other policies and on older nodes.
+    public var deploymentRequired: Bool?
 
-    public init(policy: Policy, orgInvites: Bool, signUpInvites: Bool, inviteRequired: Bool) {
+    public init(
+        policy: Policy, orgInvites: Bool, signUpInvites: Bool, inviteRequired: Bool,
+        deploymentRequired: Bool? = nil
+    ) {
         self.policy = policy
         self.orgInvites = orgInvites
         self.signUpInvites = signUpInvites
         self.inviteRequired = inviteRequired
+        self.deploymentRequired = deploymentRequired
     }
 }
 

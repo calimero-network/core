@@ -28,6 +28,13 @@ from .openapi.api.accounts import alias_set as _alias_set
 from .openapi.api.accounts import apikey_create as _apikey_create
 from .openapi.api.accounts import apikey_list as _apikey_list
 from .openapi.api.accounts import apikey_revoke as _apikey_revoke
+from .openapi.api.accounts import change_cancel as _change_cancel
+from .openapi.api.accounts import change_finish as _change_finish
+from .openapi.api.accounts import joint_accept as _joint_accept
+from .openapi.api.accounts import joint_approve as _joint_approve
+from .openapi.api.accounts import joint_create as _joint_create
+from .openapi.api.accounts import joint_list as _joint_list
+from .openapi.api.accounts import joint_withdraw as _joint_withdraw
 from .openapi.api.accounts import login_begin as _login_begin
 from .openapi.api.accounts import login_finish as _login_finish
 from .openapi.api.accounts import logout as _logout
@@ -99,6 +106,7 @@ from .openapi.api.apps import job_receipt_receipt as _job_receipt_receipt
 from .openapi.api.apps import jobs_cancel as _jobs_cancel
 from .openapi.api.apps import presence_get as _presence_get
 from .openapi.api.apps import presence_publish as _presence_publish
+from .openapi.api.apps import public_link_bodies as _public_link_bodies
 from .openapi.api.apps import public_link_create as _public_link_create
 from .openapi.api.apps import public_link_list as _public_link_list
 from .openapi.api.apps import public_link_revoke as _public_link_revoke
@@ -119,7 +127,11 @@ from .openapi.api.ops import ops_deployer_revoke_post as _ops_deployer_revoke_po
 from .openapi.api.ops import ops_deployment as _ops_deployment
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
 from .openapi.api.ops import ops_groups as _ops_groups
+from .openapi.api.ops import ops_instance_cap_get as _ops_instance_cap_get
+from .openapi.api.ops import ops_instance_cap_set as _ops_instance_cap_set
 from .openapi.api.ops import ops_job_node_attestation as _ops_job_node_attestation
+from .openapi.api.ops import ops_joint_accounts_get as _ops_joint_accounts_get
+from .openapi.api.ops import ops_joint_accounts_set as _ops_joint_accounts_set
 from .openapi.api.ops import ops_managed_package_set as _ops_managed_package_set
 from .openapi.api.ops import ops_managed_packages as _ops_managed_packages
 from .openapi.api.ops import ops_metrics as _ops_metrics
@@ -127,6 +139,7 @@ from .openapi.api.ops import ops_org_upgrade as _ops_org_upgrade
 from .openapi.api.ops import ops_org_upgrade_status as _ops_org_upgrade_status
 from .openapi.api.ops import ops_orgs as _ops_orgs
 from .openapi.api.ops import ops_outbound as _ops_outbound
+from .openapi.api.ops import ops_package_get as _ops_package_get
 from .openapi.api.ops import ops_package_install as _ops_package_install
 from .openapi.api.ops import ops_package_list as _ops_package_list
 from .openapi.api.ops import ops_package_uninstall as _ops_package_uninstall
@@ -239,11 +252,17 @@ from .openapi.api.public import health as _health
 from .openapi.api.public import publisher_binding as _publisher_binding
 from .openapi.api.public import releases_public as _releases_public
 from .openapi.api.public import restore_recover_holder as _restore_recover_holder
+from .openapi.api.sign_up_and_deployments import (
+    account_page_create as _account_page_create,
+)
 from .openapi.api.sign_up_and_deployments import deployer_grant as _deployer_grant
 from .openapi.api.sign_up_and_deployments import deployer_list as _deployer_list
 from .openapi.api.sign_up_and_deployments import deployer_revoke as _deployer_revoke
 from .openapi.api.sign_up_and_deployments import deployment_create as _deployment_create
 from .openapi.api.sign_up_and_deployments import deployment_delete as _deployment_delete
+from .openapi.api.sign_up_and_deployments import (
+    deployment_gate_set as _deployment_gate_set,
+)
 from .openapi.api.sign_up_and_deployments import deployment_get as _deployment_get
 from .openapi.api.sign_up_and_deployments import deployment_list as _deployment_list
 from .openapi.api.sign_up_and_deployments import deployment_offer as _deployment_offer
@@ -256,6 +275,9 @@ from .openapi.api.sign_up_and_deployments import (
 )
 from .openapi.api.sign_up_and_deployments import (
     deployment_secrets as _deployment_secrets,
+)
+from .openapi.api.sign_up_and_deployments import (
+    deployment_sign_up_setting_set as _deployment_sign_up_setting_set,
 )
 from .openapi.api.sign_up_and_deployments import (
     deployment_transfer_accept as _deployment_transfer_accept,
@@ -280,6 +302,7 @@ from .openapi.api.sign_up_and_deployments import (
 )
 from .openapi.api.sign_up_and_deployments import sign_up_public as _sign_up_public
 from .openapi.api.sign_up_and_deployments import sign_up_set as _sign_up_set
+from .openapi.models import AccountPageCreateBody
 from .openapi.models import AccountProofProveBody
 from .openapi.models import AccountRecoveryBeginBody
 from .openapi.models import AccountRecoveryFinishBody
@@ -291,6 +314,7 @@ from .openapi.models import AppAccessBody
 from .openapi.models import AppApproveUpgradeBody
 from .openapi.models import AppCreateBody
 from .openapi.models import AppDelegateBody
+from .openapi.models import AppExport
 from .openapi.models import AppInviteCreateBody
 from .openapi.models import AppLinkBody
 from .openapi.models import AppMethodJsonBody
@@ -309,6 +333,8 @@ from .openapi.models import AttestationPurpose
 from .openapi.models import BackupKeyBody
 from .openapi.models import BytesEgressSetBody
 from .openapi.models import CapabilitiesBody
+from .openapi.models import ChangeCancelBody
+from .openapi.models import ChangeFinishBody
 from .openapi.models import ConfirmOnly
 from .openapi.models import ConsentPageCreateBodyType0
 from .openapi.models import ConsentPageCreateBodyType1
@@ -337,13 +363,17 @@ from .openapi.models import ConsentPageCreateBodyType8
 from .openapi.models import ConsentPageCreateBodyType9
 from .openapi.models import DeployerBody
 from .openapi.models import DeploymentBody
+from .openapi.models import DeploymentGateBody
 from .openapi.models import DeploymentSecretBody
+from .openapi.models import DeploymentSignUpBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
-from .openapi.models import ExportAppBody
 from .openapi.models import HandoverBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
+from .openapi.models import JointApproveBody
+from .openapi.models import JointCreateBody
+from .openapi.models import JointWithdrawBody
 from .openapi.models import LoginBeginBody
 from .openapi.models import LoginFinishBody
 from .openapi.models import MemberBody
@@ -351,6 +381,8 @@ from .openapi.models import MetadataBody
 from .openapi.models import OfferBody
 from .openapi.models import OperatorSecretChange
 from .openapi.models import OpsClusterOwnerBody
+from .openapi.models import OpsInstanceCapSetBody
+from .openapi.models import OpsJointAccountsSetBody
 from .openapi.models import OpsManagedPackageSetBody
 from .openapi.models import OpsOutboundBody
 from .openapi.models import OpsPackageInstallBody
@@ -382,6 +414,7 @@ from .openapi.models import PasskeyAddFinishBody
 from .openapi.models import PasskeyLabelBody
 from .openapi.models import PresencePublishBody
 from .openapi.models import ProofOnly
+from .openapi.models import PublicLinkBodiesBody
 from .openapi.models import PublicLinkCreateBody
 from .openapi.models import PublisherBody
 from .openapi.models import PublisherUpgradeBody
@@ -487,7 +520,7 @@ _APP_EGRESS = Operation(
     answer="json",
 )
 _EXPORT_APP = Operation(
-    _export_app, "export_app", body=ExportAppBody, answer="bytes", confirm=True
+    _export_app, "export_app", body=AppExport, answer="bytes", confirm=True
 )
 _EXPORT_LOG = Operation(
     _export_log,
@@ -496,10 +529,7 @@ _EXPORT_LOG = Operation(
     answer="json",
 )
 _EXPORT_REF = Operation(
-    _export_ref,
-    "export_ref",
-    body="none",
-    answer="bytes",
+    _export_ref, "export_ref", body=AppExport, answer="bytes", confirm=True
 )
 _APP_GET = Operation(
     _app_get,
@@ -627,6 +657,13 @@ _PRESENCE_PUBLISH = Operation(
     "presence_publish",
     body=PresencePublishBody,
     answer="json",
+)
+_PUBLIC_LINK_BODIES = Operation(
+    _public_link_bodies,
+    "public_link_bodies",
+    body=PublicLinkBodiesBody,
+    answer="json",
+    confirm=True,
 )
 _PUBLIC_LINK_CREATE = Operation(
     _public_link_create,
@@ -934,7 +971,7 @@ class Apps(Group):
     ):
         """Create an app instance (`POST /apps`, `app_create`).
 
-        From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+        From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
 
         **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -1018,7 +1055,7 @@ class Apps(Group):
     def delete(self, *, app):
         """Delete an app (`DELETE /apps/{app}`, `app_delete`).
 
-        The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+        The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.
 
         **Who:** a passkey session (an API key is refused).
 
@@ -1043,25 +1080,33 @@ class Apps(Group):
         """
         return self._run(_APP_EGRESS, (app,), {}, None)
 
-    def export_app(self, *, app, confirm=None):
+    def export_app(self, *, app, joint_account=UNSET, to=UNSET, confirm=None):
         """Export the whole app (`POST /apps/{app}/export`, `export_app`).
 
-        The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+        The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             app: path
+            joint_account: body `jointAccount`
+            to: body `to`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: File
         """
-        return self._run(_EXPORT_APP, (app,), {}, {}, confirm=confirm)
+        return self._run(
+            _EXPORT_APP,
+            (app,),
+            {},
+            {"jointAccount": joint_account, "to": to},
+            confirm=confirm,
+        )
 
     def export_log(self, *, app, cursor=UNSET, limit=UNSET):
         """An app's export log (`GET /apps/{app}/export/log`, `export_log`).
 
-        Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+        Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization, and every member of a joint account that is either.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -1074,16 +1119,21 @@ class Apps(Group):
         """
         return self._run(_EXPORT_LOG, (app,), {"cursor": cursor, "limit": limit}, None)
 
-    def export_ref(self, *, app, reference):
+    def export_ref(
+        self, *, app, reference, joint_account=UNSET, to=UNSET, confirm=None
+    ):
         """Export one file of the app (`POST /apps/{app}/export/{reference}`, `export_ref`).
 
-        The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
+        The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
 
-        **Who:** signed in (a session or an API key).
+        **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             app: path
             reference: path
+            joint_account: body `jointAccount`
+            to: body `to`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: File
         """
@@ -1094,7 +1144,8 @@ class Apps(Group):
                 reference,
             ),
             {},
-            None,
+            {"jointAccount": joint_account, "to": to},
+            confirm=confirm,
         )
 
     def get(self, *, app):
@@ -1500,7 +1551,7 @@ class Apps(Group):
     def presence_get(self, *, app):
         """Who is present (`GET /apps/{app}/presence`, `presence_get`).
 
-        One entry per present device (a session's passkey, or an API key): its account, device and state (hex).
+        One entry per present device (a session's passkey, or an API key): its account, device and state (hex). A visitor through one of the instance's public links, where its release declares `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`); each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1511,10 +1562,10 @@ class Apps(Group):
         """
         return self._run(_PRESENCE_GET, (app,), {}, None)
 
-    def presence_publish(self, *, app, seq, state=UNSET):
+    def presence_publish(self, *, app, seq, state=UNSET, to=UNSET):
         """Publish presence (`POST /apps/{app}/presence`, `presence_publish`).
 
-        The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it.
+        The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`, where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no one (`400 BAD_REQUEST` with `to`).
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1522,17 +1573,53 @@ class Apps(Group):
             app: path
             seq: body `seq`
             state: body `state`
+            to: body `to`
 
         Returns: PresencePublishResponse200
         """
-        return self._run(_PRESENCE_PUBLISH, (app,), {}, {"seq": seq, "state": state})
+        return self._run(
+            _PRESENCE_PUBLISH, (app,), {}, {"seq": seq, "state": state, "to": to}
+        )
+
+    def public_link_bodies(self, *, app, link, max_body_bytes, confirm=None):
+        """Set the bodies a public link takes (`POST /apps/{app}/public-links/{link}`, `public_link_bodies`).
+
+        `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            link: path
+            max_body_bytes: body `maxBodyBytes`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: PublicLinkBodiesResponse200
+        """
+        return self._run(
+            _PUBLIC_LINK_BODIES,
+            (
+                app,
+                link,
+            ),
+            {},
+            {"maxBodyBytes": max_body_bytes},
+            confirm=confirm,
+        )
 
     def public_link_create(
-        self, *, app, label=UNSET, expires_at=UNSET, rate_per_minute=UNSET, confirm=None
+        self,
+        *,
+        app,
+        label=UNSET,
+        expires_at=UNSET,
+        rate_per_minute=UNSET,
+        max_body_bytes=UNSET,
+        confirm=None,
     ):
         """Make a public link of an instance (`POST /apps/{app}/public-links`, `public_link_create`).
 
-        A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+        A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1541,6 +1628,7 @@ class Apps(Group):
             label: body `label`
             expires_at: body `expiresAt`
             rate_per_minute: body `ratePerMinute`
+            max_body_bytes: body `maxBodyBytes`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: PublicLinkMade
@@ -1549,7 +1637,12 @@ class Apps(Group):
             _PUBLIC_LINK_CREATE,
             (app,),
             {},
-            {"label": label, "expiresAt": expires_at, "ratePerMinute": rate_per_minute},
+            {
+                "label": label,
+                "expiresAt": expires_at,
+                "ratePerMinute": rate_per_minute,
+                "maxBodyBytes": max_body_bytes,
+            },
             confirm=confirm,
         )
 
@@ -1757,21 +1850,28 @@ class Apps(Group):
         """
         return self._run(_APP_STORAGE, (app,), {}, None)
 
-    def transfer(self, *, app, to, confirm=None):
+    def transfer(self, *, app, to, joint_account=UNSET, confirm=None):
         """Hand an app to another account (`POST /apps/{app}/transfer`, `app_transfer`).
 
-        The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). Answers `null`.
+        The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then). A joint account takes an app only in an organization it owns. Answers `null`.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             app: path
             to: body `to`
+            joint_account: body `jointAccount`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: None
         """
-        return self._run(_APP_TRANSFER, (app,), {}, {"to": to}, confirm=confirm)
+        return self._run(
+            _APP_TRANSFER,
+            (app,),
+            {},
+            {"to": to, "jointAccount": joint_account},
+            confirm=confirm,
+        )
 
     def undelegate(self, *, app, target):
         """Take back what an app may do on another as you (`DELETE /apps/{app}/delegations/{target}`, `app_undelegate`).
@@ -1874,11 +1974,12 @@ class Apps(Group):
         service=UNSET,
         migrate=UNSET,
         move_lineage=UNSET,
+        joint_account=UNSET,
         confirm=None,
     ):
         """Upgrade an app instance (`POST /apps/{app}/upgrade`, `app_upgrade`).
 
-        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared). Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared). Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1890,6 +1991,7 @@ class Apps(Group):
             service: body `service`
             migrate: body `migrate`
             move_lineage: body `moveLineage`
+            joint_account: body `jointAccount`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeApplied
@@ -1905,6 +2007,7 @@ class Apps(Group):
                 "service": service,
                 "migrate": migrate,
                 "moveLineage": move_lineage,
+                "jointAccount": joint_account,
             },
             confirm=confirm,
         )
@@ -1912,7 +2015,7 @@ class Apps(Group):
     def upgrade_unit(self, *, app, version, confirm=None):
         """Upgrade an app and the apps it created, in one consent (`POST /apps/{app}/upgrade-unit`, `app_upgrade_unit`).
 
-        An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
+        An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2116,6 +2219,37 @@ _APIKEY_LIST = Operation(
 _APIKEY_REVOKE = Operation(
     _apikey_revoke, "apikey_revoke", body=ConfirmOnly, answer="json", confirm=True
 )
+_CHANGE_CANCEL = Operation(
+    _change_cancel, "change_cancel", body=ChangeCancelBody, answer="json", confirm=True
+)
+_CHANGE_FINISH = Operation(
+    _change_finish,
+    "change_finish",
+    body=ChangeFinishBody,
+    answer="json",
+)
+_JOINT_ACCEPT = Operation(
+    _joint_accept, "joint_accept", body=ConfirmOnly, answer="json", confirm=True
+)
+_JOINT_APPROVE = Operation(
+    _joint_approve, "joint_approve", body=JointApproveBody, answer="json", confirm=True
+)
+_JOINT_CREATE = Operation(
+    _joint_create, "joint_create", body=JointCreateBody, answer="json", confirm=True
+)
+_JOINT_LIST = Operation(
+    _joint_list,
+    "joint_list",
+    body="none",
+    answer="json",
+)
+_JOINT_WITHDRAW = Operation(
+    _joint_withdraw,
+    "joint_withdraw",
+    body=JointWithdrawBody,
+    answer="json",
+    confirm=True,
+)
 _LOGIN_BEGIN = Operation(
     _login_begin, "login_begin", body=LoginBeginBody, answer="json", once=True
 )
@@ -2315,7 +2449,7 @@ class Auth(Group):
     def activity_list(self, *, cursor=UNSET, limit=UNSET):
         """What the account's passkeys did (`GET /auth/activity`, `activity_list`).
 
-        Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+        Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -2452,6 +2586,120 @@ class Auth(Group):
         """
         return self._run(_APIKEY_REVOKE, (key,), {}, {}, confirm=confirm)
 
+    def change_cancel(self, *, change, confirm=None):
+        """Cancel a change that waits (`POST /auth/changes/cancel`, `change_cancel`).
+
+        With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            change: body `change`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: ChangeCancelResponse200
+        """
+        return self._run(_CHANGE_CANCEL, (), {}, {"change": change}, confirm=confirm)
+
+    def change_finish(self, *, change):
+        """Finish a change that waited (`POST /auth/changes/finish`, `change_finish`).
+
+        Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            change: body `change`
+
+        Returns: ChangeFinishResponse200
+        """
+        return self._run(_CHANGE_FINISH, (), {}, {"change": change})
+
+    def joint_accept(self, *, account, confirm=None):
+        """Accept a joint account (`POST /joint-accounts/{account}/accept`, `joint_accept`).
+
+        As one of its members, with a passkey over its name, members and threshold (`412` first).
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            account: path
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: JointAcceptResponse200
+        """
+        return self._run(_JOINT_ACCEPT, (account,), {}, {}, confirm=confirm)
+
+    def joint_approve(self, *, account, action, confirm=None):
+        """Approve a waiting action (`POST /joint-accounts/{account}/approve`, `joint_approve`).
+
+        As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            account: path
+            action: body `action`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: JointApprovals
+        """
+        return self._run(
+            _JOINT_APPROVE, (account,), {}, {"action": action}, confirm=confirm
+        )
+
+    def joint_create(self, *, name, members, threshold=UNSET, confirm=None):
+        """Make a joint account (`POST /joint-accounts`, `joint_create`).
+
+        An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            name: body `name`
+            members: body `members`
+            threshold: body `threshold`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: JointAccountMade
+        """
+        return self._run(
+            _JOINT_CREATE,
+            (),
+            {},
+            {"name": name, "members": members, "threshold": threshold},
+            confirm=confirm,
+        )
+
+    def joint_list(self):
+        """Your joint accounts (`GET /joint-accounts`, `joint_list`).
+
+        Each joint account you are a member of: its members and whether each accepted, how many must approve (`threshold`), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Returns: JointAccounts
+        """
+        return self._run(_JOINT_LIST, (), {}, None)
+
+    def joint_withdraw(self, *, account, action, confirm=None):
+        """Take back your approval (`POST /joint-accounts/{account}/withdraw`, `joint_withdraw`).
+
+        Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            account: path
+            action: body `action`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: JointWithdrawResponse200
+        """
+        return self._run(
+            _JOINT_WITHDRAW, (account,), {}, {"action": action}, confirm=confirm
+        )
+
     def login_begin(self, *, origin=UNSET, holder_key=UNSET, then=UNSET):
         """Start a sign-in (`POST /auth/passkey/login/begin`, `login_begin`).
 
@@ -2568,7 +2816,7 @@ class Auth(Group):
     def passkey_remove(self, *, cred, confirm=None):
         """Remove a passkey (`DELETE /auth/passkeys/{cred}`, `passkey_remove`).
 
-        Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+        Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2576,14 +2824,14 @@ class Auth(Group):
             cred: path
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
-        Returns: PasskeyRemoveResponse200
+        Returns: ChangeStarted
         """
         return self._run(_PASSKEY_REMOVE, (cred,), {}, {}, confirm=confirm)
 
     def recovery_create(self, *, confirm=None):
         """Make a recovery code (`POST /auth/recovery`, `recovery_create`).
 
-        Shown once, replacing any; `412` first.
+        Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2597,12 +2845,14 @@ class Auth(Group):
     def recovery_remove(self, *, confirm=None):
         """Remove the recovery code (`DELETE /auth/recovery`, `recovery_remove`).
 
+        From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
+
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
-        Returns: RecoveryRemoveResponse200
+        Returns: ChangeStarted
         """
         return self._run(_RECOVERY_REMOVE, (), {}, {}, confirm=confirm)
 
@@ -2626,10 +2876,12 @@ class Auth(Group):
             {"refreshToken": refresh_token, "holderProof": holder_proof},
         )
 
-    def register_begin(self, *, name=UNSET, origin=UNSET, invite=UNSET):
+    def register_begin(
+        self, *, name=UNSET, origin=UNSET, invite=UNSET, deployment=UNSET
+    ):
         """Start a sign-up (`POST /auth/passkey/register/begin`, `register_begin`).
 
-        Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+        Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
 
         **Who:** anyone.
 
@@ -2637,11 +2889,20 @@ class Auth(Group):
             name: body `name`
             origin: body `origin`
             invite: body `invite`
+            deployment: body `deployment`
 
         Returns: PasskeyChallenge
         """
         return self._run(
-            _REGISTER_BEGIN, (), {}, {"name": name, "origin": origin, "invite": invite}
+            _REGISTER_BEGIN,
+            (),
+            {},
+            {
+                "name": name,
+                "origin": origin,
+                "invite": invite,
+                "deployment": deployment,
+            },
         )
 
     def register_finish(
@@ -2650,12 +2911,13 @@ class Auth(Group):
         challenge_id,
         registration,
         invite=UNSET,
+        deployment=UNSET,
         holder_key=UNSET,
         confirm=None,
     ):
         """Finish a sign-up (`POST /auth/passkey/register/finish`, `register_finish`).
 
-        The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+        The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
 
         **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2663,6 +2925,7 @@ class Auth(Group):
             challenge_id: body `challengeId`
             registration: body `registration`
             invite: body `invite`
+            deployment: body `deployment`
             holder_key: body `holderKey`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
@@ -2676,6 +2939,7 @@ class Auth(Group):
                 "challengeId": challenge_id,
                 "registration": registration,
                 "invite": invite,
+                "deployment": deployment,
                 "holderKey": holder_key,
             },
             confirm=confirm,
@@ -2794,6 +3058,12 @@ class Consent(Group):
         return self._run(_CONSENT_PAGE_RESULT, (request,), {}, None)
 
 
+_ACCOUNT_PAGE_CREATE = Operation(
+    _account_page_create,
+    "account_page_create",
+    body=AccountPageCreateBody,
+    answer="json",
+)
 _DEPLOYMENT_CREATE = Operation(
     _deployment_create,
     "deployment_create",
@@ -2819,6 +3089,13 @@ _DEPLOYER_LIST = Operation(
 )
 _DEPLOYER_REVOKE = Operation(
     _deployer_revoke, "deployer_revoke", body=ConfirmOnly, answer="json", confirm=True
+)
+_DEPLOYMENT_GATE_SET = Operation(
+    _deployment_gate_set,
+    "deployment_gate_set",
+    body=DeploymentGateBody,
+    answer="json",
+    confirm=True,
 )
 _DEPLOYMENT_GET = Operation(
     _deployment_get,
@@ -2890,6 +3167,13 @@ _SIGN_UP_PUBLIC = Operation(
 _SIGN_UP_SET = Operation(
     _sign_up_set, "sign_up_set", body=SignUpSetBody, answer="json", confirm=True
 )
+_DEPLOYMENT_SIGN_UP_SETTING_SET = Operation(
+    _deployment_sign_up_setting_set,
+    "deployment_sign_up_setting_set",
+    body=DeploymentSignUpBody,
+    answer="json",
+    confirm=True,
+)
 _DEPLOYMENT_TRANSFER_ACCEPT = Operation(
     _deployment_transfer_accept,
     "deployment_transfer_accept",
@@ -2922,6 +3206,52 @@ _DEPLOYMENT_WITHDRAW = Operation(
 
 class Deployments(Group):
     """`client.deployments`: the operations core's document groups as `deployments`."""
+
+    def account_page_create(
+        self,
+        *,
+        package,
+        return_to,
+        holder_key,
+        seal_key,
+        mode,
+        invite=UNSET,
+        name=UNSET,
+        deployment=UNSET,
+    ):
+        """Send a person to the account page (`POST /account/requests`, `account_page_create`).
+
+        An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+
+        **Who:** anyone.
+
+        Args:
+            package: body `package`
+            return_to: body `returnTo`
+            holder_key: body `holderKey`
+            seal_key: body `sealKey`
+            mode: body `mode`
+            invite: body `invite`
+            name: body `name`
+            deployment: body `deployment`
+
+        Returns: AccountRequestMade
+        """
+        return self._run(
+            _ACCOUNT_PAGE_CREATE,
+            (),
+            {},
+            {
+                "package": package,
+                "returnTo": return_to,
+                "holderKey": holder_key,
+                "sealKey": seal_key,
+                "mode": mode,
+                "invite": invite,
+                "name": name,
+                "deployment": deployment,
+            },
+        )
 
     def create(self, *, name, owner, confirm=None):
         """Create a deployment (`POST /deployments`, `deployment_create`).
@@ -3003,6 +3333,24 @@ class Deployments(Group):
         Returns: DeployerRevoked
         """
         return self._run(_DEPLOYER_REVOKE, (key,), {}, {}, confirm=confirm)
+
+    def gate_set(self, *, id, gate=UNSET, confirm=None):
+        """Name a deployment's sign-up gate (`PUT /deployments/{id}/gate`, `deployment_gate_set`).
+
+        A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            id: path
+            gate: body `gate`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: DeploymentGateSet
+        """
+        return self._run(
+            _DEPLOYMENT_GATE_SET, (id,), {}, {"gate": gate}, confirm=confirm
+        )
 
     def get(self, *, id):
         """One deployment (`GET /deployments/{id}`, `deployment_get`).
@@ -3212,10 +3560,36 @@ class Deployments(Group):
         """
         return self._run(_SIGN_UP_SET, (), {}, {"policy": policy}, confirm=confirm)
 
+    def sign_up_setting_set(
+        self, *, id, policy, per_minute=UNSET, total=UNSET, confirm=None
+    ):
+        """Set who may sign up through a deployment (`PUT /deployments/{id}/sign-up`, `deployment_sign_up_setting_set`).
+
+        A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            id: path
+            policy: body `policy`
+            per_minute: body `perMinute`
+            total: body `total`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: DeploymentSignUpSet
+        """
+        return self._run(
+            _DEPLOYMENT_SIGN_UP_SETTING_SET,
+            (id,),
+            {},
+            {"policy": policy, "perMinute": per_minute, "total": total},
+            confirm=confirm,
+        )
+
     def transfer_accept(self, *, id, to, confirm=None):
         """Accept a deployment offered to an owner (`POST /deployments/{id}/transfer/accept`, `deployment_transfer_accept`).
 
-        A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values are dropped (`secretsDropped` names them): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
+        A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values and sign-up gate are dropped (`secretsDropped` names the secrets, `gateDropped` says whether a gate went): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -3358,11 +3732,37 @@ _OPS_GROUPS = Operation(
     body="none",
     answer="json",
 )
+_OPS_INSTANCE_CAP_GET = Operation(
+    _ops_instance_cap_get,
+    "ops_instance_cap_get",
+    body="none",
+    answer="json",
+)
+_OPS_INSTANCE_CAP_SET = Operation(
+    _ops_instance_cap_set,
+    "ops_instance_cap_set",
+    body=OpsInstanceCapSetBody,
+    answer="json",
+    operator=True,
+)
 _OPS_JOB_NODE_ATTESTATION = Operation(
     _ops_job_node_attestation,
     "ops_job_node_attestation",
     body="none",
     answer="json",
+)
+_OPS_JOINT_ACCOUNTS_GET = Operation(
+    _ops_joint_accounts_get,
+    "ops_joint_accounts_get",
+    body="none",
+    answer="json",
+)
+_OPS_JOINT_ACCOUNTS_SET = Operation(
+    _ops_joint_accounts_set,
+    "ops_joint_accounts_set",
+    body=OpsJointAccountsSetBody,
+    answer="json",
+    operator=True,
 )
 _OPS_MANAGED_PACKAGE_SET = Operation(
     _ops_managed_package_set,
@@ -3404,6 +3804,12 @@ _OPS_ORGS = Operation(
 )
 _OPS_OUTBOUND = Operation(
     _ops_outbound, "ops_outbound", body=OpsOutboundBody, answer="json", operator=True
+)
+_OPS_PACKAGE_GET = Operation(
+    _ops_package_get,
+    "ops_package_get",
+    body="none",
+    answer="json",
 )
 _OPS_PACKAGE_INSTALL = Operation(
     _ops_package_install,
@@ -3813,6 +4219,45 @@ class Ops(Group):
         """
         return self._run(_OPS_GROUPS, (), {"cursor": cursor, "limit": limit}, None)
 
+    def instance_cap_get(self, *, id):
+        """A deployment's instance cap (`GET /ops/deployments/{id}/instance-cap`, `ops_instance_cap_get`).
+
+        On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and the installs admitted this minute; `404` for no such deployment.
+
+        **Who:** the ops token.
+
+        Args:
+            id: path
+
+        Returns: InstanceCapView
+        """
+        return self._run(_OPS_INSTANCE_CAP_GET, (id,), {}, None)
+
+    def instance_cap_set(
+        self, *, id, total=UNSET, per_minute=UNSET, operator_proof=None
+    ):
+        """Cap the instances made from a deployment (`PUT /ops/deployments/{id}/instance-cap`, `ops_instance_cap_set`).
+
+        Sets the whole cap: `total`, the instances made from it that exist at once (the apps a unit creates with one not counted), and `perMinute`, the installs the whole cluster admits in one minute of the commands' own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused `429 QUOTA_EXCEEDED` before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over `cluster / __set_instance_cap / { deployment, cap }`; `404` for no such deployment, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            id: path
+            total: body `total`
+            per_minute: body `perMinute`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: InstanceCapView
+        """
+        return self._run(
+            _OPS_INSTANCE_CAP_SET,
+            (id,),
+            {},
+            {"total": total, "perMinute": per_minute},
+            operator_proof=operator_proof,
+        )
+
     def job_node_attestation(self, *, id):
         """Whether the cluster accepts a job node (`GET /ops/job-nodes/{id}/attestation`, `ops_job_node_attestation`).
 
@@ -3826,6 +4271,38 @@ class Ops(Group):
         Returns: ForwardRef('JobNodeVerdictType0') | ForwardRef('JobNodeVerdictType1')
         """
         return self._run(_OPS_JOB_NODE_ATTESTATION, (id,), {}, None)
+
+    def joint_accounts_get(self):
+        """Whether joint accounts are on (`GET /ops/joint-accounts`, `ops_joint_accounts_get`).
+
+        `{ allowed: false }` until the operator turns them on.
+
+        **Who:** the ops token.
+
+        Returns: JointSetting
+        """
+        return self._run(_OPS_JOINT_ACCOUNTS_GET, (), {}, None)
+
+    def joint_accounts_set(self, *, allowed, operator_proof=None):
+        """Turn joint accounts on or off (`POST /ops/joint-accounts`, `ops_joint_accounts_set`).
+
+        Whether new joint accounts may be made; those already made are unaffected. Signed over `cluster / __set_joint_accounts / { allowed }`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            allowed: body `allowed`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OpsJointAccountsSetResponse200
+        """
+        return self._run(
+            _OPS_JOINT_ACCOUNTS_SET,
+            (),
+            {},
+            {"allowed": allowed},
+            operator_proof=operator_proof,
+        )
 
     def managed_package_set(
         self, *, package, signer, managed=UNSET, operator_proof=None
@@ -3981,6 +4458,24 @@ class Ops(Group):
             {},
             {"package": package, "prefixes": prefixes, "replace": replace},
             operator_proof=operator_proof,
+        )
+
+    def package_get(self, *, package, cursor=UNSET, limit=UNSET):
+        """One package the operator installed (`GET /ops/packages/{package}`, `ops_package_get`).
+
+        The releases the operator installed, oldest first and `limit` at a time, each with its `.mpk` digest, service bundles, outbound prefixes and installer, in the shape `GET /packages/{package}` answers an account; `404` when the operator installed none of it.
+
+        **Who:** the ops token.
+
+        Args:
+            package: path
+            cursor: query
+            limit: query
+
+        Returns: Package
+        """
+        return self._run(
+            _OPS_PACKAGE_GET, (package,), {"cursor": cursor, "limit": limit}, None
         )
 
     def package_install(self, *, package, version):
@@ -4162,14 +4657,17 @@ class Ops(Group):
         max_egress_starts_per_minute=UNSET,
         max_export_streams_per_node=UNSET,
         max_ref_export_streams_per_node=UNSET,
+        max_client_connections_per_node=UNSET,
+        max_reserved_connections_per_node=UNSET,
         max_concurrent_runs=UNSET,
         compute_fuel=UNSET,
         max_file_bytes=UNSET,
+        max_orgs=UNSET,
         operator_proof=None,
     ):
         """Change quotas (`POST /ops/quotas`, `ops_quotas_set`).
 
-        Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+        Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -4197,9 +4695,12 @@ class Ops(Group):
             max_egress_starts_per_minute: body `maxEgressStartsPerMinute`
             max_export_streams_per_node: body `maxExportStreamsPerNode`
             max_ref_export_streams_per_node: body `maxRefExportStreamsPerNode`
+            max_client_connections_per_node: body `maxClientConnectionsPerNode`
+            max_reserved_connections_per_node: body `maxReservedConnectionsPerNode`
             max_concurrent_runs: body `maxConcurrentRuns`
             compute_fuel: body `computeFuel`
             max_file_bytes: body `maxFileBytes`
+            max_orgs: body `maxOrgs`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: OpsQuotasSetResponse200
@@ -4232,9 +4733,12 @@ class Ops(Group):
                 "maxEgressStartsPerMinute": max_egress_starts_per_minute,
                 "maxExportStreamsPerNode": max_export_streams_per_node,
                 "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
+                "maxClientConnectionsPerNode": max_client_connections_per_node,
+                "maxReservedConnectionsPerNode": max_reserved_connections_per_node,
                 "maxConcurrentRuns": max_concurrent_runs,
                 "computeFuel": compute_fuel,
                 "maxFileBytes": max_file_bytes,
+                "maxOrgs": max_orgs,
             },
             operator_proof=operator_proof,
         )

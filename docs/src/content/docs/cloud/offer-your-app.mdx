@@ -151,7 +151,7 @@ fingerprint, who set it and when. `meroctl deployment secret clear Chat
 NEAR_AI_API_KEY` removes it. A name no release you
 offer declares is refused (`404 UNDECLARED_SECRET`).
 
-If your release uses another app (`uses`, say Private Inference, which declares
+If your release uses another app (`uses`, say Confidential Inference, which declares
 `NEAR_AI_API_KEY`), you can set that app's secrets on your deployment too: the
 apps your instances create with it then use your value, and the listing names
 the release that declares it (`declaredBy`) and your app that uses it (`apps`).
@@ -233,6 +233,13 @@ where the offered release's `instanceOrg` says (their only organization, or a
 new one made with it). The instance records the deployment, and the
 log checks again, where `CreateApp` applies, that the deployment exists and
 offers that release.
+
+The cluster's operator may cap the instances made from your deployment: how many
+exist at once, and how many installs the cluster admits in a minute. Past it, an install is refused
+`429 QUOTA_EXCEEDED` before anything is made (no instance, and no organization made
+for one), so your frontend can say the app is full and to try again later; the
+instances that exist keep running. See
+[Instance cap](/protocol/governance/#instance-cap).
 
 From then on the instance is the customer's: its owner and organization
 decide who reaches it, and you have no path into its data.

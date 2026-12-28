@@ -43,8 +43,17 @@ import com.calimero.mero.api.models.ApiKeyList
 import com.calimero.mero.api.models.ApiKeyMade
 import com.calimero.mero.api.models.ApikeyCreateRequest
 import com.calimero.mero.api.models.AppsReport
+import com.calimero.mero.api.models.ChangeCancelRequest
+import com.calimero.mero.api.models.ChangeFinishRequest
+import com.calimero.mero.api.models.ChangeStarted
 import com.calimero.mero.api.models.ConfirmOnly
 import com.calimero.mero.api.models.Error
+import com.calimero.mero.api.models.JointAccountMade
+import com.calimero.mero.api.models.JointAccounts
+import com.calimero.mero.api.models.JointApprovals
+import com.calimero.mero.api.models.JointApproveRequest
+import com.calimero.mero.api.models.JointCreateRequest
+import com.calimero.mero.api.models.JointWithdrawRequest
 import com.calimero.mero.api.models.LoginBeginRequest
 import com.calimero.mero.api.models.LoginFinishRequest
 import com.calimero.mero.api.models.PasskeyAddFinishRequest
@@ -544,7 +553,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/activity
      * What the account&#39;s passkeys did
-     * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;) and approvals (&#x60;method&#x60;, &#x60;subject&#x60;); &#x60;next&#x60; is the &#x60;cursor&#x60; of the next page.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;), approvals (&#x60;method&#x60;, &#x60;subject&#x60;) and, from cluster version 1.0.2, changes to the account&#39;s security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. &#x60;next&#x60; is the &#x60;cursor&#x60; of the next page.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param cursor  (optional)
      * @param limit  (optional)
      * @return ActivityList
@@ -577,7 +586,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/activity
      * What the account&#39;s passkeys did
-     * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;) and approvals (&#x60;method&#x60;, &#x60;subject&#x60;); &#x60;next&#x60; is the &#x60;cursor&#x60; of the next page.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;), approvals (&#x60;method&#x60;, &#x60;subject&#x60;) and, from cluster version 1.0.2, changes to the account&#39;s security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. &#x60;next&#x60; is the &#x60;cursor&#x60; of the next page.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param cursor  (optional)
      * @param limit  (optional)
      * @return ApiResponse<ActivityList?>
@@ -1168,6 +1177,529 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     }
 
     /**
+     * POST /auth/changes/cancel
+     * Cancel a change that waits
+     * With a passkey of the account other than one the change removes; &#x60;412&#x60; first. &#x60;403 PASSKEY_TOO_NEW&#x60; for a passkey added within the last 24 hours or after the change started; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.2.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param changeCancelRequest 
+     * @return kotlinx.serialization.json.JsonObject
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun changeCancel(changeCancelRequest: ChangeCancelRequest) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = changeCancelWithHttpInfo(changeCancelRequest = changeCancelRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /auth/changes/cancel
+     * Cancel a change that waits
+     * With a passkey of the account other than one the change removes; &#x60;412&#x60; first. &#x60;403 PASSKEY_TOO_NEW&#x60; for a passkey added within the last 24 hours or after the change started; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.2.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param changeCancelRequest 
+     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun changeCancelWithHttpInfo(changeCancelRequest: ChangeCancelRequest) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = changeCancelRequestConfig(changeCancelRequest = changeCancelRequest)
+
+        return@withContext request<ChangeCancelRequest, kotlinx.serialization.json.JsonObject>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation changeCancel
+     *
+     * @param changeCancelRequest 
+     * @return RequestConfig
+     */
+    fun changeCancelRequestConfig(changeCancelRequest: ChangeCancelRequest) : RequestConfig<ChangeCancelRequest> {
+        val localVariableBody = changeCancelRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/auth/changes/cancel",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /auth/changes/finish
+     * Finish a change that waited
+     * Once its &#x60;readyAt&#x60; passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. &#x60;409 CHANGE_NOT_READY&#x60; (with &#x60;details.readyAt&#x60;) before then.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param changeFinishRequest 
+     * @return kotlinx.serialization.json.JsonObject
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun changeFinish(changeFinishRequest: ChangeFinishRequest) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = changeFinishWithHttpInfo(changeFinishRequest = changeFinishRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /auth/changes/finish
+     * Finish a change that waited
+     * Once its &#x60;readyAt&#x60; passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. &#x60;409 CHANGE_NOT_READY&#x60; (with &#x60;details.readyAt&#x60;) before then.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param changeFinishRequest 
+     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun changeFinishWithHttpInfo(changeFinishRequest: ChangeFinishRequest) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = changeFinishRequestConfig(changeFinishRequest = changeFinishRequest)
+
+        return@withContext request<ChangeFinishRequest, kotlinx.serialization.json.JsonObject>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation changeFinish
+     *
+     * @param changeFinishRequest 
+     * @return RequestConfig
+     */
+    fun changeFinishRequestConfig(changeFinishRequest: ChangeFinishRequest) : RequestConfig<ChangeFinishRequest> {
+        val localVariableBody = changeFinishRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/auth/changes/finish",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /joint-accounts/{account}/accept
+     * Accept a joint account
+     * As one of its members, with a passkey over its name, members and threshold (&#x60;412&#x60; first).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param confirmOnly May be absent. (optional)
+     * @return kotlinx.serialization.json.JsonObject
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointAccept(account: kotlin.String, confirmOnly: ConfirmOnly? = null) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = jointAcceptWithHttpInfo(account = account, confirmOnly = confirmOnly)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts/{account}/accept
+     * Accept a joint account
+     * As one of its members, with a passkey over its name, members and threshold (&#x60;412&#x60; first).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param confirmOnly May be absent. (optional)
+     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointAcceptWithHttpInfo(account: kotlin.String, confirmOnly: ConfirmOnly?) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointAcceptRequestConfig(account = account, confirmOnly = confirmOnly)
+
+        return@withContext request<ConfirmOnly, kotlinx.serialization.json.JsonObject>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointAccept
+     *
+     * @param account 
+     * @param confirmOnly May be absent. (optional)
+     * @return RequestConfig
+     */
+    fun jointAcceptRequestConfig(account: kotlin.String, confirmOnly: ConfirmOnly?) : RequestConfig<ConfirmOnly> {
+        val localVariableBody = confirmOnly
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts/{account}/accept".replace("{"+"account"+"}", encodeURIComponent(account.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /joint-accounts/{account}/approve
+     * Approve a waiting action
+     * As a member of the joint account, the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;: with your passkey (&#x60;412&#x60; first). It records the approval and carries nothing out: once &#x60;needed&#x60; is 0, the request that proposed the action goes through when a member sends it again. &#x60;404&#x60; when the action was done or expired.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointApproveRequest 
+     * @return JointApprovals
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointApprove(account: kotlin.String, jointApproveRequest: JointApproveRequest) : JointApprovals = withContext(Dispatchers.IO) {
+        val localVarResponse = jointApproveWithHttpInfo(account = account, jointApproveRequest = jointApproveRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as JointApprovals
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts/{account}/approve
+     * Approve a waiting action
+     * As a member of the joint account, the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;: with your passkey (&#x60;412&#x60; first). It records the approval and carries nothing out: once &#x60;needed&#x60; is 0, the request that proposed the action goes through when a member sends it again. &#x60;404&#x60; when the action was done or expired.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointApproveRequest 
+     * @return ApiResponse<JointApprovals?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointApproveWithHttpInfo(account: kotlin.String, jointApproveRequest: JointApproveRequest) : ApiResponse<JointApprovals?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointApproveRequestConfig(account = account, jointApproveRequest = jointApproveRequest)
+
+        return@withContext request<JointApproveRequest, JointApprovals>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointApprove
+     *
+     * @param account 
+     * @param jointApproveRequest 
+     * @return RequestConfig
+     */
+    fun jointApproveRequestConfig(account: kotlin.String, jointApproveRequest: JointApproveRequest) : RequestConfig<JointApproveRequest> {
+        val localVariableBody = jointApproveRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts/{account}/approve".replace("{"+"account"+"}", encodeURIComponent(account.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /joint-accounts
+     * Make a joint account
+     * An account 2 to 10 accounts hold together (&#x60;members&#x60;, you among them), which acts only when &#x60;threshold&#x60; of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. &#x60;412&#x60; first. &#x60;400 REJECTED&#x60; where the operator upgrades the cluster&#39;s apps; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.3.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param jointCreateRequest 
+     * @return JointAccountMade
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointCreate(jointCreateRequest: JointCreateRequest) : JointAccountMade = withContext(Dispatchers.IO) {
+        val localVarResponse = jointCreateWithHttpInfo(jointCreateRequest = jointCreateRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as JointAccountMade
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts
+     * Make a joint account
+     * An account 2 to 10 accounts hold together (&#x60;members&#x60;, you among them), which acts only when &#x60;threshold&#x60; of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. &#x60;412&#x60; first. &#x60;400 REJECTED&#x60; where the operator upgrades the cluster&#39;s apps; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.3.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param jointCreateRequest 
+     * @return ApiResponse<JointAccountMade?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointCreateWithHttpInfo(jointCreateRequest: JointCreateRequest) : ApiResponse<JointAccountMade?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointCreateRequestConfig(jointCreateRequest = jointCreateRequest)
+
+        return@withContext request<JointCreateRequest, JointAccountMade>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointCreate
+     *
+     * @param jointCreateRequest 
+     * @return RequestConfig
+     */
+    fun jointCreateRequestConfig(jointCreateRequest: JointCreateRequest) : RequestConfig<JointCreateRequest> {
+        val localVariableBody = jointCreateRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /joint-accounts
+     * Your joint accounts
+     * Each joint account you are a member of: its members and whether each accepted, how many must approve (&#x60;threshold&#x60;), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @return JointAccounts
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointList() : JointAccounts = withContext(Dispatchers.IO) {
+        val localVarResponse = jointListWithHttpInfo()
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as JointAccounts
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /joint-accounts
+     * Your joint accounts
+     * Each joint account you are a member of: its members and whether each accepted, how many must approve (&#x60;threshold&#x60;), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @return ApiResponse<JointAccounts?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointListWithHttpInfo() : ApiResponse<JointAccounts?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointListRequestConfig()
+
+        return@withContext request<Unit, JointAccounts>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointList
+     *
+     * @return RequestConfig
+     */
+    fun jointListRequestConfig() : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/joint-accounts",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /joint-accounts/{account}/withdraw
+     * Take back your approval
+     * Of the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;, with your passkey (&#x60;412&#x60; first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. &#x60;404&#x60; when you have no approval of it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointWithdrawRequest 
+     * @return kotlinx.serialization.json.JsonObject
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointWithdraw(account: kotlin.String, jointWithdrawRequest: JointWithdrawRequest) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = jointWithdrawWithHttpInfo(account = account, jointWithdrawRequest = jointWithdrawRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts/{account}/withdraw
+     * Take back your approval
+     * Of the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;, with your passkey (&#x60;412&#x60; first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. &#x60;404&#x60; when you have no approval of it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointWithdrawRequest 
+     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointWithdrawWithHttpInfo(account: kotlin.String, jointWithdrawRequest: JointWithdrawRequest) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointWithdrawRequestConfig(account = account, jointWithdrawRequest = jointWithdrawRequest)
+
+        return@withContext request<JointWithdrawRequest, kotlinx.serialization.json.JsonObject>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointWithdraw
+     *
+     * @param account 
+     * @param jointWithdrawRequest 
+     * @return RequestConfig
+     */
+    fun jointWithdrawRequestConfig(account: kotlin.String, jointWithdrawRequest: JointWithdrawRequest) : RequestConfig<JointWithdrawRequest> {
+        val localVariableBody = jointWithdrawRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts/{account}/withdraw".replace("{"+"account"+"}", encodeURIComponent(account.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * POST /auth/passkey/login/begin
      * Start a sign-in
      * A WebAuthn challenge for any passkey of the cluster. &#x60;origin&#x60; is an app frontend&#39;s registered origin, whose rp-id the ceremony then uses. &#x60;holderKey&#x60; (base64url of an uncompressed P-256 public point, a browser&#39;s non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key&#39;s &#x60;holderProof&#x60; and lives 7 days rather than 30. &#x60;then&#x60; names outbound approvals the same passkey makes with the sign-in (in &#x60;org&#x60;, or in a new organization &#x60;newOrg&#x60; the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
@@ -1749,10 +2281,10 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * DELETE /auth/passkeys/{cred}
      * Remove a passkey
-     * Its sessions end. &#x60;412&#x60; first; the retry&#39;s JSON body is &#x60;{ confirm }&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Its sessions end. &#x60;412&#x60; first; the retry&#39;s JSON body is &#x60;{ confirm }&#x60;. From cluster version 1.0.2 the removal waits 24 hours (&#x60;pending&#x60;), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (&#x60;{}&#x60;); &#x60;409 CHANGE_PENDING&#x60; while its removal is under way.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param cred 
      * @param confirmOnly May be absent. (optional)
-     * @return kotlinx.serialization.json.JsonObject
+     * @return ChangeStarted
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -1761,11 +2293,11 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun passkeyRemove(cred: kotlin.String, confirmOnly: ConfirmOnly? = null) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+    suspend fun passkeyRemove(cred: kotlin.String, confirmOnly: ConfirmOnly? = null) : ChangeStarted = withContext(Dispatchers.IO) {
         val localVarResponse = passkeyRemoveWithHttpInfo(cred = cred, confirmOnly = confirmOnly)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Success -> (localVarResponse as Success<*>).data as ChangeStarted
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -1782,19 +2314,19 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * DELETE /auth/passkeys/{cred}
      * Remove a passkey
-     * Its sessions end. &#x60;412&#x60; first; the retry&#39;s JSON body is &#x60;{ confirm }&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Its sessions end. &#x60;412&#x60; first; the retry&#39;s JSON body is &#x60;{ confirm }&#x60;. From cluster version 1.0.2 the removal waits 24 hours (&#x60;pending&#x60;), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (&#x60;{}&#x60;); &#x60;409 CHANGE_PENDING&#x60; while its removal is under way.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param cred 
      * @param confirmOnly May be absent. (optional)
-     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @return ApiResponse<ChangeStarted?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun passkeyRemoveWithHttpInfo(cred: kotlin.String, confirmOnly: ConfirmOnly?) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+    suspend fun passkeyRemoveWithHttpInfo(cred: kotlin.String, confirmOnly: ConfirmOnly?) : ApiResponse<ChangeStarted?> = withContext(Dispatchers.IO) {
         val localVariableConfig = passkeyRemoveRequestConfig(cred = cred, confirmOnly = confirmOnly)
 
-        return@withContext request<ConfirmOnly, kotlinx.serialization.json.JsonObject>(
+        return@withContext request<ConfirmOnly, ChangeStarted>(
             localVariableConfig
         )
     }
@@ -1826,7 +2358,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/recovery
      * Make a recovery code
-     * Shown once, replacing any; &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Shown once, replacing any; &#x60;412&#x60; first. From cluster version 1.0.2 replacing a code waits 24 hours (&#x60;pending&#x60;); &#x60;409 CHANGE_PENDING&#x60; while a code change is under way.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param confirmOnly May be absent. (optional)
      * @return RecoveryCode
      * @throws IllegalStateException If the request is not correctly configured
@@ -1858,7 +2390,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/recovery
      * Make a recovery code
-     * Shown once, replacing any; &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Shown once, replacing any; &#x60;412&#x60; first. From cluster version 1.0.2 replacing a code waits 24 hours (&#x60;pending&#x60;); &#x60;409 CHANGE_PENDING&#x60; while a code change is under way.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param confirmOnly May be absent. (optional)
      * @return ApiResponse<RecoveryCode?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -1900,9 +2432,9 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * DELETE /auth/recovery
      * Remove the recovery code
-     * **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * From cluster version 1.0.2 it waits 24 hours (&#x60;pending&#x60;); &#x60;409 CHANGE_PENDING&#x60; while a code change is under way.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param confirmOnly May be absent. (optional)
-     * @return kotlinx.serialization.json.JsonObject
+     * @return ChangeStarted
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -1911,11 +2443,11 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun recoveryRemove(confirmOnly: ConfirmOnly? = null) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+    suspend fun recoveryRemove(confirmOnly: ConfirmOnly? = null) : ChangeStarted = withContext(Dispatchers.IO) {
         val localVarResponse = recoveryRemoveWithHttpInfo(confirmOnly = confirmOnly)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Success -> (localVarResponse as Success<*>).data as ChangeStarted
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -1932,18 +2464,18 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * DELETE /auth/recovery
      * Remove the recovery code
-     * **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * From cluster version 1.0.2 it waits 24 hours (&#x60;pending&#x60;); &#x60;409 CHANGE_PENDING&#x60; while a code change is under way.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param confirmOnly May be absent. (optional)
-     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @return ApiResponse<ChangeStarted?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun recoveryRemoveWithHttpInfo(confirmOnly: ConfirmOnly?) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+    suspend fun recoveryRemoveWithHttpInfo(confirmOnly: ConfirmOnly?) : ApiResponse<ChangeStarted?> = withContext(Dispatchers.IO) {
         val localVariableConfig = recoveryRemoveRequestConfig(confirmOnly = confirmOnly)
 
-        return@withContext request<ConfirmOnly, kotlinx.serialization.json.JsonObject>(
+        return@withContext request<ConfirmOnly, ChangeStarted>(
             localVariableConfig
         )
     }
@@ -2048,7 +2580,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/passkey/register/begin
      * Start a sign-up
-     * Creation options for a new passkey. &#x60;invite&#x60; is an organization or cluster sign-up invite token, which the policy may require; &#x60;403 SIGN_UP_REFUSED&#x60; when the policy would refuse the sign-up; &#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;, while this node has taken as many sign-ups as it takes per minute (the retry of &#x60;register/finish&#x60; spends one, invited or not). &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
+     * Creation options for a new passkey. &#x60;invite&#x60; is an organization or cluster sign-up invite token, which the policy may require; &#x60;deployment&#x60; the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless &#x60;invite&#x60; admits it (an invite admits on its own and is not counted against the deployment): &#x60;403 SIGN_UP_REFUSED&#x60; for one that takes no new accounts, does not exist or, under the &#x60;deployments&#x60; policy, never set its sign-up, &#x60;429 QUOTA_EXCEEDED&#x60; past its allowance this minute or its total, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it. &#x60;403 SIGN_UP_REFUSED&#x60; when the policy would refuse the sign-up (&#x60;deployments&#x60; without a deployment or an invite); &#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;, while this node has taken as many sign-ups as it takes per minute (the retry of &#x60;register/finish&#x60; spends one, invited or not). &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
      * @param registerBeginRequest 
      * @return PasskeyChallenge
      * @throws IllegalStateException If the request is not correctly configured
@@ -2080,7 +2612,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/passkey/register/begin
      * Start a sign-up
-     * Creation options for a new passkey. &#x60;invite&#x60; is an organization or cluster sign-up invite token, which the policy may require; &#x60;403 SIGN_UP_REFUSED&#x60; when the policy would refuse the sign-up; &#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;, while this node has taken as many sign-ups as it takes per minute (the retry of &#x60;register/finish&#x60; spends one, invited or not). &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
+     * Creation options for a new passkey. &#x60;invite&#x60; is an organization or cluster sign-up invite token, which the policy may require; &#x60;deployment&#x60; the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless &#x60;invite&#x60; admits it (an invite admits on its own and is not counted against the deployment): &#x60;403 SIGN_UP_REFUSED&#x60; for one that takes no new accounts, does not exist or, under the &#x60;deployments&#x60; policy, never set its sign-up, &#x60;429 QUOTA_EXCEEDED&#x60; past its allowance this minute or its total, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it. &#x60;403 SIGN_UP_REFUSED&#x60; when the policy would refuse the sign-up (&#x60;deployments&#x60; without a deployment or an invite); &#x60;429 RATE_LIMITED&#x60;, with &#x60;Retry-After&#x60;, while this node has taken as many sign-ups as it takes per minute (the retry of &#x60;register/finish&#x60; spends one, invited or not). &#x60;options&#x60; are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn&#39;s.  **Who:** anyone.
      * @param registerBeginRequest 
      * @return ApiResponse<PasskeyChallenge?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -2122,7 +2654,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/passkey/register/finish
      * Finish a sign-up
-     * The new passkey&#39;s registration. Answers &#x60;412 CONFIRM_REQUIRED&#x60; first: the new passkey signs the account it creates; the retry with &#x60;confirm&#x60; (and the same &#x60;invite&#x60;) opens a session, and redeems &#x60;invite&#x60; for the new account. &#x60;holderKey&#x60; on the first finish binds that session to a device key, as on &#x60;/auth/passkey/login/begin&#x60;.  **Who:** anyone. **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The new passkey&#39;s registration. Answers &#x60;412 CONFIRM_REQUIRED&#x60; first: the new passkey signs the account it creates, the &#x60;deployment&#x60; it is created through among it; the retry with &#x60;confirm&#x60; (and the same &#x60;invite&#x60; and &#x60;deployment&#x60;: &#x60;400 WRONG_DEPLOYMENT&#x60; for another) opens a session, and redeems &#x60;invite&#x60; for the new account. The deployment&#39;s sign-up setting is judged on both halves, as on &#x60;register/begin&#x60;, and again where the account applies, which records the deployment. &#x60;holderKey&#x60; on the first finish binds that session to a device key, as on &#x60;/auth/passkey/login/begin&#x60;.  **Who:** anyone. **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param registerFinishRequest 
      * @return Session
      * @throws IllegalStateException If the request is not correctly configured
@@ -2154,7 +2686,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/passkey/register/finish
      * Finish a sign-up
-     * The new passkey&#39;s registration. Answers &#x60;412 CONFIRM_REQUIRED&#x60; first: the new passkey signs the account it creates; the retry with &#x60;confirm&#x60; (and the same &#x60;invite&#x60;) opens a session, and redeems &#x60;invite&#x60; for the new account. &#x60;holderKey&#x60; on the first finish binds that session to a device key, as on &#x60;/auth/passkey/login/begin&#x60;.  **Who:** anyone. **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The new passkey&#39;s registration. Answers &#x60;412 CONFIRM_REQUIRED&#x60; first: the new passkey signs the account it creates, the &#x60;deployment&#x60; it is created through among it; the retry with &#x60;confirm&#x60; (and the same &#x60;invite&#x60; and &#x60;deployment&#x60;: &#x60;400 WRONG_DEPLOYMENT&#x60; for another) opens a session, and redeems &#x60;invite&#x60; for the new account. The deployment&#39;s sign-up setting is judged on both halves, as on &#x60;register/begin&#x60;, and again where the account applies, which records the deployment. &#x60;holderKey&#x60; on the first finish binds that session to a device key, as on &#x60;/auth/passkey/login/begin&#x60;.  **Who:** anyone. **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param registerFinishRequest 
      * @return ApiResponse<Session?>
      * @throws IllegalStateException If the request is not correctly configured

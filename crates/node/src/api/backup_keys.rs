@@ -92,7 +92,7 @@ async fn set(
             holder: holder.clone(),
             public_key,
             actor,
-            at: recovery_now(node),
+            at: command_time(node),
             proof,
         })
         .await?;

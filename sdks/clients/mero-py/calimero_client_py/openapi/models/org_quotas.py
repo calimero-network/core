@@ -13,17 +13,20 @@ T = TypeVar("T", bound="OrgQuotas")
 
 @_attrs_define
 class OrgQuotas:
-    """One payer's limits in place of the cluster's; a limit left out is the cluster's.
+    """One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an
+    `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`.
 
-    Attributes:
-        max_concurrent_runs (Union[Unset, int]):
-        compute_fuel (Union[Unset, str]): an unsigned 64-bit integer as a decimal string, exact past 2^53
-        max_file_bytes (Union[Unset, int]):
+        Attributes:
+            max_concurrent_runs (Union[Unset, int]):
+            compute_fuel (Union[Unset, str]): an unsigned 64-bit integer as a decimal string, exact past 2^53
+            max_file_bytes (Union[Unset, int]):
+            max_orgs (Union[Unset, int]):
     """
 
     max_concurrent_runs: Union[Unset, int] = UNSET
     compute_fuel: Union[Unset, str] = UNSET
     max_file_bytes: Union[Unset, int] = UNSET
+    max_orgs: Union[Unset, int] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -32,6 +35,8 @@ class OrgQuotas:
         compute_fuel = self.compute_fuel
 
         max_file_bytes = self.max_file_bytes
+
+        max_orgs = self.max_orgs
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -42,6 +47,8 @@ class OrgQuotas:
             field_dict["computeFuel"] = compute_fuel
         if max_file_bytes is not UNSET:
             field_dict["maxFileBytes"] = max_file_bytes
+        if max_orgs is not UNSET:
+            field_dict["maxOrgs"] = max_orgs
 
         return field_dict
 
@@ -54,10 +61,13 @@ class OrgQuotas:
 
         max_file_bytes = d.pop("maxFileBytes", UNSET)
 
+        max_orgs = d.pop("maxOrgs", UNSET)
+
         org_quotas = cls(
             max_concurrent_runs=max_concurrent_runs,
             compute_fuel=compute_fuel,
             max_file_bytes=max_file_bytes,
+            max_orgs=max_orgs,
         )
 
         org_quotas.additional_properties = d

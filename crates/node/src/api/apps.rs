@@ -297,7 +297,7 @@ async fn instance_org(
             actor: owner.to_owned(),
             release: Some(node.own_release()),
             recovery_key: None,
-            at: recovery_now(node),
+            at: command_time(node),
             app_team: None,
             capabilities: None,
         })
@@ -359,6 +359,10 @@ pub(super) struct CreateAppBody {
     /// there. The node's own, never a client's.
     #[serde(skip)]
     unit_release: Option<PackageRef>,
+    /// A member an upgrade adds: the instance it joins (`CreateApp { join }`). The node's
+    /// own, never a client's.
+    #[serde(skip)]
+    join: Option<crate::types::UnitJoin>,
 }
 
 /// What the consent page's install sheet creates (`install`), in `POST /apps`'s terms.
@@ -394,6 +398,7 @@ pub(crate) async fn create_installed(
         deployment: i.deployment,
         unit_offer: None,
         unit_release: None,
+        join: None,
     };
     create_instance(node, p, owner, body, 0, None).await
 }
@@ -527,7 +532,9 @@ async fn create_instance(
 ) -> Result<Value, ApiError> {
     // Release visibility, publisher and membership are read below: not from a lagging replica.
     node.require_fresh(None).await?;
-    let now = now_secs();
+    let now = command_time(node);
+    let app_id = typed_id::<16>();
+    let mut held = None;
     let (bundle, compute_bundle, release) = match (&body.deployment, &body.unit_release) {
         // A unit's member: the release `unit_members` chose, nothing else.
         (_, Some(chosen)) => {
@@ -554,6 +561,31 @@ async fn create_instance(
                 body.service.as_deref(),
             )
             .await?;
+            // A unit's member is marked by this node alone (`metadata.unit`), and is not
+            // counted against the deployment's cap: no caller marks an instance so.
+            if body.metadata.get("unit").is_some() {
+                return Err(ApiError::bad_request(
+                    "BAD_REQUEST",
+                    "`unit` in metadata is the node's: it marks the apps a release creates",
+                ));
+            }
+            // Before anything is made: its place under the deployment's cap, held on root, even with no
+            // cap yet ([Instance cap](https://calimero-network.github.io/core/protocol/governance/#instance-cap)).
+            if node.feature_logged(crate::system::cluster_version::Feature::InstanceCaps) {
+                let _held = node
+                    .sys_write(&SystemCmd::ReserveInstance {
+                        deployment: d.clone(),
+                        app: app_id.clone(),
+                        at: now,
+                    })
+                    .await?;
+                held = Some(HeldPlace {
+                    node: Arc::clone(node),
+                    deployment: d.clone(),
+                    app: app_id.clone(),
+                    fate: PlaceFate::default(),
+                });
+            }
             (bundle, compute, Some(release))
         }
         // An app from a release or a bundle.
@@ -595,45 +627,17 @@ async fn create_instance(
     }
     // The organization's approvals, as of now: a replica without them reads as unrestricted.
     node.require_fresh(Some(&org)).await?;
-    // Past a release deadline the app's approver has not met, no new app;
-    // `CreateApp` asks again at the same time.
-    if let Some(stall) = node.sys(|s| {
-        let governing = s.governing(release.as_ref(), &bundle, now);
-        s.stalled_for_release(governing, &org, now)
-    }) {
-        return Err(crate::node::stalled(&stall));
-    }
-    // Only nodes on an approved release (the publisher's, the owner's for an
-    // unbound package, or the operator's where the deployment gave it
-    // release approvals) may hold the app.
-    let approved = node.sys(|s| {
-        let governing = s.governing(release.as_ref(), &bundle, now);
-        s.approved_for_release(governing, &org).cloned()
-    });
-    // Nor a node whose runtime is older than the release needs.
-    let min_runtime = node.min_runtime_of(release.as_ref(), &bundle).await;
-    let mut replicas = node
-        .place(&org, approved.as_ref(), now, min_runtime.as_ref())
-        .await;
-    if replicas.is_empty() {
-        if let Some(min) = &min_runtime {
-            let nodes = node.sys(|s| s.replica_nodes().map(|n| n.id).collect::<Vec<_>>());
-            let short = crate::runtime::short_of(&nodes, &node.runtimes(&nodes).await, min);
-            if !short.is_empty() {
-                return Err(crate::runtime::refusal(
-                    &release_label(release.as_ref(), &bundle),
-                    min,
-                    short,
-                ));
-            }
-        }
-        return Err(ApiError::unavailable(
-            "no node runs a release this app's owner approved",
-        ));
-    }
+    let mut replicas = place_for(node, &org, release.as_ref(), &bundle, now).await?;
     // The apps its release creates with it, made first in the same organization, so its
     // `init` can be told their ids.
     let mut init_args = body.init_args;
+    #[cfg(feature = "testing")]
+    if release
+        .as_ref()
+        .is_some_and(|r| crate::testing::init_broken(&r.package))
+    {
+        init_args = json!("not arguments");
+    }
     let links = match &release {
         Some(release) => {
             let unit = unit_members(node, release, &owner, body.deployment.as_deref()).await?;
@@ -641,10 +645,7 @@ async fn create_instance(
                 BTreeMap::new()
             } else {
                 if depth >= MAX_UNIT_DEPTH {
-                    return Err(ApiError::bad_request(
-                        "UNIT_TOO_DEEP",
-                        &format!("apps a release creates nest at most {MAX_UNIT_DEPTH} deep"),
-                    ));
+                    return Err(unit_too_deep());
                 }
                 // Members of an instance from a deployment carry the deployment.
                 if init_args.get("links").is_some() {
@@ -665,27 +666,14 @@ async fn create_instance(
                 });
                 let mut links = BTreeMap::new();
                 for (name, (package, version)) in unit.members {
-                    let chosen = PackageRef {
-                        package: package.clone(),
-                        version: version.clone(),
-                        service: None,
-                        compute: false,
-                    };
-                    let member = CreateAppBody {
-                        name: format!("{}.{name}", body.name),
-                        bundle: None,
-                        package: Some(package),
-                        version: Some(version),
-                        service: None,
-                        org: Some(org.clone()),
-                        new_org: None,
+                    let member = MemberOf {
+                        instance: &body.name,
+                        org: &org,
                         grants: body.grants.clone(),
-                        init_args: Value::Null,
-                        metadata: json!({ "unit": { "of": body.name, "as": name } }),
                         deployment: body.deployment.clone(),
                         unit_offer: unit_offer.clone(),
-                        unit_release: Some(chosen),
-                    };
+                    }
+                    .body(&name, package, version, None);
                     let made = Box::pin(create_instance(
                         node,
                         p,
@@ -710,7 +698,7 @@ async fn create_instance(
         None => BTreeMap::new(),
     };
     let links_answer = links.clone();
-    let app_id = typed_id::<16>();
+    let joined_by = body.join.is_some().then(|| owner.clone());
     // Order the replica set so the first — the one that initialises the group
     // and so becomes its first leader — is round-robin across the nodes by how
     // many apps already exist, rather than always the lowest id. The first app
@@ -728,6 +716,11 @@ async fn create_instance(
     // against the organization this read sees
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let baked_org = node.org_of(&org).map(Box::new);
+    // Once the instance is proposed its place stays held, through a dropped request too: the log
+    // may yet take the entry.
+    if let Some(held) = &mut held {
+        held.fate.proposed();
+    }
     let out = node
         .sys_write(&SystemCmd::CreateApp {
             app: Box::new(crate::types::AppRecord {
@@ -758,8 +751,15 @@ async fn create_instance(
             }),
             org: baked_org,
             unit_offer: body.unit_offer,
+            join: body.join,
         })
-        .await?;
+        .await;
+    // Given back only for an install refused outright; one whose entry may yet be logged
+    // (unavailable, timed out) keeps its place until root holds the instance or it expires.
+    if let Some(held) = &mut held {
+        held.fate.answered(&out);
+    }
+    let out = out?;
     // Wait for the app's first entry (init) to commit somewhere; a compute-only app's is empty,
     // but its group takes no run before it.
     let deadline = tokio::time::Instant::now() + node.app_start_wait();
@@ -767,11 +767,13 @@ async fn create_instance(
         match app_ready(node, &app_id).await {
             Some(Ok(())) => break,
             Some(Err(error)) => {
+                drop_joined(node, &app_id, joined_by.as_deref()).await;
                 return Err(init_failed(&app_id, &error));
             }
             None => {}
         }
         if tokio::time::Instant::now() > deadline {
+            drop_joined(node, &app_id, joined_by.as_deref()).await;
             return Err(ApiError::unavailable(
                 "the app was created but has not started yet",
             ));
@@ -785,6 +787,327 @@ async fn create_instance(
         compute: has_compute,
         links: links_answer,
     }))
+}
+
+/// Whether a write answered `e` was judged and refused, so nothing of it is logged: a
+/// client's error, never one that leaves its outcome open (a server's, a timeout).
+fn refused_outright(e: &ApiError) -> bool {
+    (400..500).contains(&e.status) && e.status != 408
+}
+
+/// The place an install holds under its deployment's cap, given back (`ReleaseInstance`) when
+/// it fails or is dropped before its instance is logged.
+struct HeldPlace {
+    node: Arc<Node>,
+    deployment: String,
+    app: String,
+    fate: PlaceFate,
+}
+
+/// Whether a [`HeldPlace`] is given back when it is dropped: until its instance is proposed,
+/// yes; from then on only when the proposal is refused outright ([`refused_outright`]).
+#[derive(Debug, Default)]
+struct PlaceFate {
+    kept: bool,
+}
+
+impl PlaceFate {
+    /// The instance is proposed: an entry the log may yet take, even if the request is
+    /// dropped before it answers.
+    fn proposed(&mut self) {
+        self.kept = true;
+    }
+
+    /// The proposal answered `out`.
+    fn answered<T>(&mut self, out: &Result<T, ApiError>) {
+        if let Err(e) = out {
+            self.kept = !refused_outright(e);
+        }
+    }
+
+    const fn given_back(&self) -> bool {
+        !self.kept
+    }
+}
+
+impl Drop for HeldPlace {
+    fn drop(&mut self) {
+        if !self.fate.given_back() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let node = Arc::clone(&self.node);
+        let cmd = SystemCmd::ReleaseInstance {
+            deployment: std::mem::take(&mut self.deployment),
+            app: std::mem::take(&mut self.app),
+        };
+        // It expires anyway: a release that fails to log changes nothing else.
+        drop(runtime.spawn(async move {
+            let _released = node.sys_write(&cmd).await;
+        }));
+    }
+}
+
+/// The replicas a new app of `release` in `org` is placed on at `now`; refused past an unmet
+/// release deadline (`CreateApp` asks again) or when no node can run the release.
+async fn place_for(
+    node: &Node,
+    org: &str,
+    release: Option<&PackageRef>,
+    bundle: &str,
+    now: u64,
+) -> Result<Vec<u64>, ApiError> {
+    if let Some(stall) = node.sys(|s| {
+        let governing = s.governing(release, bundle, now);
+        s.stalled_for_release(governing, org, now)
+    }) {
+        return Err(crate::node::stalled(&stall));
+    }
+    // Only nodes on an approved release (the publisher's, the owner's for an unbound
+    // package, or the operator's where the deployment gave it release approvals).
+    let approved = node.sys(|s| {
+        let governing = s.governing(release, bundle, now);
+        s.approved_for_release(governing, org).cloned()
+    });
+    let min_runtime = node.min_runtime_of(release, bundle).await;
+    let replicas = node
+        .place(org, approved.as_ref(), now, min_runtime.as_ref())
+        .await;
+    if replicas.is_empty() {
+        if let Some(min) = &min_runtime {
+            let nodes = node.sys(|s| s.replica_nodes().map(|n| n.id).collect::<Vec<_>>());
+            let short = crate::runtime::short_of(&nodes, &node.runtimes(&nodes).await, min);
+            if !short.is_empty() {
+                return Err(crate::runtime::refusal(
+                    &release_label(release, bundle),
+                    min,
+                    short,
+                ));
+            }
+        }
+        return Err(ApiError::unavailable(
+            "no node runs a release this app's owner approved",
+        ));
+    }
+    Ok(replicas)
+}
+
+/// `409 UNIT_TOO_DEEP`: a member whose own release creates apps, past [`MAX_UNIT_DEPTH`].
+fn unit_too_deep() -> ApiError {
+    ApiError::bad_request(
+        "UNIT_TOO_DEEP",
+        &format!("apps a release creates nest at most {MAX_UNIT_DEPTH} deep"),
+    )
+}
+
+/// What every member of one instance's unit is made with: the instance's name,
+/// organization, grants and deployment.
+struct MemberOf<'a> {
+    instance: &'a str,
+    org: &'a str,
+    grants: Option<Vec<crate::types::Grant>>,
+    deployment: Option<String>,
+    unit_offer: Option<PackageRef>,
+}
+
+impl MemberOf<'_> {
+    /// The body that creates member `name` at `package@version`, joining `join` if given.
+    fn body(
+        &self,
+        name: &str,
+        package: String,
+        version: String,
+        join: Option<crate::types::UnitJoin>,
+    ) -> CreateAppBody {
+        CreateAppBody {
+            name: format!("{}.{name}", self.instance),
+            bundle: None,
+            unit_release: Some(PackageRef {
+                package: package.clone(),
+                version: version.clone(),
+                service: None,
+                compute: false,
+            }),
+            package: Some(package),
+            version: Some(version),
+            service: None,
+            org: Some(self.org.to_owned()),
+            new_org: None,
+            grants: self.grants.clone(),
+            init_args: Value::Null,
+            metadata: json!({ "unit": { "of": self.instance, "as": name } }),
+            deployment: self.deployment.clone(),
+            unit_offer: self.unit_offer.clone(),
+            join,
+        }
+    }
+}
+
+/// What each member an upgrade of `instance` to `target` adds is made with: organization
+/// access only, whatever the instance's grants, and the instance's deployment and offer.
+fn added_member_of<'a>(instance: &'a crate::types::AppRecord, target: &PackageRef) -> MemberOf<'a> {
+    MemberOf {
+        instance: &instance.name,
+        org: &instance.org,
+        grants: None,
+        deployment: instance.deployment.clone(),
+        unit_offer: instance.deployment.as_ref().map(|_| PackageRef {
+            package: target.package.clone(),
+            version: target.version.clone(),
+            service: None,
+            compute: false,
+        }),
+    }
+}
+
+/// Judges before any passkey every app an upgrade of `instance` to `target` creates, nested ones
+/// and the owner's quota included; answers them by path (`kv`, `kv.index`) with their releases.
+pub(crate) async fn judge_adds(
+    node: &Node,
+    instance: &crate::types::AppRecord,
+    target: &PackageRef,
+    adds: &BTreeMap<String, (String, String)>,
+) -> Result<BTreeMap<String, PackageRef>, ApiError> {
+    let member = added_member_of(instance, target);
+    let depth = node.sys(|s| s.unit_depth(&instance.app_id)) + 1;
+    let mut pending: Vec<(usize, CreateAppBody)> = adds
+        .iter()
+        .map(|(name, (package, version))| {
+            let join = crate::types::UnitJoin {
+                app: instance.app_id.clone(),
+                name: name.clone(),
+            };
+            let body = member.body(name, package.clone(), version.clone(), Some(join));
+            (depth, body)
+        })
+        .collect();
+    let org = node.org_of(&instance.org);
+    let now = command_time(node);
+    let prefix = format!("{}.", instance.name);
+    let mut made = BTreeMap::new();
+    while let Some((depth, body)) = pending.pop() {
+        let Some(release) = body.unit_release.clone() else {
+            continue;
+        };
+        let path = body.name.strip_prefix(&prefix).unwrap_or(&body.name);
+        let _prev = made.insert(path.to_owned(), release.clone());
+        let unit =
+            unit_members(node, &release, &instance.owner, body.deployment.as_deref()).await?;
+        if !unit.is_empty() && depth >= MAX_UNIT_DEPTH {
+            return Err(unit_too_deep());
+        }
+        let sub = MemberOf {
+            instance: &body.name,
+            grants: None,
+            ..added_member_of(instance, target)
+        };
+        for (name, (package, version)) in unit.members {
+            pending.push((depth + 1, sub.body(&name, package, version, None)));
+        }
+        let candidate = candidate_record(node, instance, &body, &release)?;
+        node.sys(|s| {
+            s.create_refusal(
+                &candidate,
+                org.as_ref(),
+                body.unit_offer.as_ref(),
+                body.join.as_ref(),
+            )
+        })
+        .map_err(crate::node::rejected)?;
+        let _replicas =
+            place_for(node, &instance.org, Some(&release), &candidate.bundle, now).await?;
+    }
+    let room = node.sys(|s| {
+        let owned = s
+            .apps
+            .records
+            .values()
+            .filter(|a| a.owner == instance.owner)
+            .count();
+        (s.fleet.quotas.max_apps_per_account as usize).saturating_sub(owned)
+    });
+    if made.len() > room {
+        return Err(crate::node::rejected(crate::system::Rejection::quota(
+            "apps",
+        )));
+    }
+    Ok(made)
+}
+
+/// The record `CreateApp` would log for `body`, a member of `instance`'s unit at `release`:
+/// the instance's, with the member's own name, parts, release and access.
+fn candidate_record(
+    node: &Node,
+    instance: &crate::types::AppRecord,
+    body: &CreateAppBody,
+    release: &PackageRef,
+) -> Result<crate::types::AppRecord, ApiError> {
+    let (bundle, compute_bundle) = chosen_parts(node, release)?;
+    Ok(crate::types::AppRecord {
+        app_id: typed_id::<16>(),
+        name: body.name.clone(),
+        bundle,
+        compute_bundle,
+        components: node.sys(|s| s.components_of(Some(release))),
+        release: Some(release.clone()),
+        access: body.grants.clone().map_or_else(Access::org, Access::new),
+        metadata: body.metadata.clone(),
+        links: BTreeMap::new(),
+        attached: BTreeMap::new(),
+        last_upgrade: None,
+        restore: None,
+        restore_point: None,
+        lineage: None,
+        ..instance.clone()
+    })
+}
+
+/// Creates and links each member an upgrade of `instance` to `target` adds (`UnitPlan::adds`);
+/// one whose `init` fails is deleted with its link ([`drop_joined`]) and stops the rest.
+pub(crate) async fn add_unit_members(
+    node: &Arc<Node>,
+    p: &Principal,
+    instance: &crate::types::AppRecord,
+    target: &PackageRef,
+    adds: &BTreeMap<String, (String, String)>,
+) -> Result<(), ApiError> {
+    let depth = node.sys(|s| s.unit_depth(&instance.app_id)) + 1;
+    let member = added_member_of(instance, target);
+    for (name, (package, version)) in adds {
+        let join = crate::types::UnitJoin {
+            app: instance.app_id.clone(),
+            name: name.clone(),
+        };
+        let body = member.body(name, package.clone(), version.clone(), Some(join));
+        let _made = Box::pin(create_instance(
+            node,
+            p,
+            instance.owner.clone(),
+            body,
+            depth,
+            None,
+        ))
+        .await?;
+    }
+    Ok(())
+}
+
+/// Deletes `app_id`, just made to join a unit as `actor`'s, whose `init` did not succeed: with
+/// its link and its own members, so a retry makes it again. An app that joined nothing stays.
+async fn drop_joined(node: &Node, app_id: &str, actor: Option<&str>) {
+    let Some(actor) = actor else {
+        return;
+    };
+    let cmd = SystemCmd::DeleteApp {
+        app_id: app_id.to_owned(),
+        actor: actor.to_owned(),
+        members: node.sys(|s| s.unit_of(app_id)),
+    };
+    if let Err(e) = node.sys_write(&cmd).await {
+        tracing::warn!(app = %app_id, status = e.status, code = %e.code, "an added member whose init failed stays linked");
+    }
 }
 
 /// What a release creates with an instance of it: by name, the package and the release of
@@ -941,11 +1264,7 @@ pub async fn app_ready(node: &Node, app_id: &str) -> Option<Result<(), Value>> {
         return g.read_local(|m, _| init_state(&m.state));
     }
     let app = node.app(app_id).await.ok()?;
-    let addr = node.sys(|s| {
-        app.replicas
-            .iter()
-            .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
-    })?;
+    let addr = node.other_replica(&app)?;
     let v = node
         .peer_forward(&addr, "internal/app-ready", &json!({ "appId": app_id }))
         .await
@@ -1038,9 +1357,8 @@ async fn app_list(
     Ok(Json(AppList { items, next }))
 }
 
-/// Delete an app instance: its owner, or an admin of its organization. An instance whose
-/// release created apps with it goes with its whole unit (`members`); a unit's member is not
-/// deleted alone (`409 UNIT_MEMBER`).
+/// Delete an app instance (owner or org admin), with its whole unit (`members`); a unit's member
+/// goes alone only when spare (`SystemState::spare_member`), else `409 UNIT_MEMBER`.
 async fn app_delete(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1053,7 +1371,12 @@ async fn app_delete(
     p.within(&node, &app)?;
     let (instance, unit) = node.sys(|s| {
         (
-            s.unit_parent(&app_id).map(str::to_owned),
+            s.unit_parent(&app_id)
+                .filter(|_| {
+                    !(s.cluster_brings(crate::system::cluster_version::Feature::UnitJoin)
+                        && s.spare_member(&app_id))
+                })
+                .map(str::to_owned),
             s.unit_of(&app_id),
         )
     });
@@ -1084,24 +1407,32 @@ async fn app_get(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let p = principal(&node, &headers).await?;
-    // As in `gate`: an anonymous caller is judged on the cluster's latest
-    // system state too, so an app made private through another node is hidden
-    // here at once. `principal` already read fresh for a credential.
-    // Read before the record, so the record answered is the fresh one.
-    if p.is_none() {
-        node.sys_fresh().await;
-    }
-    // As of a round of its organization's tenant group, the record read after it.
-    let (app, org_fresh) = node.fresh_app(&app_id).await?;
-    if let Some(p) = &p {
-        crate::node::require_caught_up(org_fresh)?;
-        p.within(&node, &app)?;
-    }
+    // Judged under the read-index lease as `gate` is, and again on rounds of its own when it
+    // refuses, so an app made reachable through another node a moment ago is not answered
+    // `404` for the lease ([`Node::leased`]).
+    let (app, p) = node
+        .leased(|| async {
+            let p = principal(&node, &headers).await?;
+            // As in `gate`: an anonymous caller is judged on the cluster's latest
+            // system state too, so an app made private through another node is hidden
+            // here at once. `principal` already read fresh for a credential.
+            // Read before the record, so the record answered is the fresh one.
+            if p.is_none() {
+                node.sys_fresh().await;
+            }
+            // As of a round of its organization's tenant group, the record read after it.
+            let (app, org_fresh) = node.fresh_app(&app_id).await?;
+            if let Some(p) = &p {
+                crate::node::require_caught_up(org_fresh)?;
+                p.within(&node, &app)?;
+            }
+            if !principal_reaches(&node, &app, p.as_ref()) {
+                return Err(ApiError::not_found("no such app"));
+            }
+            Ok((app, p))
+        })
+        .await?;
     let account = p.as_ref().and_then(|p| p.caller.account());
-    if !principal_reaches(&node, &app, p.as_ref()) {
-        return Err(ApiError::not_found("no such app"));
-    }
     // Its public links are its managers' to see.
     let morg = node.org_of(&app.org);
     let manages = account.is_some_and(|a| node.sys(|s| s.manages_grants(&app, a, morg.as_ref())));
@@ -1221,7 +1552,7 @@ async fn app_invite_create(
             "scope is at most 256 bytes of JSON",
         ));
     }
-    let now = now_secs();
+    let now = command_time(&node);
     let token = format!("inv_{}", b64url(&random::<24>()));
     let invite = crate::types::AppInvite {
         app: app_id.clone(),
@@ -1441,8 +1772,12 @@ pub(crate) fn hidden_from(
 /// Delete an organization, its teams, invites and apps: the owner's, with a
 /// passkey assertion over this exact deletion (a 412 asks for it).
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct TransferBody {
     to: String,
+    /// Transfer as this joint account, of which the caller is a member.
+    #[serde(default)]
+    joint_account: Option<String>,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
 }
@@ -1458,6 +1793,7 @@ async fn app_transfer(
     Json(body): Json<TransferBody>,
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
+    let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
     let app = node.app_caught_up(&app_id).await?;
@@ -2643,7 +2979,7 @@ async fn app_origin_add(
             rp_id: rp_id.clone(),
             registration: crate::origins::new_registration(),
             actor: account.clone(),
-            at: now_secs(),
+            at: command_time(&node),
             consent,
         })
         .await?;
@@ -2963,4 +3299,58 @@ pub(super) struct LinkRow {
     app: Option<String>,
     version: Option<String>,
     in_range: Option<bool>,
+}
+
+#[cfg(test)]
+mod held_place_tests {
+    use super::*;
+
+    /// A place is given back while nothing is proposed, and once proposed only for a refusal:
+    /// a request dropped mid-proposal, or answered with an outcome still open, keeps it.
+    #[test]
+    fn a_proposed_instance_keeps_its_place_unless_refused() {
+        let fate = |steps: &dyn Fn(&mut PlaceFate)| {
+            let mut f = PlaceFate::default();
+            steps(&mut f);
+            f.given_back()
+        };
+        let answered = |e: Option<ApiError>| {
+            move |f: &mut PlaceFate| {
+                f.proposed();
+                f.answered(&e.clone().map_or(Ok(()), Err));
+            }
+        };
+        assert!(fate(&|_| {}));
+        assert!(!fate(&PlaceFate::proposed));
+        assert!(!fate(&answered(None)));
+        assert!(fate(&answered(Some(ApiError::conflict("app exists")))));
+        assert!(!fate(&answered(Some(ApiError::unavailable("no leader")))));
+        assert!(!fate(&answered(Some(ApiError::new(
+            408,
+            "TIMEOUT",
+            "timed out"
+        )))));
+    }
+
+    /// A refused install gives its place back; one whose entry may yet be logged keeps it.
+    #[test]
+    fn only_an_install_refused_outright_gives_its_place_back() {
+        assert!(refused_outright(&ApiError::conflict("app exists")));
+        assert!(refused_outright(&ApiError::bad_request(
+            "BAD_REQUEST",
+            "no"
+        )));
+        assert!(!refused_outright(&ApiError::unavailable("no leader")));
+        assert!(!refused_outright(&ApiError::internal("lost")));
+        assert!(!refused_outright(&ApiError::new(
+            504,
+            "TIMEOUT",
+            "timed out"
+        )));
+        assert!(!refused_outright(&ApiError::new(
+            408,
+            "TIMEOUT",
+            "timed out"
+        )));
+    }
 }

@@ -197,8 +197,8 @@ async fn placed(
             }
         }
     }
-    // A member the target release would create that the instance lacks: shown as joining
-    // (`unit_plan` refuses such an upgrade; a unit gains members only when created).
+    // A member the target release would create that the instance lacks, with what its own
+    // release creates in turn: shown as joining, as the upgrade creates them (`UnitPlan::adds`).
     for (name, (package, version)) in &moves {
         if out.unit.members.contains_key(name) {
             continue;
@@ -209,23 +209,22 @@ async fn placed(
             service: None,
             compute: false,
         };
-        let _prev = out
-            .unit
-            .members
-            .insert(name.clone(), release_at(node, &at).await?);
+        let added = release_unit(node, &at, (&app.owner, app.deployment.as_deref())).await?;
+        let _prev = out.unit.members.insert(name.clone(), added.app);
+        for (path, release) in added.members {
+            let _prev = out.unit.members.insert(joined(name, &path), release);
+        }
     }
     Ok(Some(out))
 }
 
-/// The update of `app` to `version` of the package it runs, classified: with `whole_unit`, the instance's members move to the
-/// releases the target's `uses` pick for them (`POST /apps/{app}/upgrade-unit`), else they
-/// stay where they are (`POST /apps/{app}/upgrade`). `None` when the instance runs no
-/// package release.
+/// The update of `app` to `version`, classified: `whole_unit` moves its members too, `creates`
+/// counts the members it lacks (not on runs); `None` when it runs no package release.
 pub(crate) async fn update(
     node: &Node,
     app: &AppRecord,
     to: (&str, &str),
-    whole_unit: bool,
+    (whole_unit, creates): (bool, bool),
 ) -> Result<Option<Classification>, ApiError> {
     let Some(before) = instance_unit(node, app).await? else {
         return Ok(None);
@@ -239,13 +238,16 @@ pub(crate) async fn update(
         service: running.at.service.clone(),
         compute: false,
     };
-    let moves = if whole_unit {
-        unit_members(node, &target, &app.owner, app.deployment.as_deref())
-            .await?
-            .members
-    } else {
-        BTreeMap::new()
-    };
+    let mut moves = unit_members(node, &target, &app.owner, app.deployment.as_deref())
+        .await?
+        .members;
+    moves.retain(|name, _| {
+        if app.links.contains_key(name) {
+            whole_unit
+        } else {
+            creates
+        }
+    });
     let Some(after) = placed(node, app, Some((&target, &moves))).await? else {
         return Ok(None);
     };
@@ -263,7 +265,7 @@ pub(crate) async fn judged_update(
     node: &Node,
     app: &AppRecord,
     to: (&str, &str),
-    whole_unit: bool,
+    scope: (bool, bool),
 ) -> Result<Option<Classification>, ApiError> {
     let unclassified = node.sys(|s| s.unclassified(app, to, &BTreeMap::new()));
     if let Some(c) = unclassified {
@@ -277,7 +279,7 @@ pub(crate) async fn judged_update(
             signer_changed: false,
         }));
     }
-    update(node, app, to, whole_unit).await
+    update(node, app, to, scope).await
 }
 
 /// Whether an update on its own may take this move, as far as the verdict goes: green and

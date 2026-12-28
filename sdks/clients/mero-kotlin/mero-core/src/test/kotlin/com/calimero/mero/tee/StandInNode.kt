@@ -52,6 +52,9 @@ internal class StandInNode(
     /** The session lifetime the handshake reply names, in seconds. */
     @Volatile var lifetimeSecs = 3600
 
+    /** Refuse in the `{ error: { code, message } }` envelope nodes released before the common error shape used. */
+    @Volatile var legacyRefusals = false
+
     /** Answer `POST /sealed/renew` with a 404, as a node from before in-session renewal does. */
     @Volatile var refusesRenewal = false
 
@@ -113,7 +116,7 @@ internal class StandInNode(
     ): Response {
         val cookie = request.header(HANDSHAKE_COOKIE_HEADER)
         handshakeCookies += cookie
-        if (!body.copyOfRange(1, 33).contentEquals(transport.publicKey)) return refusal(request, 409, "stale_transport_key")
+        if (!body.copyOfRange(1, 33).contentEquals(transport.publicKey)) return refusal(request, 409, "stale_transport_key", legacyRefusals)
         val challenge = handshakeCookie
         if (challenge != null) {
             if (cookie == null && !challenged) {
@@ -122,7 +125,7 @@ internal class StandInNode(
             }
             if (cookie != null && (refuseCookieResend || cookie != challenge)) return busy(request)
         }
-        val reply = accept(body) ?: return refusal(request, 409, "stale_transport_key")
+        val reply = accept(body) ?: return refusal(request, 409, "stale_transport_key", legacyRefusals)
         handshakes += 1
         return FakeNet.respondBytes(request, 200, reply, SEALED_CONTENT_TYPE)
     }
@@ -221,8 +224,15 @@ internal class StandInNode(
     }
 }
 
+/** A node's refusal: the common `{ status, error, message }`, or with [legacy] the `{ error: { code, message } }` nodes released before it answer. */
 internal fun refusal(
     request: Request,
     status: Int,
     code: String,
-): Response = FakeNet.respond(request, status, """{"status":$status,"error":"$code","message":"$code"}""")
+    legacy: Boolean = false,
+): Response =
+    FakeNet.respond(
+        request,
+        status,
+        if (legacy) """{"error":{"code":"$code","message":"$code"}}""" else """{"status":$status,"error":"$code","message":"$code"}""",
+    )

@@ -35,7 +35,7 @@ export const GET: APIRoute = async () => {
   const lines: string[] = [
     '# Calimero Core',
     '',
-    '> A confidential cloud for collaborative WASM apps: each app instance is',
+    '> The confidential compute platform: each WASM app instance is',
     '> replicated by its own Raft log across attested Intel TDX nodes, and clients',
     '> reach them through a sealed channel after verifying the node\'s attestation.',
     '',

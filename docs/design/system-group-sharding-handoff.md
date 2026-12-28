@@ -38,7 +38,8 @@ code is now:
   system backup (`node::restore::refuse_unsharded`).
 - **Founding.** A tenant or session group is founded with the voters root's
   first `FoundGroup` for it records, preferably by the voter at
-  `group % voters`, by any of them once it waited `founding_grace` unformed;
+  `group % voters`, by another once it missed `FOUNDER_HEAD_START` (a tenant group) or
+  `founding_grace`;
   root records it formed (`MarkGroupsFormed`) and it is never founded again.
 - **Mirroring.** After a tenant write the node writes `MirrorTenant` to root
   only when root's view differs (`tenant_sync::mirror_diff`); an

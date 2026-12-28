@@ -132,6 +132,31 @@ meroctl instance presence stream my-doc --limit 10
 Rust: `client.apps().presence_publish(..)`, `presence_get(..)` and
 `Client::presence_stream(app)`, which yields `(id, kind, data)`.
 
+## Visitors
+
+A public link's visitors (mero-js `useVisitor`) take part when the release
+declares it in its crate's `Cargo.toml`:
+
+```toml
+[package.metadata.calimero.visitors]
+presence = true
+```
+
+A visitor then publishes with the same call; members see its entry as
+`{ account: "visitor:<key>", device: "link:<link>" }`, and no other visitor
+does. A member answers one visitor by addressing an entry to its key (`to`, at
+most 16 keys), which that visitor's `presence_get` and stream show, as every
+member's do; a visitor sees nothing else:
+
+```json
+POST /apps/{app}/presence
+{ "seq": 4, "state": "7479706967", "to": ["<visitor key, 64 hex>"] }
+```
+
+Without the declaration, or on a cluster not yet on 1.0.3, the routes refuse a
+visitor (`403 VISITOR_ONLY`, `409 FEATURE_NOT_ACTIVE`). The rules and limits are
+in [Visitors](/protocol/presence/#visitors).
+
 ## Limits
 
 | Limit | Value | What happens past it |

@@ -24,6 +24,7 @@ fn egressing_call(args: Value) -> ComponentCmd {
             bytes: 5,
         }),
         opened: None,
+        ring_events: false,
         via: None,
         max_usage: None,
     }))
@@ -662,6 +663,7 @@ fn a_resume_charges_nothing_as_its_files_move_with_their_charge() {
         delivery: None,
         egressed: None,
         opened: None,
+        ring_events: false,
     }));
     assert_eq!(new_file_bytes(&cmd), Some(0));
 }

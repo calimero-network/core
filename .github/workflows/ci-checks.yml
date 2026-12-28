@@ -290,6 +290,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/tests/check-no-user-data-at-info-test.py
 
+      # A logged command's time comes from `command_time`, one place to make deterministic.
+      - name: Logged commands use the command clock
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check-command-clock.py
+
+      - name: Test the command-clock check
+        if: ${{ !cancelled() }}
+        run: python3 scripts/tests/check-command-clock-test.py
+
       - name: Test check-like-ci
         if: ${{ !cancelled() }}
         run: bash scripts/tests/check-like-ci.test.sh

@@ -110,9 +110,11 @@ def sync_detailed(
     """Finish a sign-up
 
      The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the
-    account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems
-    `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as
-    on `/auth/passkey/login/begin`.
+    account it creates, the `deployment` it is created through among it; the retry with `confirm` (and
+    the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems
+    `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on
+    `register/begin`, and again where the account applies, which records the deployment. `holderKey` on
+    the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
 
     **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with
     `confirm`, a passkey assertion over `details.challenge`.
@@ -147,9 +149,11 @@ def sync(
     """Finish a sign-up
 
      The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the
-    account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems
-    `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as
-    on `/auth/passkey/login/begin`.
+    account it creates, the `deployment` it is created through among it; the retry with `confirm` (and
+    the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems
+    `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on
+    `register/begin`, and again where the account applies, which records the deployment. `holderKey` on
+    the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
 
     **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with
     `confirm`, a passkey assertion over `details.challenge`.
@@ -179,9 +183,11 @@ async def asyncio_detailed(
     """Finish a sign-up
 
      The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the
-    account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems
-    `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as
-    on `/auth/passkey/login/begin`.
+    account it creates, the `deployment` it is created through among it; the retry with `confirm` (and
+    the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems
+    `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on
+    `register/begin`, and again where the account applies, which records the deployment. `holderKey` on
+    the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
 
     **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with
     `confirm`, a passkey assertion over `details.challenge`.
@@ -214,9 +220,11 @@ async def asyncio(
     """Finish a sign-up
 
      The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the
-    account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems
-    `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as
-    on `/auth/passkey/login/begin`.
+    account it creates, the `deployment` it is created through among it; the retry with `confirm` (and
+    the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems
+    `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on
+    `register/begin`, and again where the account applies, which records the deployment. `holderKey` on
+    the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
 
     **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with
     `confirm`, a passkey assertion over `details.challenge`.

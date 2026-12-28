@@ -439,6 +439,99 @@ final class TeeDcapTests: XCTestCase {
         XCTAssertEqual(options.allowedTcbStatuses, ["UpToDate", "OutOfDate"])
     }
 
+    // MARK: - firmware pairs
+
+    private func pairJSON(_ mrtd: String, _ rtmr0: String) -> String { "{\"mrtd\":\"\(mrtd)\",\"rtmr0\":\"\(rtmr0)\"}" }
+
+    /// The trust options for a release whose profile publishes `firmware` (a raw JSON value), or none when `nil`.
+    private func trustOptions(firmware: String?, singles: String? = nil) throws -> TrustedReleaseOptions {
+        let image = TeeFixture.image
+        let singles = singles ?? "\"mrtd\":\"\(image.mrtd)\",\"rtmr0\":\"\(image.rtmr0)\","
+        let extra = firmware.map { ",\"allowed_firmware\":\($0)" } ?? ""
+        let json = """
+            {"role":"node","tag":"2.3.78","profiles":{"locked-read-only":{\(singles)
+            "rtmr1":"\(image.rtmr1)","rtmr2":"\(image.rtmr2)","rtmr3":"\(image.rtmr3)"\(extra)}}}
+            """
+        let release = try MeroJSON.decode(PublishedMrtds.self, from: Data(json.utf8))
+        return try trustedMeasurementsFromReleases([release], profile: "locked-read-only")
+    }
+
+    private func pairVerifier(_ pairs: [(String, String)]) throws -> QuoteVerifier {
+        let list = "[" + pairs.map { pairJSON($0.0, $0.1) }.joined(separator: ",") + "]"
+        return try createQuoteVerifier(
+            QuoteVerifierOptions(
+                trusting: try trustOptions(firmware: list), dcapVerify: TeeFixture.genuine, now: { TeeFixture.at }))
+    }
+
+    func testTrustsEachFirmwarePairWithTheImageRtmrsAndIgnoresTheLegacyMrtdAndRtmr0() throws {
+        let image = TeeFixture.image
+        let a = (String(repeating: "a1", count: 48), String(repeating: "b1", count: 48))
+        let b = (String(repeating: "a2", count: 48), String(repeating: "b2", count: 48))
+        let options = try trustOptions(
+            firmware: "[\(pairJSON(a.0, a.1)),\(pairJSON(b.0.uppercased(), b.1.uppercased()))]")
+        XCTAssertEqual(
+            options.allowedMeasurements,
+            [
+                TrustedMeasurements(mrtd: a.0, rtmr0: a.1, rtmr1: image.rtmr1, rtmr2: image.rtmr2, rtmr3: image.rtmr3),
+                TrustedMeasurements(mrtd: b.0, rtmr0: b.1, rtmr1: image.rtmr1, rtmr2: image.rtmr2, rtmr3: image.rtmr3),
+            ])
+    }
+
+    func testKeepsTheLegacyMeasurementWhenNoPairsArePublished() throws {
+        XCTAssertEqual(try trustOptions(firmware: nil).allowedMeasurements, [TeeFixture.image])
+    }
+
+    func testReadsAProfileThatPublishesPairsWithoutASingleMrtdAndRtmr0() throws {
+        let a = (String(repeating: "a1", count: 48), String(repeating: "b1", count: 48))
+        let b = (String(repeating: "a2", count: 48), String(repeating: "b2", count: 48))
+        let listed = "[\(pairJSON(a.0, a.1)),\(pairJSON(b.0, b.1))]"
+        for singles in ["", "\"mrtd\":null,\"rtmr0\":null,", "\"mrtd\":\"\(TeeFixture.image.mrtd)\","] {
+            let options = try trustOptions(firmware: listed, singles: singles)
+            XCTAssertEqual(options.allowedMeasurements.map(\.mrtd), [a.0, b.0])
+        }
+        let json = "{\"allowed_firmware\":\(listed),\"rtmr1\":\"1\",\"rtmr2\":\"2\",\"rtmr3\":\"3\"}"
+        let profile = try MeroJSON.decode(PublishedProfile.self, from: Data(json.utf8))
+        XCTAssertEqual([profile.mrtd, profile.rtmr0], [a.0, a.1])
+        for bad in ["null", "[]", "[\(pairJSON(a.0, "abcd"))]"] {
+            XCTAssertThrowsError(try trustOptions(firmware: bad, singles: ""), bad)
+        }
+        XCTAssertThrowsError(try trustOptions(firmware: nil, singles: ""))
+        XCTAssertThrowsError(try trustOptions(firmware: listed, singles: "\"mrtd\":7,"))
+    }
+
+    func testAdmitsEitherListedFirmwareAndRefusesAMixedPair() async throws {
+        let args = try TeeFixture.args(collateral: try TeeFixture.current)
+        let image = TeeFixture.image
+        let other = (String(repeating: "cc", count: 48), String(repeating: "dd", count: 48))
+        for pairs in [[other, (image.mrtd, image.rtmr0)], [(image.mrtd, image.rtmr0), other]] {
+            let admitted = try await pairVerifier(pairs).verify(args)
+            XCTAssertTrue(admitted)
+        }
+        let mixed = [(image.mrtd, other.1), (other.0, image.rtmr0)]
+        assertTeeRefusal(
+            await verifierRefusal(try pairVerifier(mixed), args), "are not an image this verifier trusts")
+        assertTeeRefusal(
+            await verifierRefusal(try pairVerifier([other]), args), "are not an image this verifier trusts")
+    }
+
+    func testRefusesAPairListThatIsPresentButMalformedNeverFallingBack() throws {
+        let h = String(repeating: "aa", count: 48)
+        let pair = pairJSON(h, h)
+        let bad = [
+            "null", "[]", "\"nope\"", "[null]", "[{\"mrtd\":\"\(h)\"}]",
+            "[{\"mrtd\":\"\(h)\",\"rtmr0\":\"\(h)\",\"extra\":\"x\"}]",
+            "[\(pairJSON(h, "abcd"))]", "[\(pairJSON(String(repeating: "zz", count: 48), h))]",
+            "[\(pairJSON("0x" + h.dropFirst(2), h))]", "[\(pairJSON(" " + h + " ", h))]",
+            "[{\"mrtd\":\"\(h)\",\"rtmr0\":7}]",
+            "[" + Array(repeating: pair, count: 33).joined(separator: ",") + "]",
+        ]
+        for firmware in bad {
+            XCTAssertThrowsError(try trustOptions(firmware: firmware), firmware)
+        }
+        let full = "[" + Array(repeating: pair, count: 32).joined(separator: ",") + "]"
+        XCTAssertEqual(try trustOptions(firmware: full).allowedMeasurements.count, 32)
+    }
+
     func testBuildsAVerifierThatAcceptsTheReleaseImageAndNotAnotherProfileOfIt() async throws {
         let args = try TeeFixture.args(collateral: try TeeFixture.current)
         let locked = try trustedMeasurementsFromReleases(

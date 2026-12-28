@@ -60,6 +60,8 @@ cosign bundle (signer `TeeTrust.kmsReleaseSigner`), and refuses a file that is
 not an agent allowlist (`role: "agent"`) for the profile asked, or has an
 empty list. `agentQuoteVerifier(_:fetchCollateral:)` builds a `QuoteVerifier`
 from it: every register in its list, a TCB status it allows, never debug.
+When the policy has `allowed_firmware`, MRTD and RTMR0 must instead be one of
+its `(mrtd, rtmr0)` pairs, and `allowed_mrtd` and `allowed_rtmr0` are ignored.
 
 <Aside type="note">
 The gate sends no collateral with its quote: `fetchCollateral` gets it, from a

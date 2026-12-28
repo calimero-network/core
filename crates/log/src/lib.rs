@@ -36,6 +36,7 @@ pub mod quiet;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod timings;
 pub mod tuning;
 pub mod types;
 
@@ -286,6 +287,12 @@ pub enum Proposal {
     Append(Vec<u8>),
     /// Answer without appending (for example, an idempotent replay).
     Reply(Vec<u8>),
+    /// Answer `output` once `entries` are appended, before the next proposal builds. The
+    /// answer is confirmed as a reply is, and stands whether or not the entries commit.
+    ReplyAfter {
+        output: Vec<u8>,
+        entries: Vec<Vec<u8>>,
+    },
 }
 
 /// One step of a staged build ([`Group::propose_led_staged`]).
@@ -1183,7 +1190,7 @@ impl<M: Machine> Group<M> {
                 )
             })?,
         };
-        if spec.is_some() && matches!(proposal, Proposal::Reply(_)) {
+        if spec.is_some() && !matches!(proposal, Proposal::Append(_)) {
             // A reply may rest on entries in flight: once they commit, build again on the
             // applied state.
             spec = None;
@@ -1202,15 +1209,11 @@ impl<M: Machine> Group<M> {
         }
         let cmd = match proposal {
             Proposal::Append(cmd) => cmd,
-            Proposal::Reply(output) => {
+            reply => {
                 // A read: confirmed as `propose_held` confirms one.
                 let read = by(deadline, LEAD, self.confirm_leader()).await??;
                 if built_at >= read {
-                    return Ok(Proposed {
-                        index: built_at,
-                        output,
-                        appended: false,
-                    });
+                    return self.settle(reply, built_at, deadline).await;
                 }
                 match self.build_with_digest(&mut |stage, digest| {
                     build(
@@ -1223,13 +1226,7 @@ impl<M: Machine> Group<M> {
                     )
                 })? {
                     (Proposal::Append(cmd), _) => cmd,
-                    (Proposal::Reply(output), applied) => {
-                        return Ok(Proposed {
-                            index: applied,
-                            output,
-                            appended: false,
-                        })
-                    }
+                    (reply, applied) => return self.settle(reply, applied, deadline).await,
                 }
             }
         };
@@ -1400,29 +1397,42 @@ impl<M: Machine> Group<M> {
         F: FnMut(Stage<'_, M, P>) -> Staged<P>,
     {
         let (proposal, built_at) = self.build(&mut build)?;
-        let output = match proposal {
-            Proposal::Append(cmd) => return self.append(cmd, deadline).await,
-            Proposal::Reply(output) => output,
-        };
+        if matches!(proposal, Proposal::Append(_)) {
+            return self.settle(proposal, built_at, deadline).await;
+        }
         let read = by(deadline, LEAD, self.confirm_leader()).await??;
         if built_at >= read {
-            return Ok(Proposed {
-                index: built_at,
-                output,
-                appended: false,
-            });
+            return self.settle(proposal, built_at, deadline).await;
         }
         // Entries committed before the confirmation were not applied when the
         // reply was built: build again on the state the confirmation waited for.
         let (proposal, applied) = self.build(&mut build)?;
-        match proposal {
-            Proposal::Append(cmd) => self.append(cmd, deadline).await,
-            Proposal::Reply(output) => Ok(Proposed {
-                index: applied,
-                output,
-                appended: false,
-            }),
+        self.settle(proposal, applied, deadline).await
+    }
+
+    /// What a proposal built at `built_at` comes to, with the proposal lock held: its entry
+    /// appended, or its reply, confirmed already.
+    async fn settle(
+        &self,
+        proposal: Proposal,
+        built_at: u64,
+        deadline: Deadline,
+    ) -> Result<Proposed, WriteError> {
+        let (output, entries) = match proposal {
+            Proposal::Append(cmd) => return self.append(cmd, deadline).await,
+            Proposal::Reply(output) => (output, Vec::new()),
+            Proposal::ReplyAfter { output, entries } => (output, entries),
+        };
+        for entry in entries {
+            if let Err(e) = self.append(entry, deadline).await {
+                tracing::debug!(error = %e, "an entry a reply leaves was not appended");
+            }
         }
+        Ok(Proposed {
+            index: built_at,
+            output,
+            appended: false,
+        })
     }
 
     /// Append a command without reading state first, waiting for its commit until `deadline`
@@ -1514,6 +1524,39 @@ impl<M: Machine> Group<M> {
         f(&st.machine, st.applied_index())
     }
 
+    /// Whether this node reads its whole applied state from the disk now, as a snapshot it
+    /// received takes that state's place or its core stopped: a read of the state waits until
+    /// then. It stays so after a failure to read the disk, until the core starts again.
+    #[must_use]
+    pub fn installing(&self) -> bool {
+        self.state.installing.load(Ordering::Acquire)
+    }
+
+    /// Holds this node's applied state as an install that reads it back does, until dropped.
+    #[cfg(feature = "testing")]
+    pub fn hold_state(&self) -> impl Drop + '_ {
+        struct Held<'a, S>(&'a GroupState, S);
+        impl<S> Drop for Held<'_, S> {
+            fn drop(&mut self) {
+                self.0.end_install();
+            }
+        }
+        self.state.begin_install();
+        Held(&self.state, self.hold_apply())
+    }
+
+    /// Holds up an install whose rows are written, before it takes the state's place, until dropped.
+    #[cfg(feature = "testing")]
+    pub fn hold_switch(&self) -> impl Drop + '_ {
+        self.state.lock_snapshot_record()
+    }
+
+    /// Holds this node's applied state as an apply does, until dropped.
+    #[cfg(feature = "testing")]
+    pub fn hold_apply(&self) -> impl Drop + '_ {
+        (self.shared.write()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The digests of this node's applied state ([`digest`]) to compare with
     /// another replica's: `None` for an in-memory machine, which has none.
     #[must_use]
@@ -1537,6 +1580,19 @@ impl<M: Machine> Group<M> {
     #[must_use]
     pub fn applied(&self) -> u64 {
         *self.applied_rx.borrow()
+    }
+
+    /// Whether this node leads, or has applied the committed membership that names it a voter.
+    /// A learner is made a voter only once its log caught up, so this one holds all there was then.
+    #[must_use]
+    pub fn leads_or_applied_as_voter(&self) -> bool {
+        let raft = self.raft();
+        let metrics = raft.metrics();
+        let m = metrics.borrow_watched();
+        let committed = &m.committed_membership_config;
+        let voter = committed.membership().voter_ids().any(|v| v == self.node);
+        let since = committed.log_id().as_ref().map_or(0, |l| l.index);
+        m.state == ServerState::Leader || (voter && self.applied() >= since)
     }
 
     /// Wait until this node has applied at least `index`. `false` on timeout.
@@ -1660,6 +1716,9 @@ impl<M: Machine> Group<M> {
         deadline: Deadline,
     ) -> Result<u64, WriteError> {
         by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
+        self.hand_on_replaced(deadline)
+            .await
+            .map_err(|e| WriteError::Unavailable(format!("{e:#}")))?;
         let raft = self.raft();
         #[expect(
             clippy::disallowed_methods,
@@ -1772,10 +1831,8 @@ impl<M: Machine> Group<M> {
     /// this cluster wrote for group `from` as snapshot `snapshot_id`
     /// (`machine::replace_state`). Refused unless this node is the group's
     /// only voter and leads it, since every other replica would keep the state
-    /// before: the caller then appends an entry, builds a snapshot
-    /// ([`Self::snapshot_through`]) and purges the log up to it
-    /// ([`Self::purge_log_through`]), so a replica added afterwards can only
-    /// catch up from that snapshot. Answers how many rows it wrote.
+    /// before. A replica added afterwards gets the replaced state by snapshot
+    /// ([`Self::hand_on_replaced`]). Answers how many rows it wrote.
     pub fn replace_state(
         &self,
         from: GroupId,
@@ -1797,16 +1854,6 @@ impl<M: Machine> Group<M> {
     ) -> eyre::Result<u64> {
         self.sole_leader()?;
         machine::replace_state_rows(&self.state, &self.shared, rows)
-    }
-
-    /// [`Self::replace_state`] for an in-memory machine: its whole state is
-    /// `data` (what [`Machine::snapshot`] answers) from now on, until a
-    /// snapshot ([`Self::snapshot_through`]) checkpoints it; a restart before
-    /// that replays the log from the checkpoint before. Refused unless this
-    /// node is the group's only voter and leads it.
-    pub fn replace_machine_data(&self, data: &[u8]) -> eyre::Result<()> {
-        self.sole_leader()?;
-        machine::replace_machine_data(&self.shared, data)
     }
 
     fn sole_leader(&self) -> eyre::Result<()> {
@@ -1838,6 +1885,36 @@ impl<M: Machine> Group<M> {
             self.snapshot_now().await?;
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    /// Make the snapshot this group serves the start of every node that joins after a replace
+    /// ([`Self::replace_state`]): one of the replaced state, the log purged through it. Adding
+    /// a learner does this first; nothing to do in a group whose state was not replaced.
+    pub async fn hand_on_replaced(&self, deadline: Deadline) -> eyre::Result<()> {
+        let db = &self.state.db;
+        if (db.get_meta::<bool>(self.id, machine::REPLACED_META)?).is_none() {
+            return Ok(());
+        }
+        let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
+        let handed_on = async {
+            // The leader's own first entry: the purge takes the log's start with it.
+            if !self.wait_applied(1, left()).await {
+                eyre::bail!("this node applied no entry of its own in time");
+            }
+            self.snapshot_through(1, left()).await?;
+            let served = machine::current_snapshot_file(db, self.id)?;
+            let index = served.map_or(1, |(at, _, _)| at);
+            self.purge_log_through(index, left()).await?;
+            db.drop_meta(self.id, machine::REPLACED_META)
+        };
+        let done = tokio::time::timeout_at(deadline, handed_on).await;
+        done.unwrap_or_else(|_| Err(eyre::eyre!("not done in time")))
+            .map_err(|e| {
+                eyre::eyre!(
+                    "group {}: a node joins once there is a snapshot of the state it was given: {e:#}",
+                    self.id
+                )
+            })
     }
 
     /// Purge this node's log through `index` (which a snapshot must cover)
@@ -2340,6 +2417,13 @@ impl Engine {
     #[cfg(feature = "testing")]
     pub fn blob_count(&self) -> eyre::Result<u64> {
         Ok(self.db.summary()?.blobs)
+    }
+
+    /// How many state rows of `group` this node stores, those of a copy it is still writing too
+    /// (feature `testing`).
+    #[cfg(feature = "testing")]
+    pub fn state_rows(&self, group: GroupId) -> eyre::Result<u64> {
+        Ok((self.db.summary()?.groups.get(&group)).map_or(0, |g| g.state_rows))
     }
 
     /// Read a blob stored on this node.

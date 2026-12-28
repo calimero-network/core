@@ -88,6 +88,7 @@ fn release_with(package: &str, version: &str, frontend: &[(&str, &[u8])]) -> Vec
         guests: None,
         files: None,
         bytes: None,
+        visitors: None,
         lineage: None,
         outbound: Vec::new(),
         secrets: None,
@@ -172,7 +173,7 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
     let carol = c.client(2);
     let e = carol
         .auth()
-        .register_begin(Some("carol"), Some(SITE), None)
+        .register_begin(Some("carol"), Some(SITE), None, None)
         .await
         .unwrap_err();
     assert_eq!(
@@ -183,7 +184,7 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
     // A ceremony made there anyway is not one the node takes.
     let begin = carol
         .auth()
-        .register_begin(Some("carol"), None, None)
+        .register_begin(Some("carol"), None, None, None)
         .await
         .map(wire)
         .unwrap();
@@ -193,6 +194,7 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
         .register_finish(
             begin["challengeId"].as_str().unwrap(),
             carol_pk.create(&begin["options"]),
+            None,
             None,
             None,
             None,
@@ -357,7 +359,7 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
     // (the package id: its release names no display name).
     let begin = carol
         .auth()
-        .register_begin(Some("carol"), Some(SITE), None)
+        .register_begin(Some("carol"), Some(SITE), None, None)
         .await
         .map(wire)
         .unwrap();

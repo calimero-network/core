@@ -318,7 +318,15 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
         slots: 0,
     };
     let mut s = before.clone();
+    s.formed_groups.insert(902);
+    s.founding.insert(901, vec![2, 4]);
+    s.group_voters.insert(902, vec![1, 2, 4]);
     super::refound(&mut s, &[node(1), node(5)], 3);
+    assert!(s.formed_groups.is_empty());
+    assert!(
+        s.founding.is_empty() && s.group_voters.is_empty(),
+        "its groups vote on its own nodes"
+    );
     let ids: Vec<u64> = s.fleet.nodes.keys().copied().collect();
     assert_eq!(ids, [1, 5, 9]);
     assert_eq!(s.fleet.nodes[&1].addr, "http://new1/");

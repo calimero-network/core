@@ -483,6 +483,39 @@ class SealedTransportTest {
     }
 
     @Test
+    fun `attests again when a restarted node refuses in either envelope`() {
+        for (legacy in listOf(false, true)) {
+            val node = StandInNode { _, _ -> ok("\"fine\"") }
+            node.legacyRefusals = legacy
+            var attested = 0
+            val sealed =
+                SealedTransport(base, FakeNet(node::handle).client) {
+                    attested += 1
+                    node.transportKey
+                }
+            get(sealed.client, "/admin-api/health").close()
+            node.restart()
+            assertEquals("legacy=$legacy", "\"fine\"", get(sealed.client, "/admin-api/health").body!!.string())
+            assertEquals("legacy=$legacy", 2, attested)
+        }
+    }
+
+    @Test
+    fun `reads a refusal in either envelope as the same exception`() {
+        for (legacy in listOf(false, true)) {
+            val stale = FakeNet { request, _ -> refusal(request, 409, "stale_transport_key", legacy) }
+            val fixed = SealedTransport(base, transportKey, stale.client)
+            val error = runCatching { get(fixed.client, "/admin-api/health") }.exceptionOrNull()
+            assertTrue("legacy=$legacy: $error", error is StaleTransportKeyException)
+
+            val malformed = FakeNet { request, _ -> refusal(request, 400, "malformed", legacy) }
+            val refused = SealedTransport(base, transportKey, malformed.client)
+            val refusal = assertRefuses("Sealed request refused: malformed") { get(refused.client, "/admin-api/health") }
+            assertEquals("legacy=$legacy", "malformed", (refusal as SealedTransportException).code)
+        }
+    }
+
+    @Test
     fun `never sends a request outside the node in the clear`() {
         val carrier = FakeNet { _, _ -> error("sent") }
         val sealed = SealedTransport(base, transportKey, carrier.client)

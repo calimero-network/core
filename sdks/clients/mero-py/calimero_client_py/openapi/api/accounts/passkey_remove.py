@@ -7,9 +7,9 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
+from ...models.change_started import ChangeStarted
 from ...models.confirm_only import ConfirmOnly
 from ...models.error import Error
-from ...models.passkey_remove_response_200 import PasskeyRemoveResponse200
 from typing import cast
 
 
@@ -37,9 +37,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, PasskeyRemoveResponse200]]:
+) -> Optional[Union[ChangeStarted, Error]]:
     if response.status_code == 200:
-        response_200 = PasskeyRemoveResponse200.from_dict(response.json())
+        response_200 = ChangeStarted.from_dict(response.json())
 
         return response_200
 
@@ -57,6 +57,11 @@ def _parse_response(
         response_403 = Error.from_dict(response.json())
 
         return response_403
+
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
 
     if response.status_code == 412:
         response_412 = Error.from_dict(response.json())
@@ -86,7 +91,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, PasskeyRemoveResponse200]]:
+) -> Response[Union[ChangeStarted, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -100,10 +105,12 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: ConfirmOnly,
-) -> Response[Union[Error, PasskeyRemoveResponse200]]:
+) -> Response[Union[ChangeStarted, Error]]:
     """Remove a passkey
 
-     Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+     Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2
+    the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the
+    last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -119,7 +126,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, PasskeyRemoveResponse200]]
+        Response[Union[ChangeStarted, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -139,10 +146,12 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: ConfirmOnly,
-) -> Optional[Union[Error, PasskeyRemoveResponse200]]:
+) -> Optional[Union[ChangeStarted, Error]]:
     """Remove a passkey
 
-     Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+     Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2
+    the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the
+    last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -158,7 +167,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, PasskeyRemoveResponse200]
+        Union[ChangeStarted, Error]
     """
 
     return sync_detailed(
@@ -173,10 +182,12 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: ConfirmOnly,
-) -> Response[Union[Error, PasskeyRemoveResponse200]]:
+) -> Response[Union[ChangeStarted, Error]]:
     """Remove a passkey
 
-     Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+     Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2
+    the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the
+    last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -192,7 +203,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, PasskeyRemoveResponse200]]
+        Response[Union[ChangeStarted, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -210,10 +221,12 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: ConfirmOnly,
-) -> Optional[Union[Error, PasskeyRemoveResponse200]]:
+) -> Optional[Union[ChangeStarted, Error]]:
     """Remove a passkey
 
-     Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+     Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2
+    the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the
+    last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -229,7 +242,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, PasskeyRemoveResponse200]
+        Union[ChangeStarted, Error]
     """
 
     return (

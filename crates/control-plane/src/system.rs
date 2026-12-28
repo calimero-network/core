@@ -14,9 +14,9 @@ use serde_json::{json, Value};
 use tracing::error;
 
 use crate::types::{
-    Access, Account, AccountId, ApiKeyRecord, AppId, AppLineage, AppRecord, Audience, Components,
-    Grant, Invite, NodeRecord, NodeRole, Org, OrgId, OrgRole, RefreshRecord, Team, TeamId,
-    TeamJoin, TeamRole,
+    Access, Account, AccountChange, AccountId, ApiKeyRecord, AppId, AppLineage, AppRecord,
+    Audience, Components, Grant, Invite, NodeRecord, NodeRole, Org, OrgId, OrgRole, RefreshRecord,
+    Team, TeamId, TeamJoin, TeamRole,
 };
 
 pub mod account_log;
@@ -27,9 +27,11 @@ mod byte_caps;
 pub mod cluster_version;
 pub mod codes;
 mod compute;
+pub mod connection_caps;
 mod deployments;
 pub mod effects;
 mod fleet;
+pub mod joint;
 mod orgs;
 mod packages;
 mod prejudge;
@@ -56,15 +58,20 @@ pub use byte_caps::ByteCaps;
 pub use compute::Compute;
 pub use deployments::DeploymentTables;
 pub use deployments::{
-    check_operator_secret, operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed,
-    DeployerGranted, DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade,
-    DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet, DeploymentTransferCancelled,
-    GovernanceSet, OperatorSecretCleared, OperatorSecretView, SecretCap, SecretLimits, SecretUse,
-    SecretUseNote, BAD_GRANTEE, SECRET_TOTAL,
+    check_deployment_sign_up, check_operator_secret, deployment_sign_up_args,
+    operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed, DeployerGranted,
+    DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentGateSet, DeploymentMade,
+    DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet, DeploymentSignUpSet,
+    DeploymentTransferCancelled, GovernanceSet, OperatorSecretCleared, OperatorSecretView,
+    SecretCap, SecretLimits, SecretUse, SecretUseNote, SignUpGate, BAD_GRANTEE, MAX_GATE_URL_BYTES,
+    SECRET_TOTAL,
 };
 pub use deployments::{
-    unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
+    gate_args, unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
     MAX_SECRET_USE_NOTES,
+};
+pub use deployments::{
+    instance_cap_args, InstanceCap, InstanceCapSet, InstanceReservation, INSTANCE_RESERVATION_SECS,
 };
 pub use fleet::{Fleet, PriceTable};
 pub use orgs::tenant_marks_lag;
@@ -103,7 +110,7 @@ pub struct ScopedTeam {
     pub dropped: usize,
 }
 pub use rejection::{Rejection, RejectionKind};
-pub use sign_up::{InviteKeyAnswer, SignUps};
+pub use sign_up::{InviteKeyAnswer, SignUps, DEPLOYMENT_NOT_OFFERED};
 pub use updates::PolicyView;
 
 /// Per-account limits, replicated so every node enforces the same ones at apply.
@@ -113,6 +120,8 @@ pub struct Quotas {
     pub max_apps_per_account: u32,
     pub max_bundle_bytes_per_account: u64,
     pub max_api_keys_per_account: u32,
+    /// Organizations one account owns, its own override aside ([`OrgQuotas::max_orgs`]). An
+    /// organization made for a standalone instance counts.
     pub max_orgs_per_account: u32,
     /// Accounts the cluster takes in all: where sign-up is open
     /// ([`Governance::sign_up`]), this is what keeps it from growing without
@@ -166,14 +175,22 @@ pub struct Quotas {
     /// Of them, the single-file exports; the rest stay open for a whole-app export.
     #[serde(skip_serializing_if = "is_default_ref_export_streams")]
     pub max_ref_export_streams_per_node: u32,
+    /// Connections one node takes from any caller (`connection_caps`).
+    #[serde(skip_serializing_if = "is_default_client_connections")]
+    pub max_client_connections_per_node: u32,
+    /// Connections one node takes past them, for its peers and the operator.
+    #[serde(skip_serializing_if = "is_default_reserved_connections")]
+    pub max_reserved_connections_per_node: u32,
 }
 
 impl Quotas {
-    /// Every limit, the export caps at their defaults included, as the API shows them.
+    /// Every limit, those a stored row leaves out at their defaults included, as the API shows them.
     pub fn to_api_json(&self) -> Value {
         let mut v = serde_json::to_value(self).unwrap_or_default();
         v["maxExportStreamsPerNode"] = json!(self.max_export_streams_per_node);
         v["maxRefExportStreamsPerNode"] = json!(self.max_ref_export_streams_per_node);
+        v["maxClientConnectionsPerNode"] = json!(self.max_client_connections_per_node);
+        v["maxReservedConnectionsPerNode"] = json!(self.max_reserved_connections_per_node);
         v
     }
 
@@ -194,6 +211,14 @@ fn is_default_export_streams(n: &u32) -> bool {
 
 fn is_default_ref_export_streams(n: &u32) -> bool {
     *n == byte_caps::DEFAULT_REF_EXPORT_STREAMS_PER_NODE
+}
+
+fn is_default_client_connections(n: &u32) -> bool {
+    *n == connection_caps::DEFAULT_CLIENT_CONNECTIONS_PER_NODE
+}
+
+fn is_default_reserved_connections(n: &u32) -> bool {
+    *n == connection_caps::DEFAULT_RESERVED_CONNECTIONS_PER_NODE
 }
 
 /// A `u64` as a decimal string in JSON: digits only, no sign, no leading zero.
@@ -232,8 +257,8 @@ mod decimal_u64_option {
     }
 }
 
-/// One payer's compute and file limits in place of the cluster's; a field left out keeps the
-/// cluster's.
+/// One payer's limits in place of the cluster's; a field left out keeps the cluster's.
+/// `max_orgs`, read for an `account:{id}` payer, replaces `maxOrgsPerAccount`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OrgQuotas {
@@ -243,6 +268,8 @@ pub struct OrgQuotas {
     pub compute_fuel: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_file_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_orgs: Option<u32>,
 }
 
 /// The runs, fuel and file bytes `payer` may hold: its override, else the cluster's.
@@ -261,6 +288,10 @@ fn limits_of(
             .unwrap_or(quotas.max_file_bytes_per_org),
     )
 }
+
+/// Each developer's payer key ([`crate::usage::deployer_payer`]), with the members of its pool:
+/// the organizations whose own limits it sums ([`SystemState::developer_pools`]).
+type DeveloperPools = BTreeMap<String, BTreeSet<String>>;
 
 /// The pool a run of `memory_mib` goes to: "" with no pools, else the smallest that fits.
 fn pool_for(pools: &BTreeMap<String, PoolConfig>, memory_mib: u32) -> Option<String> {
@@ -366,6 +397,9 @@ impl Default for Quotas {
             max_egress_starts_per_minute: byte_caps::DEFAULT_EGRESS_STARTS_PER_MINUTE,
             max_export_streams_per_node: byte_caps::DEFAULT_EXPORT_STREAMS_PER_NODE,
             max_ref_export_streams_per_node: byte_caps::DEFAULT_REF_EXPORT_STREAMS_PER_NODE,
+            max_client_connections_per_node: connection_caps::DEFAULT_CLIENT_CONNECTIONS_PER_NODE,
+            max_reserved_connections_per_node:
+                connection_caps::DEFAULT_RESERVED_CONNECTIONS_PER_NODE,
         }
     }
 }
@@ -410,6 +444,12 @@ pub const UPGRADE_CLASS_MISMATCH: Rejection = Rejection::new(
 pub const ONE_APPROVAL: Rejection = Rejection::new(
     RejectionKind::OneApproval,
     "ONE_APPROVAL: this update needs one approval: upgrade the app (POST /apps/{app}/upgrade)",
+);
+/// The apply error for a new joint account while the operator has not turned them on
+/// ([`SystemCmd::SetJointAccounts`]).
+pub const JOINT_ACCOUNTS_OFF: Rejection = Rejection::new(
+    RejectionKind::JointAccountsOff,
+    "JOINT_ACCOUNTS_OFF: joint accounts are off on this cluster: its operator turns them on (POST /ops/joint-accounts)",
 );
 /// The apply error for a first approval of an update another owner or admin approved
 /// first: that one waits for its second, which is an upgrade.
@@ -926,9 +966,11 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
         let _prev = s.fleet.nodes.insert(node.id, node.clone());
     }
     // The new fleet forms the tenant and session groups afresh (each tenant is
-    // seeded from root's mirror, `SeedTenant`); root's record that the old
-    // fleet formed them would keep it from founding any.
+    // seeded from root's mirror, `SeedTenant`), on voters of its own; root's record that the
+    // old fleet formed them would keep it from founding any.
     s.formed_groups.clear();
+    s.founding.clear();
+    s.group_voters.clear();
     let fleet: Vec<u64> = s.replica_nodes().map(|n| n.id).collect();
     let want = replicas.min(fleet.len()).max(1);
     for app in s.apps.records.values_mut() {
@@ -1689,20 +1731,36 @@ pub const MAX_PUBLIC_LINK_LABEL_CHARS: usize = 64;
 pub const MAX_PUBLIC_LINK_RATE: u32 = 600;
 /// A public link's `ratePerMinute` when its request names none.
 pub const DEFAULT_PUBLIC_LINK_RATE: u32 = 60;
+/// The largest `maxBodyBytes` a public link may set: a call's byte body is one segment of
+/// 16 MiB at most
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+pub const MAX_PUBLIC_LINK_BODY_BYTES: u64 = 16 << 20;
 /// A refusal: the instance's organization turned public links off.
 pub const PUBLIC_LINKS_OFF: &str = "the instance's organization does not allow public links";
 /// A refusal: a public link gone, revoked or never made.
 pub const PUBLIC_LINK_GONE: &str = "this public link was revoked or never existed";
 
-/// The arguments a public link's consent states: its key and terms.
+/// The arguments a public link's consent states: its key and terms, `maxBodyBytes` only when
+/// the link takes bodies, so a link without them states what it always did.
 #[must_use]
 pub fn public_link_args(link_key: &str, link: &crate::types::PublicLink) -> Value {
-    json!({
+    let mut args = json!({
         "linkKey": link_key,
         "label": link.label,
         "expiresAt": link.expires_at,
         "ratePerMinute": link.rate_per_minute,
-    })
+    });
+    if link.max_body_bytes > 0 {
+        args["maxBodyBytes"] = link.max_body_bytes.into();
+    }
+    args
+}
+
+/// The arguments the consent of a public link's new body allowance states
+/// (`<app> / __set_public_link_bodies`).
+#[must_use]
+pub fn public_link_bodies_args(link_key: &str, max_body_bytes: u64) -> Value {
+    json!({ "linkKey": link_key, "maxBodyBytes": max_body_bytes })
 }
 
 /// The arguments an instance invite's consent states: its key and terms, and its scope when
@@ -1831,6 +1889,64 @@ pub struct Deployment {
     /// Its last hand-over: its customers' next update sheet names the new owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transferred: Option<Transferred>,
+    /// Who may sign up through it, and how many (`SetDeploymentSignUp`). Absent until its
+    /// managers set one, and the record reads and writes as before: under the `deployments`
+    /// policy it then takes no sign-ups (a deployment opts in), under any other the
+    /// cluster's policy alone judges a sign-up through it ([`SystemState::admits_through`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<DeploymentSignUp>,
+}
+
+/// Who may create an account through a deployment ([`DeploymentSignUp::policy`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeploymentSignUpPolicy {
+    /// Anyone, within its allowance and its total.
+    #[default]
+    Open,
+    /// No one: only accounts that exist already use it.
+    None,
+}
+
+/// A deployment's sign-up setting: who may sign up through it, how many a minute in the cluster and
+/// how many in all, judged where `CreateAccount` applies. Spec: [Sign-up through a deployment](https://calimero-network.github.io/core/protocol/governance/#sign-up-through-a-deployment)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeploymentSignUp {
+    pub policy: DeploymentSignUpPolicy,
+    /// Accounts a minute through it, for the whole cluster whatever its node count.
+    pub per_minute: u32,
+    /// Accounts ever made through it.
+    pub total: u64,
+}
+
+/// What a manager's setting takes for the allowance and total it leaves out (`PUT
+/// /deployments/{id}/sign-up`). A deployment that never set one has no setting, not these.
+impl Default for DeploymentSignUp {
+    fn default() -> Self {
+        Self {
+            policy: DeploymentSignUpPolicy::Open,
+            per_minute: DEFAULT_DEPLOYMENT_SIGN_UPS_PER_MINUTE,
+            total: DEFAULT_DEPLOYMENT_SIGN_UP_TOTAL,
+        }
+    }
+}
+
+/// The [`DeploymentSignUp::per_minute`] a manager's setting takes when it names none.
+pub const DEFAULT_DEPLOYMENT_SIGN_UPS_PER_MINUTE: u32 = 10;
+/// The most [`DeploymentSignUp::per_minute`] a deployment sets.
+pub const MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE: u32 = 600;
+/// The [`DeploymentSignUp::total`] a manager's setting takes when it names none.
+pub const DEFAULT_DEPLOYMENT_SIGN_UP_TOTAL: u64 = 10_000;
+
+/// The accounts made through one deployment ([`sign_up::SignUps::deployments`]): in all, and in the
+/// minute (Unix seconds / 60) its allowance is counted in now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentSignUps {
+    pub total: u64,
+    pub minute: u64,
+    pub in_minute: u32,
 }
 
 /// A deployment offered to `to` ([`SystemCmd::OfferDeployment`]), accepted before
@@ -2515,7 +2631,7 @@ impl SystemState {
         let pool = (self.file_bytes(&payer), self.payer_quotas(&payer).2);
         let share = self.customer_of(app).map(|c| {
             let key = crate::usage::share_key(&payer, &c);
-            (key.clone(), self.file_bytes(&key), self.payer_quotas(&c).2)
+            (key.clone(), self.file_bytes(&key), self.own_quotas(&c).2)
         });
         let room = |(_, used, quota): &(String, u64, u64)| quota.saturating_sub(*used);
         let pool = (payer, pool.0, pool.1);
@@ -2556,6 +2672,43 @@ impl SystemState {
         true
     }
 
+    /// The members of each developer's pool: its customers' organizations,
+    /// and itself when it keeps apps of its own. Read from the apps, never stored.
+    fn developer_pools(&self) -> DeveloperPools {
+        let mut pools: DeveloperPools = BTreeMap::new();
+        let mut direct = BTreeSet::new();
+        for app in self.apps.records.values() {
+            if let Some(owner) = self.paying_owner(app) {
+                let _new = pools
+                    .entry(crate::usage::deployer_payer(owner))
+                    .or_default()
+                    .insert(crate::usage::app_org(app));
+            } else if app.deployment.is_none() {
+                let _new = direct.insert(crate::usage::app_org(app));
+            }
+        }
+        for (developer, members) in &mut pools {
+            if direct.contains(developer) {
+                let _new = members.insert(developer.clone());
+            }
+        }
+        pools
+    }
+
+    /// The sum of the own limits ([`Self::own_quotas`]) of `members`.
+    fn sum_of_limits(&self, members: &BTreeSet<String>) -> (u32, u64, u64) {
+        members.iter().map(|m| self.own_quotas(m)).fold(
+            (0_u32, 0_u64, 0_u64),
+            |(runs, fuel, bytes), (r, f, b)| {
+                (
+                    runs.saturating_add(r),
+                    fuel.saturating_add(f),
+                    bytes.saturating_add(b),
+                )
+            },
+        )
+    }
+
     /// Counts every app's file bytes and compute runs against `quota_payer` again, after
     /// something that moves it (a deployment changing hands).
     fn requota(&mut self) {
@@ -2576,10 +2729,81 @@ impl SystemState {
         self.grant_runs();
     }
 
-    /// The `(runs, fuel, file bytes)` `payer` ([`Self::quota_payer`]) may hold.
+    /// The organizations `account` may own: its payer override, else `maxOrgsPerAccount`.
+    #[must_use]
+    pub fn max_orgs_of(&self, account: &str) -> u32 {
+        self.fleet
+            .org_quotas
+            .get(&format!("account:{account}"))
+            .and_then(|q| q.max_orgs)
+            .unwrap_or(self.fleet.quotas.max_orgs_per_account)
+    }
+
+    /// The `(runs, fuel, file bytes)` `payer` ([`Self::quota_payer`]) may hold; a developer's pool is its
+    /// override where it has one, else the sum of its customers' own limits.
     #[must_use]
     pub fn payer_quotas(&self, payer: &str) -> (u32, u64, u64) {
-        limits_of(&self.fleet.quotas, &self.fleet.org_quotas, payer)
+        self.quotas_with(self.developer_pool(payer).as_ref(), payer)
+    }
+
+    /// [`Self::developer_pools`] for one payer alone: only a payer that owns a deployment reads the apps,
+    /// so other payers' quotas cost no pass over every app.
+    fn developer_pool(&self, payer: &str) -> Option<BTreeSet<String>> {
+        let owned: BTreeSet<&str> = self
+            .deployments
+            .records
+            .values()
+            .filter(|d| crate::usage::deployer_payer(&d.owner) == payer)
+            .map(|d| d.id.as_str())
+            .collect();
+        if owned.is_empty() {
+            return None;
+        }
+        let mut members = BTreeSet::new();
+        let mut direct = false;
+        for app in self.apps.records.values() {
+            match app.deployment.as_deref() {
+                Some(d) if owned.contains(d) => {
+                    let _new = members.insert(crate::usage::app_org(app));
+                }
+                None => direct = direct || crate::usage::app_org(app) == payer,
+                Some(_) => {}
+            }
+        }
+        if members.is_empty() {
+            return None;
+        }
+        if direct {
+            let _new = members.insert(payer.to_owned());
+        }
+        Some(members)
+    }
+
+    /// [`Self::payer_quotas`] with the developers' pools read once, for a pass judging many payers: a
+    /// developer's limit is its override where it has one, else the sum of its pool's own limits.
+    fn quotas_in(&self, pools: &DeveloperPools, payer: &str) -> (u32, u64, u64) {
+        self.quotas_with(pools.get(payer), payer)
+    }
+
+    /// [`Self::quotas_in`] given `payer`'s pool members (`None`: it is no developer).
+    fn quotas_with(&self, members: Option<&BTreeSet<String>>, payer: &str) -> (u32, u64, u64) {
+        let Some(members) = members else {
+            return self.own_quotas(payer);
+        };
+        let (runs, fuel, bytes) = self.sum_of_limits(members);
+        let set = self.fleet.org_quotas.get(payer);
+        (
+            set.and_then(|o| o.max_concurrent_runs).unwrap_or(runs),
+            set.and_then(|o| o.compute_fuel).unwrap_or(fuel),
+            set.and_then(|o| o.max_file_bytes).unwrap_or(bytes),
+        )
+    }
+
+    /// The `(runs, fuel, file bytes)` limits of `org` itself: its override, else the cluster's.
+    /// A customer's share of a developer's pool is capped at these.
+    #[must_use]
+    pub fn own_quotas(&self, org: &str) -> (u32, u64, u64) {
+        limits_of(&self.fleet.quotas, &self.fleet.org_quotas, org)
     }
 
     /// The pool a run of `memory_mib` goes to: "" with no pools, else the smallest that fits.
@@ -2673,14 +2897,63 @@ impl SystemState {
         members.into_iter().collect()
     }
 
-    /// The instance whose unit `app_id` is a member of: the app whose `links` name it.
+    /// How many instances are above `app_id` in its unit: 0 for an app no unit holds.
+    /// Walks at most [`MAX_UNIT_LINKS_UP`], which bounds a cycle.
+    #[must_use]
+    pub fn unit_depth(&self, app_id: &str) -> usize {
+        let mut depth = 0;
+        let mut up = app_id;
+        while let Some(parent) = self.unit_parent(up) {
+            depth += 1;
+            if depth >= MAX_UNIT_LINKS_UP {
+                break;
+            }
+            up = parent;
+        }
+        depth
+    }
+
+    /// The instance whose unit `app_id` is a member of: the app whose `links` name it. For an
+    /// app a joint account owns, only one it owns too in the same organization: a unit shares
+    /// its guest list, and anyone may make an app that names another.
     #[must_use]
     pub fn unit_parent(&self, app_id: &str) -> Option<&str> {
+        let joint = (self.apps.records.get(app_id)).filter(|app| self.is_joint(&app.owner));
+        let theirs =
+            |a: &AppRecord| joint.is_none_or(|app| a.owner == app.owner && a.org == app.org);
         self.apps
             .records
             .values()
-            .find(|a| a.app_id != app_id && a.links.values().any(|l| l == app_id))
+            .find(|a| a.app_id != app_id && a.links.values().any(|l| l == app_id) && theirs(a))
             .map(|a| a.app_id.as_str())
+    }
+
+    /// Whether `app_id` is a unit member its instance's release no longer uses under its link's
+    /// name (an upgrade made it and failed, or a newer release dropped it): it is deleted alone.
+    #[must_use]
+    pub fn spare_member(&self, app_id: &str) -> bool {
+        let Some(instance) = self
+            .unit_parent(app_id)
+            .and_then(|p| self.apps.records.get(p))
+        else {
+            return false;
+        };
+        let Some(name) = instance
+            .links
+            .iter()
+            .find_map(|(name, m)| (m == app_id).then_some(name))
+        else {
+            return false;
+        };
+        let Some(running) = self.running(instance) else {
+            return false;
+        };
+        // Spare only where the logged release shows its `uses`: an uninstalled one is unknown.
+        self.packages
+            .records
+            .get(&running.package)
+            .and_then(|p| p.versions.get(&running.version))
+            .is_some_and(|v| !v.uses.contains_key(name))
     }
 
     /// Removes an app, the file bytes counted against its payer and the compute runs it held.
@@ -2761,12 +3034,17 @@ impl SystemState {
 
     /// The `(runs, fuel, file bytes)` limits `slot`'s load is judged against, by key: its
     /// payer's, and its customer's own limits for its share of the pool.
-    fn slot_limits(&self, app: &str, slot: &RunSlot) -> Vec<(String, (u32, u64, u64))> {
+    fn slot_limits(
+        &self,
+        pools: &DeveloperPools,
+        app: &str,
+        slot: &RunSlot,
+    ) -> Vec<(String, (u32, u64, u64))> {
         let customer = self.apps.records.get(app).and_then(|a| self.customer_of(a));
-        let mut limits = vec![(slot.payer.clone(), self.payer_quotas(&slot.payer))];
+        let mut limits = vec![(slot.payer.clone(), self.quotas_in(pools, &slot.payer))];
         if let Some(c) = customer {
             let key = crate::usage::share_key(&slot.payer, &c);
-            limits.push((key, self.payer_quotas(&c)));
+            limits.push((key, self.own_quotas(&c)));
         }
         limits
     }
@@ -2776,7 +3054,14 @@ impl SystemState {
     pub fn fuel_cap(&self, app: &AppRecord) -> u64 {
         let payer = self.payer_quotas(&self.quota_payer(app)).1;
         self.customer_of(app)
-            .map_or(payer, |c| payer.min(self.payer_quotas(&c).1))
+            .map_or(payer, |c| payer.min(self.own_quotas(&c).1))
+    }
+
+    /// [`Self::fuel_cap`] with the developers' pools read once.
+    fn fuel_cap_in(&self, pools: &DeveloperPools, app: &AppRecord) -> u64 {
+        let payer = self.quotas_in(pools, &self.quota_payer(app)).1;
+        self.customer_of(app)
+            .map_or(payer, |c| payer.min(self.own_quotas(&c).1))
     }
 
     /// The granted runs each pool holds, and the `(runs, fuel)` each payer holds.
@@ -2837,7 +3122,7 @@ impl SystemState {
         let pool = self.slot_pool(slot);
         let capacity = self.pool_capacity(pool);
         let (granted_in, load) = self.held();
-        let limits = self.slot_limits(app, slot);
+        let limits = self.slot_limits(&self.developer_pools(), app, slot);
         let held = |key: &String| load.get(key).copied().unwrap_or_default();
         if capacity == 0 {
             Some("NO_CAPACITY")
@@ -2858,6 +3143,7 @@ impl SystemState {
     /// Grants waiting runs up to the job nodes' places, to the payers in turn (longest served
     /// first); a payer at a quota is passed over for the pass. Granted runs stay.
     fn grant_runs(&mut self) {
+        let pools = self.developer_pools();
         let over: Vec<(String, String)> = self
             .compute
             .runs
@@ -2865,8 +3151,8 @@ impl SystemState {
             .flat_map(|(app, runs)| runs.iter().map(move |(run, slot)| (app, run, slot)))
             .filter(|(app, _, slot)| {
                 let cap = self.apps.records.get(*app).map_or_else(
-                    || self.payer_quotas(&slot.payer).1,
-                    |record| self.fuel_cap(record),
+                    || self.quotas_in(&pools, &slot.payer).1,
+                    |record| self.fuel_cap_in(&pools, record),
                 );
                 !slot.granted && slot.fuel > cap
             })
@@ -2935,7 +3221,7 @@ impl SystemState {
             let Some(slot) = self.run_slot(&app, &run) else {
                 continue;
             };
-            let limits = self.slot_limits(&app, slot);
+            let limits = self.slot_limits(&pools, &app, slot);
             let fits = limits.iter().all(|(key, (max_runs, max_fuel, _))| {
                 let held = load.get(key).copied().unwrap_or_default();
                 held.0 < *max_runs && held.1.saturating_add(fuel) <= *max_fuel
@@ -4061,11 +4347,16 @@ impl SystemState {
         Some(shown)
     }
 
-    /// [`Self::admits`] for an invite key presented at `now`.
+    /// [`Self::admits`] for an invite key presented at `now`, by a sign-up through
+    /// `deployment` (`None`: through none).
     ///
     /// # Errors
     /// The refusal ([`RejectionKind::SignUpRefused`]).
-    pub fn admits_key(&self, invite: Option<(&str, u64)>) -> Result<Admission, Rejection> {
+    pub fn admits_key(
+        &self,
+        invite: Option<(&str, u64)>,
+        deployment: Option<&str>,
+    ) -> Result<Admission, Rejection> {
         let admission = match invite {
             None => Admission::Open,
             Some((key, now)) => {
@@ -4101,8 +4392,16 @@ impl SystemState {
         };
         match (self.governance().sign_up, admission) {
             (SignUp::Open, _)
-            | (SignUp::Invite, Admission::OrgInvite | Admission::SignUpInvite)
+            | (
+                SignUp::Invite | SignUp::Deployments,
+                Admission::OrgInvite | Admission::SignUpInvite,
+            )
             | (SignUp::Closed, Admission::SignUpInvite) => Ok(admission),
+            // The deployment's own setting judges it ([`Self::admits_through`]).
+            (SignUp::Deployments, Admission::Open) if deployment.is_some() => Ok(admission),
+            (SignUp::Deployments, Admission::Open) => Err(Rejection::sign_up(
+                "this cluster takes new accounts through a deployment that allows sign-up, or by invite",
+            )),
             (SignUp::Invite, Admission::Open) => {
                 Err(Rejection::sign_up("this cluster takes new accounts by invite only"))
             }
@@ -4139,6 +4438,10 @@ impl SystemState {
             .records
             .get(&inv.org)
             .ok_or("no such organization")?;
+        // The handover left no invite, so one here came from elsewhere, and nobody alone adds people.
+        if self.joint_owns(Some(o)) {
+            return Err(INVITE_CREATOR_LACKS);
+        }
         // A creator removed (or unknown), demoted below the invite's role, or no
         // longer seeing a team it names gives nothing, so a removed admin's
         // invite does not bring them back as one.
@@ -4812,6 +5115,15 @@ impl SystemState {
         }
     }
 
+    /// Whether the logged cluster version brings `feature` to every node: a
+    /// rule judged from state at this log position, so replicas agree.
+    #[must_use]
+    pub fn cluster_brings(&self, feature: cluster_version::Feature) -> bool {
+        self.cluster_version
+            .as_deref()
+            .is_some_and(|v| compare_versions(v, feature.since()) != std::cmp::Ordering::Less)
+    }
+
     /// Whether `app` takes guests: the release it runs allows them (`guests: allowed` in
     /// its signed manifest, recorded on the release; a release recorded without it, a raw
     /// bundle, or none, does not) and its organization does not turn them off
@@ -5207,6 +5519,18 @@ impl SystemState {
         standing
             .filter(|o| o.org_id == org)
             .or_else(|| self.orgs.records.get(org))
+    }
+
+    /// Organization `org` as a command that carries a copy of it (`carried`, read from its tenant
+    /// group at propose) is judged: the copy, except that where this state holds the record and a
+    /// joint account owns it, only that record says who acts there.
+    #[must_use]
+    pub fn org_carried<'a>(&'a self, org: &str, carried: Option<&'a Org>) -> Option<&'a Org> {
+        let own = self.orgs.records.get(org);
+        if self.joint_owns(own) {
+            return own;
+        }
+        carried.or(own)
     }
 
     /// Whether `actor` manages the apps an instance with `access` is: on each team it admits
@@ -5674,6 +5998,20 @@ impl SystemState {
         }
     }
 
+    /// Whether a node on `release` may be given the cluster key, which opens
+    /// every app's data at rest: every app's approver approved it
+    /// ([`Self::release_may_hold`]; the operator is every app's, where it holds
+    /// release approvals). A cluster with no app has none to ask.
+    ///
+    /// Spec: [The cluster key](https://calimero-network.github.io/core/protocol/encryption/#the-cluster-key-k_c)
+    #[must_use]
+    pub fn release_may_hold_every_app(&self, release: &str) -> bool {
+        self.apps
+            .records
+            .values()
+            .all(|app| self.release_may_hold(app, Some(release)))
+    }
+
     /// Whether a node on `release` may vouch for `account` (sign its
     /// sessions): a release the operator approved where it holds release
     /// approvals; else one an organization it belongs to approved. An account none of whose
@@ -5896,6 +6234,21 @@ impl SystemState {
             (Audience::OrgAdmins { org: id }, Some(a)) => {
                 org(id).is_some_and(|o| o.role(a).is_some_and(|r| r >= OrgRole::Admin))
             }
+            // Visitors only: no account is one.
+            (Audience::Visitors { .. }, Some(_)) => false,
+        }
+    }
+
+    /// Whether the public link visitor with `key` hears an event sent to `audience`, whose run a
+    /// visitor with key `emitter` ran (if one did): one addressed to its key, or a `caller` event
+    /// of its own run. A visitor never hears `all` or any account's audience
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    #[must_use]
+    pub fn visitor_hears(audience: &Audience, emitter: Option<&str>, key: &str) -> bool {
+        match audience {
+            Audience::Visitors { keys } => keys.iter().any(|k| k == key),
+            Audience::Caller => emitter == Some(key),
+            _ => false,
         }
     }
 
@@ -6026,6 +6379,7 @@ fn scope_subject(scope: &ReleaseScope, _actor: &str) -> String {
 /// another change.
 pub fn authorize(s: &SystemState, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
     let proofs = Proofs { s };
+    joint::refuse_unsigned(s, cmd)?;
     match cmd.area() {
         Area::Fleet => fleet::authorize(&proofs, cmd),
         Area::Packages => packages::authorize(&proofs, cmd),
@@ -6049,20 +6403,23 @@ struct Proofs<'a> {
 }
 
 impl Proofs<'_> {
-    /// `actor`'s passkey consent, verified under a passkey the account has.
+    /// `actor`'s passkey consent, verified under a passkey the account has; a joint account's
+    /// is its members' ([`joint::verify`]).
     fn consent_of(
         &self,
         actor: &str,
         consent: &Value,
     ) -> Result<(crate::proof::Statement, String), &'static str> {
-        let credentials = self
+        let account = self
             .s
             .accounts
             .records
             .get(actor)
-            .map(|a| a.passkeys)
             .ok_or("unknown account")?;
-        crate::proof::verify_consent(consent, &credentials)
+        if let Some(rule) = &account.joint {
+            return joint::verify(self.s, actor, rule, consent);
+        }
+        crate::proof::verify_consent(consent, &account.passkeys)
     }
 
     /// The operator's signature, under the key recorded at genesis.
@@ -6189,7 +6546,7 @@ impl SystemCmd {
             Self::SetUpgradePolicy { .. } => Area::Updates,
             Self::ApproveUpgrade { .. } => Area::Updates,
             Self::UndoUpgrade { .. } => Area::Updates,
-            Self::TransferApp { .. } => Area::Apps,
+            Self::TransferApp { .. } | Self::SpendJointExport { .. } => Area::Apps,
             Self::MoveApp { .. } => Area::Apps,
             Self::ReleaseApp { .. } => Area::Apps,
             Self::SetDelegation { .. } => Area::Apps,
@@ -6217,6 +6574,11 @@ impl SystemCmd {
             Self::StartAccountRecovery { .. } => Area::Recovery,
             Self::CancelAccountRecovery { .. } => Area::Recovery,
             Self::FinishAccountRecovery { .. } => Area::Recovery,
+            Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => Area::Accounts,
+            Self::CreateJointAccount { .. }
+            | Self::AcceptJointAccount { .. }
+            | Self::ApproveJointAction { .. }
+            | Self::WithdrawJointApproval { .. } => Area::Accounts,
             Self::SetBackupKey { .. } => Area::Recovery,
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
@@ -6226,6 +6588,7 @@ impl SystemCmd {
             Self::SetOrgQuotas { .. } => Area::Fleet,
             Self::SetPools { .. } => Area::Fleet,
             Self::SetPriceTable { .. } => Area::Fleet,
+            Self::SetJointAccounts { .. } => Area::Fleet,
             Self::CreateOrg { .. } => Area::Orgs,
             Self::RenameOrg { .. } => Area::Orgs,
             Self::Genesis { .. } => Area::Fleet,
@@ -6253,6 +6616,11 @@ impl SystemCmd {
             | Self::CancelDeploymentTransfer { .. } => Area::Deployments,
             Self::SetDeploymentSecret { .. } => Area::Deployments,
             Self::ClearDeploymentSecret { .. } => Area::Deployments,
+            Self::SetDeploymentGate { .. } => Area::Deployments,
+            Self::SetDeploymentSignUp { .. } => Area::Deployments,
+            Self::SetInstanceCap { .. }
+            | Self::ReserveInstance { .. }
+            | Self::ReleaseInstance { .. } => Area::Deployments,
             Self::SetOperatorSecret { .. }
             | Self::ClearOperatorSecret { .. }
             | Self::GrantOperatorSecret { .. }
@@ -6297,6 +6665,7 @@ impl SystemCmd {
             Self::RedeemAppInvite { .. } => Area::Apps,
             Self::CreatePublicLink { .. } => Area::Apps,
             Self::RevokePublicLink { .. } => Area::Apps,
+            Self::SetPublicLinkBodies { .. } => Area::Apps,
             Self::ScopeApps { .. } => Area::Orgs,
             Self::SetRecoveryKey { .. } => Area::Recovery,
             Self::StartRecovery { .. } => Area::Recovery,
@@ -6488,6 +6857,7 @@ impl SystemCmd {
             | Self::ApproveUpgrade { app_id, .. }
             | Self::UndoUpgrade { app_id, .. }
             | Self::TransferApp { app_id, .. }
+            | Self::SpendJointExport { app_id, .. }
             | Self::MoveApp { app_id, .. }
             | Self::DeleteApp { app_id, .. }
             | Self::SetReplicas { app_id, .. }
@@ -6499,6 +6869,7 @@ impl SystemCmd {
             | Self::UpgradeFailed { app_id, .. }
             | Self::RevokeAppInvite { app_id, .. }
             | Self::RevokePublicLink { app_id, .. }
+            | Self::SetPublicLinkBodies { app_id, .. }
             | Self::ChargeFileBytes { app_id, .. } => Scope::OfApp(app_id.clone()),
             // Fleet, packages, compute queue, cluster governance, sign-up,
             // account identity + recovery, and the session/invite commands whose
@@ -6915,6 +7286,9 @@ pub enum SystemCmd {
         /// own release. Absent for an app that is no unit's member.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unit_offer: Option<PackageRef>,
+        /// A member its instance's upgrade adds: the instance it joins, linked in this entry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join: Option<crate::types::UnitJoin>,
     },
     UpgradeApp {
         app_id: AppId,
@@ -7350,6 +7724,10 @@ pub enum SystemCmd {
         /// The account's passkey consent over `{ recoveryKey }`
         /// (`account:<a> / __set_recovery`).
         consent: Value,
+        /// When it was asked (Unix seconds), where a replacement waits from; outside what the
+        /// passkey signs, 0 unknown.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
     },
     /// Remove the account's recovery code.
     RemoveAccountRecoveryKey {
@@ -7357,6 +7735,9 @@ pub enum SystemCmd {
         /// The account's passkey consent (`account:<a> / __remove_recovery
         /// {}`).
         consent: Value,
+        /// When it was asked, as `SetAccountRecoveryKey`'s.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
     },
     /// Start recovering an account that lost its passkeys: spend the code
     /// `recovery_key` stands for and log `credential` as the passkey it may
@@ -7377,6 +7758,79 @@ pub enum SystemCmd {
     CancelAccountRecovery {
         account: AccountId,
         credential_id: String,
+        consent: Value,
+        /// When it was asked (Unix seconds), where the cancelling passkey's age is judged;
+        /// outside what the passkey signs, 0 unknown.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        at: u64,
+    },
+    /// Cancel `account`'s change under way with a passkey's consent (`account:<a> /
+    /// __cancel_change / { change }`), judged at `at` ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+    CancelAccountChange {
+        account: AccountId,
+        change: AccountChange,
+        consent: Value,
+        at: u64,
+    },
+    /// Finish `account`'s change under way once ready, judged at `at`; no passkey, one approved
+    /// it when it started.
+    FinishAccountChange {
+        account: AccountId,
+        change: AccountChange,
+        at: u64,
+    },
+    /// Make joint account `account`, held by `members` together, `threshold` of whom approve
+    /// what it does. `actor`, one of them, accepts by making it (`account:<actor> /
+    /// __create_joint_account /` [`joint::create_args`]); it holds and does nothing until the
+    /// others accept too. `account` is made from the rule ([`crate::types::JointRule::id`]).
+    CreateJointAccount {
+        account: AccountId,
+        /// [`crate::types::JointRule::salt`].
+        salt: String,
+        name: String,
+        members: BTreeSet<AccountId>,
+        threshold: u32,
+        actor: AccountId,
+        at: u64,
+        consent: Value,
+    },
+    /// Member `actor` accepts joint account `account` (`account:<joint> /
+    /// __accept_joint_account /` [`joint::accept_args`]).
+    AcceptJointAccount {
+        account: AccountId,
+        actor: AccountId,
+        consent: Value,
+    },
+    /// Member `actor` approves `action` for joint account `account` until `expires_at`, judged
+    /// at `at` (`account:<joint> / __approve_joint_action /` [`joint::approve_args`]). The first
+    /// approval proposes it. The action itself is its own command, carrying the approvals
+    /// ([`crate::types::JointConsent`]).
+    ApproveJointAction {
+        account: AccountId,
+        action: crate::proof::Statement,
+        expires_at: u64,
+        actor: AccountId,
+        at: u64,
+        consent: Value,
+    },
+    /// Member `actor` takes back their approval of `action` (`account:<joint> /
+    /// __withdraw_joint_approval /` [`joint::withdraw_args`]); without any left it is forgotten.
+    /// Approvals a node already copied into a command still count there.
+    WithdrawJointApproval {
+        account: AccountId,
+        action: crate::proof::Statement,
+        actor: AccountId,
+        consent: Value,
+    },
+    /// Joint account `actor`'s approved export of `app_id` to its member `to`: the whole app, or
+    /// file `reference` (`<app> / __export` or `__export_ref /` [`joint::export_args`]). It
+    /// changes nothing but that its approvals are used; the node streams only once it applied.
+    SpendJointExport {
+        app_id: AppId,
+        to: AccountId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        actor: AccountId,
         consent: Value,
     },
     /// Finish a recovery once its delay passed, judged at `at`: add the
@@ -7468,6 +7922,31 @@ pub enum SystemCmd {
         #[serde(default)]
         proof: Value,
     },
+    /// The operator caps the instances made from `deployment` (`cluster / __set_instance_cap
+    /// / { deployment, cap }`, [`instance_cap_args`]); a cap that bounds nothing removes it.
+    SetInstanceCap {
+        deployment: String,
+        cap: InstanceCap,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// Node-written, before an install from `deployment` makes anything: holds a place under its cap for
+    /// `app`, refused `429 QUOTA_EXCEEDED` past it; root judges every install in order.
+    ReserveInstance {
+        deployment: String,
+        /// The id the instance is created with.
+        app: AppId,
+        /// The install's time (Unix seconds), the instance's `createdAt`.
+        at: u64,
+    },
+    /// Node-written: an install that held a place under `deployment`'s cap failed before its instance
+    /// was made, so the place goes now, not when it expires.
+    ReleaseInstance {
+        deployment: String,
+        /// The id the instance would have been created with.
+        app: AppId,
+    },
     /// The operator sets the compute pools (`cluster / __set_pools / { pools }`).
     SetPools {
         pools: BTreeMap<String, PoolConfig>,
@@ -7478,6 +7957,14 @@ pub enum SystemCmd {
     /// The operator sets the price table (`cluster / __set_price_table / { table }`).
     SetPriceTable {
         table: PriceTable,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// The operator turns the making of joint accounts on or off (`cluster /
+    /// __set_joint_accounts / { allowed }`); those already made are unaffected.
+    SetJointAccounts {
+        allowed: bool,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
@@ -7969,6 +8456,38 @@ pub enum SystemCmd {
         /// group, whose copy of an organization holds only what `CreateOrg`
         /// wrote, so it judges the actor against these (keyed by their own
         /// `org_id`). Empty: read from this state's own copy
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
+    },
+    /// A manager of `deployment` names its sign-up gate, or with `gate: None` drops it
+    /// (`deployment:{id} / __set_gate / { gate }`, the manager's passkey `consent`): a sign-up
+    /// through the deployment on the node's sign-in page then needs the gate's signed admission
+    /// for its account request first ([`SignUpGate`]).
+    SetDeploymentGate {
+        deployment: String,
+        #[serde(default)]
+        gate: Option<SignUpGate>,
+        actor: AccountId,
+        at: u64,
+        #[serde(default)]
+        consent: Value,
+        /// As [`SystemCmd::SetDeploymentSecret::standings`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
+    },
+    /// A manager of `deployment` sets who may sign up through it, how many a minute and how
+    /// many in all (`deployment:{id} / __set_sign_up / { signUp }`, the manager's passkey
+    /// `consent`).
+    SetDeploymentSignUp {
+        deployment: String,
+        sign_up: DeploymentSignUp,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read, read at propose from each organization's own shard, as
+        /// [`SystemCmd::SetDeploymentSecret`]'s
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,
@@ -8599,6 +9118,18 @@ pub enum SystemCmd {
         #[serde(default)]
         consent: Value,
     },
+    /// Set the largest byte body a public link's visitor may send (`maxBodyBytes`, 0: none):
+    /// whoever may change the instance's access, with passkey consent over
+    /// [`public_link_bodies_args`] (`<app> / __set_public_link_bodies`)
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    SetPublicLinkBodies {
+        app_id: AppId,
+        link_key: String,
+        max_body_bytes: u64,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+    },
     /// Redeem an instance invite: `account` joins the instance's guest list. Carries the
     /// token key's signature over the redemption (`proof::sign_invite_redeem`), so a node
     /// that only saw the log cannot redeem one. One already listed spends no use.
@@ -9134,6 +9665,26 @@ pub const RESTORE_BUNDLE_GONE: &str =
 /// A refusal: no recovery under way for that account.
 pub const NO_RECOVERY_PENDING: &str =
     "no recovery of this organization is under way for that account";
+/// A refusal: a change of that kind is under way already
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+pub const CHANGE_PENDING: Rejection = Rejection::new(
+    RejectionKind::ChangePending,
+    "a change of this kind is under way: cancel it or wait for it to finish",
+);
+/// A refusal: the change's wait has not passed.
+pub const CHANGE_NOT_READY: Rejection = Rejection::new(
+    RejectionKind::ChangeNotReady,
+    "the change may finish only once its wait has passed",
+);
+/// A refusal: no such change is under way.
+pub const NO_CHANGE_PENDING: Rejection =
+    Rejection::new(RejectionKind::NotFound, "no such change is under way");
+/// A refusal: the passkey is newer than what it would cancel
+/// ([Older passkeys outrank newer ones](https://calimero-network.github.io/core/protocol/identities/#older-passkeys-outrank-newer-ones)).
+pub const PASSKEY_TOO_NEW: Rejection = Rejection::new(
+    RejectionKind::PasskeyTooNew,
+    "a passkey added recently, or after this started, cannot cancel it: use an older passkey",
+);
 /// A refusal: the recovery's delay has not passed.
 pub const RECOVERY_NOT_READY: Rejection = Rejection::new(
     RejectionKind::RecoveryNotReady,

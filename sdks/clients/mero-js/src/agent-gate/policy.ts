@@ -14,9 +14,11 @@ import { verifyCosignBundle, type SignerIdentity } from '../sealed/sigstore.js';
 import {
   PRODUCTION_PROFILE,
   createQuoteVerifier,
+  firmwarePairs,
   type DcapCollateral,
   type DcapVerify,
   type QuoteVerifier,
+  type TrustedMeasurements,
 } from '../sealed/verify.js';
 import { requireTcbList } from '../sealed/tcb.js';
 
@@ -26,7 +28,7 @@ export const KMS_RELEASE_SIGNER: Readonly<SignerIdentity> = Object.freeze({
   issuer: 'https://token.actions.githubusercontent.com',
 });
 
-/** An agent allowlist, as the KMS release publishes it. Every list must be non-empty. */
+/** An agent allowlist, as the KMS release publishes it. Every list in use must be non-empty. */
 export interface AgentPolicy {
   schema_version?: number;
   role?: string;
@@ -36,6 +38,8 @@ export interface AgentPolicy {
   allowed_tcb_statuses: string[];
   allowed_mrtd: string[];
   allowed_rtmr0: string[];
+  /** `(mrtd, rtmr0)` pairs. When present they replace `allowed_mrtd` and `allowed_rtmr0`. */
+  allowed_firmware?: { mrtd: string; rtmr0: string }[];
   allowed_rtmr1: string[];
   allowed_rtmr2: string[];
   allowed_rtmr3: string[];
@@ -71,7 +75,7 @@ export interface VerifySignedAgentPolicyOptions {
  * Verify an agent allowlist against its cosign bundle, as `cosign verify-blob`
  * would, and return it parsed. Rejects unless it was signed by the KMS release
  * workflow, it is an allowlist for `options.role` (default `agent`) and the profile asked
- * for, every list in it is non-empty, and `expectedVersion`, when given, is its
+ * for, every list in use is non-empty, and `expectedVersion`, when given, is its
  * `version`.
  */
 export async function verifySignedAgentPolicy(
@@ -105,13 +109,18 @@ export async function verifySignedAgentPolicy(
   return parsed;
 }
 
-function checkLists(policy: AgentPolicy): void {
+/** Refuse an unusable list; returns the firmware pairs when the policy publishes them. */
+function checkLists(policy: AgentPolicy): { mrtd: string; rtmr0: string }[] | undefined {
+  const pairs =
+    'allowed_firmware' in policy ? firmwarePairs(policy.allowed_firmware, 'The agent policy') : undefined;
   for (const list of LISTS) {
+    if (pairs && (list === 'allowed_mrtd' || list === 'allowed_rtmr0')) continue;
     if (!Array.isArray(policy?.[list]) || policy[list].length === 0) {
       // As the gate's own verifier: an empty list accepts nothing.
       throw new Error(`The agent policy's ${list} is empty, so no agent would be accepted`);
     }
   }
+  return pairs;
 }
 
 /** DCAP's spelling of each TCB status; the policy may use any case. */
@@ -148,20 +157,36 @@ export interface AgentQuoteVerifierOptions {
  * A verifier for {@link attestAgent} that accepts a quote only from an agent
  * image in `policy`: its signature and collateral verify, its TCB status is
  * one the policy allows (never `Revoked`), it is not a debug TD, and each of
- * MRTD and RTMR0-3 is in the policy's list. Mock quotes never pass.
+ * MRTD and RTMR0-3 is in the policy's list (with `allowed_firmware`, MRTD and
+ * RTMR0 are one listed pair). Mock quotes never pass.
  */
 export function agentQuoteVerifier(policy: AgentPolicy, options: AgentQuoteVerifierOptions): QuoteVerifier {
-  checkLists(policy);
+  const pairs = checkLists(policy);
   requireTcbList(policy.allowed_tcb_statuses, 'The agent policy');
   return createQuoteVerifier({
     dcapVerify: options.dcapVerify,
     fetchCollateral: options.fetchCollateral,
     now: options.now,
     allowedTcbStatuses: policy.allowed_tcb_statuses.map(tcbStatus),
-    allowedMrtd: policy.allowed_mrtd.map(register),
-    allowedRtmr0: policy.allowed_rtmr0.map(register),
-    allowedRtmr1: policy.allowed_rtmr1.map(register),
-    allowedRtmr2: policy.allowed_rtmr2.map(register),
-    allowedRtmr3: policy.allowed_rtmr3.map(register),
+    ...(pairs
+      ? { allowedMeasurements: pairedImages(pairs, policy) }
+      : {
+          allowedMrtd: policy.allowed_mrtd.map(register),
+          allowedRtmr0: policy.allowed_rtmr0.map(register),
+          allowedRtmr1: policy.allowed_rtmr1.map(register),
+          allowedRtmr2: policy.allowed_rtmr2.map(register),
+          allowedRtmr3: policy.allowed_rtmr3.map(register),
+        }),
   });
+}
+
+/** Every pair with every listed RTMR1-3: whole images, so MRTD and RTMR0 never mix. */
+function pairedImages(pairs: { mrtd: string; rtmr0: string }[], policy: AgentPolicy): TrustedMeasurements[] {
+  return pairs.flatMap((pair) =>
+    policy.allowed_rtmr1.map(register).flatMap((rtmr1) =>
+      policy.allowed_rtmr2.map(register).flatMap((rtmr2) =>
+        policy.allowed_rtmr3.map(register).map((rtmr3) => ({ ...pair, rtmr1, rtmr2, rtmr3 })),
+      ),
+    ),
+  );
 }

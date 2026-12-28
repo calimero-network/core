@@ -19,8 +19,11 @@ futures-util.workspace = true
 hex.workspace = true
 hickory-resolver.workspace = true
 http-body.workspace = true
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 imbl.workspace = true
 reqwest = { workspace = true, features = ["json", "stream"] }
+rustix.workspace = true
 ring.workspace = true
 semver.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -124,6 +127,11 @@ harness = false
 # Not criterion: live views under load, a few seconds per row, printed once and written as JSON.
 [[bench]]
 name = "live_views"
+harness = false
+
+# Not criterion: bytes on disk per billed byte of app state on a 3-node cluster.
+[[bench]]
+name = "state_on_disk"
 harness = false
 
 [features]

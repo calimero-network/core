@@ -2,6 +2,8 @@
 //! `revokePublicLink`): its package-bound session is refused
 //! `/apps/{app}/public-links`, so the person makes and revokes them there.
 
+use calimero_node::system::cluster_version::Feature;
+
 use super::*;
 
 /// The frontend asks the node; terms the route would refuse never get a page,
@@ -136,6 +138,9 @@ async fn an_apps_frontend_makes_and_revokes_a_public_link_on_the_page() {
     assert_eq!(code, 200, "{done}");
     assert_eq!(args["__method"], "__create_public_link", "{args}");
     assert_eq!(args["label"], "Survey", "{args}");
+    // A link that takes no bodies states what links always did.
+    assert!(args.get("maxBodyBytes").is_none(), "{args}");
+    assert!(model["publicLink"].get("maxBodyBytes").is_none(), "{model}");
     assert!(
         !done.to_string().contains("pl_"),
         "the page's clear answer carries no token: {done}"
@@ -183,6 +188,138 @@ async fn an_apps_frontend_makes_and_revokes_a_public_link_on_the_page() {
     .await;
 }
 
+/// A link that takes visitors' bodies, made on the page: below the cluster version that brings
+/// `visitorBodies` it gets no page (`409`), nor does a `maxBodyBytes` over 16 MiB (`400`); then
+/// the sheet says in plain words how large a file a visitor may send, the passkey signs
+/// `maxBodyBytes`, and a visitor of the link the app receives sends a body through it
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_apps_frontend_makes_a_link_that_takes_visitors_bodies_on_the_page() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.apps_domain = Some("localhost".into());
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.2"));
+    })
+    .await;
+    let (alice, mut alice_key) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
+    let declares = Declares {
+        visitor_bodies: true,
+        ..Declares::default()
+    };
+    let (v1, _) = release("1.0.0", &kv_wasm(), &publisher, &declares);
+    let _ = alice.packages().upload(v1, None).await.unwrap();
+    let app = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "forms", "package": PACKAGE, "version": "1.0.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let org = alice.apps().get(&app).await.map(wire).unwrap()["org"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _on = alice
+        .orgs()
+        .settings(&org, None, Some(true), Some(&mut alice_key))
+        .await
+        .unwrap();
+
+    let port = url::Url::parse(&c.urls[1]).unwrap().port().unwrap();
+    let app_origin = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::label(PACKAGE)
+    );
+    let back = format!("{app_origin}/1.0.0/");
+    let in_app = c.client(1);
+    let mut alice_in_app = SoftAuthenticator::with_key(&alice_key, "localhost", &app_origin);
+    let _s = in_app.sign_in(&mut alice_in_app).await.unwrap();
+    let ten_mib = 10u64 << 20;
+    let with_bodies = json!({ "app": app, "label": "Intake", "maxBodyBytes": ten_mib });
+
+    // Below the cluster version that brings `visitorBodies`: no page for a link with bodies,
+    // while one without them still gets its page.
+    assert_eq!(
+        refused(&in_app, &back, "createPublicLink", with_bodies.clone()).await,
+        409
+    );
+    let _plain = ask(&in_app, &back, "createPublicLink", json!({ "app": app }))
+        .await
+        .unwrap();
+    for n in c.nodes.iter().flatten() {
+        calimero_node::testing::advertise_cluster_version(&n.node.config.public_url, None);
+    }
+    crate::public_links::presence::activate(&c, Feature::VisitorBodies).await;
+
+    // Over 16 MiB: the route's terms, so no page.
+    assert_eq!(
+        refused(
+            &in_app,
+            &back,
+            "createPublicLink",
+            json!({ "app": app, "maxBodyBytes": (16u64 << 20) + 1 })
+        )
+        .await,
+        400
+    );
+
+    // The sheet names the limit; the passkey signs it.
+    let made = ask(&in_app, &back, "createPublicLink", with_bodies)
+        .await
+        .unwrap();
+    let id = made["requestId"].as_str().unwrap().to_owned();
+    let page = Page::new(made["url"].as_str().unwrap());
+    let model = page.model().await;
+    assert!(
+        model["points"]
+            .to_string()
+            .contains("Visitors may send files up to 10 MiB through this link"),
+        "{model}"
+    );
+    assert_eq!(
+        model["publicLink"]["maxBodyBytes"],
+        json!(ten_mib),
+        "{model}"
+    );
+    let mut alice_page = SoftAuthenticator::with_key(
+        &alice_in_app,
+        "localhost",
+        &origin(made["url"].as_str().unwrap()),
+    );
+    let ((code, done), args) = page.approve(&c, &mut alice_page).await;
+    assert_eq!(code, 200, "{done}");
+    assert_eq!(args["__method"], "__create_public_link", "{args}");
+    assert_eq!(args["maxBodyBytes"], json!(ten_mib), "{args}");
+    let result = get(&in_app, &format!("consent/{id}/result")).await.unwrap();
+    let token = result["outcome"]["token"].as_str().unwrap().to_owned();
+
+    // A visitor of that link sends a body through it.
+    let visitor = c.client(2);
+    visitor
+        .use_visitor(calimero_client::visitor::Visitor::new(&token, [9; 32]))
+        .await;
+    let kept = visitor
+        .call_with_body(
+            &app,
+            "putVisitorBody",
+            &json!({ "keep": true }),
+            None,
+            vec![7; 1000],
+        )
+        .await
+        .unwrap()
+        .result;
+    assert!(
+        kept.as_str().is_some_and(|k| k.contains(" visitor:")),
+        "{kept}"
+    );
+}
+
 /// Who may not make or revoke the instance's links gets no page for them on its frontend:
 /// a plain member (the instance reaches it, its grants are not theirs) and a member removed
 /// or gone answer as the route would. A page made for an admin lowered to member before the
@@ -217,7 +354,7 @@ async fn members_who_may_not_make_links_get_no_page_and_no_link() {
         .unwrap();
     let link = alice
         .apps()
-        .public_link_create(&app, Some("Survey"), None, None, Some(&mut alice_key))
+        .public_link_create(&app, Some("Survey"), None, None, None, Some(&mut alice_key))
         .await
         .unwrap()
         .link;

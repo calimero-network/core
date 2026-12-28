@@ -1212,6 +1212,9 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     if bytes_egress_of(&meta.table)? {
         let _ = manifest.insert("bytes".into(), json!({ "egress": true }));
     }
+    if let Some(visitors) = visitors_of(&meta.table)? {
+        let _ = manifest.insert("visitors".into(), visitors);
+    }
 
     let key = signing_key(a.key.as_deref())?;
     if a.key.is_none() {
@@ -1505,6 +1508,38 @@ fn bytes_egress_of(t: &toml::Table) -> eyre::Result<bool> {
     }
 }
 
+/// `[package.metadata.calimero.visitors]`: what a public link's visitors may use beyond the
+/// instance's public methods, `presence`, `events` and `bodies`, each `true` or `false`; the
+/// manifest's `visitors` names those set to true, and is left out when none is
+/// ([Visitors](https://calimero-network.github.io/core/protocol/presence/#visitors),
+/// [Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors),
+/// [Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+fn visitors_of(t: &toml::Table) -> eyre::Result<Option<serde_json::Value>> {
+    let Some(visitors) = t.get("visitors") else {
+        return Ok(None);
+    };
+    let refused = || {
+        eyre::eyre!(
+            "[package.metadata.calimero.visitors] takes only presence, events and bodies, each true or false"
+        )
+    };
+    let table = visitors
+        .as_table()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(refused)?;
+    let mut declared = serde_json::Map::new();
+    for (key, value) in table {
+        let on = matches!(key.as_str(), "presence" | "events" | "bodies")
+            .then(|| value.as_bool())
+            .flatten()
+            .ok_or_else(refused)?;
+        if on {
+            let _ = declared.insert(key.clone(), serde_json::Value::Bool(true));
+        }
+    }
+    Ok((!declared.is_empty()).then_some(serde_json::Value::Object(declared)))
+}
+
 #[cfg(test)]
 mod lineage_tests {
     /// `lineage` is copied as written when it is `pinned` or `free`, and refused otherwise.
@@ -1533,6 +1568,42 @@ mod lineage_tests {
             "[bytes]",
         ] {
             assert!(super::bytes_egress_of(&table(bad)).is_err(), "{bad}");
+        }
+    }
+
+    /// `visitors.presence` is read as a bool; anything else under `visitors` is refused.
+    #[test]
+    fn visitors_presence_and_events_are_bools() {
+        use serde_json::json;
+        let table = |s: &str| -> toml::Table { s.parse().unwrap() };
+        let of = |s: &str| super::visitors_of(&table(s)).unwrap();
+        assert_eq!(of(""), None);
+        assert_eq!(
+            of("[visitors]\npresence = true"),
+            Some(json!({ "presence": true }))
+        );
+        assert_eq!(of("[visitors]\npresence = false"), None);
+        assert_eq!(
+            of("[visitors]\nevents = true"),
+            Some(json!({ "events": true }))
+        );
+        assert_eq!(
+            of("[visitors]\npresence = true\nevents = true"),
+            Some(json!({ "presence": true, "events": true }))
+        );
+        assert_eq!(
+            of("[visitors]\nbodies = true\nevents = false"),
+            Some(json!({ "bodies": true }))
+        );
+        for bad in [
+            "[visitors]\npresence = \"yes\"",
+            "[visitors]\nevents = 1",
+            "[visitors]\nbodies = \"yes\"",
+            "[visitors]\npresence = true\nmore = 1",
+            "visitors = 1",
+            "[visitors]",
+        ] {
+            assert!(super::visitors_of(&table(bad)).is_err(), "{bad}");
         }
     }
 

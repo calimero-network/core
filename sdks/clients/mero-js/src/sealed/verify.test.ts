@@ -328,6 +328,88 @@ describe('trustedMeasurementsFromReleases', () => {
     expect(options.allowedTcbStatuses).toEqual(['UpToDate', 'OutOfDate']);
   });
 
+  describe('firmware pairs', () => {
+    const A = { mrtd: 'a1'.repeat(48), rtmr0: 'b1'.repeat(48) };
+    const B = { mrtd: 'a2'.repeat(48), rtmr0: 'b2'.repeat(48) };
+    const withPairs = (allowed_firmware: unknown): PublishedMrtds => {
+      const base = release('2.3.78', IMAGE.rtmr3);
+      base.profiles['locked-read-only'] = { ...base.profiles['locked-read-only'], allowed_firmware } as never;
+      return base;
+    };
+    const trust = (allowed_firmware: unknown) =>
+      trustedMeasurementsFromReleases([withPairs(allowed_firmware)], { profile: 'locked-read-only' });
+    const { mrtd: _m, rtmr0: _r, ...rest } = IMAGE;
+
+    it('trusts each pair with the image RTMR1-3 and ignores the legacy mrtd and rtmr0', () => {
+      expect(trust([A, B]).allowedMeasurements).toEqual([
+        { ...A, ...rest },
+        { ...B, ...rest },
+      ]);
+    });
+
+    it('reads a profile that publishes pairs without a single mrtd and rtmr0', () => {
+      const published = withPairs([A, B]);
+      const profile = published.profiles['locked-read-only'] as { mrtd?: string; rtmr0?: string };
+      delete profile.mrtd;
+      delete profile.rtmr0;
+      const options = trustedMeasurementsFromReleases([published], { profile: 'locked-read-only' });
+      expect(options.allowedMeasurements).toEqual([
+        { ...A, ...rest },
+        { ...B, ...rest },
+      ]);
+    });
+
+    it('lower-cases upper-case pair values', () => {
+      const upper = { mrtd: A.mrtd.toUpperCase(), rtmr0: A.rtmr0.toUpperCase() };
+      expect(trust([upper]).allowedMeasurements).toEqual([{ ...A, ...rest }]);
+    });
+
+    it('keeps the legacy single measurement when no pairs are published', () => {
+      const options = trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3)], { profile: 'locked-read-only' });
+      expect(options.allowedMeasurements).toEqual([IMAGE]);
+    });
+
+    it('admits either listed firmware and refuses a mixed pair', async () => {
+      const args = { quoteB64: QUOTE_B64, nonce: NONCE, reportDataSuffix: SUFFIX, collateral: CURRENT };
+      const quoteFirmware = { mrtd: IMAGE.mrtd, rtmr0: IMAGE.rtmr0 };
+      const other = { mrtd: 'cc'.repeat(48), rtmr0: 'dd'.repeat(48) };
+      const admits = (pairs: unknown) =>
+        createQuoteVerifier({ dcapVerify: genuine, now: () => AT, ...trust(pairs) })(args);
+      await expect(admits([other, quoteFirmware])).resolves.toBe(true);
+      await expect(admits([quoteFirmware, other])).resolves.toBe(true);
+      await expect(admits([other])).rejects.toThrow('are not an image this verifier trusts');
+      const mixed = [
+        { mrtd: quoteFirmware.mrtd, rtmr0: other.rtmr0 },
+        { mrtd: other.mrtd, rtmr0: quoteFirmware.rtmr0 },
+      ];
+      await expect(admits(mixed)).rejects.toThrow('are not an image this verifier trusts');
+    });
+
+    it('refuses a pair list that is present but malformed, never falling back', () => {
+      const bad = [
+        null,
+        [],
+        'nope',
+        Array.from({ length: 33 }, () => A),
+        [{ mrtd: A.mrtd }],
+        [{ mrtd: A.mrtd, rtmr0: A.rtmr0, extra: 'x' }],
+        [{ mrtd: A.mrtd, rtmr0: 'abcd' }],
+        [{ mrtd: 'zz'.repeat(48), rtmr0: A.rtmr0 }],
+        [{ mrtd: `0x${A.mrtd.slice(2)}`, rtmr0: A.rtmr0 }],
+        [{ mrtd: ` ${A.mrtd} `, rtmr0: A.rtmr0 }],
+        [{ mrtd: A.mrtd, rtmr0: 7 }],
+        [null],
+      ];
+      for (const pairs of bad) {
+        expect(() => trust(pairs), JSON.stringify(pairs)).toThrow('allowed_firmware');
+      }
+    });
+
+    it('admits 32 pairs', () => {
+      expect(trust(Array.from({ length: 32 }, () => A)).allowedMeasurements).toHaveLength(32);
+    });
+  });
+
   it('builds a verifier that accepts the release image and not another profile of it', async () => {
     const args = { quoteB64: QUOTE_B64, nonce: NONCE, reportDataSuffix: SUFFIX, collateral: CURRENT };
     const locked = trustedMeasurementsFromReleases([release('2.3.78', IMAGE.rtmr3)], { profile: 'locked-read-only' });

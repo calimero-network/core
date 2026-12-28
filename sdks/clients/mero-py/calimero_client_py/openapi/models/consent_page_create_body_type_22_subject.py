@@ -19,12 +19,14 @@ class ConsentPageCreateBodyType22Subject:
         label (Union[Unset, str]):
         expires_at (Union[Unset, int]):
         rate_per_minute (Union[Unset, int]):
+        max_body_bytes (Union[Unset, int]):
     """
 
     app: str
     label: Union[Unset, str] = UNSET
     expires_at: Union[Unset, int] = UNSET
     rate_per_minute: Union[Unset, int] = UNSET
+    max_body_bytes: Union[Unset, int] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -35,6 +37,8 @@ class ConsentPageCreateBodyType22Subject:
         expires_at = self.expires_at
 
         rate_per_minute = self.rate_per_minute
+
+        max_body_bytes = self.max_body_bytes
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -49,6 +53,8 @@ class ConsentPageCreateBodyType22Subject:
             field_dict["expiresAt"] = expires_at
         if rate_per_minute is not UNSET:
             field_dict["ratePerMinute"] = rate_per_minute
+        if max_body_bytes is not UNSET:
+            field_dict["maxBodyBytes"] = max_body_bytes
 
         return field_dict
 
@@ -63,11 +69,14 @@ class ConsentPageCreateBodyType22Subject:
 
         rate_per_minute = d.pop("ratePerMinute", UNSET)
 
+        max_body_bytes = d.pop("maxBodyBytes", UNSET)
+
         consent_page_create_body_type_22_subject = cls(
             app=app,
             label=label,
             expires_at=expires_at,
             rate_per_minute=rate_per_minute,
+            max_body_bytes=max_body_bytes,
         )
 
         consent_page_create_body_type_22_subject.additional_properties = d

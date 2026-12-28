@@ -8,7 +8,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -48,6 +48,8 @@ struct Net {
     heartbeats: AtomicU64,
     /// Alive notices delivered.
     alive: AtomicU64,
+    /// Whether alive notices lose their answers.
+    lose_alive: AtomicBool,
 }
 
 /// One node's end of the in-memory network.
@@ -97,7 +99,15 @@ impl Transport for Wire {
         if engine.is_ok() {
             self.count(&request);
         }
-        Box::pin(async move { Ok(engine?.handle_rpc(group, request).await) })
+        let lost =
+            matches!(request, RpcRequest::Alive(_)) && self.net.lose_alive.load(Ordering::Relaxed);
+        Box::pin(async move {
+            let answer = engine?.handle_rpc(group, request).await;
+            if lost {
+                return Err("the answer is lost".to_owned());
+            }
+            Ok(answer)
+        })
     }
 
     fn send_batch(
@@ -389,6 +399,26 @@ async fn a_restarted_follower_does_not_start_elections_in_quiet_groups() {
     }
     c.until("every group goes quiet again", Cluster::all_quiet)
         .await;
+    c.shutdown().await;
+}
+
+/// A leader asks its followers when they started before it asks them to go quiet, so a restart
+/// of a quiet group's follower shows: while the answers are lost every group keeps heartbeating,
+/// and once they arrive all go quiet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_goes_quiet_once_its_followers_starts_are_known() {
+    let c = cluster().await;
+    c.net.lose_alive.store(true, Ordering::Relaxed);
+    // Three leaders with two followers each: more than once per pair.
+    c.until("the leaders ask", |c| {
+        c.net.alive.load(Ordering::Relaxed) >= 12
+    })
+    .await;
+    for (id, e) in &c.engines {
+        assert_eq!(e.quiet_counts(), (0, 0), "quiet groups on node {id}");
+    }
+    c.net.lose_alive.store(false, Ordering::Relaxed);
+    c.until("every group goes quiet", Cluster::all_quiet).await;
     c.shutdown().await;
 }
 

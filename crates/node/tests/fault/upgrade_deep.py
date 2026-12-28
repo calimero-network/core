@@ -691,6 +691,23 @@ def kv_wasm(w, since: str | None = None) -> Path:
     return out
 
 
+def _leb128(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b, n = n & 0x7F, n >> 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def kv_component(w, name: str, since: str | None = None) -> bytes:
+    """`kv_wasm` with a custom section naming it: a hash of its own, as
+    scripts/upgrade-dev-bundle.py makes one per package."""
+    section = b"calimero-upgrade-deep"
+    body = _leb128(len(section)) + section + name.encode()
+    return kv_wasm(w, since).read_bytes() + b"\x00" + _leb128(len(body)) + body
+
+
 def compute_package(w, since: str) -> Path:
     """The compute fixture (`com.calimero.compute-fixture`) a case installs: the old release's
     (`compute_from`, built from its tag), or, for a case whose `since` the old release predates

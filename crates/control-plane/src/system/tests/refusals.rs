@@ -77,6 +77,7 @@ fn a_create_apps_refusals_keep_their_wording_and_code() {
             app: Box::new(serde_json::from_value(app).unwrap()),
             org: None,
             unit_offer,
+            join: None,
         }
     };
     let offer = PackageRef {

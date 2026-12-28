@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::{debug, info};
 
+use super::command_time;
 use super::{consent, holder, operator, ApiResult, ConfirmBody, PageQuery};
 use crate::app_host::label;
 use crate::error::ApiError;
@@ -26,7 +27,6 @@ use crate::origins::{
     MAX_SERVED_ORIGINS_PER_PACKAGE,
 };
 use crate::system::SystemCmd;
-use crate::types::now_secs;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -204,7 +204,7 @@ pub(super) async fn add(
             served,
             registration,
             actor: account.clone(),
-            at: now_secs(),
+            at: command_time(&node),
             consent,
         })
         .await?;

@@ -200,6 +200,9 @@ struct Registry {
     call_phases: [Histogram<{ RUN_BUCKETS.len() }>; CallPhase::ALL.len()],
     /// A WASM run's time by [`RunPhase`].
     run_phases: [Histogram<{ PHASE_BUCKETS.len() }>; RunPhase::ALL.len()],
+    /// Sealed envelope requests, by endpoint (`handshake`, `exchange`), from the envelope
+    /// arriving to its sealed answer's head ([`sealed`]).
+    sealed: BTreeMap<&'static str, Histogram<{ RUN_BUCKETS.len() }>>,
     /// group → requests being handled now.
     in_flight: BTreeMap<&'static str, i64>,
     /// group → request body bytes, as each body's length says (capped).
@@ -487,7 +490,7 @@ pub fn group(route: &str) -> &'static str {
         {
             "sign_in"
         }
-        _ if route.starts_with("/auth") => "account",
+        _ if route.starts_with("/auth") || route.starts_with("/joint-accounts") => "account",
         _ if in_app("/events") || in_app("/presence") => "streams",
         _ if route.starts_with("/apps") => "apps",
         _ if route.starts_with("/orgs") || route.starts_with("/invites") => "orgs",
@@ -502,7 +505,7 @@ pub fn group(route: &str) -> &'static str {
         }
         // A holder's recovery is admitted by the operator: an ops question.
         _ if route.starts_with("/ops") || route.starts_with("/recover/") => "ops",
-        _ if route.starts_with("/consent") => "consent",
+        _ if route.starts_with("/consent") || route.starts_with("/account/") => "consent",
         _ if route.starts_with("/internal") => "internal",
         _ => "other",
     }
@@ -629,6 +632,71 @@ pub async fn track(route: MatchedPath, request: Request, next: Next) -> Response
     response
 }
 
+/// The layer outside the sealed envelope (`calimero_sealed::intercept`): time each envelope
+/// request, handshake or exchange, to its answer's head. An exchange's time less the
+/// `http_request_duration_seconds` of the request it carried is what the envelope cost:
+/// opening, sealing and the session's checks.
+pub async fn sealed(
+    axum::extract::State(transport): axum::extract::State<
+        std::sync::Arc<calimero_sealed::SealedTransport>,
+    >,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(endpoint) = transport.envelope(request.uri().path()) else {
+        return next.run(request).await;
+    };
+    let started = Instant::now();
+    let response = next.run(request).await;
+    registry()
+        .sealed
+        .entry(endpoint)
+        .or_default()
+        .observe(&RUN_BUCKETS, started.elapsed().as_secs_f64());
+    response
+}
+
+/// A [`calimero_log::timings::Timing`] as a Prometheus histogram.
+fn render_timing(out: &mut String, name: &str, help: &str, t: &calimero_log::timings::Timing) {
+    let s = t.snapshot();
+    let _w = writeln!(out, "# HELP {name} {help}\n# TYPE {name} histogram");
+    for (le, n) in calimero_log::timings::TIMING_BUCKETS
+        .iter()
+        .zip(s.cumulative)
+    {
+        let _w = writeln!(out, "{name}_bucket{{le=\"{le}\"}} {n}");
+    }
+    let _w = writeln!(
+        out,
+        "{name}_bucket{{le=\"+Inf\"}} {}\n{name}_sum {}\n{name}_count {}",
+        s.count, s.sum_secs, s.count
+    );
+}
+
+/// The log's disk and replication timings (`calimero_log::timings`): where a write's
+/// commit goes, beside `calimero_call_phase_duration_seconds{phase="commit"}`.
+pub fn render_log_timings(out: &mut String) {
+    use calimero_log::timings::{APPEND, SYNCED_WRITE, WAL_SYNC};
+    render_timing(
+        out,
+        "calimero_log_wal_sync_seconds",
+        "Syncs of the log's write-ahead log that make appended entries durable (one fsync, shared by every group's appends waiting at that moment).",
+        &WAL_SYNC,
+    );
+    render_timing(
+        out,
+        "calimero_log_synced_write_seconds",
+        "Writes to the log's store that are synced as they are made: votes, purges, snapshot rows.",
+        &SYNCED_WRITE,
+    );
+    render_timing(
+        out,
+        "calimero_raft_append_seconds",
+        "Appends of entries this node sent as leader, from sending to the follower's answer: the network round and the follower's own sync. Heartbeats are not counted.",
+        &APPEND,
+    );
+}
+
 /// The request metrics in Prometheus' text format, to follow the node's own.
 pub fn render(out: &mut String) {
     let r = registry();
@@ -662,6 +730,35 @@ pub fn render(out: &mut String) {
         out,
         "# HELP calimero_http_requests_shed_total Client requests answered 503 at once because the node already served as many as --max-inflight-requests allows; clients retry them. Steady growth means the node is past what it can serve.\n# TYPE calimero_http_requests_shed_total counter\ncalimero_http_requests_shed_total {}",
         r.requests_shed
+    );
+    let (shares, refused) = crate::connections::counts();
+    let _w = writeln!(
+        out,
+        "# HELP calimero_connections_open Connections open to this node, by the share they are held in.\n# TYPE calimero_connections_open gauge"
+    );
+    for c in &shares {
+        let _w = writeln!(
+            out,
+            "calimero_connections_open{{share=\"{}\"}} {}",
+            c.share, c.open
+        );
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_connections_closed_total Connections this node closed on their caller: evicted for a newcomer in a full share, or timeout.\n# TYPE calimero_connections_closed_total counter"
+    );
+    for c in &shares {
+        for (reason, n) in [("evicted", c.evicted), ("timeout", c.timed_out)] {
+            let _w = writeln!(
+                out,
+                "calimero_connections_closed_total{{share=\"{}\",reason=\"{reason}\"}} {n}",
+                c.share
+            );
+        }
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_connections_refused_total Connections and requests refused at once because clients hold as many connections as this node takes. Steady growth means more clients than the node can hold, or callers that keep connections open.\n# TYPE calimero_connections_refused_total counter\ncalimero_connections_refused_total {refused}"
     );
     let _w = writeln!(
         out,
@@ -817,6 +914,21 @@ pub fn render(out: &mut String) {
             &PHASE_BUCKETS,
         );
     }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_sealed_request_duration_seconds Sealed envelope requests, by endpoint (handshake, exchange), from arriving to the sealed answer's head. An exchange's time less the http_request_duration_seconds of the request it carried is what the envelope cost.\n# TYPE calimero_sealed_request_duration_seconds histogram"
+    );
+    for (endpoint, h) in &r.sealed {
+        h.render(
+            out,
+            "calimero_sealed_request_duration_seconds",
+            &format!("endpoint=\"{endpoint}\""),
+            &RUN_BUCKETS,
+        );
+    }
+    drop(r);
+    render_log_timings(out);
+    let r = registry();
     let _w = writeln!(
         out,
         "# HELP calimero_http_requests_in_flight Requests being handled now, by route group.\n# TYPE calimero_http_requests_in_flight gauge"
@@ -1188,6 +1300,12 @@ pub fn render_process(out: &mut String) {
             .ok()
             .map(|d| (d.flatten().count() as u64).saturating_sub(1));
         gauge(out, "process_open_fds", "Open file descriptors.", fds);
+        gauge(
+            out,
+            "process_max_fds",
+            "File descriptors this process may open.",
+            Some(crate::connections::open_files()),
+        );
         if let Some(cpu) = std::fs::read_to_string("/proc/self/stat")
             .ok()
             .as_deref()

@@ -23,10 +23,12 @@ class AppTransferBody:
         to (str):
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
+        joint_account (Union[Unset, str]):
     """
 
     to: str
     confirm: Union[Unset, "Confirm"] = UNSET
+    joint_account: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -38,6 +40,8 @@ class AppTransferBody:
         if not isinstance(self.confirm, Unset):
             confirm = self.confirm.to_dict()
 
+        joint_account = self.joint_account
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -47,6 +51,8 @@ class AppTransferBody:
         )
         if confirm is not UNSET:
             field_dict["confirm"] = confirm
+        if joint_account is not UNSET:
+            field_dict["jointAccount"] = joint_account
 
         return field_dict
 
@@ -64,9 +70,12 @@ class AppTransferBody:
         else:
             confirm = Confirm.from_dict(_confirm)
 
+        joint_account = d.pop("jointAccount", UNSET)
+
         app_transfer_body = cls(
             to=to,
             confirm=confirm,
+            joint_account=joint_account,
         )
 
         app_transfer_body.additional_properties = d

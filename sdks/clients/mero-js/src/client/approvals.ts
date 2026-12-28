@@ -39,7 +39,7 @@ export interface Governance {
   /** Who grants deployers: the operator (left out) or the cluster's owner. */
   deployers?: 'operator' | 'owner';
   /** Who may create an account: anyone (`open`, left out), invitees or pre-authorized people only. */
-  signUp?: 'open' | 'invite' | 'closed';
+  signUp?: 'open' | 'deployments' | 'invite' | 'closed';
 }
 
 // ---------------------------------------------------------------- reports

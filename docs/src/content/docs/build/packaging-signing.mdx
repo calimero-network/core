@@ -129,6 +129,29 @@ detail.
    instance's owner can move it to another package
    ([When the publisher's key changes](/protocol/upgrades/#when-the-publishers-key-changes)).
 
+   `visitors`, from `[package.metadata.calimero]` only, lets the visitors of
+   an instance's public links take part in its presence, hear its events and
+   send byte bodies: with
+
+   ```toml
+   [package.metadata.calimero.visitors]
+   presence = true
+   events = true
+   bodies = true
+   ```
+
+   `pack` signs `visitors: { presence: true, events: true, bodies: true }` into
+   the manifest (each only when `true`). With `presence` a visitor publishes
+   presence its members see and hears what a member addresses to it
+   ([Visitors](/protocol/presence/#visitors)); with `events` it opens the
+   instance's `/events` stream and hears the events addressed to its key
+   ([Events addressed to visitors](/protocol/reads/#events-addressed-to-visitors));
+   with `bodies` it sends a call's byte body to a method marked
+   `#[app::accepts_body(visitors, max = "..")]`, through a link whose owner set
+   its `maxBodyBytes` ([Bodies from visitors](/protocol/blobs/#bodies-from-visitors)).
+   One absent, or `false`, is left out, and those routes refuse visitors
+   (`403 VISITOR_ONLY`); anything else under `visitors` is refused at pack.
+
    One more comes only from the crate's `[package.metadata.calimero]`:
 
    - `uses`: the other apps the release calls, by the name its code knows each by.
@@ -185,7 +208,9 @@ detail.
      declares, as they do the instance's. Deleting the
      instance deletes every member with it, down to the members' own members
      (`DELETE /apps/{app}` answers them in `members`), and a member is not
-     deleted alone while its instance stands (`409 UNIT_MEMBER`).
+     deleted alone while its instance stands (`409 UNIT_MEMBER`). A member the
+     release the instance runs no longer uses (or not yet, after an upgrade
+     that made it failed) is deleted alone, with its link.
 
      <UnitModel />
 
@@ -208,7 +233,7 @@ detail.
      ```
 
      A member names the instance that created it with `env::unit_of()` (`None`
-     for an app created on its own): Confidential KV and Private Inference
+     for an app created on its own): Confidential KV Store and Confidential Inference
      releases take `app:<env::unit_of()>` as their admin, so the instance uses
      them with no grant step.
 
@@ -220,9 +245,15 @@ detail.
      installed one in range), with one passkey assertion over the instance, its
      version and every member's target. It answers an upgrade run, followed with
      `GET /orgs/{org}/upgrades/{run}`. A member is not moved on its own off the
-     range its instance takes it with (`409 OUTSIDE_UNIT_RANGE`), and a new
-     release that creates a member the instance does not have is refused: a unit
-     gains members only when it is created.
+     range its instance takes it with (`409 OUTSIDE_UNIT_RANGE`). A new release
+     that creates a member the instance does not have creates it in the same
+     upgrade, linked before the instance moves, so the new code never runs
+     without it. Such a member gets organization access only, whoever else the
+     instance grants. Every app the upgrade would create, and what each creates
+     in turn, is checked before the passkey (the app quota, nesting depth,
+     placement); one whose `init` fails is deleted again and the instance stays
+     where it was, so the same upgrade can be retried. `POST /apps/{app}/upgrade`
+     and an automatic update do the same.
 
    A package of several services (each app instance runs one of them, named by
    `meroctl instance create --service NAME`) gives each with `--service
@@ -359,7 +390,7 @@ The first line after the versions lists every destination outside Calimero the
 release and the apps it creates may send data to, or says `Data: stays in
 Calimero` when there is none. Any destination outside Calimero is just a
 destination: the platform never vouches for an external endpoint, a TEE
-included. If your app trusts one (a private-inference service, say), verify its
+included. If your app trusts one (a confidential inference service, say), verify its
 attestation in your own code; it is still listed.
 
 The next line says what an organization that lets updates apply on their own

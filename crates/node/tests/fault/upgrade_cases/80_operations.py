@@ -158,15 +158,51 @@ class OpsState(DeepCase):
         subset(anyone(w, "GET", "sign-up"), s["signup"], "the sign-up policy")
 
     def exercise(self, w, s):
-        w.fleet.operate("set-quotas", json.dumps({"maxApiKeysPerAccount": 48}))
+        w.fleet.operate("set-quotas", json.dumps({"maxApiKeysPerAccount": 48, "maxClientConnectionsPerNode": 8000}))
         self._record(w, s)
         eq(s["quotas"].get("maxApiKeysPerAccount"), 48, "a quota changed on the new release")
+        eq(s["quotas"].get("maxClientConnectionsPerNode"), 8000, "a connection cap set on the new release")
         # A node writes a group's backup only for a snapshot the backup directory does not hold yet,
         # and waits up to 5 s for the snapshot of what it applied (the quota write above) before it
         # falls back to the one it had: under load the system group's new snapshot can come later, and
         # every snapshot older than it was backed up before. Asked again, the new one is written.
         until("a backup written on the new release",
               lambda: check(sum(_backup(w, n) for n in w.members()) > 0, "no node wrote a backup"), 60, 2)
+
+
+def _owned(p):
+    return len(p.get("auth/me").get("orgs", []))
+
+
+@case
+class AccountQuotaOverride(DeepCase):
+    name = "account-quota-override"
+    since = "1.0.0-rc.47"
+    area = "Ops"
+    seeds = ("one account's own bound on the organizations it owns (`POST /ops/quotas { org: account:{id}, maxOrgs }`), "
+             "one above what it owns, and an organization made up to it")
+    verifies = ("the override as the operator reads it (`orgs`); one organization past it refused `429 "
+                "QUOTA_EXCEEDED` and none of the account's taken away, on every node of the rolled cluster")
+
+    def populate(self, w):
+        orgo = person(w, "orgo")
+        new_org(orgo, "Orgo One")
+        owned = _owned(orgo)
+        signed_ops(w, "POST", "ops/quotas", {"org": f"account:{orgo.id}", "maxOrgs": owned + 1})
+        new_org(orgo, "Orgo Two")
+        return {"account": orgo.id, "max": owned + 1}
+
+    def check(self, w, s):
+        orgo = person(w, "orgo")
+        eq(ops(w, "GET", "ops/quotas").get("orgs", {}).get(f"account:{s['account']}"), {"maxOrgs": s["max"]},
+           "the account's override")
+        eq(_owned(orgo), s["max"], "the organizations the account owns")
+        refused("QUOTA_EXCEEDED", lambda: new_org(orgo, "Orgo Past"), "an organization past the account's bound")
+        eq(_owned(orgo), s["max"], "the organizations the account owns after the refusal")
+
+    def exercise(self, w, s):
+        # The override stays as set: `ops-state` reads the quotas whole across the roll.
+        self.check(w, s)
 
 
 @case

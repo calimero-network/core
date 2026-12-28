@@ -169,10 +169,10 @@ The member must admit your app, like any app called by another
 
 ### Serve the instance that created you
 
-The other way round, an app built to be created by others (a confidential KV
-store, a private inference endpoint) asks who created it with `env::unit_of()`:
+The other way round, an app built to be created by others (a Confidential KV
+Store, a Confidential Inference endpoint) asks who created it with `env::unit_of()`:
 the id of the instance whose unit it is a member of, `None` for an app created on
-its own. Confidential KV and Private Inference releases take `app:<env::unit_of()>`
+its own. Confidential KV Store and Confidential Inference releases take `app:<env::unit_of()>`
 as their admin, so the app that created them uses them at once, with no grant step:
 
 ```rust
@@ -220,6 +220,8 @@ The apps your instance created upgrade with it, in one approval:
 Each member moves to the release your new version pins for it, else the newest
 installed one inside its range. A member cannot be upgraded on its own outside the
 range your instance takes it with (`409 OUTSIDE_UNIT_RANGE`).
+When your new version creates an app the instance does not have yet, the upgrade
+creates it first and links it, so your new code always finds it with `env::linked`.
 
 An attached app is never upgraded with yours: it is the owner's own. When a new
 release of yours takes it in another range, the upgrade's consent page warns them.

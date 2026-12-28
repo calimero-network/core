@@ -1060,15 +1060,17 @@ async fn an_organization_is_held_by_its_voters_and_its_apps_replicas_only() {
             .map(|s| s.learners.into_iter().collect::<BTreeSet<u64>>())
     };
     let grace = c.nodes[0].as_ref().unwrap().node.config.tenant_drop_grace + FOUNDED;
-    harness::poll::until(grace, "only the voters hold the organization", || {
-        held(&voters)
-    })
+    // `learners` reads the leader's status (`Node::tenant_status`), which a node answers only
+    // once its own root state names it a voter (`Node::meant_to_hold`), while `held` counts any
+    // copy: right after the organization forms, a leader whose root lags holds the group and
+    // answers no status. Both are waited for together, as below; read once, the learners were
+    // `None` on a loaded runner.
+    harness::poll::until(
+        grace,
+        "only the voters hold the organization, with no learners",
+        || held(&voters) && learners() == Some(BTreeSet::new()),
+    )
     .await;
-    assert_eq!(
-        learners(),
-        Some(BTreeSet::new()),
-        "no learners without apps"
-    );
 
     let bundle = alice
         .packages()
@@ -1187,6 +1189,98 @@ async fn an_app_moves_through_its_replica_to_an_organization_the_replica_holds_n
         without_copy,
         "no fresh read without a copy"
     );
+}
+
+/// A move into an organization whose tenant group is electing its leader waits for that leader
+/// on a node that holds no copy of it. Before, it answered `503` after one pass over the voters.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_moves_into_an_organization_whose_group_is_electing_its_leader() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it stops the target's leader. The election
+    // outlasts the requests before the read of the target, and `read_wait` the election.
+    let mut c = Cluster::start_dense_with(5, |cfg| {
+        cfg.raft.election_min_ms = 2_500;
+        cfg.raft.election_max_ms = 3_500;
+        cfg.read_wait = std::time::Duration::from_secs(8);
+    })
+    .await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let from = alice
+        .orgs()
+        .create("From", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let bundle = alice
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .unwrap()
+        .hash;
+    let app = alice
+        .apps()
+        .create(harness::typed(
+            json!({ "name": "kv", "bundle": &bundle, "org": &from }),
+        ))
+        .await
+        .unwrap()
+        .app_id;
+    let node = |i: usize| c.nodes[i].as_ref().unwrap().node.clone();
+    let replicas = node(0)
+        .sys(|s| s.apps.records.get(&app).map(|a| a.replicas.clone()))
+        .unwrap();
+    // A target one of the app's replicas has no vote in, led by a node that leads neither root
+    // nor the source: a wait for their elections would outlast the target's.
+    let mut found = None;
+    for i in 0..2 * ORGS {
+        let to = alice
+            .orgs()
+            .create(&format!("To {i}"), None, None)
+            .await
+            .unwrap()
+            .org_id;
+        let voters = voters_of(&c, &to, 3).await;
+        let leader = harness::poll::found(FOUNDED, "the target's group has a leader", || {
+            (0..5).find(|i| node(*i).leads_org(&to))
+        })
+        .await;
+        let via = replicas.iter().find(|r| !voters.contains(r));
+        let leads_other = node(leader).system.status().is_leader || node(leader).leads_org(&from);
+        if let Some(via) = via.filter(|_| !leads_other) {
+            found = Some((to, (*via - 1) as usize, leader));
+            break;
+        }
+    }
+    let (to, via, leader) = found.expect("a target voting apart from a replica of the app");
+    let on = node(via);
+    harness::poll::until(
+        FOUNDED,
+        "the replica holds no copy of the seeded target",
+        || {
+            on.sys(|s| {
+                s.tenant_groups
+                    .get(&to)
+                    .is_some_and(|g| s.group_voters.contains_key(g))
+            }) && on.reads_org_remotely_for_test(&to)
+                && !on.reads_org_remotely_for_test(&from)
+        },
+    )
+    .await;
+    let on_replica = c.client(via);
+    on_replica.use_session(alice.session().await.unwrap()).await;
+
+    c.stop(leader).await;
+    let led = c
+        .nodes
+        .iter()
+        .flatten()
+        .any(|r| r.node.tenant_status(&to).is_some_and(|s| s.is_leader));
+    assert!(!led, "the target's group is still electing");
+    let moved = on_replica
+        .apps()
+        .app_move(&app, &to, Some(false), Some(&mut alice_pk))
+        .await
+        .unwrap_or_else(|e| panic!("moved once the target had a leader: {e}"));
+    assert_eq!(moved.org, to);
 }
 
 /// Root's record of a tenant group's voters follows its voters once they are settled, even when

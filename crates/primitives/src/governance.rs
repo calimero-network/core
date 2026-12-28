@@ -63,7 +63,9 @@ pub struct Governance {
     #[serde(default, skip_serializing_if = "Deployers::is_default")]
     pub deployers: Deployers,
     /// Who may create an account. `open`: anyone who reaches the cluster
-    /// (bounded by the account quota). `invite`: only someone holding a
+    /// (bounded by the account quota). `deployments`: someone signing up
+    /// through a deployment whose sign-up setting admits them, or holding an
+    /// invite as under `invite`. `invite`: only someone holding a
     /// valid invite, an organization's or a cluster sign-up invite. `closed`:
     /// only someone the cluster's operator (or owner) pre-authorized with a
     /// sign-up invite. Changed after genesis only by the operator's
@@ -84,6 +86,12 @@ pub enum SignUp {
     Invite,
     /// Someone holding a cluster sign-up invite (a pre-authorization) only.
     Closed,
+    /// Someone signing up through a deployment whose own sign-up setting lets them in, or
+    /// holding an invite as under [`Self::Invite`]: a sign-up that names no deployment needs
+    /// an invite. Each deployment's setting bounds what comes through it, so one app's
+    /// sign-ups cannot use up the cluster's account ceiling. Set only once the cluster
+    /// version brings it.
+    Deployments,
 }
 
 impl SignUp {

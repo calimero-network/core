@@ -15,6 +15,15 @@ import struct Foundation.Date
 #endif
 /// A type that performs HTTP operations defined by the OpenAPI document.
 public protocol APIProtocol: Sendable {
+    /// Send a person to the account page
+    ///
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests`.
+    /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)`.
+    func accountPageCreate(_ input: Operations.AccountPageCreate.Input) async throws -> Operations.AccountPageCreate.Output
     /// Apps the caller reaches
     ///
     /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
@@ -26,7 +35,7 @@ public protocol APIProtocol: Sendable {
     func appList(_ input: Operations.AppList.Input) async throws -> Operations.AppList.Output
     /// Create an app instance
     ///
-    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -44,7 +53,7 @@ public protocol APIProtocol: Sendable {
     func appGet(_ input: Operations.AppGet.Input) async throws -> Operations.AppGet.Output
     /// Delete an app
     ///
-    /// The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+    /// The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -161,7 +170,7 @@ public protocol APIProtocol: Sendable {
     func bytesEgressLog(_ input: Operations.BytesEgressLog.Input) async throws -> Operations.BytesEgressLog.Output
     /// An app's events as server-sent events
     ///
-    /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
+    /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again. A public link's visitor opens it where the instance's release declares `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes one token of the link's rate.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -170,7 +179,7 @@ public protocol APIProtocol: Sendable {
     func events(_ input: Operations.Events.Input) async throws -> Operations.Events.Output
     /// Export the whole app
     ///
-    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -179,7 +188,7 @@ public protocol APIProtocol: Sendable {
     func exportApp(_ input: Operations.ExportApp.Input) async throws -> Operations.ExportApp.Output
     /// An app's export log
     ///
-    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization, and every member of a joint account that is either.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -188,9 +197,9 @@ public protocol APIProtocol: Sendable {
     func exportLog(_ input: Operations.ExportLog.Input) async throws -> Operations.ExportLog.Output
     /// Export one file of the app
     ///
-    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
     ///
-    /// **Who:** signed in (a session or an API key).
+    /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
     /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
@@ -350,7 +359,7 @@ public protocol APIProtocol: Sendable {
     func appOutboundLog(_ input: Operations.AppOutboundLog.Input) async throws -> Operations.AppOutboundLog.Output
     /// Who is present
     ///
-    /// One entry per present device (a session's passkey, or an API key): its account, device and state (hex).
+    /// One entry per present device (a session's passkey, or an API key): its account, device and state (hex). A visitor through one of the instance's public links, where its release declares `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`); each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -359,7 +368,7 @@ public protocol APIProtocol: Sendable {
     func presenceGet(_ input: Operations.PresenceGet.Input) async throws -> Operations.PresenceGet.Output
     /// Publish presence
     ///
-    /// The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it.
+    /// The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`, where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no one (`400 BAD_REQUEST` with `to`).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -367,6 +376,8 @@ public protocol APIProtocol: Sendable {
     /// - Remark: Generated from `#/paths//apps/{app}/presence/post(presence_publish)`.
     func presencePublish(_ input: Operations.PresencePublish.Input) async throws -> Operations.PresencePublish.Output
     /// Presence as server-sent events
+    ///
+    /// A `snapshot`, then a `presence` diff per change, as `GET /apps/{app}/presence` shows them: a visitor sees only the entries addressed to it, and an author leave (`state: null`) once it no longer is. A visitor holds at most 4 such streams on a node and a link's visitors 256 (`429 RATE_LIMITED`).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -384,13 +395,22 @@ public protocol APIProtocol: Sendable {
     func publicLinkList(_ input: Operations.PublicLinkList.Input) async throws -> Operations.PublicLinkList.Output
     /// Make a public link of an instance
     ///
-    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /apps/{app}/public-links`.
     /// - Remark: Generated from `#/paths//apps/{app}/public-links/post(public_link_create)`.
     func publicLinkCreate(_ input: Operations.PublicLinkCreate.Input) async throws -> Operations.PublicLinkCreate.Output
+    /// Set the bodies a public link takes
+    ///
+    /// `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/public-links/{link}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/public-links/{link}/post(public_link_bodies)`.
+    func publicLinkBodies(_ input: Operations.PublicLinkBodies.Input) async throws -> Operations.PublicLinkBodies.Output
     /// Revoke a public link
     ///
     /// Its creator, or whoever may change the instance's access; it admits nobody from the next request. `412` first.
@@ -465,7 +485,7 @@ public protocol APIProtocol: Sendable {
     func appStorage(_ input: Operations.AppStorage.Input) async throws -> Operations.AppStorage.Output
     /// Hand an app to another account
     ///
-    /// The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). Answers `null`.
+    /// The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then). A joint account takes an app only in an organization it owns. Answers `null`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -501,7 +521,7 @@ public protocol APIProtocol: Sendable {
     func appUpdate(_ input: Operations.AppUpdate.Input) async throws -> Operations.AppUpdate.Output
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared). Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared). Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -537,7 +557,7 @@ public protocol APIProtocol: Sendable {
     func appPolicySet(_ input: Operations.AppPolicySet.Input) async throws -> Operations.AppPolicySet.Output
     /// Upgrade an app and the apps it created, in one consent
     ///
-    /// An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
+    /// An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -609,7 +629,7 @@ public protocol APIProtocol: Sendable {
     func accountProofProve(_ input: Operations.AccountProofProve.Input) async throws -> Operations.AccountProofProve.Output
     /// What the account's passkeys did
     ///
-    /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+    /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -676,6 +696,24 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /auth/apps`.
     /// - Remark: Generated from `#/paths//auth/apps/get(account_apps)`.
     func accountApps(_ input: Operations.AccountApps.Input) async throws -> Operations.AccountApps.Output
+    /// Cancel a change that waits
+    ///
+    /// With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /auth/changes/cancel`.
+    /// - Remark: Generated from `#/paths//auth/changes/cancel/post(change_cancel)`.
+    func changeCancel(_ input: Operations.ChangeCancel.Input) async throws -> Operations.ChangeCancel.Output
+    /// Finish a change that waited
+    ///
+    /// Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `POST /auth/changes/finish`.
+    /// - Remark: Generated from `#/paths//auth/changes/finish/post(change_finish)`.
+    func changeFinish(_ input: Operations.ChangeFinish.Input) async throws -> Operations.ChangeFinish.Output
     /// End this session
     ///
     /// **Who:** a passkey session (an API key is refused).
@@ -719,7 +757,7 @@ public protocol APIProtocol: Sendable {
     func loginFinish(_ input: Operations.LoginFinish.Input) async throws -> Operations.LoginFinish.Output
     /// Start a sign-up
     ///
-    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -728,7 +766,7 @@ public protocol APIProtocol: Sendable {
     func registerBegin(_ input: Operations.RegisterBegin.Input) async throws -> Operations.RegisterBegin.Output
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -762,7 +800,7 @@ public protocol APIProtocol: Sendable {
     func passkeyLabel(_ input: Operations.PasskeyLabel.Input) async throws -> Operations.PasskeyLabel.Output
     /// Remove a passkey
     ///
-    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -771,7 +809,7 @@ public protocol APIProtocol: Sendable {
     func passkeyRemove(_ input: Operations.PasskeyRemove.Input) async throws -> Operations.PasskeyRemove.Output
     /// Make a recovery code
     ///
-    /// Shown once, replacing any; `412` first.
+    /// Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -779,6 +817,8 @@ public protocol APIProtocol: Sendable {
     /// - Remark: Generated from `#/paths//auth/recovery/post(recovery_create)`.
     func recoveryCreate(_ input: Operations.RecoveryCreate.Input) async throws -> Operations.RecoveryCreate.Output
     /// Remove the recovery code
+    ///
+    /// From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -957,6 +997,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /deployments/{id}/apps/{app}`.
     /// - Remark: Generated from `#/paths//deployments/{id}/apps/{app}/delete(deployment_withdraw)`.
     func deploymentWithdraw(_ input: Operations.DeploymentWithdraw.Input) async throws -> Operations.DeploymentWithdraw.Output
+    /// Name a deployment's sign-up gate
+    ///
+    /// A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/gate`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate/put(deployment_gate_set)`.
+    func deploymentGateSet(_ input: Operations.DeploymentGateSet.Input) async throws -> Operations.DeploymentGateSet.Output
     /// The organizations a deployment serves
     ///
     /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339). Never who the members are.
@@ -993,6 +1042,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /deployments/{id}/secrets/{name}`.
     /// - Remark: Generated from `#/paths//deployments/{id}/secrets/{name}/delete(deployment_secret_clear)`.
     func deploymentSecretClear(_ input: Operations.DeploymentSecretClear.Input) async throws -> Operations.DeploymentSecretClear.Output
+    /// Set who may sign up through a deployment
+    ///
+    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/sign-up`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/sign-up/put(deployment_sign_up_setting_set)`.
+    func deploymentSignUpSettingSet(_ input: Operations.DeploymentSignUpSettingSet.Input) async throws -> Operations.DeploymentSignUpSettingSet.Output
     /// Offer a deployment to another owner
     ///
     /// The deployment's owner account, or an owner or admin of its organization (managing it, `MANAGE_PACKAGE`, is not enough: `403`), offers it to `to`, another account or organization, with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
@@ -1013,7 +1071,7 @@ public protocol APIProtocol: Sendable {
     func deploymentTransferCancel(_ input: Operations.DeploymentTransferCancel.Input) async throws -> Operations.DeploymentTransferCancel.Output
     /// Accept a deployment offered to an owner
     ///
-    /// A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values are dropped (`secretsDropped` names them): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
+    /// A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values and sign-up gate are dropped (`secretsDropped` names the secrets, `gateDropped` says whether a gate went): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -1038,6 +1096,51 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /invites/{token}/redeem`.
     /// - Remark: Generated from `#/paths//invites/{token}/redeem/post(invite_redeem)`.
     func inviteRedeem(_ input: Operations.InviteRedeem.Input) async throws -> Operations.InviteRedeem.Output
+    /// Your joint accounts
+    ///
+    /// Each joint account you are a member of: its members and whether each accepted, how many must approve (`threshold`), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /joint-accounts`.
+    /// - Remark: Generated from `#/paths//joint-accounts/get(joint_list)`.
+    func jointList(_ input: Operations.JointList.Input) async throws -> Operations.JointList.Output
+    /// Make a joint account
+    ///
+    /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts`.
+    /// - Remark: Generated from `#/paths//joint-accounts/post(joint_create)`.
+    func jointCreate(_ input: Operations.JointCreate.Input) async throws -> Operations.JointCreate.Output
+    /// Accept a joint account
+    ///
+    /// As one of its members, with a passkey over its name, members and threshold (`412` first).
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/accept`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/accept/post(joint_accept)`.
+    func jointAccept(_ input: Operations.JointAccept.Input) async throws -> Operations.JointAccept.Output
+    /// Approve a waiting action
+    ///
+    /// As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/approve`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/approve/post(joint_approve)`.
+    func jointApprove(_ input: Operations.JointApprove.Input) async throws -> Operations.JointApprove.Output
+    /// Take back your approval
+    ///
+    /// Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/withdraw`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/withdraw/post(joint_withdraw)`.
+    func jointWithdraw(_ input: Operations.JointWithdraw.Input) async throws -> Operations.JointWithdraw.Output
     /// What each app runs
     ///
     /// Each app's bundle, package, publisher, who holds its upgrades and release approvals, its last upgrade, approved releases, replicas' releases and `lastWriteAt`.
@@ -1654,6 +1757,23 @@ public protocol APIProtocol: Sendable {
 
 /// Convenience overloads for operation inputs.
 extension APIProtocol {
+    /// Send a person to the account page
+    ///
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests`.
+    /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)`.
+    public func accountPageCreate(
+        headers: Operations.AccountPageCreate.Input.Headers = .init(),
+        body: Operations.AccountPageCreate.Input.Body
+    ) async throws -> Operations.AccountPageCreate.Output {
+        try await accountPageCreate(Operations.AccountPageCreate.Input(
+            headers: headers,
+            body: body
+        ))
+    }
     /// Apps the caller reaches
     ///
     /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
@@ -1673,7 +1793,7 @@ extension APIProtocol {
     }
     /// Create an app instance
     ///
-    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -1707,7 +1827,7 @@ extension APIProtocol {
     }
     /// Delete an app
     ///
-    /// The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+    /// The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -1942,7 +2062,7 @@ extension APIProtocol {
     }
     /// An app's events as server-sent events
     ///
-    /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
+    /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again. A public link's visitor opens it where the instance's release declares `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes one token of the link's rate.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -1961,7 +2081,7 @@ extension APIProtocol {
     }
     /// Export the whole app
     ///
-    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -1980,7 +2100,7 @@ extension APIProtocol {
     }
     /// An app's export log
     ///
-    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization, and every member of a joint account that is either.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -1999,19 +2119,21 @@ extension APIProtocol {
     }
     /// Export one file of the app
     ///
-    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
     ///
-    /// **Who:** signed in (a session or an API key).
+    /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
     /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
     public func exportRef(
         path: Operations.ExportRef.Input.Path,
-        headers: Operations.ExportRef.Input.Headers = .init()
+        headers: Operations.ExportRef.Input.Headers = .init(),
+        body: Operations.ExportRef.Input.Body? = nil
     ) async throws -> Operations.ExportRef.Output {
         try await exportRef(Operations.ExportRef.Input(
             path: path,
-            headers: headers
+            headers: headers,
+            body: body
         ))
     }
     /// Call a method
@@ -2335,7 +2457,7 @@ extension APIProtocol {
     }
     /// Who is present
     ///
-    /// One entry per present device (a session's passkey, or an API key): its account, device and state (hex).
+    /// One entry per present device (a session's passkey, or an API key): its account, device and state (hex). A visitor through one of the instance's public links, where its release declares `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`); each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2352,7 +2474,7 @@ extension APIProtocol {
     }
     /// Publish presence
     ///
-    /// The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it.
+    /// The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`, where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no one (`400 BAD_REQUEST` with `to`).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2370,6 +2492,8 @@ extension APIProtocol {
         ))
     }
     /// Presence as server-sent events
+    ///
+    /// A `snapshot`, then a `presence` diff per change, as `GET /apps/{app}/presence` shows them: a visitor sees only the entries addressed to it, and an author leave (`state: null`) once it no longer is. A visitor holds at most 4 such streams on a node and a link's visitors 256 (`429 RATE_LIMITED`).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2405,7 +2529,7 @@ extension APIProtocol {
     }
     /// Make a public link of an instance
     ///
-    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2417,6 +2541,25 @@ extension APIProtocol {
         body: Operations.PublicLinkCreate.Input.Body
     ) async throws -> Operations.PublicLinkCreate.Output {
         try await publicLinkCreate(Operations.PublicLinkCreate.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Set the bodies a public link takes
+    ///
+    /// `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/public-links/{link}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/public-links/{link}/post(public_link_bodies)`.
+    public func publicLinkBodies(
+        path: Operations.PublicLinkBodies.Input.Path,
+        headers: Operations.PublicLinkBodies.Input.Headers = .init(),
+        body: Operations.PublicLinkBodies.Input.Body
+    ) async throws -> Operations.PublicLinkBodies.Output {
+        try await publicLinkBodies(Operations.PublicLinkBodies.Input(
             path: path,
             headers: headers,
             body: body
@@ -2570,7 +2713,7 @@ extension APIProtocol {
     }
     /// Hand an app to another account
     ///
-    /// The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). Answers `null`.
+    /// The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then). A joint account takes an app only in an organization it owns. Answers `null`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2640,7 +2783,7 @@ extension APIProtocol {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared). Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared). Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2714,7 +2857,7 @@ extension APIProtocol {
     }
     /// Upgrade an app and the apps it created, in one consent
     ///
-    /// An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
+    /// An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2858,7 +3001,7 @@ extension APIProtocol {
     }
     /// What the account's passkeys did
     ///
-    /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+    /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -3001,6 +3144,40 @@ extension APIProtocol {
             headers: headers
         ))
     }
+    /// Cancel a change that waits
+    ///
+    /// With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /auth/changes/cancel`.
+    /// - Remark: Generated from `#/paths//auth/changes/cancel/post(change_cancel)`.
+    public func changeCancel(
+        headers: Operations.ChangeCancel.Input.Headers = .init(),
+        body: Operations.ChangeCancel.Input.Body
+    ) async throws -> Operations.ChangeCancel.Output {
+        try await changeCancel(Operations.ChangeCancel.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Finish a change that waited
+    ///
+    /// Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `POST /auth/changes/finish`.
+    /// - Remark: Generated from `#/paths//auth/changes/finish/post(change_finish)`.
+    public func changeFinish(
+        headers: Operations.ChangeFinish.Input.Headers = .init(),
+        body: Operations.ChangeFinish.Input.Body
+    ) async throws -> Operations.ChangeFinish.Output {
+        try await changeFinish(Operations.ChangeFinish.Input(
+            headers: headers,
+            body: body
+        ))
+    }
     /// End this session
     ///
     /// **Who:** a passkey session (an API key is refused).
@@ -3066,7 +3243,7 @@ extension APIProtocol {
     }
     /// Start a sign-up
     ///
-    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -3083,7 +3260,7 @@ extension APIProtocol {
     }
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3145,7 +3322,7 @@ extension APIProtocol {
     }
     /// Remove a passkey
     ///
-    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3164,7 +3341,7 @@ extension APIProtocol {
     }
     /// Make a recovery code
     ///
-    /// Shown once, replacing any; `412` first.
+    /// Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3180,6 +3357,8 @@ extension APIProtocol {
         ))
     }
     /// Remove the recovery code
+    ///
+    /// From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3528,6 +3707,25 @@ extension APIProtocol {
             body: body
         ))
     }
+    /// Name a deployment's sign-up gate
+    ///
+    /// A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/gate`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate/put(deployment_gate_set)`.
+    public func deploymentGateSet(
+        path: Operations.DeploymentGateSet.Input.Path,
+        headers: Operations.DeploymentGateSet.Input.Headers = .init(),
+        body: Operations.DeploymentGateSet.Input.Body
+    ) async throws -> Operations.DeploymentGateSet.Output {
+        try await deploymentGateSet(Operations.DeploymentGateSet.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
     /// The organizations a deployment serves
     ///
     /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339). Never who the members are.
@@ -3602,6 +3800,25 @@ extension APIProtocol {
             body: body
         ))
     }
+    /// Set who may sign up through a deployment
+    ///
+    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/sign-up`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/sign-up/put(deployment_sign_up_setting_set)`.
+    public func deploymentSignUpSettingSet(
+        path: Operations.DeploymentSignUpSettingSet.Input.Path,
+        headers: Operations.DeploymentSignUpSettingSet.Input.Headers = .init(),
+        body: Operations.DeploymentSignUpSettingSet.Input.Body
+    ) async throws -> Operations.DeploymentSignUpSettingSet.Output {
+        try await deploymentSignUpSettingSet(Operations.DeploymentSignUpSettingSet.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
     /// Offer a deployment to another owner
     ///
     /// The deployment's owner account, or an owner or admin of its organization (managing it, `MANAGE_PACKAGE`, is not enough: `403`), offers it to `to`, another account or organization, with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
@@ -3642,7 +3859,7 @@ extension APIProtocol {
     }
     /// Accept a deployment offered to an owner
     ///
-    /// A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values are dropped (`secretsDropped` names them): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
+    /// A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values and sign-up gate are dropped (`secretsDropped` names the secrets, `gateDropped` says whether a gate went): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3685,6 +3902,91 @@ extension APIProtocol {
         try await inviteRedeem(Operations.InviteRedeem.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Your joint accounts
+    ///
+    /// Each joint account you are a member of: its members and whether each accepted, how many must approve (`threshold`), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /joint-accounts`.
+    /// - Remark: Generated from `#/paths//joint-accounts/get(joint_list)`.
+    public func jointList(headers: Operations.JointList.Input.Headers = .init()) async throws -> Operations.JointList.Output {
+        try await jointList(Operations.JointList.Input(headers: headers))
+    }
+    /// Make a joint account
+    ///
+    /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts`.
+    /// - Remark: Generated from `#/paths//joint-accounts/post(joint_create)`.
+    public func jointCreate(
+        headers: Operations.JointCreate.Input.Headers = .init(),
+        body: Operations.JointCreate.Input.Body
+    ) async throws -> Operations.JointCreate.Output {
+        try await jointCreate(Operations.JointCreate.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Accept a joint account
+    ///
+    /// As one of its members, with a passkey over its name, members and threshold (`412` first).
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/accept`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/accept/post(joint_accept)`.
+    public func jointAccept(
+        path: Operations.JointAccept.Input.Path,
+        headers: Operations.JointAccept.Input.Headers = .init(),
+        body: Operations.JointAccept.Input.Body? = nil
+    ) async throws -> Operations.JointAccept.Output {
+        try await jointAccept(Operations.JointAccept.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Approve a waiting action
+    ///
+    /// As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/approve`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/approve/post(joint_approve)`.
+    public func jointApprove(
+        path: Operations.JointApprove.Input.Path,
+        headers: Operations.JointApprove.Input.Headers = .init(),
+        body: Operations.JointApprove.Input.Body
+    ) async throws -> Operations.JointApprove.Output {
+        try await jointApprove(Operations.JointApprove.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Take back your approval
+    ///
+    /// Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/withdraw`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/withdraw/post(joint_withdraw)`.
+    public func jointWithdraw(
+        path: Operations.JointWithdraw.Input.Path,
+        headers: Operations.JointWithdraw.Input.Headers = .init(),
+        body: Operations.JointWithdraw.Input.Body
+    ) async throws -> Operations.JointWithdraw.Output {
+        try await jointWithdraw(Operations.JointWithdraw.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// What each app runs
@@ -5270,6 +5572,158 @@ public enum Components {
                     "value",
                     "confirm"
                 ])
+            }
+        }
+        /// The request body of `PUT /deployments/{id}/sign-up`: `perMinute` and `total` are their defaults (10 and 10,000) when left out.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody`.
+        public struct DeploymentSignUpBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody/policy`.
+            public var policy: Components.Schemas.DeploymentSignUpPolicy
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody/perMinute`.
+            public var perMinute: Swift.Int64?
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody/total`.
+            public var total: Swift.Int64?
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpBody/confirm`.
+            public var confirm: Components.Schemas.Confirm?
+            /// Creates a new `DeploymentSignUpBody`.
+            ///
+            /// - Parameters:
+            ///   - policy:
+            ///   - perMinute:
+            ///   - total:
+            ///   - confirm:
+            public init(
+                policy: Components.Schemas.DeploymentSignUpPolicy,
+                perMinute: Swift.Int64? = nil,
+                total: Swift.Int64? = nil,
+                confirm: Components.Schemas.Confirm? = nil
+            ) {
+                self.policy = policy
+                self.perMinute = perMinute
+                self.total = total
+                self.confirm = confirm
+            }
+            public enum CodingKeys: String, CodingKey {
+                case policy
+                case perMinute
+                case total
+                case confirm
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.policy = try container.decode(
+                    Components.Schemas.DeploymentSignUpPolicy.self,
+                    forKey: .policy
+                )
+                self.perMinute = try container.decodeIfPresent(
+                    Swift.Int64.self,
+                    forKey: .perMinute
+                )
+                self.total = try container.decodeIfPresent(
+                    Swift.Int64.self,
+                    forKey: .total
+                )
+                self.confirm = try container.decodeIfPresent(
+                    Components.Schemas.Confirm.self,
+                    forKey: .confirm
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "policy",
+                    "perMinute",
+                    "total",
+                    "confirm"
+                ])
+            }
+        }
+        /// The request body of `PUT /deployments/{id}/gate`: the sign-up gate to name, or `null` to drop it.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentGateBody`.
+        public struct DeploymentGateBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentGateBody/gate`.
+            public var gate: Components.Schemas.SignUpGate?
+            /// - Remark: Generated from `#/components/schemas/DeploymentGateBody/confirm`.
+            public var confirm: Components.Schemas.Confirm?
+            /// Creates a new `DeploymentGateBody`.
+            ///
+            /// - Parameters:
+            ///   - gate:
+            ///   - confirm:
+            public init(
+                gate: Components.Schemas.SignUpGate? = nil,
+                confirm: Components.Schemas.Confirm? = nil
+            ) {
+                self.gate = gate
+                self.confirm = confirm
+            }
+            public enum CodingKeys: String, CodingKey {
+                case gate
+                case confirm
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.gate = try container.decodeIfPresent(
+                    Components.Schemas.SignUpGate.self,
+                    forKey: .gate
+                )
+                self.confirm = try container.decodeIfPresent(
+                    Components.Schemas.Confirm.self,
+                    forKey: .confirm
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "gate",
+                    "confirm"
+                ])
+            }
+        }
+        /// A deployment's sign-up gate: where the node's sign-in page sends a person signing up through the deployment before their passkey is made (`url`: https, or http on a localhost name, no fragment, at most 512 bytes), and the Ed25519 public key (`key`, base64url of 32 bytes) whose signed admission for that account request the node accepts.
+        ///
+        /// - Remark: Generated from `#/components/schemas/SignUpGate`.
+        public struct SignUpGate: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/SignUpGate/url`.
+            public var url: Swift.String
+            /// - Remark: Generated from `#/components/schemas/SignUpGate/key`.
+            public var key: Swift.String
+            /// Creates a new `SignUpGate`.
+            ///
+            /// - Parameters:
+            ///   - url:
+            ///   - key:
+            public init(
+                url: Swift.String,
+                key: Swift.String
+            ) {
+                self.url = url
+                self.key = key
+            }
+            public enum CodingKeys: String, CodingKey {
+                case url
+                case key
+            }
+        }
+        /// What `SetDeploymentGate` answers: the deployment's sign-up gate after (`null`: dropped).
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentGateSet`.
+        public struct DeploymentGateSet: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentGateSet/deployment`.
+            public var deployment: Swift.String
+            /// - Remark: Generated from `#/components/schemas/DeploymentGateSet/gate`.
+            public var gate: Components.Schemas.SignUpGate?
+            /// Creates a new `DeploymentGateSet`.
+            ///
+            /// - Parameters:
+            ///   - deployment:
+            ///   - gate:
+            public init(
+                deployment: Swift.String,
+                gate: Components.Schemas.SignUpGate? = nil
+            ) {
+                self.deployment = deployment
+                self.gate = gate
+            }
+            public enum CodingKeys: String, CodingKey {
+                case deployment
+                case gate
             }
         }
         /// The request body of `POST /orgs/{org}/invites`.
@@ -7627,6 +8081,8 @@ public enum Components {
             public var expired: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/LinkView/ratePerMinute`.
             public var ratePerMinute: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/LinkView/maxBodyBytes`.
+            public var maxBodyBytes: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/LinkView/createdBy`.
             public var createdBy: Swift.String
             /// - Remark: Generated from `#/components/schemas/LinkView/createdAt`.
@@ -7639,6 +8095,7 @@ public enum Components {
             ///   - expiresAt:
             ///   - expired:
             ///   - ratePerMinute:
+            ///   - maxBodyBytes:
             ///   - createdBy:
             ///   - createdAt:
             public init(
@@ -7647,6 +8104,7 @@ public enum Components {
                 expiresAt: Swift.Int64? = nil,
                 expired: Swift.Bool,
                 ratePerMinute: Swift.Int64,
+                maxBodyBytes: Swift.Int64,
                 createdBy: Swift.String,
                 createdAt: Swift.Int64
             ) {
@@ -7655,6 +8113,7 @@ public enum Components {
                 self.expiresAt = expiresAt
                 self.expired = expired
                 self.ratePerMinute = ratePerMinute
+                self.maxBodyBytes = maxBodyBytes
                 self.createdBy = createdBy
                 self.createdAt = createdAt
             }
@@ -7664,6 +8123,7 @@ public enum Components {
                 case expiresAt
                 case expired
                 case ratePerMinute
+                case maxBodyBytes
                 case createdBy
                 case createdAt
             }
@@ -8896,6 +9356,37 @@ public enum Components {
                 case deadlines
             }
         }
+        /// `POST /account/requests`: the request, the account page to send the person to and when it lapses.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AccountRequestMade`.
+        public struct AccountRequestMade: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountRequestMade/requestId`.
+            public var requestId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AccountRequestMade/url`.
+            public var url: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AccountRequestMade/expiresAt`.
+            public var expiresAt: Swift.Int64
+            /// Creates a new `AccountRequestMade`.
+            ///
+            /// - Parameters:
+            ///   - requestId:
+            ///   - url:
+            ///   - expiresAt:
+            public init(
+                requestId: Swift.String,
+                url: Swift.String,
+                expiresAt: Swift.Int64
+            ) {
+                self.requestId = requestId
+                self.url = url
+                self.expiresAt = expiresAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case requestId
+                case url
+                case expiresAt
+            }
+        }
         /// `POST /consent/requests`: the request, the page to send the person to, when it lapses and the code the page shows.
         ///
         /// - Remark: Generated from `#/components/schemas/ConsentRequestMade`.
@@ -9615,6 +10106,8 @@ public enum Components {
             public var signUpInvites: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/SignUpPublic/inviteRequired`.
             public var inviteRequired: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/SignUpPublic/deploymentRequired`.
+            public var deploymentRequired: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/SignUpPublic/cluster`.
             public var cluster: Swift.String
             /// - Remark: Generated from `#/components/schemas/SignUpPublic/passkeyTag`.
@@ -9626,6 +10119,7 @@ public enum Components {
             ///   - orgInvites:
             ///   - signUpInvites:
             ///   - inviteRequired:
+            ///   - deploymentRequired:
             ///   - cluster:
             ///   - passkeyTag:
             public init(
@@ -9633,6 +10127,7 @@ public enum Components {
                 orgInvites: Swift.Bool,
                 signUpInvites: Swift.Bool,
                 inviteRequired: Swift.Bool,
+                deploymentRequired: Swift.Bool? = nil,
                 cluster: Swift.String,
                 passkeyTag: Swift.String
             ) {
@@ -9640,6 +10135,7 @@ public enum Components {
                 self.orgInvites = orgInvites
                 self.signUpInvites = signUpInvites
                 self.inviteRequired = inviteRequired
+                self.deploymentRequired = deploymentRequired
                 self.cluster = cluster
                 self.passkeyTag = passkeyTag
             }
@@ -9648,6 +10144,7 @@ public enum Components {
                 case orgInvites
                 case signUpInvites
                 case inviteRequired
+                case deploymentRequired
                 case cluster
                 case passkeyTag
             }
@@ -9877,6 +10374,8 @@ public enum Components {
             public var recoveryCode: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/AccountView/recoveryPending`.
             public var recoveryPending: Components.Schemas.AccountRecoveryPending?
+            /// - Remark: Generated from `#/components/schemas/AccountView/pendingChanges`.
+            public var pendingChanges: [Components.Schemas.PendingChange]?
             /// Creates a new `AccountView`.
             ///
             /// - Parameters:
@@ -9890,6 +10389,7 @@ public enum Components {
             ///   - origin:
             ///   - recoveryCode:
             ///   - recoveryPending:
+            ///   - pendingChanges:
             public init(
                 accountId: Swift.String,
                 name: Swift.String,
@@ -9900,7 +10400,8 @@ public enum Components {
                 app: Swift.String? = nil,
                 origin: Swift.String? = nil,
                 recoveryCode: Swift.Bool,
-                recoveryPending: Components.Schemas.AccountRecoveryPending? = nil
+                recoveryPending: Components.Schemas.AccountRecoveryPending? = nil,
+                pendingChanges: [Components.Schemas.PendingChange]? = nil
             ) {
                 self.accountId = accountId
                 self.name = name
@@ -9912,6 +10413,7 @@ public enum Components {
                 self.origin = origin
                 self.recoveryCode = recoveryCode
                 self.recoveryPending = recoveryPending
+                self.pendingChanges = pendingChanges
             }
             public enum CodingKeys: String, CodingKey {
                 case accountId
@@ -9924,6 +10426,331 @@ public enum Components {
                 case origin
                 case recoveryCode
                 case recoveryPending
+                case pendingChanges
+            }
+        }
+        /// `GET /joint-accounts`: the caller's joint accounts, each with its members and the actions waiting on them (`args` is the action's own, free-form; `expiresAt` in Unix seconds).
+        ///
+        /// - Remark: Generated from `#/components/schemas/JointAccounts`.
+        public struct JointAccounts: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JointAccounts/items`.
+            public var items: [Components.Schemas.JointAccount]
+            /// Creates a new `JointAccounts`.
+            ///
+            /// - Parameters:
+            ///   - items:
+            public init(items: [Components.Schemas.JointAccount]) {
+                self.items = items
+            }
+            public enum CodingKeys: String, CodingKey {
+                case items
+            }
+        }
+        /// An account its members hold together: what it does needs `threshold` of them.
+        ///
+        /// - Remark: Generated from `#/components/schemas/JointAccount`.
+        public struct JointAccount: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JointAccount/accountId`.
+            public var accountId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/JointAccount/name`.
+            public var name: Swift.String
+            /// - Remark: Generated from `#/components/schemas/JointAccount/threshold`.
+            public var threshold: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/JointAccount/members`.
+            public var members: [Components.Schemas.JointMember]
+            /// - Remark: Generated from `#/components/schemas/JointAccount/actions`.
+            public var actions: [Components.Schemas.JointAction]
+            /// Creates a new `JointAccount`.
+            ///
+            /// - Parameters:
+            ///   - accountId:
+            ///   - name:
+            ///   - threshold:
+            ///   - members:
+            ///   - actions:
+            public init(
+                accountId: Swift.String,
+                name: Swift.String,
+                threshold: Swift.Int64,
+                members: [Components.Schemas.JointMember],
+                actions: [Components.Schemas.JointAction]
+            ) {
+                self.accountId = accountId
+                self.name = name
+                self.threshold = threshold
+                self.members = members
+                self.actions = actions
+            }
+            public enum CodingKeys: String, CodingKey {
+                case accountId
+                case name
+                case threshold
+                case members
+                case actions
+            }
+        }
+        /// A member of a joint account, and whether they accepted it.
+        ///
+        /// - Remark: Generated from `#/components/schemas/JointMember`.
+        public struct JointMember: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JointMember/accountId`.
+            public var accountId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/JointMember/name`.
+            public var name: Swift.String
+            /// - Remark: Generated from `#/components/schemas/JointMember/accepted`.
+            public var accepted: Swift.Bool
+            /// Creates a new `JointMember`.
+            ///
+            /// - Parameters:
+            ///   - accountId:
+            ///   - name:
+            ///   - accepted:
+            public init(
+                accountId: Swift.String,
+                name: Swift.String,
+                accepted: Swift.Bool
+            ) {
+                self.accountId = accountId
+                self.name = name
+                self.accepted = accepted
+            }
+            public enum CodingKeys: String, CodingKey {
+                case accountId
+                case name
+                case accepted
+            }
+        }
+        /// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve` and `/withdraw`; `release` is the one an upgrade moves the app to, `null` for any other action and a raw bundle.
+        ///
+        /// - Remark: Generated from `#/components/schemas/JointAction`.
+        public struct JointAction: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JointAction/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/JointAction/subject`.
+            public var subject: Swift.String
+            /// - Remark: Generated from `#/components/schemas/JointAction/method`.
+            public var method: Swift.String
+            /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+            ///
+            /// - Remark: Generated from `#/components/schemas/JointAction/args`.
+            public var args: OpenAPIRuntime.OpenAPIValueContainer
+            /// - Remark: Generated from `#/components/schemas/JointAction/release`.
+            public struct ReleasePayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/JointAction/release/package`.
+                public var package: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JointAction/release/version`.
+                public var version: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JointAction/release/service`.
+                public var service: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/JointAction/release/compute`.
+                public var compute: Swift.Bool?
+                /// Creates a new `ReleasePayload`.
+                ///
+                /// - Parameters:
+                ///   - package:
+                ///   - version:
+                ///   - service:
+                ///   - compute:
+                public init(
+                    package: Swift.String,
+                    version: Swift.String,
+                    service: Swift.String? = nil,
+                    compute: Swift.Bool? = nil
+                ) {
+                    self.package = package
+                    self.version = version
+                    self.service = service
+                    self.compute = compute
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case package
+                    case version
+                    case service
+                    case compute
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/JointAction/release`.
+            public var release: Components.Schemas.JointAction.ReleasePayload?
+            /// - Remark: Generated from `#/components/schemas/JointAction/expiresAt`.
+            public var expiresAt: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/JointAction/approvedBy`.
+            public var approvedBy: [Swift.String]
+            /// Creates a new `JointAction`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - subject:
+            ///   - method:
+            ///   - args: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+            ///   - release:
+            ///   - expiresAt:
+            ///   - approvedBy:
+            public init(
+                id: Swift.String,
+                subject: Swift.String,
+                method: Swift.String,
+                args: OpenAPIRuntime.OpenAPIValueContainer,
+                release: Components.Schemas.JointAction.ReleasePayload? = nil,
+                expiresAt: Swift.Int64,
+                approvedBy: [Swift.String]
+            ) {
+                self.id = id
+                self.subject = subject
+                self.method = method
+                self.args = args
+                self.release = release
+                self.expiresAt = expiresAt
+                self.approvedBy = approvedBy
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case subject
+                case method
+                case args
+                case release
+                case expiresAt
+                case approvedBy
+            }
+        }
+        /// `POST /joint-accounts/{account}/approve`: who approved the action, how many more members must, and until when (Unix seconds).
+        ///
+        /// - Remark: Generated from `#/components/schemas/JointApprovals`.
+        public struct JointApprovals: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JointApprovals/approvedBy`.
+            public var approvedBy: [Swift.String]
+            /// - Remark: Generated from `#/components/schemas/JointApprovals/needed`.
+            public var needed: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/JointApprovals/expiresAt`.
+            public var expiresAt: Swift.Int64
+            /// Creates a new `JointApprovals`.
+            ///
+            /// - Parameters:
+            ///   - approvedBy:
+            ///   - needed:
+            ///   - expiresAt:
+            public init(
+                approvedBy: [Swift.String],
+                needed: Swift.Int64,
+                expiresAt: Swift.Int64
+            ) {
+                self.approvedBy = approvedBy
+                self.needed = needed
+                self.expiresAt = expiresAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case approvedBy
+                case needed
+                case expiresAt
+            }
+        }
+        /// `POST /joint-accounts`: the account made.
+        ///
+        /// - Remark: Generated from `#/components/schemas/JointAccountMade`.
+        public struct JointAccountMade: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JointAccountMade/accountId`.
+            public var accountId: Swift.String
+            /// Creates a new `JointAccountMade`.
+            ///
+            /// - Parameters:
+            ///   - accountId:
+            public init(accountId: Swift.String) {
+                self.accountId = accountId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case accountId
+            }
+        }
+        /// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.
+        ///
+        /// - Remark: Generated from `#/components/schemas/PendingChange`.
+        public struct PendingChange: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PendingChange/change`.
+            public var change: Components.Schemas.AccountChange
+            /// - Remark: Generated from `#/components/schemas/PendingChange/by`.
+            public var by: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PendingChange/startedAt`.
+            public var startedAt: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/PendingChange/readyAt`.
+            public var readyAt: Swift.Int64
+            /// Creates a new `PendingChange`.
+            ///
+            /// - Parameters:
+            ///   - change:
+            ///   - by:
+            ///   - startedAt:
+            ///   - readyAt:
+            public init(
+                change: Components.Schemas.AccountChange,
+                by: Swift.String,
+                startedAt: Swift.Int64,
+                readyAt: Swift.Int64
+            ) {
+                self.change = change
+                self.by = by
+                self.startedAt = startedAt
+                self.readyAt = readyAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case change
+                case by
+                case startedAt
+                case readyAt
+            }
+        }
+        /// A change of the account that waits: removing a passkey, or replacing or removing the recovery code.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AccountChange`.
+        @frozen public enum AccountChange: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountChange/AccountChangeRecoveryCode`.
+            case recoveryCode(Components.Schemas.AccountChangeRecoveryCode)
+            /// - Remark: Generated from `#/components/schemas/AccountChange/AccountChangeRemovePasskey`.
+            case removePasskey(Components.Schemas.AccountChangeRemovePasskey)
+            public enum CodingKeys: String, CodingKey {
+                case kind
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                let discriminator = try container.decode(
+                    Swift.String.self,
+                    forKey: .kind
+                )
+                switch discriminator {
+                case "recoveryCode":
+                    self = .recoveryCode(try .init(from: decoder))
+                case "removePasskey":
+                    self = .removePasskey(try .init(from: decoder))
+                default:
+                    throw Swift.DecodingError.unknownOneOfDiscriminator(
+                        discriminatorKey: CodingKeys.kind,
+                        discriminatorValue: discriminator,
+                        codingPath: decoder.codingPath
+                    )
+                }
+            }
+            public func encode(to encoder: any Encoder) throws {
+                switch self {
+                case let .recoveryCode(value):
+                    try value.encode(to: encoder)
+                case let .removePasskey(value):
+                    try value.encode(to: encoder)
+                }
+            }
+        }
+        /// What a change that may wait answers: the change under way, left out when it applied at once (`{}`).
+        ///
+        /// - Remark: Generated from `#/components/schemas/ChangeStarted`.
+        public struct ChangeStarted: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ChangeStarted/pending`.
+            public var pending: Components.Schemas.PendingChange?
+            /// Creates a new `ChangeStarted`.
+            ///
+            /// - Parameters:
+            ///   - pending:
+            public init(pending: Components.Schemas.PendingChange? = nil) {
+                self.pending = pending
+            }
+            public enum CodingKeys: String, CodingKey {
+                case pending
             }
         }
         /// `GET /auth/activity`: what the account's passkeys did, newest first.
@@ -9951,7 +10778,7 @@ public enum Components {
                 case next
             }
         }
-        /// One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`.
+        /// One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`.
         ///
         /// - Remark: Generated from `#/components/schemas/ActivityView`.
         public struct ActivityView: Codable, Hashable, Sendable {
@@ -9963,6 +10790,11 @@ public enum Components {
             @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
                 case signIn = "signIn"
                 case approval = "approval"
+                case passkeyAdded = "passkeyAdded"
+                case changeStarted = "changeStarted"
+                case changeCancelled = "changeCancelled"
+                case changeApplied = "changeApplied"
+                case recoveryStarted = "recoveryStarted"
             }
             /// - Remark: Generated from `#/components/schemas/ActivityView/kind`.
             public var kind: Components.Schemas.ActivityView.KindPayload
@@ -9974,6 +10806,12 @@ public enum Components {
             public var method: Swift.String?
             /// - Remark: Generated from `#/components/schemas/ActivityView/subject`.
             public var subject: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/ActivityView/credentialId`.
+            public var credentialId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/ActivityView/change`.
+            public var change: Components.Schemas.AccountChange?
+            /// - Remark: Generated from `#/components/schemas/ActivityView/readyAt`.
+            public var readyAt: Swift.Int64?
             /// Creates a new `ActivityView`.
             ///
             /// - Parameters:
@@ -9984,6 +10822,9 @@ public enum Components {
             ///   - origin:
             ///   - method:
             ///   - subject:
+            ///   - credentialId:
+            ///   - change:
+            ///   - readyAt:
             public init(
                 at: Swift.Int64,
                 passkey: Swift.String,
@@ -9991,7 +10832,10 @@ public enum Components {
                 app: Swift.String? = nil,
                 origin: Swift.String? = nil,
                 method: Swift.String? = nil,
-                subject: Swift.String? = nil
+                subject: Swift.String? = nil,
+                credentialId: Swift.String? = nil,
+                change: Components.Schemas.AccountChange? = nil,
+                readyAt: Swift.Int64? = nil
             ) {
                 self.at = at
                 self.passkey = passkey
@@ -10000,6 +10844,9 @@ public enum Components {
                 self.origin = origin
                 self.method = method
                 self.subject = subject
+                self.credentialId = credentialId
+                self.change = change
+                self.readyAt = readyAt
             }
             public enum CodingKeys: String, CodingKey {
                 case at
@@ -10009,6 +10856,9 @@ public enum Components {
                 case origin
                 case method
                 case subject
+                case credentialId
+                case change
+                case readyAt
             }
         }
         /// `GET /auth/aliases`: the account's names for apps.
@@ -10194,21 +11044,29 @@ public enum Components {
                 case options
             }
         }
-        /// `POST /auth/recovery`: the account's recovery code, shown once.
+        /// `POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now.
         ///
         /// - Remark: Generated from `#/components/schemas/RecoveryCode`.
         public struct RecoveryCode: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/RecoveryCode/code`.
             public var code: Swift.String
+            /// - Remark: Generated from `#/components/schemas/RecoveryCode/pending`.
+            public var pending: Components.Schemas.PendingChange?
             /// Creates a new `RecoveryCode`.
             ///
             /// - Parameters:
             ///   - code:
-            public init(code: Swift.String) {
+            ///   - pending:
+            public init(
+                code: Swift.String,
+                pending: Components.Schemas.PendingChange? = nil
+            ) {
                 self.code = code
+                self.pending = pending
             }
             public enum CodingKeys: String, CodingKey {
                 case code
+                case pending
             }
         }
         /// `GET /auth/sessions`: the account's live sessions, newest opened first.
@@ -10647,6 +11505,8 @@ public enum Components {
             public var from: Components.Schemas.Deployer
             /// - Remark: Generated from `#/components/schemas/DeploymentAccepted/secretsDropped`.
             public var secretsDropped: [Swift.String]
+            /// - Remark: Generated from `#/components/schemas/DeploymentAccepted/gateDropped`.
+            public var gateDropped: Swift.Bool
             /// Creates a new `DeploymentAccepted`.
             ///
             /// - Parameters:
@@ -10654,22 +11514,26 @@ public enum Components {
             ///   - owner:
             ///   - from:
             ///   - secretsDropped:
+            ///   - gateDropped:
             public init(
                 deployment: Swift.String,
                 owner: Components.Schemas.Deployer,
                 from: Components.Schemas.Deployer,
-                secretsDropped: [Swift.String]
+                secretsDropped: [Swift.String],
+                gateDropped: Swift.Bool
             ) {
                 self.deployment = deployment
                 self.owner = owner
                 self.from = from
                 self.secretsDropped = secretsDropped
+                self.gateDropped = gateDropped
             }
             public enum CodingKeys: String, CodingKey {
                 case deployment
                 case owner
                 case from
                 case secretsDropped
+                case gateDropped
             }
         }
         /// `DELETE /deployments/{id}/transfer`.
@@ -11245,7 +12109,7 @@ public enum Components {
                 case quotas
             }
         }
-        /// `GET /deployments/{id}`, public: its name, whose it is, and what it offers.
+        /// `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it (`signUp`: its setting's policy; `none` under the cluster's `deployments` policy when it set none; left out when the cluster's policy alone judges sign-ups through it, and by nodes from before sign-up through a deployment).
         ///
         /// - Remark: Generated from `#/components/schemas/PublicDeployment`.
         public struct PublicDeployment: Codable, Hashable, Sendable {
@@ -11259,6 +12123,8 @@ public enum Components {
             public var owner: Components.Schemas.DeploymentOwner
             /// - Remark: Generated from `#/components/schemas/PublicDeployment/apps`.
             public var apps: [Components.Schemas.PublicDeploymentApp]
+            /// - Remark: Generated from `#/components/schemas/PublicDeployment/signUp`.
+            public var signUp: Components.Schemas.DeploymentSignUpPolicy?
             /// Creates a new `PublicDeployment`.
             ///
             /// - Parameters:
@@ -11267,18 +12133,21 @@ public enum Components {
             ///   - name:
             ///   - owner:
             ///   - apps:
+            ///   - signUp:
             public init(
                 id: Swift.String,
                 host: Swift.String? = nil,
                 name: Swift.String,
                 owner: Components.Schemas.DeploymentOwner,
-                apps: [Components.Schemas.PublicDeploymentApp]
+                apps: [Components.Schemas.PublicDeploymentApp],
+                signUp: Components.Schemas.DeploymentSignUpPolicy? = nil
             ) {
                 self.id = id
                 self.host = host
                 self.name = name
                 self.owner = owner
                 self.apps = apps
+                self.signUp = signUp
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -11286,6 +12155,7 @@ public enum Components {
                 case name
                 case owner
                 case apps
+                case signUp
             }
         }
         /// What `BindPublisher` answers: the key's binding generation now.
@@ -12579,13 +13449,77 @@ public enum Components {
                 }
             }
         }
-        /// The cluster's sign-up policy.
+        /// The cluster's sign-up policy. `deployments`: a sign-up through a deployment whose own setting admits it, or with an invite.
         ///
         /// - Remark: Generated from `#/components/schemas/SignUp`.
         @frozen public enum SignUp: String, Codable, Hashable, Sendable, CaseIterable {
             case open = "open"
+            case deployments = "deployments"
             case invite = "invite"
             case closed = "closed"
+        }
+        /// Who may sign up through a deployment: `open` anyone, within its allowance and total; `none` no one, existing accounts only.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentSignUpPolicy`.
+        @frozen public enum DeploymentSignUpPolicy: String, Codable, Hashable, Sendable, CaseIterable {
+            case open = "open"
+            case none = "none"
+        }
+        /// A deployment's sign-up setting: its policy, the accounts a minute it takes in the cluster (`perMinute`, whatever its node count) and the accounts it takes in all (`total`). A deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a deployment opts in), under any other the cluster's policy alone judges sign-ups through it.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentSignUp`.
+        public struct DeploymentSignUp: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUp/policy`.
+            public var policy: Components.Schemas.DeploymentSignUpPolicy
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUp/perMinute`.
+            public var perMinute: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUp/total`.
+            public var total: Swift.Int64
+            /// Creates a new `DeploymentSignUp`.
+            ///
+            /// - Parameters:
+            ///   - policy:
+            ///   - perMinute:
+            ///   - total:
+            public init(
+                policy: Components.Schemas.DeploymentSignUpPolicy,
+                perMinute: Swift.Int64,
+                total: Swift.Int64
+            ) {
+                self.policy = policy
+                self.perMinute = perMinute
+                self.total = total
+            }
+            public enum CodingKeys: String, CodingKey {
+                case policy
+                case perMinute
+                case total
+            }
+        }
+        /// What `SetDeploymentSignUp` answers: the setting now in force.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeploymentSignUpSet`.
+        public struct DeploymentSignUpSet: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpSet/deployment`.
+            public var deployment: Swift.String
+            /// - Remark: Generated from `#/components/schemas/DeploymentSignUpSet/signUp`.
+            public var signUp: Components.Schemas.DeploymentSignUp
+            /// Creates a new `DeploymentSignUpSet`.
+            ///
+            /// - Parameters:
+            ///   - deployment:
+            ///   - signUp:
+            public init(
+                deployment: Swift.String,
+                signUp: Components.Schemas.DeploymentSignUp
+            ) {
+                self.deployment = deployment
+                self.signUp = signUp
+            }
+            public enum CodingKeys: String, CodingKey {
+                case deployment
+                case signUp
+            }
         }
         /// A mero-tee release.
         ///
@@ -12929,7 +13863,7 @@ public enum Components {
                 case learners
             }
         }
-        /// The per-account limits, and the compute and file limits of each organization that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream.
+        /// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream. `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator).
         ///
         /// - Remark: Generated from `#/components/schemas/Quotas`.
         public struct Quotas: Codable, Hashable, Sendable {
@@ -12977,6 +13911,10 @@ public enum Components {
             public var maxExportStreamsPerNode: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/Quotas/maxRefExportStreamsPerNode`.
             public var maxRefExportStreamsPerNode: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxClientConnectionsPerNode`.
+            public var maxClientConnectionsPerNode: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxReservedConnectionsPerNode`.
+            public var maxReservedConnectionsPerNode: Swift.Int64
             /// Creates a new `Quotas`.
             ///
             /// - Parameters:
@@ -13001,6 +13939,8 @@ public enum Components {
             ///   - maxEgressStartsPerMinute:
             ///   - maxExportStreamsPerNode:
             ///   - maxRefExportStreamsPerNode:
+            ///   - maxClientConnectionsPerNode:
+            ///   - maxReservedConnectionsPerNode:
             public init(
                 maxAppsPerAccount: Swift.Int64,
                 maxBundleBytesPerAccount: Swift.Int64,
@@ -13022,7 +13962,9 @@ public enum Components {
                 maxAnonymousViewStreamsPerNode: Swift.Int64,
                 maxEgressStartsPerMinute: Swift.Int64,
                 maxExportStreamsPerNode: Swift.Int64,
-                maxRefExportStreamsPerNode: Swift.Int64
+                maxRefExportStreamsPerNode: Swift.Int64,
+                maxClientConnectionsPerNode: Swift.Int64,
+                maxReservedConnectionsPerNode: Swift.Int64
             ) {
                 self.maxAppsPerAccount = maxAppsPerAccount
                 self.maxBundleBytesPerAccount = maxBundleBytesPerAccount
@@ -13045,6 +13987,8 @@ public enum Components {
                 self.maxEgressStartsPerMinute = maxEgressStartsPerMinute
                 self.maxExportStreamsPerNode = maxExportStreamsPerNode
                 self.maxRefExportStreamsPerNode = maxRefExportStreamsPerNode
+                self.maxClientConnectionsPerNode = maxClientConnectionsPerNode
+                self.maxReservedConnectionsPerNode = maxReservedConnectionsPerNode
             }
             public enum CodingKeys: String, CodingKey {
                 case maxAppsPerAccount
@@ -13068,6 +14012,8 @@ public enum Components {
                 case maxEgressStartsPerMinute
                 case maxExportStreamsPerNode
                 case maxRefExportStreamsPerNode
+                case maxClientConnectionsPerNode
+                case maxReservedConnectionsPerNode
             }
         }
         /// How an organization's owner and admins let an app's updates apply (`POST /orgs/{org}/upgrade-policy`, `POST /apps/{app}/upgrade-policy`); every field is answered; a request may leave any out (its default). `secondApprover` (default off): a red update needs two distinct owners or admins. `autoApply` (default `never`; `noDestinations`: a green update that removes no method and moves none of the apps it created, of an app whose unit has no destinations before or after it, so no data leaves Calimero) and `holdHours` (24 to 168, default 24): such an update applies on its own once `holdHours` have passed since the release was logged (its install, or its deployment's offer), after a restore point.
@@ -14836,7 +15782,7 @@ public enum Components {
                 case app
             }
         }
-        /// The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required.
+        /// The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required. `deploymentRequired` (`deployments` only, left out otherwise): a sign-up names a deployment whose sign-up setting admits it (`register/begin { deployment }`), or carries an invite.
         ///
         /// - Remark: Generated from `#/components/schemas/SignUpState`.
         public struct SignUpState: Codable, Hashable, Sendable {
@@ -14848,6 +15794,8 @@ public enum Components {
             public var signUpInvites: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/SignUpState/inviteRequired`.
             public var inviteRequired: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/SignUpState/deploymentRequired`.
+            public var deploymentRequired: Swift.Bool?
             /// Creates a new `SignUpState`.
             ///
             /// - Parameters:
@@ -14855,22 +15803,26 @@ public enum Components {
             ///   - orgInvites:
             ///   - signUpInvites:
             ///   - inviteRequired:
+            ///   - deploymentRequired:
             public init(
                 policy: Components.Schemas.SignUp,
                 orgInvites: Swift.Bool,
                 signUpInvites: Swift.Bool,
-                inviteRequired: Swift.Bool
+                inviteRequired: Swift.Bool,
+                deploymentRequired: Swift.Bool? = nil
             ) {
                 self.policy = policy
                 self.orgInvites = orgInvites
                 self.signUpInvites = signUpInvites
                 self.inviteRequired = inviteRequired
+                self.deploymentRequired = deploymentRequired
             }
             public enum CodingKeys: String, CodingKey {
                 case policy
                 case orgInvites
                 case signUpInvites
                 case inviteRequired
+                case deploymentRequired
             }
         }
         /// The mero-tee releases the scope approves now, after the change.
@@ -16871,7 +17823,7 @@ public enum Components {
                 case member
             }
         }
-        /// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`.
+        /// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. Both are left out by nodes from before sign-up through a deployment.
         ///
         /// - Remark: Generated from `#/components/schemas/Deployment`.
         public struct Deployment: Codable, Hashable, Sendable {
@@ -16951,6 +17903,10 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/Deployment/transferred`.
             public var transferred: Components.Schemas.Deployment.TransferredPayload?
+            /// - Remark: Generated from `#/components/schemas/Deployment/signUp`.
+            public var signUp: Components.Schemas.DeploymentSignUp?
+            /// - Remark: Generated from `#/components/schemas/Deployment/signedUp`.
+            public var signedUp: Swift.Int64?
             /// Creates a new `Deployment`.
             ///
             /// - Parameters:
@@ -16963,6 +17919,8 @@ public enum Components {
             ///   - createdAt:
             ///   - transfer:
             ///   - transferred:
+            ///   - signUp:
+            ///   - signedUp:
             public init(
                 id: Swift.String,
                 host: Swift.String? = nil,
@@ -16972,7 +17930,9 @@ public enum Components {
                 createdBy: Swift.String,
                 createdAt: Swift.String,
                 transfer: Components.Schemas.Deployment.TransferPayload? = nil,
-                transferred: Components.Schemas.Deployment.TransferredPayload? = nil
+                transferred: Components.Schemas.Deployment.TransferredPayload? = nil,
+                signUp: Components.Schemas.DeploymentSignUp? = nil,
+                signedUp: Swift.Int64? = nil
             ) {
                 self.id = id
                 self.host = host
@@ -16983,6 +17943,8 @@ public enum Components {
                 self.createdAt = createdAt
                 self.transfer = transfer
                 self.transferred = transferred
+                self.signUp = signUp
+                self.signedUp = signedUp
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -16994,6 +17956,8 @@ public enum Components {
                 case createdAt
                 case transfer
                 case transferred
+                case signUp
+                case signedUp
             }
         }
         /// The deployment an instance comes from, as its customers are shown it: names are not unique, so always with its id and its owner's kind and name (`null` once the owner is gone); once it changed hands, whom it came from and when (`transferred`, RFC 3339).
@@ -17205,6 +18169,7 @@ public enum Components {
                 case invite = "invite"
                 case closed = "closed"
                 case open = "open"
+                case deployments = "deployments"
             }
             /// - Remark: Generated from `#/components/schemas/Governance/signUp`.
             public var signUp: Components.Schemas.Governance.SignUpPayload?
@@ -17746,7 +18711,7 @@ public enum Components {
                 case latestBlocked
             }
         }
-        /// A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds).
+        /// A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds), and its sign-up setting once its managers set one (`signUp`).
         ///
         /// - Remark: Generated from `#/components/schemas/DeploymentRecord`.
         public struct DeploymentRecord: Codable, Hashable, Sendable {
@@ -17871,6 +18836,8 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/DeploymentRecord/transferred`.
             public var transferred: Components.Schemas.DeploymentRecord.TransferredPayload?
+            /// - Remark: Generated from `#/components/schemas/DeploymentRecord/signUp`.
+            public var signUp: Components.Schemas.DeploymentSignUp?
             /// Creates a new `DeploymentRecord`.
             ///
             /// - Parameters:
@@ -17882,6 +18849,7 @@ public enum Components {
             ///   - createdAt:
             ///   - transfer:
             ///   - transferred:
+            ///   - signUp:
             public init(
                 id: Swift.String,
                 name: Swift.String,
@@ -17890,7 +18858,8 @@ public enum Components {
                 createdBy: Swift.String,
                 createdAt: Swift.Int64,
                 transfer: Components.Schemas.DeploymentRecord.TransferPayload? = nil,
-                transferred: Components.Schemas.DeploymentRecord.TransferredPayload? = nil
+                transferred: Components.Schemas.DeploymentRecord.TransferredPayload? = nil,
+                signUp: Components.Schemas.DeploymentSignUp? = nil
             ) {
                 self.id = id
                 self.name = name
@@ -17900,6 +18869,7 @@ public enum Components {
                 self.createdAt = createdAt
                 self.transfer = transfer
                 self.transferred = transferred
+                self.signUp = signUp
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -17910,6 +18880,7 @@ public enum Components {
                 case createdAt
                 case transfer
                 case transferred
+                case signUp
             }
         }
         /// A grant to install where deployments are granted: until when (Unix seconds; absent: it does not end), when and by whom it was granted.
@@ -18019,6 +18990,57 @@ public enum Components {
                 ])
             }
         }
+        /// What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount` and the member who receives it (`to`, the caller when left out).
+        ///
+        /// - Remark: Generated from `#/components/schemas/AppExport`.
+        public struct AppExport: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AppExport/jointAccount`.
+            public var jointAccount: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/AppExport/to`.
+            public var to: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/AppExport/confirm`.
+            public var confirm: Components.Schemas.Confirm?
+            /// Creates a new `AppExport`.
+            ///
+            /// - Parameters:
+            ///   - jointAccount:
+            ///   - to:
+            ///   - confirm:
+            public init(
+                jointAccount: Swift.String? = nil,
+                to: Swift.String? = nil,
+                confirm: Components.Schemas.Confirm? = nil
+            ) {
+                self.jointAccount = jointAccount
+                self.to = to
+                self.confirm = confirm
+            }
+            public enum CodingKeys: String, CodingKey {
+                case jointAccount
+                case to
+                case confirm
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.jointAccount = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .jointAccount
+                )
+                self.to = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .to
+                )
+                self.confirm = try container.decodeIfPresent(
+                    Components.Schemas.Confirm.self,
+                    forKey: .confirm
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "jointAccount",
+                    "to",
+                    "confirm"
+                ])
+            }
+        }
         /// The body of a step-up that names nothing else: none (or `{}`) at first, the passkey assertion after the `412`.
         ///
         /// - Remark: Generated from `#/components/schemas/ConfirmOnly`.
@@ -18034,6 +19056,52 @@ public enum Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case confirm
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AccountChangeRemovePasskey`.
+        public struct AccountChangeRemovePasskey: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRemovePasskey/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case removePasskey = "removePasskey"
+            }
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRemovePasskey/kind`.
+            public var kind: Components.Schemas.AccountChangeRemovePasskey.KindPayload
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRemovePasskey/credentialId`.
+            public var credentialId: Swift.String
+            /// Creates a new `AccountChangeRemovePasskey`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            ///   - credentialId:
+            public init(
+                kind: Components.Schemas.AccountChangeRemovePasskey.KindPayload,
+                credentialId: Swift.String
+            ) {
+                self.kind = kind
+                self.credentialId = credentialId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
+                case credentialId
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AccountChangeRecoveryCode`.
+        public struct AccountChangeRecoveryCode: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRecoveryCode/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case recoveryCode = "recoveryCode"
+            }
+            /// - Remark: Generated from `#/components/schemas/AccountChangeRecoveryCode/kind`.
+            public var kind: Components.Schemas.AccountChangeRecoveryCode.KindPayload
+            /// Creates a new `AccountChangeRecoveryCode`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            public init(kind: Components.Schemas.AccountChangeRecoveryCode.KindPayload) {
+                self.kind = kind
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
             }
         }
         /// - Remark: Generated from `#/components/schemas/GrantOrg`.
@@ -20279,6 +21347,8 @@ public enum Components {
                 public var expiresAt: Swift.Int64?
                 /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/ratePerMinute`.
                 public var ratePerMinute: Swift.Int64?
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/maxBodyBytes`.
+                public var maxBodyBytes: Swift.Int64?
                 /// Creates a new `SubjectPayload`.
                 ///
                 /// - Parameters:
@@ -20286,22 +21356,26 @@ public enum Components {
                 ///   - label:
                 ///   - expiresAt:
                 ///   - ratePerMinute:
+                ///   - maxBodyBytes:
                 public init(
                     app: Swift.String,
                     label: Swift.String? = nil,
                     expiresAt: Swift.Int64? = nil,
-                    ratePerMinute: Swift.Int64? = nil
+                    ratePerMinute: Swift.Int64? = nil,
+                    maxBodyBytes: Swift.Int64? = nil
                 ) {
                     self.app = app
                     self.label = label
                     self.expiresAt = expiresAt
                     self.ratePerMinute = ratePerMinute
+                    self.maxBodyBytes = maxBodyBytes
                 }
                 public enum CodingKeys: String, CodingKey {
                     case app
                     case label
                     case expiresAt
                     case ratePerMinute
+                    case maxBodyBytes
                 }
             }
             /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject`.
@@ -20514,6 +21588,240 @@ public enum Components {
 
 /// API operations, with input and output types, generated from `#/paths` in the OpenAPI document.
 public enum Operations {
+    /// Send a person to the account page
+    ///
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests`.
+    /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)`.
+    public enum AccountPageCreate {
+        public static let id: Swift.String = "account_page_create"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/account/requests/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AccountPageCreate.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AccountPageCreate.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.AccountPageCreate.Input.Headers
+            /// - Remark: Generated from `#/paths/account/requests/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/package`.
+                    public var package: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/returnTo`.
+                    public var returnTo: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/holderKey`.
+                    public var holderKey: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/sealKey`.
+                    public var sealKey: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/mode`.
+                    @frozen public enum ModePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case signUp = "signUp"
+                        case signIn = "signIn"
+                    }
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/mode`.
+                    public var mode: Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/invite`.
+                    public var invite: Swift.String?
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/name`.
+                    public var name: Swift.String?
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/deployment`.
+                    public var deployment: Swift.String?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - package:
+                    ///   - returnTo:
+                    ///   - holderKey:
+                    ///   - sealKey:
+                    ///   - mode:
+                    ///   - invite:
+                    ///   - name:
+                    ///   - deployment:
+                    public init(
+                        package: Swift.String,
+                        returnTo: Swift.String,
+                        holderKey: Swift.String,
+                        sealKey: Swift.String,
+                        mode: Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload,
+                        invite: Swift.String? = nil,
+                        name: Swift.String? = nil,
+                        deployment: Swift.String? = nil
+                    ) {
+                        self.package = package
+                        self.returnTo = returnTo
+                        self.holderKey = holderKey
+                        self.sealKey = sealKey
+                        self.mode = mode
+                        self.invite = invite
+                        self.name = name
+                        self.deployment = deployment
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case package
+                        case returnTo
+                        case holderKey
+                        case sealKey
+                        case mode
+                        case invite
+                        case name
+                        case deployment
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.package = try container.decode(
+                            Swift.String.self,
+                            forKey: .package
+                        )
+                        self.returnTo = try container.decode(
+                            Swift.String.self,
+                            forKey: .returnTo
+                        )
+                        self.holderKey = try container.decode(
+                            Swift.String.self,
+                            forKey: .holderKey
+                        )
+                        self.sealKey = try container.decode(
+                            Swift.String.self,
+                            forKey: .sealKey
+                        )
+                        self.mode = try container.decode(
+                            Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload.self,
+                            forKey: .mode
+                        )
+                        self.invite = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .invite
+                        )
+                        self.name = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .name
+                        )
+                        self.deployment = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .deployment
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "package",
+                            "returnTo",
+                            "holderKey",
+                            "sealKey",
+                            "mode",
+                            "invite",
+                            "name",
+                            "deployment"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/content/application\/json`.
+                case json(Operations.AccountPageCreate.Input.Body.JsonPayload)
+            }
+            public var body: Operations.AccountPageCreate.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.AccountPageCreate.Input.Headers = .init(),
+                body: Operations.AccountPageCreate.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/account/requests/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/account/requests/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.AccountRequestMade)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.AccountRequestMade {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AccountPageCreate.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AccountPageCreate.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AccountPageCreate.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.AccountPageCreate.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// Apps the caller reaches
     ///
     /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
@@ -20665,7 +21973,7 @@ public enum Operations {
     }
     /// Create an app instance
     ///
-    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -21078,7 +22386,7 @@ public enum Operations {
     }
     /// Delete an app
     ///
-    /// The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+    /// The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -23029,7 +24337,7 @@ public enum Operations {
     }
     /// An app's events as server-sent events
     ///
-    /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
+    /// Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again. A public link's visitor opens it where the instance's release declares `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes one token of the link's rate.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -23194,7 +24502,7 @@ public enum Operations {
     }
     /// Export the whole app
     ///
-    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -23230,33 +24538,8 @@ public enum Operations {
             public var headers: Operations.ExportApp.Input.Headers
             /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody`.
             @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody/json`.
-                public struct JsonPayload: Codable, Hashable, Sendable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody/json/confirm`.
-                    public var confirm: Components.Schemas.Confirm?
-                    /// Creates a new `JsonPayload`.
-                    ///
-                    /// - Parameters:
-                    ///   - confirm:
-                    public init(confirm: Components.Schemas.Confirm? = nil) {
-                        self.confirm = confirm
-                    }
-                    public enum CodingKeys: String, CodingKey {
-                        case confirm
-                    }
-                    public init(from decoder: any Decoder) throws {
-                        let container = try decoder.container(keyedBy: CodingKeys.self)
-                        self.confirm = try container.decodeIfPresent(
-                            Components.Schemas.Confirm.self,
-                            forKey: .confirm
-                        )
-                        try decoder.ensureNoAdditionalProperties(knownKeys: [
-                            "confirm"
-                        ])
-                    }
-                }
                 /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody/content/application\/json`.
-                case json(Operations.ExportApp.Input.Body.JsonPayload)
+                case json(Components.Schemas.AppExport)
             }
             public var body: Operations.ExportApp.Input.Body
             /// Creates a new `Input`.
@@ -23360,7 +24643,7 @@ public enum Operations {
     }
     /// An app's export log
     ///
-    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization, and every member of a joint account that is either.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -23515,9 +24798,9 @@ public enum Operations {
     }
     /// Export one file of the app
     ///
-    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
     ///
-    /// **Who:** signed in (a session or an API key).
+    /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
     /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
@@ -23556,17 +24839,26 @@ public enum Operations {
                 }
             }
             public var headers: Operations.ExportRef.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.AppExport)
+            }
+            public var body: Operations.ExportRef.Input.Body?
             /// Creates a new `Input`.
             ///
             /// - Parameters:
             ///   - path:
             ///   - headers:
+            ///   - body:
             public init(
                 path: Operations.ExportRef.Input.Path,
-                headers: Operations.ExportRef.Input.Headers = .init()
+                headers: Operations.ExportRef.Input.Headers = .init(),
+                body: Operations.ExportRef.Input.Body? = nil
             ) {
                 self.path = path
                 self.headers = headers
+                self.body = body
             }
         }
         @frozen public enum Output: Sendable, Hashable {
@@ -26633,7 +27925,7 @@ public enum Operations {
     }
     /// Who is present
     ///
-    /// One entry per present device (a session's passkey, or an API key): its account, device and state (hex).
+    /// One entry per present device (a session's passkey, or an API key): its account, device and state (hex). A visitor through one of the instance's public links, where its release declares `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`); each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -26765,7 +28057,7 @@ public enum Operations {
     }
     /// Publish presence
     ///
-    /// The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it.
+    /// The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`, where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no one (`400 BAD_REQUEST` with `to`).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -26807,21 +28099,27 @@ public enum Operations {
                     public var seq: Swift.Int64
                     /// - Remark: Generated from `#/paths/apps/{app}/presence/POST/requestBody/json/state`.
                     public var state: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/presence/POST/requestBody/json/to`.
+                    public var to: [Swift.String]?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - seq:
                     ///   - state:
+                    ///   - to:
                     public init(
                         seq: Swift.Int64,
-                        state: Swift.String? = nil
+                        state: Swift.String? = nil,
+                        to: [Swift.String]? = nil
                     ) {
                         self.seq = seq
                         self.state = state
+                        self.to = to
                     }
                     public enum CodingKeys: String, CodingKey {
                         case seq
                         case state
+                        case to
                     }
                 }
                 /// - Remark: Generated from `#/paths/apps/{app}/presence/POST/requestBody/content/application\/json`.
@@ -26928,6 +28226,8 @@ public enum Operations {
         }
     }
     /// Presence as server-sent events
+    ///
+    /// A `snapshot`, then a `presence` diff per change, as `GET /apps/{app}/presence` shows them: a visitor sees only the entries addressed to it, and an author leave (`state: null`) once it no longer is. A visitor holds at most 4 such streams on a node and a link's visitors 256 (`429 RATE_LIMITED`).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -27214,7 +28514,7 @@ public enum Operations {
     }
     /// Make a public link of an instance
     ///
-    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -27258,6 +28558,8 @@ public enum Operations {
                     public var expiresAt: Swift.Int64?
                     /// - Remark: Generated from `#/paths/apps/{app}/public-links/POST/requestBody/json/ratePerMinute`.
                     public var ratePerMinute: Swift.Int64?
+                    /// - Remark: Generated from `#/paths/apps/{app}/public-links/POST/requestBody/json/maxBodyBytes`.
+                    public var maxBodyBytes: Swift.Int64?
                     /// - Remark: Generated from `#/paths/apps/{app}/public-links/POST/requestBody/json/confirm`.
                     public var confirm: Components.Schemas.Confirm?
                     /// Creates a new `JsonPayload`.
@@ -27266,22 +28568,26 @@ public enum Operations {
                     ///   - label:
                     ///   - expiresAt:
                     ///   - ratePerMinute:
+                    ///   - maxBodyBytes:
                     ///   - confirm:
                     public init(
                         label: Swift.String? = nil,
                         expiresAt: Swift.Int64? = nil,
                         ratePerMinute: Swift.Int64? = nil,
+                        maxBodyBytes: Swift.Int64? = nil,
                         confirm: Components.Schemas.Confirm? = nil
                     ) {
                         self.label = label
                         self.expiresAt = expiresAt
                         self.ratePerMinute = ratePerMinute
+                        self.maxBodyBytes = maxBodyBytes
                         self.confirm = confirm
                     }
                     public enum CodingKeys: String, CodingKey {
                         case label
                         case expiresAt
                         case ratePerMinute
+                        case maxBodyBytes
                         case confirm
                     }
                     public init(from decoder: any Decoder) throws {
@@ -27298,6 +28604,10 @@ public enum Operations {
                             Swift.Int64.self,
                             forKey: .ratePerMinute
                         )
+                        self.maxBodyBytes = try container.decodeIfPresent(
+                            Swift.Int64.self,
+                            forKey: .maxBodyBytes
+                        )
                         self.confirm = try container.decodeIfPresent(
                             Components.Schemas.Confirm.self,
                             forKey: .confirm
@@ -27306,6 +28616,7 @@ public enum Operations {
                             "label",
                             "expiresAt",
                             "ratePerMinute",
+                            "maxBodyBytes",
                             "confirm"
                         ])
                     }
@@ -27370,6 +28681,192 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.PublicLinkCreate.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Set the bodies a public link takes
+    ///
+    /// `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/public-links/{link}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/public-links/{link}/post(public_link_bodies)`.
+    public enum PublicLinkBodies {
+        public static let id: Swift.String = "public_link_bodies"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/path/link`.
+                public var link: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - link:
+                public init(
+                    app: Swift.String,
+                    link: Swift.String
+                ) {
+                    self.app = app
+                    self.link = link
+                }
+            }
+            public var path: Operations.PublicLinkBodies.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicLinkBodies.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicLinkBodies.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PublicLinkBodies.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/requestBody/json/maxBodyBytes`.
+                    public var maxBodyBytes: Swift.Int64
+                    /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - maxBodyBytes:
+                    ///   - confirm:
+                    public init(
+                        maxBodyBytes: Swift.Int64,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.maxBodyBytes = maxBodyBytes
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case maxBodyBytes
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.maxBodyBytes = try container.decode(
+                            Swift.Int64.self,
+                            forKey: .maxBodyBytes
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "maxBodyBytes",
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/requestBody/content/application\/json`.
+                case json(Operations.PublicLinkBodies.Input.Body.JsonPayload)
+            }
+            public var body: Operations.PublicLinkBodies.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.PublicLinkBodies.Input.Path,
+                headers: Operations.PublicLinkBodies.Input.Headers = .init(),
+                body: Operations.PublicLinkBodies.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PublicLinkBodies.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PublicLinkBodies.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/public-links/{link}/post(public_link_bodies)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PublicLinkBodies.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PublicLinkBodies.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):
@@ -28602,7 +30099,7 @@ public enum Operations {
     }
     /// Hand an app to another account
     ///
-    /// The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). Answers `null`.
+    /// The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then). A joint account takes an app only in an organization it owns. Answers `null`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -28632,21 +30129,27 @@ public enum Operations {
                     public var to: Swift.String
                     /// - Remark: Generated from `#/paths/apps/{app}/transfer/POST/requestBody/json/confirm`.
                     public var confirm: Components.Schemas.Confirm?
+                    /// - Remark: Generated from `#/paths/apps/{app}/transfer/POST/requestBody/json/jointAccount`.
+                    public var jointAccount: Swift.String?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - to:
                     ///   - confirm:
+                    ///   - jointAccount:
                     public init(
                         to: Swift.String,
-                        confirm: Components.Schemas.Confirm? = nil
+                        confirm: Components.Schemas.Confirm? = nil,
+                        jointAccount: Swift.String? = nil
                     ) {
                         self.to = to
                         self.confirm = confirm
+                        self.jointAccount = jointAccount
                     }
                     public enum CodingKeys: String, CodingKey {
                         case to
                         case confirm
+                        case jointAccount
                     }
                 }
                 /// - Remark: Generated from `#/paths/apps/{app}/transfer/POST/requestBody/content/application\/json`.
@@ -29140,7 +30643,7 @@ public enum Operations {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared). Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared). Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -29192,6 +30695,8 @@ public enum Operations {
                     public var migrate: Swift.String?
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/json/moveLineage`.
                     public var moveLineage: Swift.Bool?
+                    /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/json/jointAccount`.
+                    public var jointAccount: Swift.String?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
@@ -29202,6 +30707,7 @@ public enum Operations {
                     ///   - confirm:
                     ///   - migrate:
                     ///   - moveLineage:
+                    ///   - jointAccount:
                     public init(
                         bundle: Swift.String? = nil,
                         package: Swift.String? = nil,
@@ -29209,7 +30715,8 @@ public enum Operations {
                         service: Swift.String? = nil,
                         confirm: Components.Schemas.Confirm? = nil,
                         migrate: Swift.String? = nil,
-                        moveLineage: Swift.Bool? = nil
+                        moveLineage: Swift.Bool? = nil,
+                        jointAccount: Swift.String? = nil
                     ) {
                         self.bundle = bundle
                         self.package = package
@@ -29218,6 +30725,7 @@ public enum Operations {
                         self.confirm = confirm
                         self.migrate = migrate
                         self.moveLineage = moveLineage
+                        self.jointAccount = jointAccount
                     }
                     public enum CodingKeys: String, CodingKey {
                         case bundle
@@ -29227,6 +30735,7 @@ public enum Operations {
                         case confirm
                         case migrate
                         case moveLineage
+                        case jointAccount
                     }
                 }
                 /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/content/application\/json`.
@@ -29808,7 +31317,7 @@ public enum Operations {
     }
     /// Upgrade an app and the apps it created, in one consent
     ///
-    /// An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
+    /// An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -31163,7 +32672,7 @@ public enum Operations {
     }
     /// What the account's passkeys did
     ///
-    /// Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next` is the `cursor` of the next page.
+    /// Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -32562,6 +34071,319 @@ public enum Operations {
             }
         }
     }
+    /// Cancel a change that waits
+    ///
+    /// With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /auth/changes/cancel`.
+    /// - Remark: Generated from `#/paths//auth/changes/cancel/post(change_cancel)`.
+    public enum ChangeCancel {
+        public static let id: Swift.String = "change_cancel"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ChangeCancel.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ChangeCancel.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ChangeCancel.Input.Headers
+            /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody/json/change`.
+                    public var change: Components.Schemas.AccountChange
+                    /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - change:
+                    ///   - confirm:
+                    public init(
+                        change: Components.Schemas.AccountChange,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.change = change
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case change
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.change = try container.decode(
+                            Components.Schemas.AccountChange.self,
+                            forKey: .change
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "change",
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/requestBody/content/application\/json`.
+                case json(Operations.ChangeCancel.Input.Body.JsonPayload)
+            }
+            public var body: Operations.ChangeCancel.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.ChangeCancel.Input.Headers = .init(),
+                body: Operations.ChangeCancel.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/auth/changes/cancel/POST/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ChangeCancel.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ChangeCancel.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//auth/changes/cancel/post(change_cancel)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ChangeCancel.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ChangeCancel.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Finish a change that waited
+    ///
+    /// Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `POST /auth/changes/finish`.
+    /// - Remark: Generated from `#/paths//auth/changes/finish/post(change_finish)`.
+    public enum ChangeFinish {
+        public static let id: Swift.String = "change_finish"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/auth/changes/finish/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ChangeFinish.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ChangeFinish.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ChangeFinish.Input.Headers
+            /// - Remark: Generated from `#/paths/auth/changes/finish/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/auth/changes/finish/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/auth/changes/finish/POST/requestBody/json/change`.
+                    public var change: Components.Schemas.AccountChange
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - change:
+                    public init(change: Components.Schemas.AccountChange) {
+                        self.change = change
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case change
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.change = try container.decode(
+                            Components.Schemas.AccountChange.self,
+                            forKey: .change
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "change"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/auth/changes/finish/POST/requestBody/content/application\/json`.
+                case json(Operations.ChangeFinish.Input.Body.JsonPayload)
+            }
+            public var body: Operations.ChangeFinish.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.ChangeFinish.Input.Headers = .init(),
+                body: Operations.ChangeFinish.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/auth/changes/finish/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/auth/changes/finish/POST/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ChangeFinish.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ChangeFinish.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//auth/changes/finish/post(change_finish)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ChangeFinish.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ChangeFinish.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// End this session
     ///
     /// **Who:** a passkey session (an API key is refused).
@@ -33262,7 +35084,7 @@ public enum Operations {
     }
     /// Start a sign-up
     ///
-    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -33293,25 +35115,31 @@ public enum Operations {
                     public var origin: Swift.String?
                     /// - Remark: Generated from `#/paths/auth/passkey/register/begin/POST/requestBody/json/invite`.
                     public var invite: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/passkey/register/begin/POST/requestBody/json/deployment`.
+                    public var deployment: Swift.String?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - name:
                     ///   - origin:
                     ///   - invite:
+                    ///   - deployment:
                     public init(
                         name: Swift.String? = nil,
                         origin: Swift.String? = nil,
-                        invite: Swift.String? = nil
+                        invite: Swift.String? = nil,
+                        deployment: Swift.String? = nil
                     ) {
                         self.name = name
                         self.origin = origin
                         self.invite = invite
+                        self.deployment = deployment
                     }
                     public enum CodingKeys: String, CodingKey {
                         case name
                         case origin
                         case invite
+                        case deployment
                     }
                 }
                 /// - Remark: Generated from `#/paths/auth/passkey/register/begin/POST/requestBody/content/application\/json`.
@@ -33416,7 +35244,7 @@ public enum Operations {
     }
     /// Finish a sign-up
     ///
-    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+    /// The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
     ///
     /// **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -33447,6 +35275,8 @@ public enum Operations {
                     public var registration: Components.Schemas.Registration
                     /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/invite`.
                     public var invite: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/deployment`.
+                    public var deployment: Swift.String?
                     /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/confirm`.
                     public var confirm: Components.Schemas.Confirm?
                     /// - Remark: Generated from `#/paths/auth/passkey/register/finish/POST/requestBody/json/holderKey`.
@@ -33457,18 +35287,21 @@ public enum Operations {
                     ///   - challengeId:
                     ///   - registration:
                     ///   - invite:
+                    ///   - deployment:
                     ///   - confirm:
                     ///   - holderKey:
                     public init(
                         challengeId: Swift.String,
                         registration: Components.Schemas.Registration,
                         invite: Swift.String? = nil,
+                        deployment: Swift.String? = nil,
                         confirm: Components.Schemas.Confirm? = nil,
                         holderKey: Swift.String? = nil
                     ) {
                         self.challengeId = challengeId
                         self.registration = registration
                         self.invite = invite
+                        self.deployment = deployment
                         self.confirm = confirm
                         self.holderKey = holderKey
                     }
@@ -33476,6 +35309,7 @@ public enum Operations {
                         case challengeId
                         case registration
                         case invite
+                        case deployment
                         case confirm
                         case holderKey
                     }
@@ -34004,7 +35838,7 @@ public enum Operations {
     }
     /// Remove a passkey
     ///
-    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+    /// Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -34065,12 +35899,12 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/auth/passkeys/{cred}/DELETE/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/auth/passkeys/{cred}/DELETE/responses/200/content/application\/json`.
-                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    case json(Components.Schemas.ChangeStarted)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                    public var json: Components.Schemas.ChangeStarted {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -34145,7 +35979,7 @@ public enum Operations {
     }
     /// Make a recovery code
     ///
-    /// Shown once, replacing any; `412` first.
+    /// Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -34270,6 +36104,8 @@ public enum Operations {
     }
     /// Remove the recovery code
     ///
+    /// From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
+    ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `DELETE /auth/recovery`.
@@ -34313,12 +36149,12 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/auth/recovery/DELETE/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/auth/recovery/DELETE/responses/200/content/application\/json`.
-                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    case json(Components.Schemas.ChangeStarted)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                    public var json: Components.Schemas.ChangeStarted {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -37339,6 +39175,147 @@ public enum Operations {
             }
         }
     }
+    /// Name a deployment's sign-up gate
+    ///
+    /// A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/gate`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/gate/put(deployment_gate_set)`.
+    public enum DeploymentGateSet {
+        public static let id: Swift.String = "deployment_gate_set"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/path/id`.
+                public var id: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                public init(id: Swift.String) {
+                    self.id = id
+                }
+            }
+            public var path: Operations.DeploymentGateSet.Input.Path
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentGateSet.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentGateSet.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.DeploymentGateSet.Input.Headers
+            /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.DeploymentGateBody)
+            }
+            public var body: Operations.DeploymentGateSet.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.DeploymentGateSet.Input.Path,
+                headers: Operations.DeploymentGateSet.Input.Headers = .init(),
+                body: Operations.DeploymentGateSet.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/deployments/{id}/gate/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.DeploymentGateSet)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.DeploymentGateSet {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.DeploymentGateSet.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.DeploymentGateSet.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//deployments/{id}/gate/put(deployment_gate_set)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.DeploymentGateSet.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.DeploymentGateSet.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// The organizations a deployment serves
     ///
     /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339). Never who the members are.
@@ -37922,6 +39899,147 @@ public enum Operations {
             }
         }
     }
+    /// Set who may sign up through a deployment
+    ///
+    /// A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /deployments/{id}/sign-up`.
+    /// - Remark: Generated from `#/paths//deployments/{id}/sign-up/put(deployment_sign_up_setting_set)`.
+    public enum DeploymentSignUpSettingSet {
+        public static let id: Swift.String = "deployment_sign_up_setting_set"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/path/id`.
+                public var id: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                public init(id: Swift.String) {
+                    self.id = id
+                }
+            }
+            public var path: Operations.DeploymentSignUpSettingSet.Input.Path
+            /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentSignUpSettingSet.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeploymentSignUpSettingSet.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.DeploymentSignUpSettingSet.Input.Headers
+            /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.DeploymentSignUpBody)
+            }
+            public var body: Operations.DeploymentSignUpSettingSet.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.DeploymentSignUpSettingSet.Input.Path,
+                headers: Operations.DeploymentSignUpSettingSet.Input.Headers = .init(),
+                body: Operations.DeploymentSignUpSettingSet.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/deployments/{id}/sign-up/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.DeploymentSignUpSet)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.DeploymentSignUpSet {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.DeploymentSignUpSettingSet.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.DeploymentSignUpSettingSet.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//deployments/{id}/sign-up/put(deployment_sign_up_setting_set)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.DeploymentSignUpSettingSet.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.DeploymentSignUpSettingSet.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// Offer a deployment to another owner
     ///
     /// The deployment's owner account, or an owner or admin of its organization (managing it, `MANAGE_PACKAGE`, is not enough: `403`), offers it to `to`, another account or organization, with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
@@ -38244,7 +40362,7 @@ public enum Operations {
     }
     /// Accept a deployment offered to an owner
     ///
-    /// A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values are dropped (`secretsDropped` names them): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
+    /// A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values and sign-up gate are dropped (`secretsDropped` names the secrets, `gateDropped` says whether a gate went): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -38624,6 +40742,804 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.InviteRedeem.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Your joint accounts
+    ///
+    /// Each joint account you are a member of: its members and whether each accepted, how many must approve (`threshold`), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /joint-accounts`.
+    /// - Remark: Generated from `#/paths//joint-accounts/get(joint_list)`.
+    public enum JointList {
+        public static let id: Swift.String = "joint_list"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/joint-accounts/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointList.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointList.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.JointList.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            public init(headers: Operations.JointList.Input.Headers = .init()) {
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.JointAccounts)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.JointAccounts {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.JointList.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.JointList.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//joint-accounts/get(joint_list)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.JointList.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.JointList.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Make a joint account
+    ///
+    /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts`.
+    /// - Remark: Generated from `#/paths//joint-accounts/post(joint_create)`.
+    public enum JointCreate {
+        public static let id: Swift.String = "joint_create"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/joint-accounts/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointCreate.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointCreate.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.JointCreate.Input.Headers
+            /// - Remark: Generated from `#/paths/joint-accounts/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/POST/requestBody/json/name`.
+                    public var name: Swift.String
+                    /// - Remark: Generated from `#/paths/joint-accounts/POST/requestBody/json/members`.
+                    public var members: [Swift.String]
+                    /// - Remark: Generated from `#/paths/joint-accounts/POST/requestBody/json/threshold`.
+                    public var threshold: Swift.Int64?
+                    /// - Remark: Generated from `#/paths/joint-accounts/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - name:
+                    ///   - members:
+                    ///   - threshold:
+                    ///   - confirm:
+                    public init(
+                        name: Swift.String,
+                        members: [Swift.String],
+                        threshold: Swift.Int64? = nil,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.name = name
+                        self.members = members
+                        self.threshold = threshold
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case name
+                        case members
+                        case threshold
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.name = try container.decode(
+                            Swift.String.self,
+                            forKey: .name
+                        )
+                        self.members = try container.decode(
+                            [Swift.String].self,
+                            forKey: .members
+                        )
+                        self.threshold = try container.decodeIfPresent(
+                            Swift.Int64.self,
+                            forKey: .threshold
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "name",
+                            "members",
+                            "threshold",
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/joint-accounts/POST/requestBody/content/application\/json`.
+                case json(Operations.JointCreate.Input.Body.JsonPayload)
+            }
+            public var body: Operations.JointCreate.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.JointCreate.Input.Headers = .init(),
+                body: Operations.JointCreate.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.JointAccountMade)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.JointAccountMade {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.JointCreate.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.JointCreate.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//joint-accounts/post(joint_create)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.JointCreate.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.JointCreate.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Accept a joint account
+    ///
+    /// As one of its members, with a passkey over its name, members and threshold (`412` first).
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/accept`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/accept/post(joint_accept)`.
+    public enum JointAccept {
+        public static let id: Swift.String = "joint_accept"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/accept/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/accept/POST/path/account`.
+                public var account: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - account:
+                public init(account: Swift.String) {
+                    self.account = account
+                }
+            }
+            public var path: Operations.JointAccept.Input.Path
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/accept/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointAccept.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointAccept.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.JointAccept.Input.Headers
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/accept/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/accept/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.ConfirmOnly)
+            }
+            public var body: Operations.JointAccept.Input.Body?
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.JointAccept.Input.Path,
+                headers: Operations.JointAccept.Input.Headers = .init(),
+                body: Operations.JointAccept.Input.Body? = nil
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/accept/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/accept/POST/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.JointAccept.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.JointAccept.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//joint-accounts/{account}/accept/post(joint_accept)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.JointAccept.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.JointAccept.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Approve a waiting action
+    ///
+    /// As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/approve`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/approve/post(joint_approve)`.
+    public enum JointApprove {
+        public static let id: Swift.String = "joint_approve"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/path/account`.
+                public var account: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - account:
+                public init(account: Swift.String) {
+                    self.account = account
+                }
+            }
+            public var path: Operations.JointApprove.Input.Path
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointApprove.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointApprove.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.JointApprove.Input.Headers
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/requestBody/json/action`.
+                    public var action: Swift.String
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - action:
+                    ///   - confirm:
+                    public init(
+                        action: Swift.String,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.action = action
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case action
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.action = try container.decode(
+                            Swift.String.self,
+                            forKey: .action
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "action",
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/requestBody/content/application\/json`.
+                case json(Operations.JointApprove.Input.Body.JsonPayload)
+            }
+            public var body: Operations.JointApprove.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.JointApprove.Input.Path,
+                headers: Operations.JointApprove.Input.Headers = .init(),
+                body: Operations.JointApprove.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.JointApprovals)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.JointApprovals {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.JointApprove.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.JointApprove.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//joint-accounts/{account}/approve/post(joint_approve)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.JointApprove.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.JointApprove.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Take back your approval
+    ///
+    /// Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/withdraw`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/withdraw/post(joint_withdraw)`.
+    public enum JointWithdraw {
+        public static let id: Swift.String = "joint_withdraw"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/path/account`.
+                public var account: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - account:
+                public init(account: Swift.String) {
+                    self.account = account
+                }
+            }
+            public var path: Operations.JointWithdraw.Input.Path
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointWithdraw.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointWithdraw.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.JointWithdraw.Input.Headers
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/requestBody/json/action`.
+                    public var action: Swift.String
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - action:
+                    ///   - confirm:
+                    public init(
+                        action: Swift.String,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.action = action
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case action
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.action = try container.decode(
+                            Swift.String.self,
+                            forKey: .action
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "action",
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/requestBody/content/application\/json`.
+                case json(Operations.JointWithdraw.Input.Body.JsonPayload)
+            }
+            public var body: Operations.JointWithdraw.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.JointWithdraw.Input.Path,
+                headers: Operations.JointWithdraw.Input.Headers = .init(),
+                body: Operations.JointWithdraw.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.JointWithdraw.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.JointWithdraw.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//joint-accounts/{account}/withdraw/post(joint_withdraw)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.JointWithdraw.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.JointWithdraw.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

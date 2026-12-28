@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `details` of a `409 RECOVERY_NOT_READY`: when the recovery may finish (Unix seconds).
+ * `details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds).
  *
  * @param readyAt 
  */

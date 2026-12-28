@@ -75,8 +75,12 @@ public final class CalimeroAppBackend: MeroInstanceBackend, Sendable {
         AccountInfo(json: try JSONValue(encoding: try await client.auth.me()))
     }
 
+    /// Organization `id` with all its members, read a page at a time (`wholeOrg`).
     func fetchOrg(_ id: String) async throws -> OrgInfo {
-        OrgInfo(json: try JSONValue(encoding: try await client.orgs.get(org: id)))
+        OrgInfo(
+            json: try await wholeOrg { cursor in
+                try JSONValue(encoding: try await client.orgs.get(org: id, cursor: cursor))
+            })
     }
 
     func fetchTeam(_ org: String, _ team: String) async throws -> TeamInfo {

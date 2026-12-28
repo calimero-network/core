@@ -14,6 +14,9 @@ pub type OrgId = String;
 /// A team id: 16 random bytes, base64url.
 pub type TeamId = String;
 
+/// How long a passkey removal or code change waits, and a passkey counts as new (24 hours).
+pub const ACCOUNT_CHANGE_DELAY_SECS: u64 = 24 * 60 * 60;
+
 /// Who made a call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -137,6 +140,11 @@ pub struct LinkGrant {
     /// Calls one visitor may make through it a minute, counted on each node
     /// (`api::VisitorLimits`).
     pub rate_per_minute: u32,
+    /// The largest byte body one visitor's call may carry through it; 0 (absent): none
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    /// Set only once the cluster version brings `visitorBodies`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_body_bytes: u64,
     /// Who made it.
     #[serde(default)]
     pub created_by: AccountId,
@@ -154,6 +162,7 @@ impl LinkGrant {
             label: link.label,
             expires_at: link.expires_at,
             rate_per_minute: link.rate_per_minute,
+            max_body_bytes: link.max_body_bytes,
             created_by: link.created_by,
             created_at: link.created_at,
         }
@@ -359,6 +368,20 @@ impl Access {
         Self(grants)
     }
 
+    /// This access with the public link under `link.link` replaced by `link`, in its place.
+    #[must_use]
+    pub fn replacing_link(&self, link: LinkGrant) -> Self {
+        Self(
+            self.0
+                .iter()
+                .map(|g| match g {
+                    Grant::Link(l) if l.link == link.link => Grant::Link(link.clone()),
+                    other => other.clone(),
+                })
+                .collect(),
+        )
+    }
+
     /// This access without the public link under `key`.
     #[must_use]
     pub fn without_link(&self, key: &str) -> Self {
@@ -526,10 +549,8 @@ pub struct AppRecord {
     /// so a record writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<PendingRestore>,
-    /// The apps this instance's release creates with it (`uses` with `mode: create` in its
-    /// signed manifest), by the name its code knows each by: made in the same
-    /// organization, by the same owner, just before it. Set once, at create. Left out when
-    /// empty, so a record writes as it did.
+    /// The apps this instance's release creates with it (`uses` with `mode: create`) by name, made
+    /// just before it or by a later upgrade (`CreateApp::join`); left out when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, AppId>,
     /// The apps its owner attached for the release's `attach` references (`uses` with
@@ -778,6 +799,15 @@ pub struct UpgradeRun {
     pub targets: std::collections::BTreeMap<AppId, RunTarget>,
 }
 
+/// The instance a new app joins as a unit member (`SystemCmd::CreateApp::join`): its
+/// `links` gain the app under `name`, in the entry that creates it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UnitJoin {
+    pub app: AppId,
+    pub name: String,
+}
+
 /// A unit member's release in a unit's run (`UpgradeRun::targets`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -827,13 +857,124 @@ pub struct Account {
     /// `origin:..`, `deployment:..` or `package:..` (`api::AppOrigin`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_sites: std::collections::BTreeMap<String, String>,
+    /// The deployment the account signed up through (`register/* { deployment }`), whose
+    /// sign-up setting admitted it. The new passkey signs it with the account
+    /// (`system::account_args`), so no node names another. Absent for an account that
+    /// named none, and for every account made before it was kept: it works everywhere alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<String>,
+    /// Who holds a joint account together ([`JointRule`]); absent for a person's. Such an
+    /// account has no passkey, API key or recovery code of its own, so nobody signs in to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<JointRule>,
+}
+
+/// The members of a joint account and how many of them must approve what it does
+/// ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JointRule {
+    /// Each member, and whether they accepted; fixed for the account's life.
+    pub members: BTreeMap<AccountId, bool>,
+    pub threshold: u32,
+    /// 32 random bytes (base64url), so the same people may hold several.
+    pub salt: String,
+}
+
+impl JointRule {
+    /// The id of the account with this rule. It commits to the members and the threshold, so an
+    /// owner who signs a handover to it signs those too, whatever rule a copy of it carries.
+    #[must_use]
+    pub fn id(&self) -> AccountId {
+        let members: Vec<_> = self.members.keys().collect();
+        let rule = serde_json::json!([members, self.threshold, self.salt]).to_string();
+        let mut buf = b"calimero.joint-account.v1".to_vec();
+        buf.extend_from_slice(rule.as_bytes());
+        calimero_identity::b64url(&calimero_identity::sha256(&buf))
+    }
+
+    /// Whether it has 2 to 10 members, at least two of whom must approve, and a salt.
+    #[must_use]
+    pub fn well_formed(&self) -> bool {
+        use crate::system::joint::MEMBERS;
+        let salted = calimero_identity::from_b64url(&self.salt).is_ok_and(|raw| raw.len() == 32);
+        let threshold = usize::try_from(self.threshold).unwrap_or(usize::MAX);
+        let most = self.members.len();
+        salted && MEMBERS.contains(&most) && (*MEMBERS.start()..=most).contains(&threshold)
+    }
+
+    /// Whether every member accepted: before that the account holds and does nothing.
+    #[must_use]
+    pub fn accepted(&self) -> bool {
+        self.members.values().all(|accepted| *accepted)
+    }
+}
+
+/// What root keeps beside a joint account.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JointBook {
+    pub created_by: AccountId,
+    /// The actions its members are approving, expired ones dropped at the next approval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<JointAction>,
+}
+
+/// An action of a joint account, and the consent of each member who approved it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JointAction {
+    /// What the account does, as its command's consent states it.
+    pub statement: crate::proof::Statement,
+    /// When the approvals stop counting (Unix seconds); every member signs it.
+    pub expires_at: u64,
+    /// The member who asked first, whose share of the list it takes; read in root's list only.
+    pub proposed_by: AccountId,
+    /// Once enough members approved it: the list keeps no place for it, whatever is taken back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
+    pub approvals: BTreeMap<AccountId, crate::proof::Consent>,
+}
+
+impl JointAction {
+    /// Whether it does what `other` does, whatever the nonce.
+    #[must_use]
+    pub fn is_for(&self, other: &crate::proof::Statement) -> bool {
+        self.statement.subject == other.subject
+            && self.statement.method == other.method
+            && self.statement.args == other.args
+    }
+
+    /// What marks it done (`SystemState::used_proofs`).
+    ///
+    /// # Errors
+    /// When the nonce is not base64url.
+    pub fn used(&self) -> Result<String, &'static str> {
+        crate::proof::joint_used(&self.statement)
+    }
+}
+
+/// What a command of a joint account carries as its consent.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JointConsent {
+    pub joint: JointAction,
+    /// When the command was made (Unix seconds, the proposing node's clock, logged with it),
+    /// where its expiry is judged.
+    pub at: u64,
 }
 
 impl Account {
+    /// Whether the rule it carries is one `CreateJointAccount` takes and the one its id commits
+    /// to ([`JointRule::id`]); a person's account carries none.
+    #[must_use]
+    pub fn rule_fits(&self) -> bool {
+        (self.joint.as_ref()).is_none_or(|rule| rule.well_formed() && rule.id() == self.account_id)
+    }
+
     /// What a tenant group keeps of a member's account: what its rules read (the passkeys,
     /// which judge a member's consent, the name and when it was made) and what its backup
-    /// carries (`passkey_sites`), without what only root serves the account holder (passkey
-    /// labels and times, aliases). Every account a tenant holds is this view, so its replica
+    /// carries (`passkey_sites`), and who holds a joint account (`joint`), without what only
+    /// root serves the account holder (passkey labels and times, aliases) or judges (the deployment it signed up through). Every account a tenant holds is this view, so its replica
     /// of root's directory is smaller and a change to those fields costs it no sync
     /// ([`tenant_sync::root_diff`](crate::system::tenant_sync::root_diff)).
     /// Design: [Cross-family flows are recorded, and fewer](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#4-cross-family-flows-are-recorded-and-fewer).
@@ -848,13 +989,33 @@ impl Account {
             aliases: std::collections::BTreeMap::new(),
             passkey_times: std::collections::BTreeMap::new(),
             passkey_sites: self.passkey_sites.clone(),
+            deployment: None,
+            joint: self.joint.clone(),
+        }
+    }
+
+    /// A joint account made at `at`.
+    #[must_use]
+    pub fn joint(account_id: AccountId, name: String, at: u64, rule: JointRule) -> Self {
+        Self {
+            account_id,
+            name,
+            created_at: at,
+            passkeys: Vec::new(),
+            passkey_labels: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+            passkey_times: BTreeMap::new(),
+            passkey_sites: BTreeMap::new(),
+            deployment: None,
+            joint: Some(rule),
         }
     }
 }
 
-/// How many activity entries (`system::Accounts::activity`) an account keeps: the oldest goes
-/// first.
-pub const ACTIVITY_KEPT: usize = 100;
+/// How many security entries (`system::Accounts::activity`) an account keeps: the oldest goes first.
+pub const SECURITY_KEPT: usize = 100;
+/// How many sign-ins and approvals an account keeps, apart from the security entries.
+pub const ROUTINE_KEPT: usize = 100;
 
 /// The longest method or subject an [`Activity::Approval`] keeps, in
 /// characters (they are names the node makes: ids and `__` methods).
@@ -889,12 +1050,37 @@ pub enum Activity {
     /// its consent states (`proof::Statement`), never its arguments.
     #[serde(rename_all = "camelCase")]
     Approval { method: String, subject: String },
+    /// A passkey added to the account.
+    #[serde(rename_all = "camelCase")]
+    PasskeyAdded { credential_id: String },
+    /// A change that waits started and may finish from `ready_at` (`ChangeWaits`).
+    #[serde(rename_all = "camelCase")]
+    ChangeStarted {
+        change: AccountChange,
+        ready_at: u64,
+    },
+    /// A change under way was cancelled.
+    ChangeCancelled { change: AccountChange },
+    /// A change took effect, after its wait or at once for a newly added passkey's removal.
+    ChangeApplied { change: AccountChange },
+    /// An account recovery started with the code, adding `passkey` from `ready_at`.
+    #[serde(rename_all = "camelCase")]
+    RecoveryStarted { ready_at: u64 },
 }
 
-/// Records `entry` in an account's activity `log`, dropping the oldest past
-/// [`ACTIVITY_KEPT`]. A sign-in that repeats the newest entry's passkey, app
-/// and origin only moves its time, so signing in again to one app keeps the
-/// rest. An entry with no time (0) records nothing.
+/// Whether `entry` is a sign-in or an approval, not a change to the account's security.
+fn is_routine(entry: &ActivityEntry) -> bool {
+    matches!(
+        entry.what,
+        Activity::SignIn { .. } | Activity::Approval { .. }
+    )
+}
+
+/// Records `entry` in an account's activity `log`, which keeps at most [`SECURITY_KEPT`]
+/// security entries and [`ROUTINE_KEPT`] others: past its bound a kind drops its own oldest, so
+/// sign-ins never push out a change to the account's security nor the reverse. A sign-in that
+/// repeats the newest entry's passkey, app and origin only moves its time, so signing in again
+/// to one app keeps the rest. An entry with no time (0) records nothing.
 pub fn record_activity(log: &mut std::collections::VecDeque<ActivityEntry>, entry: ActivityEntry) {
     if entry.at == 0 {
         return;
@@ -908,10 +1094,24 @@ pub fn record_activity(log: &mut std::collections::VecDeque<ActivityEntry>, entr
             return;
         }
     }
-    log.push_back(entry);
-    while log.len() > ACTIVITY_KEPT {
-        let _oldest = log.pop_front();
+    let routine = is_routine(&entry);
+    let (kept, count) = if routine {
+        (
+            ROUTINE_KEPT,
+            log.iter().filter(|e| is_routine(e)).count() + 1,
+        )
+    } else {
+        (
+            SECURITY_KEPT,
+            log.iter().filter(|e| !is_routine(e)).count() + 1,
+        )
+    };
+    if count > kept {
+        if let Some(oldest) = log.iter().position(|e| is_routine(e) == routine) {
+            let _dropped = log.remove(oldest);
+        }
     }
+    log.push_back(entry);
 }
 
 /// When one passkey was added and last signed in (Unix seconds, as the node
@@ -1534,6 +1734,11 @@ pub struct PublicLink {
     /// Calls one visitor may make through it a minute, counted on each node
     /// (`api::VisitorLimits`).
     pub rate_per_minute: u32,
+    /// The largest byte body one visitor's call may carry through it; 0 (absent): none
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    /// A link that sets it uses `visitorBodies`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_body_bytes: u64,
     /// Who made it: the command's actor, set where it applies.
     #[serde(default)]
     pub created_by: AccountId,
@@ -1633,6 +1838,33 @@ pub struct AccountRecoveryPending {
     pub credential_id: String,
     pub started_at: u64,
     pub ready_at: u64,
+}
+
+/// A change to an account that waits ([`ACCOUNT_CHANGE_DELAY_SECS`]): what a cancel or a finish
+/// names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum AccountChange {
+    /// Removing one passkey.
+    #[serde(rename_all = "camelCase")]
+    RemovePasskey { credential_id: String },
+    /// Replacing or removing the recovery code.
+    RecoveryCode,
+}
+
+/// A change of an account under way, as `/auth/me` answers it, with the times its entries carry
+/// ([Changes that wait](https://calimero-network.github.io/core/protocol/identities/#changes-that-wait)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingChange {
+    pub change: AccountChange,
+    /// The credential id of the passkey whose consent started it.
+    pub by: String,
+    pub started_at: u64,
+    pub ready_at: u64,
+    /// A code replacement's public key; none for a removal and for a passkey's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_key: Option<String>,
 }
 
 /// The most bytes of JSON one metadata value holds (org, member, team, app).
@@ -2077,6 +2309,12 @@ pub enum Audience {
     OrgAdmins {
         org: OrgId,
     },
+    /// These public link visitors, by key; no account hears it. Logged only once the cluster
+    /// version brings `visitorEvents`
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    Visitors {
+        keys: Vec<String>,
+    },
 }
 
 /// One event committed with a call.
@@ -2095,6 +2333,10 @@ pub struct EventRecord {
     /// The calling account, for [`Audience::Caller`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<AccountId>,
+    /// The calling visitor's key, for [`Audience::Caller`] when a public link visitor ran the
+    /// call; set only once the cluster version brings `visitorEvents`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
 }
 
 /// For an `Option<Option<T>>` field: absent is `None`, `null` is `Some(None)`

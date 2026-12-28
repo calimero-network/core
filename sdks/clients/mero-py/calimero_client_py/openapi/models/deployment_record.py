@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from ..models.deployment_record_transfer import DeploymentRecordTransfer
     from ..models.deployment_record_apps import DeploymentRecordApps
     from ..models.deployment_record_transferred import DeploymentRecordTransferred
+    from ..models.deployment_sign_up import DeploymentSignUp
 
 
 T = TypeVar("T", bound="DeploymentRecord")
@@ -24,7 +25,7 @@ T = TypeVar("T", bound="DeploymentRecord")
 @_attrs_define
 class DeploymentRecord:
     """A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it
-    and when (Unix seconds).
+    and when (Unix seconds), and its sign-up setting once its managers set one (`signUp`).
 
         Attributes:
             id (str):
@@ -35,6 +36,10 @@ class DeploymentRecord:
             created_at (int):
             transfer (Union[Unset, DeploymentRecordTransfer]):
             transferred (Union[Unset, DeploymentRecordTransferred]):
+            sign_up (Union[Unset, DeploymentSignUp]): A deployment's sign-up setting: its policy, the accounts a minute it
+                takes in the cluster (`perMinute`, whatever its node count) and the accounts it takes in all (`total`). A
+                deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a
+                deployment opts in), under any other the cluster's policy alone judges sign-ups through it.
     """
 
     id: str
@@ -45,6 +50,7 @@ class DeploymentRecord:
     created_at: int
     transfer: Union[Unset, "DeploymentRecordTransfer"] = UNSET
     transferred: Union[Unset, "DeploymentRecordTransferred"] = UNSET
+    sign_up: Union[Unset, "DeploymentSignUp"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -53,6 +59,7 @@ class DeploymentRecord:
         from ..models.deployment_record_transfer import DeploymentRecordTransfer
         from ..models.deployment_record_apps import DeploymentRecordApps
         from ..models.deployment_record_transferred import DeploymentRecordTransferred
+        from ..models.deployment_sign_up import DeploymentSignUp
 
         id = self.id
 
@@ -78,6 +85,10 @@ class DeploymentRecord:
         if not isinstance(self.transferred, Unset):
             transferred = self.transferred.to_dict()
 
+        sign_up: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.sign_up, Unset):
+            sign_up = self.sign_up.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -94,6 +105,8 @@ class DeploymentRecord:
             field_dict["transfer"] = transfer
         if transferred is not UNSET:
             field_dict["transferred"] = transferred
+        if sign_up is not UNSET:
+            field_dict["signUp"] = sign_up
 
         return field_dict
 
@@ -104,6 +117,7 @@ class DeploymentRecord:
         from ..models.deployment_record_transfer import DeploymentRecordTransfer
         from ..models.deployment_record_apps import DeploymentRecordApps
         from ..models.deployment_record_transferred import DeploymentRecordTransferred
+        from ..models.deployment_sign_up import DeploymentSignUp
 
         d = dict(src_dict)
         id = d.pop("id")
@@ -147,6 +161,13 @@ class DeploymentRecord:
         else:
             transferred = DeploymentRecordTransferred.from_dict(_transferred)
 
+        _sign_up = d.pop("signUp", UNSET)
+        sign_up: Union[Unset, DeploymentSignUp]
+        if isinstance(_sign_up, Unset):
+            sign_up = UNSET
+        else:
+            sign_up = DeploymentSignUp.from_dict(_sign_up)
+
         deployment_record = cls(
             id=id,
             name=name,
@@ -156,6 +177,7 @@ class DeploymentRecord:
             created_at=created_at,
             transfer=transfer,
             transferred=transferred,
+            sign_up=sign_up,
         )
 
         deployment_record.additional_properties = d

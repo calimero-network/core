@@ -88,6 +88,7 @@ async fn a_visitor_without_an_account_cannot_send_a_body() {
             Some("Body"),
             None,
             Some(5),
+            None,
             Some(&mut *f.passkey.lock().await),
         )
         .await
@@ -129,6 +130,7 @@ async fn a_leader_change_between_storing_the_body_and_the_call_still_records_it_
         body: Some(CallBody {
             mark: mark.clone(),
             uploader: account.clone(),
+            visitor: None,
             sources: Vec::new(),
             known: false,
         }),
@@ -207,6 +209,7 @@ async fn the_leader_checks_a_forwarded_marks_size_hash_and_uploader_against_the_
         body: Some(CallBody {
             mark,
             uploader: uploader.to_owned(),
+            visitor: None,
             sources: Vec::new(),
             known: false,
         }),

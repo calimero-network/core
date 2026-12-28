@@ -148,6 +148,17 @@ impl Peers {
         r
     }
 
+    /// Forget the release of the peer at `addr`, as a node that has not reached it yet. Not for one
+    /// that answers: an open channel does not name it again.
+    #[cfg(feature = "testing")]
+    pub(super) fn forget_release(&self, addr: &str) {
+        if let Ok(releases) = self.releases.lock() {
+            if let Some(Ok(mut release)) = releases.get(addr).map(|slot| slot.lock()) {
+                *release = None;
+            }
+        }
+    }
+
     /// The opening of the channel to `addr` under way, else `open` started in
     /// a task of its own. `None`: too many are being opened.
     pub(super) fn opening(

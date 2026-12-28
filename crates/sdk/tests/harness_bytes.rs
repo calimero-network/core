@@ -174,6 +174,33 @@ fn only_a_person_or_an_api_key_sends_a_body() {
         .unwrap();
 }
 
+/// A visitor's body reaches a public method that takes visitors' bodies, within the largest it
+/// names, and the app sees the visitor; over it is `413`, and a method that names none `403`.
+#[test]
+fn a_visitor_sends_a_body_only_to_a_method_that_takes_visitors_bodies() {
+    let mut t = app();
+    let body = [3u8; 1024];
+    let answer = t
+        .visitor("link", "k")
+        .call_with_body("visitorBody", json!({}), &body)
+        .unwrap();
+    let id = sha_hex(&body);
+    assert_eq!(answer, json!(format!("{id} k")));
+    assert!(t.file(&BlobRef::parse(&id).unwrap()).is_some(), "kept");
+    let r = t
+        .visitor("link", "k")
+        .call_with_body("visitorBody", json!({}), &[3u8; 1025]);
+    assert_eq!(r, Err(refused(413, "TOO_LARGE")));
+    let r = t
+        .visitor("link", "k")
+        .call_with_body("putBody", json!({}), b"b");
+    assert_eq!(r, Err(refused(403, "FORBIDDEN")), "not public");
+    // A member's body to it is an account's, as to any body method.
+    t.as_("ada")
+        .call_with_body("visitorBody", json!({}), &[4u8; 2048])
+        .unwrap();
+}
+
 #[test]
 fn a_body_nothing_kept_is_not_held_and_a_held_file_is_never_dropped() {
     let mut t = app();

@@ -90,7 +90,10 @@ def sync_detailed(
 
      The owner or an organization admin. An instance whose release created apps with it (`uses` with
     `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in
-    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the
+    release the instance runs does not use it (an upgrade made it and then failed, or a newer release
+    dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may
+    delete the instance too.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -125,7 +128,10 @@ def sync(
 
      The owner or an organization admin. An instance whose release created apps with it (`uses` with
     `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in
-    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the
+    release the instance runs does not use it (an upgrade made it and then failed, or a newer release
+    dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may
+    delete the instance too.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -155,7 +161,10 @@ async def asyncio_detailed(
 
      The owner or an organization admin. An instance whose release created apps with it (`uses` with
     `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in
-    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the
+    release the instance runs does not use it (an upgrade made it and then failed, or a newer release
+    dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may
+    delete the instance too.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -188,7 +197,10 @@ async def asyncio(
 
      The owner or an organization admin. An instance whose release created apps with it (`uses` with
     `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in
-    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the
+    release the instance runs does not use it (an upgrade made it and then failed, or a newer release
+    dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may
+    delete the instance too.
 
     **Who:** a passkey session (an API key is refused).
 

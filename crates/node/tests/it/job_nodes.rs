@@ -193,7 +193,10 @@ async fn the_leader_attests_a_job_node_and_asks_its_load() {
     let peer = node.attest_job(JOB, &record).await.unwrap();
     assert_eq!(peer.release, "1.0.0");
     assert_eq!(peer.job_key, job.running.job_key);
-    assert_eq!(node.job_load(&peer).await.unwrap(), (0, 2));
+    assert_eq!(
+        node.job_load(&peer).await.unwrap(),
+        (0, calimero_node::RUNS_PER_JOB_NODE)
+    );
     assert_eq!(
         job.running.load_signatures_seen(),
         [Some(node.sign_load(JOB))],
@@ -339,15 +342,9 @@ async fn a_job_node_attests_only_its_job_key_so_no_cluster_channel_opens_to_it()
     assert_eq!(jobs.status(), 200);
 
     let http = reqwest::Client::new();
-    let e = calimero_node::cluster_key::deliver(
-        &c.configs[0],
-        &http,
-        &job.url,
-        &hex::encode([1_u8; 32]),
-        node.cluster_key(),
-    )
-    .await
-    .unwrap_err();
+    let e = calimero_node::cluster_key::attest_recipient(&c.configs[0], &http, &job.url)
+        .await
+        .unwrap_err();
     assert!(format!("{e:#}").contains("404"), "{e:#}");
     // `/ops/placement` asks every node for its release: no secret goes to this one.
     let e = node
@@ -358,7 +355,10 @@ async fn a_job_node_attests_only_its_job_key_so_no_cluster_channel_opens_to_it()
 
     // Its load is still asked over the key its jobs attestation bound.
     let peer = node.attest_job(JOB, &record).await.unwrap();
-    assert_eq!(node.job_load(&peer).await.unwrap(), (0, 2));
+    assert_eq!(
+        node.job_load(&peer).await.unwrap(),
+        (0, calimero_node::RUNS_PER_JOB_NODE)
+    );
 }
 
 /// Nothing carrying the cluster secret goes to an address the directory does not

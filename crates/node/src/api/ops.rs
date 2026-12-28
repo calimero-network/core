@@ -5,11 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
-
-/// How long a replica move retries the second hand-over of files, and how long it pauses.
-const HAND_OVER_AGAIN_WITHIN: Duration = Duration::from_secs(10);
-
-const HAND_OVER_AGAIN_PAUSE: Duration = Duration::from_millis(500);
+use crate::node::{HAND_OVER_AGAIN_PAUSE, HAND_OVER_AGAIN_WITHIN};
 
 /// Prometheus metrics, behind the operator token: counts,
 /// this node's groups and its streams. Never names, state or credentials.
@@ -93,7 +89,7 @@ async fn ops_status(
         })
         .into_iter()
         .filter_map(|(app, _g)| {
-            node.hosted(&app).map(|g| HostedGroup {
+            node.hosted_even_empty(&app).map(|g| HostedGroup {
                 status: g.status(),
                 app,
             })
@@ -664,7 +660,7 @@ async fn ops_set_replicas(
     // Only the leader changes membership; others redirect before writing
     // anything. A node holding no replica names a current replica, which
     // redirects again if it does not lead.
-    let to = match node.hosted(&app_id).map(|g| g.status()) {
+    let to = match node.hosted_even_empty(&app_id).map(|g| g.status()) {
         Some(st) if st.is_leader => None,
         Some(st) => Some(st.leader),
         None => Some(app.replicas.first().copied()),
@@ -704,7 +700,7 @@ async fn move_replicas(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let app = node.app(&app_id).await?;
     let g = node
-        .hosted(&app_id)
+        .hosted_even_empty(&app_id)
         .ok_or_else(|| ApiError::bad_request("NOT_HOSTED", "send this to a current replica"))?;
     let current: std::collections::BTreeSet<u64> = app.replicas.iter().copied().collect();
     let st = g.status();
@@ -768,7 +764,13 @@ async fn move_replicas(
         .cloned()
         .collect();
     let handed = node
-        .hand_over_bytes(&app, &g, &joining, &std::collections::HashSet::new())
+        .hand_over_bytes(
+            &app,
+            &g,
+            &joining,
+            &std::collections::HashSet::new(),
+            HAND_OVER_AGAIN_WITHIN,
+        )
         .await?;
     // Bounded: a joining node that is down, or still catching up past `JOIN_WAIT`,
     // answers `503` and leaves it a learner, so a retry finds it further along; the voter
@@ -790,7 +792,7 @@ async fn move_replicas(
     // Files made while the move ran may have reached a majority that left the joining nodes
     // out: hand those over before the old nodes go, but never abandon the move for it.
     let again = crate::node::retry_within(HAND_OVER_AGAIN_WITHIN, HAND_OVER_AGAIN_PAUSE, || {
-        node.hand_over_bytes(&app, &g, &joining, &handed)
+        node.hand_over_bytes(&app, &g, &joining, &handed, Duration::ZERO)
     })
     .await;
     if let Err(e) = again {
@@ -879,6 +881,51 @@ async fn ops_prices_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> Ap
         .map_or_else(PriceTableView::default, PriceTableView::of))))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct JointSettingBody {
+    allowed: bool,
+    #[serde(default, rename = "operatorProof")]
+    operator_proof: Option<OperatorProofBody>,
+}
+
+/// Turn the making of joint accounts on or off: the operator's decision, signed (`cluster /
+/// __set_joint_accounts / { allowed }`).
+async fn ops_joint_accounts_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Json(b): Json<JointSettingBody>,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    // Before the operator is asked to sign, so a refused write is never signed.
+    node.require_features(&[crate::system::cluster_version::Feature::JointAccounts])
+        .await?;
+    let proof = operator_proof(
+        &node,
+        "cluster",
+        "__set_joint_accounts",
+        &json!({ "allowed": b.allowed }),
+        b.operator_proof,
+    )?;
+    let _ok = node
+        .sys_write(&SystemCmd::SetJointAccounts {
+            allowed: b.allowed,
+            proof,
+        })
+        .await?;
+    Ok(Json(json!({})))
+}
+
+/// Whether joint accounts may be made.
+async fn ops_joint_accounts_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
+    operator(&node, &headers)?;
+    // An operator reads back what it just set, through any node.
+    let _caught_up = node.sys_fresh().await;
+    Ok(Json(json!(JointSetting {
+        allowed: node.sys(SystemState::joint_accounts_allowed),
+    })))
+}
+
 /// The pools and the runs each takes at once.
 async fn ops_pools_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
     operator(&node, &headers)?;
@@ -923,7 +970,14 @@ async fn ops_org_quotas_set(
         .as_object_mut()
         .ok_or_else(|| ApiError::internal("quotas are not an object"))?;
     for (k, v) in changes {
-        if !["maxConcurrentRuns", "computeFuel", "maxFileBytes"].contains(&k.as_str()) {
+        if ![
+            "maxConcurrentRuns",
+            "computeFuel",
+            "maxFileBytes",
+            "maxOrgs",
+        ]
+        .contains(&k.as_str())
+        {
             return Err(ApiError::bad_request(
                 "UNKNOWN_QUOTA",
                 &format!("no org quota named {k}"),
@@ -995,6 +1049,7 @@ async fn ops_quotas_set(
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     quotas
         .check_byte_caps()
+        .and_then(|()| quotas.check_connection_caps())
         .map_err(|why| ApiError::bad_request("BAD_REQUEST", &why))?;
     // Signed over the whole merged limits (`cluster / __set_quotas /
     // { quotas }`, 428 first), so a change made in between is not signed
@@ -1010,6 +1065,93 @@ async fn ops_quotas_set(
         .sys_write(&SystemCmd::SetQuotas { quotas, proof })
         .await?;
     Ok(Json(json!({})))
+}
+
+/// `PUT /ops/deployments/{id}/instance-cap`: the cap, whole; a bound left out is none.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct InstanceCapBody {
+    #[serde(default)]
+    total: Option<u32>,
+    #[serde(default)]
+    per_minute: Option<u32>,
+    #[serde(default)]
+    operator_proof: Option<OperatorProofBody>,
+}
+
+/// A deployment's instance cap (`{}`: none), the instances counted against it (those made
+/// from it, with the places installs underway hold), and those made in the current minute.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct InstanceCapView {
+    deployment: String,
+    cap: crate::system::InstanceCap,
+    instances: u64,
+    made_this_minute: u64,
+}
+
+fn instance_cap_view(node: &Node, deployment: &str) -> Result<InstanceCapView, ApiError> {
+    let at = now_secs();
+    node.sys(|s| {
+        s.deployments
+            .records
+            .contains_key(deployment)
+            .then(|| InstanceCapView {
+                deployment: deployment.to_owned(),
+                cap: s
+                    .deployments
+                    .instance_caps
+                    .get(deployment)
+                    .cloned()
+                    .unwrap_or_default(),
+                instances: s.instances_from(deployment, at),
+                made_this_minute: u64::from(s.admitted_in_minute(deployment, at)),
+            })
+    })
+    .ok_or_else(|| ApiError::not_found("no such deployment"))
+}
+
+/// `GET /ops/deployments/{id}/instance-cap`: on fresh state.
+async fn ops_instance_cap_get(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    Ok(Json(json!(instance_cap_view(&node, &id)?)))
+}
+
+/// `PUT /ops/deployments/{id}/instance-cap`: set the cap, signed over `cluster / __set_instance_cap /
+/// { deployment, cap }`, judged against the cluster version before the operator signs.
+async fn ops_instance_cap_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<InstanceCapBody>,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let cap = crate::system::InstanceCap {
+        total: b.total,
+        per_minute: b.per_minute,
+    };
+    let cmd = |proof| SystemCmd::SetInstanceCap {
+        deployment: id.clone(),
+        cap: cap.clone(),
+        proof,
+    };
+    node.require_features(&cmd(Value::Null).features()).await?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let _exists = instance_cap_view(&node, &id)?;
+    let proof = operator_proof(
+        &node,
+        "cluster",
+        "__set_instance_cap",
+        &crate::system::instance_cap_args(&id, &cap),
+        b.operator_proof,
+    )?;
+    let _ok = node.sys_write(&cmd(proof)).await?;
+    Ok(Json(json!(instance_cap_view(&node, &id)?)))
 }
 
 #[derive(Deserialize)]
@@ -1127,7 +1269,7 @@ async fn ops_secret_set(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| s.operator_secret_room(&name))
         .map_err(crate::node::rejected)?;
-    let at = now_secs();
+    let at = command_time(&node);
     let signed = OperatorSecretChange {
         operator_proof: body.operator_proof,
         version: body.version,
@@ -1351,7 +1493,15 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/ops/backup", post(ops_backup))
         .route("/ops/quotas", get(ops_quotas_get).post(ops_quotas_set))
         .route("/ops/pools", get(ops_pools_get).post(ops_pools_set))
+        .route(
+            "/ops/deployments/{id}/instance-cap",
+            get(ops_instance_cap_get).put(ops_instance_cap_set),
+        )
         .route("/ops/prices", get(ops_prices_get).post(ops_prices_set))
+        .route(
+            "/ops/joint-accounts",
+            get(ops_joint_accounts_get).post(ops_joint_accounts_set),
+        )
         .route("/ops/secrets", get(ops_secrets))
         .route(
             "/ops/secrets/{name}",
@@ -1527,6 +1677,12 @@ pub(super) struct NodeRemoved {
 pub(super) struct ReplicasSet {
     status: calimero_log::Status,
     unchanged: bool,
+}
+
+/// `GET /ops/joint-accounts`: whether the operator turned joint accounts on.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct JointSetting {
+    allowed: bool,
 }
 
 /// `GET /ops/prices`: the price table, every field absent until one is set.

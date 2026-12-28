@@ -151,8 +151,8 @@ and each cut of it is numbered by CI; the rules above still apply to every title
 ### How a release is cut
 
 - **Version.** The one release of every public crate, `merod` and `meroctl` is `version` under `[workspace.metadata.workspaces]` in the root
-  `Cargo.toml` (`1.0.0-rc.45` at the time of writing). Only its `X.Y.Z` names the
-  release; a candidate suffix the commit still carries (`-rc.45`) is ignored by a cut.
+  `Cargo.toml` (`1.0.0-rc.47` at the time of writing). Only its `X.Y.Z` names the
+  release; a candidate suffix the commit still carries (`-rc.47`) is ignored by a cut.
   The SDKs' root `VERSION` states the same (`python3 scripts/sdks.py version-sync`
   writes it into every SDK's version files; the `SDK scope` job fails while they differ).
 - **The cut's name.** A cut of `X.Y.Z` is named `X.Y.Z-rc.N`, where `N` is one more
@@ -285,9 +285,10 @@ A flag day passes only when the release pull request's body carries both lines
 - `Flag day accepted: <why this release recreates clusters, and who agreed>`
 - `Data: none carried`, or `Data: <the migration that carries the data>`
 
-Once compat.yaml names a `baseline` (set at the freeze before 1.0.0 is promoted,
-below), `Data: none carried` fails outright, as mdma refuses a release that names
-a baseline with `data_handoff: none`: a flag day after a promoted release carries its data
+Once compat.yaml names a `baseline` (set at the freeze before 1.0.0 is promoted, or
+once from `null` by any pull request: "The compatibility promise", below), `Data: none carried`
+fails outright, as mdma refuses a release that names a baseline with
+`data_handoff: none`: a flag day after a promoted release carries its data
 ("Flag day", below). A hard cutover whose `since` is after the cut's name fails too:
 set it to the name the check prints.
 
@@ -309,8 +310,9 @@ it reports in the merge queue as skipped, which passes.
 `scripts/release/compat.py` is its only reader in this repository:
 
 - `version`: the line's `X.Y.Z` (the workspace version without `-rc.N`).
-- `baseline`: the last promoted release the line moves from; `null` until it is
-  set once, at the freeze or by any pull request after it (below).
+- `baseline`: the last promoted release the line moves from; `null` until the freeze
+  before 1.0.0 is promoted sets it, or any pull request sets it once from `null`
+  ("The compatibility promise", below).
 - `upgrade_from`: every build a cluster may roll forward from in place, which is
   every release still inside `support_window_days`. For 1.0.0, the release owners
   write here, at freeze, every rc production clusters run (read from mdma).

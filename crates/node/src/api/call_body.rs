@@ -97,23 +97,38 @@ pub(super) async fn recorded(
 }
 
 /// Stores a call's byte body on a majority of the app's voters, unlogged and uncharged: the call's
-/// entry records it. Only a person or an API key sends one.
+/// entry records it. A person or an API key sends one to any method that takes a body; a public
+/// link's visitor only to a method that takes visitors' bodies, through a link that allows them
+/// (`public_links::visitor_body_gate`), recorded and budgeted under the link
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
 pub(super) async fn store_body(
     node: &Node,
     app: &crate::types::AppRecord,
     p: &Principal,
+    method: Option<&calimero_app_host::MethodAbi>,
     bytes: Body,
     content_type: Option<String>,
 ) -> Result<(crate::component::CallBody, crate::node::BodyHold), ApiError> {
-    let uploader = p
-        .uploader()
-        .ok_or_else(|| ApiError::forbidden("a request body is sent by a person or an API key"))?;
+    let (uploader, visitor) = match &p.caller {
+        Caller::Visitor { link, key } => {
+            let size = bytes.len() as u64;
+            super::public_links::visitor_body_gate(node, (link, key), app, method, size).await?;
+            (crate::component::link_uploader(link), Some(key.clone()))
+        }
+        _ => (
+            p.uploader().ok_or_else(|| {
+                ApiError::forbidden("a request body is sent by a person, an API key or a visitor")
+            })?,
+            None,
+        ),
+    };
     refuse_full_app(node, app).await?;
     let (mark, hold) = node.store_body(app, bytes, &uploader, content_type).await?;
     Ok((
         crate::component::CallBody {
             mark,
             uploader,
+            visitor,
             sources: Vec::new(),
             known: false,
         },

@@ -11,15 +11,19 @@ from __future__ import annotations
 
 import json
 
-from rv2 import run_apps, run_targets
-from upgrade_deep import (DeepCase, Failed, check, decision, eq, install, join, new_org, people, person, refused,
-                          scrub, subset, until)
+from rv2 import items, run_apps, run_targets
+from upgrade_deep import (DeepCase, Failed, check, decision, eq, install, join, kv_component, new_org, pack, people,
+                          person, refused, scrub, subset, until)
 from upgrade_path import case
 
 CALENDAR = "com.calimero.example.calendar"
 PLANNER = "com.calimero.example.planner"
 BOOKING = "com.calimero.example.booking"
 KV_UNIT = "com.calimero.upgrade.kv-unit"
+GROWS = "com.calimero.upgrade.unit-grows"
+GROWS_KV = "com.calimero.upgrade.unit-grows-kv"
+GROWN = "com.calimero.upgrade.app-grows"
+GROWN_KV = "com.calimero.upgrade.app-grows-kv"
 
 
 def _create(p, name, package, version, org):
@@ -168,6 +172,77 @@ class Units(DeepCase):
         self.check(w, s)
 
 
+@case
+class UnitGainsMembers(DeepCase):
+    name = "unit-gains-members"
+    area = "Apps"
+    since = "1.0.0-rc.47"
+    seeds = ("an instance of a release that creates no apps, upgraded (`upgrade-unit`) to the next release, whose "
+             "`uses` creates a kv (`mode = \"create\"`): the upgrade creates the kv and links it before the instance moves")
+    verifies = ("the instance's release and `links`; the member's record (name, organization, owner); the member's "
+                "`unitOf` and the instance's `linked` through every node; a write the instance sends its member (xcall)")
+
+    package, kv_package, org_name = GROWS, GROWS_KV, "Growing Unit Org"
+
+    def upgrade(self, owner, org, app):
+        run = owner.raw("post", f"apps/{app}/upgrade-unit", {"version": "2.0.0"})
+        status = until("the unit's upgrade run finishes", lambda: _run_done(owner, org, run["runId"]), 90)
+        eq(run_apps(status, "failed"), [], "the growing unit's upgrade run failed nothing")
+
+    def owner(self, w):
+        return person(w, "wren")
+
+    def populate(self, w):
+        owner = self.owner(w)
+        grows, grows_kv = self.package, self.kv_package
+        uses = {"kv": {"package": grows_kv, "range": "^1", "version": "1.0.0"}}
+        for package, version, extra in ((grows_kv, "1.0.0", {}), (grows, "1.0.0", {}), (grows, "2.0.0", {"uses": uses})):
+            mpk = pack(owner, w, package, version, kv_component(w, f"{package}-{version}", self.since), extra)
+            published, at = w.registry.publish(mpk)
+            owner.raw("post", "packages/install", {"package": published, "version": at})
+        org = new_org(owner, self.org_name)
+        app = _create(owner, "grows", grows, "1.0.0", org)["appId"]
+        check(not owner.get(f"apps/{app}").get("links"), "the instance of a release that creates no apps has none")
+
+        self.upgrade(owner, org, app)
+        kv = (owner.get(f"apps/{app}").get("links") or {}).get("kv")
+        check(kv, "the upgrade linked no kv")
+        owner.call(app, "relay", {"app": kv, "key": "from-grows", "value": "hello"})
+        until("the instance's write lands in its member",
+              lambda: eq(owner.result(kv, "get", {"key": "from-grows"}), "hello", "the relayed write"))
+        return {"org": org, "app": app, "kv": kv}
+
+    def check(self, w, s):
+        owner = self.owner(w)
+        app, kv = s["app"], s["kv"]
+        eq(_release(owner, app), (self.package, "2.0.0"), "the instance's release")
+        eq(owner.get(f"apps/{app}").get("links"), {"kv": kv}, "the instance's links")
+        member = owner.get(f"apps/{kv}")
+        eq((member.get("name"), member.get("org"), member.get("owner"), _release(owner, kv)),
+           ("grows.kv", s["org"], owner.id, (self.kv_package, "1.0.0")), "the member the upgrade created")
+        eq(owner.result(kv, "get", {"key": "from-grows"}), "hello", "the instance's write in its member")
+        for n in w.members():
+            eq(owner.result(kv, "unitOf", node=n), app, f"the member's unit through node {n}")
+            eq(owner.result(app, "linked", {"name": "kv"}, node=n), kv, f"the instance's `linked` through node {n}")
+
+    def exercise(self, w, s):
+        self.check(w, s)
+
+
+@case
+class AppGainsMembers(UnitGainsMembers):
+    name = "app-gains-members"
+    seeds = ("an instance of a release that creates no apps, upgraded alone (`POST /apps/{app}/upgrade`) to the "
+             "next release, whose `uses` creates a kv: the upgrade creates the kv and links it before the instance moves")
+    package, kv_package, org_name = GROWN, GROWN_KV, "Grown App Org"
+
+    def owner(self, w):
+        return person(w, "ivo")
+
+    def upgrade(self, owner, org, app):
+        owner.raw("post", f"apps/{app}/upgrade", {"version": "2.0.0"})
+
+
 def _delegation_required(f, what):
     """`f()` is refused as a listed method the person has not granted (`DELEGATION_REQUIRED`)."""
     got = decision(f)
@@ -185,11 +260,11 @@ def _free(s):
 class AttachedAppDelegation(DeepCase):
     name = "attached-app-delegation"
     area = "Apps"
-    since = "1.0.0-rc.42"
+    since = "1.0.0-rc.47"
     seeds = ("a booking page whose release `uses` a calendar with `mode = \"attach\"` and the methods it calls as the "
-             "person; its owner attaches their calendar instance (`PUT /apps/{app}/links/calendar`); a member books "
-             "a slot before granting it (on the release that runs it then, the event is booking's own), grants it with their passkey "
-             "(`PUT /apps/{app}/delegations/{target}`) and books one that lands in their own calendar")
+             "person; its owner attaches their calendar instance (`PUT /apps/{app}/links/calendar`); a member's "
+             "booking is refused before they grant it; they grant it with their passkey "
+             "(`PUT /apps/{app}/delegations/{target}`) and book one that lands in their own calendar")
     verifies = ("the attached app (`attached`, the link's row with its release and `inRange`) and the member's grant "
                 "with its methods; booking reaches the attached calendar (`env::linked`) and acts as the member there "
                 "(`env::via`): the member's own events, each one's free slots through every node, and a private "
@@ -210,9 +285,11 @@ class AttachedAppDelegation(DeepCase):
         eq((row.get("app"), row.get("mode"), row.get("inRange")), (cal, "attach", True), "the attached calendar")
         # Only the owner as themselves (`Caller::Account`, a passkey session) sets the slots.
         bran.raw("post", f"apps/{booking}/intents", {"method": "setSlots", "args": {"slots": self.SLOTS}})
-        s = {"org": org, "cal": cal, "booking": [], "mine": [], "app": booking, "slots": self.SLOTS,
+        s = {"org": org, "cal": cal, "mine": [], "app": booking, "slots": self.SLOTS,
              "granted": False}
-        self._book(w, s, self.SLOTS[0], "before the grant")
+        self._ungranted(w, s)
+        _delegation_required(lambda: bree.call(booking, "book", {"at": self.SLOTS[0], "title": "before the grant"}),
+                             "a booking before the grant")
         bree.raw("put", f"apps/{booking}/delegations/{cal}", {})
         s["granted"] = True
         self._book(w, s, self.SLOTS[1], "with the grant")
@@ -224,7 +301,13 @@ class AttachedAppDelegation(DeepCase):
 
     def _book(self, w, s, at, title):
         person(w, "bree").call(s["app"], "book", {"at": at, "title": title})
-        (s["mine"] if s["granted"] else s["booking"]).append({"title": title, "at": at, "private": False})
+        s["mine"].append({"title": title, "at": at, "private": False})
+
+    @staticmethod
+    def _ungranted(w, s):
+        """Waits until an ungranted call is refused, as the grant's removal reaches the node."""
+        until("an ungranted call stops the listed method",
+              lambda: _delegation_required(lambda: person(w, "bree").result(s["app"], "freeSlots"), "bree's free slots"), 90)
 
     @staticmethod
     def _link(bran, s):
@@ -254,10 +337,8 @@ class AttachedAppDelegation(DeepCase):
         eq(bree.result(s["cal"], "myEvents"), s["mine"], "the booking on the new release in bree's calendar")
         bree.raw("delete", f"apps/{s['app']}/delegations/{s['cal']}", approve=False)
         s["granted"] = False
-        until("the grant taken back stops the listed method",
-              lambda: "DELEGATION_REQUIRED" in str(getattr(decision(lambda: bree.result(s["app"], "freeSlots")), "detail", "")), 90)
+        self._ungranted(w, s)
         _delegation_required(lambda: bree.call(s["app"], "book", {"at": self.SLOTS[2], "title": "after the grant"}),
                              "a booking once the grant is taken back")
-        _delegation_required(lambda: bree.result(s["app"], "freeSlots"), "bree's free slots without the grant")
         _delegation_required(lambda: bran.result(s["app"], "freeSlots"), "bran's free slots without a grant")
         self.check(w, s)

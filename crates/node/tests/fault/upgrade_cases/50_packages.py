@@ -111,7 +111,7 @@ class PackageOrigins(DeepCase):
 
     def _read(self, w, s):
         s["read"] = snap(person(w, "ora"), self._path(s))
-        s["origins"] = sorted(o["origin"] for o in s["read"]["origins"])
+        s["origins"] = sorted(o["origin"] for o in items(s["read"], "origins"))
 
     def populate(self, w):
         ora = person(w, "ora")

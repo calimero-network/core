@@ -376,26 +376,35 @@ async fn a_refused_approval_spends_no_export_budget() {
 async fn a_rate_limited_whole_export_keeps_its_approval() {
     let mut w = open(false).await;
     let path = format!("apps/{}/export", w.app);
-    let confirm = step_up(&w.alice, &mut w.alice_pk, &path).await;
-    loop {
-        match export_ref(&w.alice, &w.app, &w.file).await {
-            Ok(_) => {}
-            Err(e) => {
-                assert_eq!(code(&e), (429, "TOO_MANY_EXPORTS".to_owned()), "{e}");
-                break;
-            }
-        }
-    }
-    let send = || {
+    let send = |confirm: &serde_json::Value| {
         let req = Request::new(Method::POST, path.clone()).json(json!({ "confirm": confirm }));
         w.alice.transport().send(req)
     };
-    let refused = send().await.unwrap();
-    assert_eq!(refused.status().as_u16(), 429);
+    // The budget refills a token every two seconds, so a slow runner can see one come back
+    // between emptying it and the whole export; then the approval was spent, and the test
+    // asks for a new one and empties the budget again.
+    let mut refused_with = None;
+    for _ in 0..5 {
+        let confirm = step_up(&w.alice, &mut w.alice_pk, &path).await;
+        loop {
+            match export_ref(&w.alice, &w.app, &w.file).await {
+                Ok(_) => {}
+                Err(e) => {
+                    assert_eq!(code(&e), (429, "TOO_MANY_EXPORTS".to_owned()), "{e}");
+                    break;
+                }
+            }
+        }
+        if send(&confirm).await.unwrap().status().as_u16() == 429 {
+            refused_with = Some(confirm);
+            break;
+        }
+    }
+    let confirm = refused_with.expect("a whole export was refused for the budget");
     let mut status = 429;
     for _ in 0..80 {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        status = send().await.unwrap().status().as_u16();
+        status = send(&confirm).await.unwrap().status().as_u16();
         if status != 429 {
             break;
         }

@@ -23,22 +23,27 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.PendingChange
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `POST /auth/recovery`: the account's recovery code, shown once.
+ * `POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now.
  *
  * @param code 
+ * @param pending 
  */
 @Serializable
 
 data class RecoveryCode (
 
     @SerialName(value = "code")
-    val code: kotlin.String
+    val code: kotlin.String,
+
+    @SerialName(value = "pending")
+    val pending: PendingChange? = null
 
 ) {
 

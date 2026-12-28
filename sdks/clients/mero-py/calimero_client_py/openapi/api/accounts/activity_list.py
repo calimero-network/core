@@ -90,8 +90,10 @@ def sync_detailed(
 ) -> Response[Union[ActivityList, Error]]:
     """What the account's passkeys did
 
-     Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next`
-    is the `cursor` of the next page.
+     Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from
+    cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started,
+    cancelled or applied, recoveries started); there is no email: an account has no contact address, so
+    clients show these. `next` is the `cursor` of the next page.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -127,8 +129,10 @@ def sync(
 ) -> Optional[Union[ActivityList, Error]]:
     """What the account's passkeys did
 
-     Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next`
-    is the `cursor` of the next page.
+     Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from
+    cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started,
+    cancelled or applied, recoveries started); there is no email: an account has no contact address, so
+    clients show these. `next` is the `cursor` of the next page.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -159,8 +163,10 @@ async def asyncio_detailed(
 ) -> Response[Union[ActivityList, Error]]:
     """What the account's passkeys did
 
-     Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next`
-    is the `cursor` of the next page.
+     Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from
+    cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started,
+    cancelled or applied, recoveries started); there is no email: an account has no contact address, so
+    clients show these. `next` is the `cursor` of the next page.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -194,8 +200,10 @@ async def asyncio(
 ) -> Optional[Union[ActivityList, Error]]:
     """What the account's passkeys did
 
-     Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `next`
-    is the `cursor` of the next page.
+     Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from
+    cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started,
+    cancelled or applied, recoveries started); there is no email: an account has no contact address, so
+    clients show these. `next` is the `cursor` of the next page.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 

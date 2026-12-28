@@ -26,6 +26,7 @@ describe('the package root', () => {
       'CalimeroError',
       'LoginRequired',
       'PasskeyUnknownHere',
+      'AdmissionRequired',
       'NotFound',
       'ConfirmRequired',
       'ConfirmCancelled',

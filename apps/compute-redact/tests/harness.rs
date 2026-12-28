@@ -1,5 +1,6 @@
 //! compute-redact on the real engine, with an org of an owner, an admin, two members and a guest.
-//! The harness runs no compute, so a job fails at once: these tests cover who may do what.
+//! The harness places no run on a job node: a test takes the runs a call started and ends each
+//! one with `deliver_compute`, as a node's final would.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -9,7 +10,7 @@ use std::sync::OnceLock;
 use calimero_app_build::{build_component, build_compute_component};
 use calimero_app_engine_wasmtime::WasmtimeEngine;
 use calimero_app_host::Engine;
-use calimero_sdk::testing::{Failure, Org, TestApp};
+use calimero_sdk::testing::{ComputeEnd, Failure, Org, TestApp};
 use serde_json::{json, Value};
 
 /// The test's own target dir (`<target>/tmp`'s parent), so the guest shares its deps.
@@ -72,8 +73,7 @@ fn submit_own(t: &mut TestApp, who: &str, bytes: &[u8]) -> Value {
         .unwrap()
 }
 
-/// Every job `who` may see, page by page through `next`; the harness runs no compute, so a
-/// submitted job fails at once.
+/// Every job `who` may see, page by page through `next`.
 fn all_jobs(t: &mut TestApp, who: &str) -> Vec<Value> {
     let (mut jobs, mut after) = (Vec::new(), Value::Null);
     loop {
@@ -188,4 +188,71 @@ fn jobs_past_one_page_are_all_reachable_through_the_cursor() {
             "a list holds no preview rows"
         );
     }
+}
+
+/// A done run that returned `result` and wrote `outputs`.
+fn done(result: Value, outputs: &[&[u8]]) -> ComputeEnd {
+    ComputeEnd::Done {
+        result,
+        outputs: outputs.iter().map(|o| o.to_vec()).collect(),
+    }
+}
+
+/// Submits a three-row CSV as bob, in parts of two rows, and ends its preview run.
+fn previewed(t: &mut TestApp) -> String {
+    let id = t
+        .as_("bob")
+        .call_with_body("submit", json!({ "rowsPerPart": 2 }), b"name\nJane\nJo\nJim\n")
+        .unwrap();
+    let [preview] = <[_; 1]>::try_from(t.take_compute_starts()).unwrap();
+    assert_eq!(preview.method, "preview");
+    assert_eq!(preview.args["job"], id);
+    let result = json!({
+        "header": ["name"], "rows": [["a"], ["b"], ["c"]], "total_rows": "3", "cells": "3",
+    });
+    t.deliver_compute(&preview.run, done(result, &[])).unwrap();
+    id.as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_job_runs_its_preview_then_one_run_per_part_and_ends_done() {
+    let mut t = app_with_policy();
+    let id = previewed(&mut t);
+
+    let parts = t.take_compute_starts();
+    let rows: Vec<_> = parts.iter().map(|p| (p.method.as_str(), p.args["start"].clone())).collect();
+    assert_eq!(rows, [("redact", json!(0)), ("redact", json!(2))]);
+    let job = t.as_("bob").view("job", json!({ "id": id })).unwrap();
+    assert_eq!(job["parts"][0]["status"], "running");
+    assert_eq!(job["parts"][1]["status"], "running");
+
+    for (i, part) in parts.iter().enumerate() {
+        let output = format!("name\nx{i}\n");
+        let result = json!({ "rows": "2", "cells": "2" });
+        t.deliver_compute(&part.run, done(result, &[output.as_bytes()])).unwrap();
+    }
+    let job = t.as_("bob").view("job", json!({ "id": id })).unwrap();
+    assert_eq!(job["status"], "done");
+    let kept = job["parts"][1]["output"].as_str().unwrap();
+    let kept = calimero_sdk::BlobRef::parse(kept).unwrap();
+    assert_eq!(t.file(&kept).unwrap(), b"name\nx1\n");
+    assert!(t.active_compute_runs().is_empty());
+}
+
+#[test]
+fn a_failed_part_fails_its_job_and_the_next_job_still_starts() {
+    let mut t = app_with_policy();
+    let id = previewed(&mut t);
+    let parts = t.take_compute_starts();
+    let fuel = ComputeEnd::Failed {
+        reason: "fuel".to_owned(),
+    };
+    t.deliver_compute(&parts[0].run, fuel).unwrap();
+    let job = t.as_("bob").view("job", json!({ "id": id })).unwrap();
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["reason"], "fuel");
+
+    submit_own(&mut t, "bob", b"name\nJane\n");
+    let [next] = <[_; 1]>::try_from(t.take_compute_starts()).unwrap();
+    assert_eq!(next.method, "preview");
 }

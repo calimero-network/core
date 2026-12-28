@@ -28,7 +28,12 @@ async fn presence_reaches_every_node_and_expires() {
 
     let _ = alice
         .apps()
-        .presence_publish(&app, 1, Some(Some(hex::encode(b"cursor:3")).as_deref()))
+        .presence_publish(
+            &app,
+            1,
+            Some(Some(hex::encode(b"cursor:3")).as_deref()),
+            None,
+        )
         .await
         .unwrap();
     let (_, kind, d) = tokio::time::timeout(Duration::from_secs(5), stream.next())
@@ -57,13 +62,13 @@ async fn presence_reaches_every_node_and_expires() {
     // An older seq does not win; a retract shows alice leaving.
     let _ = alice
         .apps()
-        .presence_publish(&app, 0, Some(Some(hex::encode(b"stale")).as_deref()))
+        .presence_publish(&app, 0, Some(Some(hex::encode(b"stale")).as_deref()), None)
         .await
         .map(wire)
         .unwrap();
     let _ = alice
         .apps()
-        .presence_publish(&app, 2, Some(None))
+        .presence_publish(&app, 2, Some(None), None)
         .await
         .unwrap();
     let (_, _, d) = tokio::time::timeout(Duration::from_secs(5), stream.next())
@@ -79,7 +84,7 @@ async fn presence_reaches_every_node_and_expires() {
     // Heartbeats keep an entry alive past the TTL on every node; silence ends it.
     let _ = alice
         .apps()
-        .presence_publish(&app, 3, Some(Some(hex::encode(b"here")).as_deref()))
+        .presence_publish(&app, 3, Some(Some(hex::encode(b"here")).as_deref()), None)
         .await
         .map(wire)
         .unwrap();
@@ -87,7 +92,7 @@ async fn presence_reaches_every_node_and_expires() {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let _ = alice
             .apps()
-            .presence_publish(&app, 3, Some(Some(hex::encode(b"here")).as_deref()))
+            .presence_publish(&app, 3, Some(Some(hex::encode(b"here")).as_deref()), None)
             .await
             .unwrap();
     }

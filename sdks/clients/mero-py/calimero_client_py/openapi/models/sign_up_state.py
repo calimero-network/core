@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..models.sign_up import SignUp
+from typing import Union
 
 T = TypeVar("T", bound="SignUpState")
 
@@ -14,19 +15,23 @@ T = TypeVar("T", bound="SignUpState")
 @_attrs_define
 class SignUpState:
     """The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new
-    account, and whether one is required.
+    account, and whether one is required. `deploymentRequired` (`deployments` only, left out otherwise): a sign-up names
+    a deployment whose sign-up setting admits it (`register/begin { deployment }`), or carries an invite.
 
         Attributes:
-            policy (SignUp): The cluster's sign-up policy.
+            policy (SignUp): The cluster's sign-up policy. `deployments`: a sign-up through a deployment whose own setting
+                admits it, or with an invite.
             org_invites (bool):
             sign_up_invites (bool):
             invite_required (bool):
+            deployment_required (Union[Unset, bool]):
     """
 
     policy: SignUp
     org_invites: bool
     sign_up_invites: bool
     invite_required: bool
+    deployment_required: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -38,6 +43,8 @@ class SignUpState:
 
         invite_required = self.invite_required
 
+        deployment_required = self.deployment_required
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -48,6 +55,8 @@ class SignUpState:
                 "inviteRequired": invite_required,
             }
         )
+        if deployment_required is not UNSET:
+            field_dict["deploymentRequired"] = deployment_required
 
         return field_dict
 
@@ -62,11 +71,14 @@ class SignUpState:
 
         invite_required = d.pop("inviteRequired")
 
+        deployment_required = d.pop("deploymentRequired", UNSET)
+
         sign_up_state = cls(
             policy=policy,
             org_invites=org_invites,
             sign_up_invites=sign_up_invites,
             invite_required=invite_required,
+            deployment_required=deployment_required,
         )
 
         sign_up_state.additional_properties = d

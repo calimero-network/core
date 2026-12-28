@@ -134,6 +134,7 @@ Each patch only adds; nothing existing changes.
 | 1.0.7 | `jobs.resume`: a new job from a failed or cancelled one, its done steps inherited, by its submitter or the app's owner |
 | 1.0.8 | `files.join`: one new file of files the app holds, made without reading a byte; the parts are consumed |
 | 1.1.0 | `rebuild.put`, `delete` and `add` answer `result<_, limit-exceeded>`, as `storage`'s `-checked` writes do; a declared hard cutover, but components built on 1.0.z still install and run; only an import of `rebuild@1.0.z` is refused |
+| 1.1.1 | `events.emit-to-visitors`: an event only the public link visitors it names hear ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)); refused until the cluster version brings `visitorEvents` |
 | 1.2.0 | The `search` interface is gone: full-text search moved to Confidential Docs, and a component importing `calimero:app/search` at any version is refused at install; components built on 1.1.z or 1.0.z without it still install and run (1.0.z without `rebuild`); a declared hard cutover |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`

@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+pub mod account_page;
 pub mod action_streams;
 pub mod api;
 pub mod app;
@@ -28,6 +29,7 @@ pub mod backup;
 pub mod cluster_key;
 pub mod compile;
 pub mod component;
+pub mod connections;
 pub mod consent_page;
 mod egress;
 pub mod error;
@@ -180,6 +182,11 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         ),
         api::router(Arc::clone(&node)),
     );
+    // Envelope requests timed whole, outside the envelope (`metrics::sealed`).
+    let app = tower::Layer::layer(
+        &axum::middleware::from_fn_with_state(Arc::clone(&node.transport), metrics::sealed),
+        app,
+    );
     // Browser apps on the configured origins (the same ones passkeys are bound
     // to) may reach the node. Outermost, so a preflight is answered before the
     // sealed envelope sees it; what travels sealed needs no header of its own.
@@ -188,6 +195,11 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
     // CORS: no other origin reads it or posts to it from a script.
     let app = tower::Layer::layer(
         &axum::middleware::from_fn_with_state(Arc::clone(&node), consent_page::layer),
+        app,
+    );
+    // The account page, like the consent page, in the clear on the node's own origin and outside CORS.
+    let app = tower::Layer::layer(
+        &axum::middleware::from_fn_with_state(Arc::clone(&node), account_page::layer),
         app,
     );
     // Public views, in the clear and outside CORS: anyone reads one, a browser's `<img>`
@@ -201,17 +213,16 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         &axum::middleware::from_fn_with_state(Arc::clone(&node), app_host::layer),
         app,
     );
+    // Outermost: on a connection past the clients' share, before anything is served to one.
+    let app = tower::Layer::layer(&axum::middleware::from_fn(connections::keep_reserve), app);
     crate::metrics::mark_started();
-    let stop = shutdown.clone();
-    let server = tokio::spawn(async move {
-        let svc = axum::ServiceExt::<axum::extract::Request>::into_make_service(app);
-        if let Err(e) = axum::serve(listener, svc)
-            .with_graceful_shutdown(async move { stop.cancelled().await })
-            .await
-        {
-            warn!(error = %e, "server stopped");
-        }
-    });
+    let server = tokio::spawn(connections::serve(
+        listener,
+        app,
+        connections::live_shares(&node, shutdown.clone()),
+        connections::Waits::default(),
+        shutdown.clone(),
+    ));
 
     // Metrics for a scraper, in plain HTTP on their own address (opt-in).
     let metrics_addr = match node.config.metrics_listen {

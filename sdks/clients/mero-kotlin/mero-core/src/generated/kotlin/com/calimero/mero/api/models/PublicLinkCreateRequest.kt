@@ -35,6 +35,7 @@ import kotlinx.serialization.Contextual
  * @param label 
  * @param expiresAt 
  * @param ratePerMinute 
+ * @param maxBodyBytes 
  * @param confirm 
  */
 @Serializable
@@ -49,6 +50,9 @@ data class PublicLinkCreateRequest (
 
     @SerialName(value = "ratePerMinute")
     val ratePerMinute: kotlin.Long? = null,
+
+    @SerialName(value = "maxBodyBytes")
+    val maxBodyBytes: kotlin.Long? = null,
 
     @SerialName(value = "confirm")
     val confirm: Confirm? = null

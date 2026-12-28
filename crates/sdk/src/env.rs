@@ -86,6 +86,12 @@ pub enum Audience {
     Org,
     /// The admins of the app's org.
     OrgAdmins,
+    /// These public link visitors, by key (`Caller::Visitor::key`, 64 lowercase hex), at most
+    /// 1,000. Only they hear it, on the instance's `/events` stream; no member does. A node
+    /// takes it once the cluster version brings `visitorEvents`; before, `emit` answers the
+    /// `Emit` error
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    Visitors(Vec<String>),
 }
 
 /// A timer tick, in milliseconds since the epoch.
@@ -195,7 +201,13 @@ pub fn unique_id() -> String {
     backend::unique_id()
 }
 
-/// The wall clock in milliseconds since the epoch. Logged runs see the entry's timestamp.
+/// The time in milliseconds since the epoch, as the run sees it: a logged run (a call, a timer,
+/// `init`, an xcall delivery) sees its entry's timestamp, and a view the timestamp of the newest
+/// entry applied where it reads, not the time of the request, so on an app nobody wrote to lately
+/// a view's "now" can be hours old
+/// ([Time and randomness](https://calimero-network.github.io/core/protocol/execution/#time-and-randomness)).
+/// A view that judges something against the present (an expiry, opening hours) can take the
+/// client's clock as an argument, or answer the deadline for the client to compare.
 pub fn time_now() -> u64 {
     backend::time_now_ms().unwrap_or_else(|| {
         SystemTime::now()

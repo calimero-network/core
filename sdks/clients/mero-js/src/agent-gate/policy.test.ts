@@ -97,6 +97,36 @@ describe('an agent quote verifier', () => {
   });
 });
 
+describe('an agent policy with firmware pairs', () => {
+  const real = { mrtd: hex(td.mrTd).toUpperCase(), rtmr0: hex(td.rtMr0) };
+  const other = { mrtd: 'c'.repeat(96), rtmr0: 'd'.repeat(96) };
+  // Legacy lists that match nothing, so only the pairs can admit the quote.
+  const paired = (allowed_firmware: unknown) =>
+    ({ ...policy(), allowed_mrtd: ['e'.repeat(96)], allowed_rtmr0: [], allowed_firmware }) as AgentPolicy;
+  const verifier = (p: AgentPolicy) =>
+    agentQuoteVerifier(p, { dcapVerify: genuine, fetchCollateral: async () => CURRENT, now: () => AT });
+
+  it('admits either listed pair', async () => {
+    await expect(verifier(paired([other, real]))(args())).resolves.toBe(true);
+    await expect(verifier(paired([real, other]))(args())).resolves.toBe(true);
+  });
+
+  it('refuses a mixed pair', async () => {
+    const mixed = [
+      { mrtd: real.mrtd, rtmr0: other.rtmr0 },
+      { mrtd: other.mrtd, rtmr0: real.rtmr0 },
+    ];
+    await expect(verifier({ ...policy(), allowed_firmware: mixed })(args())).rejects.toThrow('not an image');
+  });
+
+  it('refuses an empty or malformed list, never falling back to the legacy lists', () => {
+    const bad = [undefined, null, [], 'nope', [{ mrtd: real.mrtd }], [[real.mrtd, real.rtmr0]], [{ ...real, rtmr0: 'ab' }]];
+    for (const firmware of bad) {
+      expect(() => verifier({ ...policy(), allowed_firmware: firmware } as AgentPolicy)).toThrow('allowed_firmware');
+    }
+  });
+});
+
 describe('a signed agent policy', () => {
   const kms = {
     body: readFileSync(sealedFixture('mero-kms-v2.3.87.kms-attestation-policy.json'), 'utf8'),

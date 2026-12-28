@@ -71,7 +71,10 @@ env::emit(Event::Booked { id, room_id, start }, Audience::All)?;
 
 `env::emit(event, audience)` takes an `#[app::event]` value;
 `env::emit_raw(name, &data, audience)` takes any serde value. `Audience` is
-`All`, `Caller`, `Accounts(Vec<String>)`, `Team(id)`, `Org` or `OrgAdmins`.
+`All`, `Caller`, `Accounts(Vec<String>)`, `Team(id)`, `Org`, `OrgAdmins` or
+`Visitors(Vec<String>)`: public link visitors by key (`Caller::Visitor::key`), whom
+no other audience reaches; `Caller` in a visitor's run means that visitor
+([Events addressed to visitors](/protocol/reads/#events-addressed-to-visitors)).
 Events are delivered once the entry commits. See [Events](/build/guides/events/).
 
 ## Cross-app calls

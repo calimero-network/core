@@ -23,6 +23,7 @@ class PublicLinkCreateBody:
         label (Union[Unset, str]):
         expires_at (Union[Unset, int]):
         rate_per_minute (Union[Unset, int]):
+        max_body_bytes (Union[Unset, int]):
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
     """
@@ -30,6 +31,7 @@ class PublicLinkCreateBody:
     label: Union[Unset, str] = UNSET
     expires_at: Union[Unset, int] = UNSET
     rate_per_minute: Union[Unset, int] = UNSET
+    max_body_bytes: Union[Unset, int] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -40,6 +42,8 @@ class PublicLinkCreateBody:
         expires_at = self.expires_at
 
         rate_per_minute = self.rate_per_minute
+
+        max_body_bytes = self.max_body_bytes
 
         confirm: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.confirm, Unset):
@@ -54,6 +58,8 @@ class PublicLinkCreateBody:
             field_dict["expiresAt"] = expires_at
         if rate_per_minute is not UNSET:
             field_dict["ratePerMinute"] = rate_per_minute
+        if max_body_bytes is not UNSET:
+            field_dict["maxBodyBytes"] = max_body_bytes
         if confirm is not UNSET:
             field_dict["confirm"] = confirm
 
@@ -70,6 +76,8 @@ class PublicLinkCreateBody:
 
         rate_per_minute = d.pop("ratePerMinute", UNSET)
 
+        max_body_bytes = d.pop("maxBodyBytes", UNSET)
+
         _confirm = d.pop("confirm", UNSET)
         confirm: Union[Unset, Confirm]
         if isinstance(_confirm, Unset):
@@ -81,6 +89,7 @@ class PublicLinkCreateBody:
             label=label,
             expires_at=expires_at,
             rate_per_minute=rate_per_minute,
+            max_body_bytes=max_body_bytes,
             confirm=confirm,
         )
 

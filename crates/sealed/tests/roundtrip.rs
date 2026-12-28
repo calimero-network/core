@@ -226,6 +226,17 @@ async fn a_session_opens_at_the_current_paths() {
     );
 }
 
+/// `envelope` names the two envelope paths and nothing else, so the node's metrics time
+/// sealed exchanges and handshakes apart from plain requests.
+#[tokio::test]
+async fn envelope_names_the_handshake_and_the_exchange_only() {
+    let (_url, transport, _h) = serve(SealedOptions::default()).await;
+    assert_eq!(transport.envelope("/sealed/handshake"), Some("handshake"));
+    assert_eq!(transport.envelope("/sealed"), Some("exchange"));
+    for plain in ["/sealed/v2", "/sealed/v2/handshake", "/apps", "/"] {
+        assert_eq!(transport.envelope(plain), None, "{plain}");
+    }
+}
 #[tokio::test]
 async fn request_and_response_round_trip() {
     let (url, transport, _h) = serve(SealedOptions::default()).await;
@@ -451,6 +462,19 @@ async fn an_identified_session_names_its_caller() {
         let v: serde_json::Value = peer.execute(req).await.unwrap().json().await.unwrap();
         assert_eq!(v["peer"], hex::encode(me.public_key()));
     }
+
+    let unproven = || transport.metrics().unproven.load(Ordering::Relaxed);
+    assert_eq!(unproven(), 0);
+    let of_another_cluster = Client::identified_as(
+        url.clone(),
+        http.clone(),
+        Arc::new(Known(transport.public_key())),
+        me.static_key(),
+        PeerProofKey::new([8; 32]),
+    );
+    let req = http.get(url.join("caller").unwrap()).build().unwrap();
+    let _served = of_another_cluster.execute(req).await.unwrap();
+    assert_eq!(unproven(), 1);
 
     let anonymous = Client::with_key(url.clone(), http.clone(), transport.public_key());
     let req = http.get(url.join("caller").unwrap()).build().unwrap();

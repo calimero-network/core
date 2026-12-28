@@ -229,8 +229,16 @@ async fn an_unseen_instance_answers_as_a_missing_one() {
         ),
         (
             "transfer",
-            said(bob.apps().transfer(&app, "alice", Some(&mut bpk)).await),
-            said(bob.apps().transfer(missing, "alice", Some(&mut bpk)).await),
+            said(
+                bob.apps()
+                    .transfer(&app, "alice", None, Some(&mut bpk))
+                    .await,
+            ),
+            said(
+                bob.apps()
+                    .transfer(missing, "alice", None, Some(&mut bpk))
+                    .await,
+            ),
         ),
         (
             "move",

@@ -128,8 +128,9 @@ pub trait Transport: Send + Sync + 'static {
 
     /// Send several groups' heartbeats to node `target` as one message
     /// ([`Batcher`]); the answers come back in order, one per item. `Err`
-    /// means the batch as a whole was not answered: the batcher then sends
-    /// each item on its own. By default each goes on its own already.
+    /// means the target does not take batches, or answered another number of items:
+    /// the batcher then sends each item on its own. A batch refused, or that
+    /// did not arrive, is an `Err` for each item instead. By default each goes on its own already.
     fn send_batch(
         &self,
         target: NodeId,
@@ -335,10 +336,10 @@ impl Batcher {
             .unwrap_or_else(|_| Err("the heartbeat batch was dropped".to_owned()))
     }
 
-    /// Send one batch and hand each group its answer. A batch the peer did
-    /// not answer as a whole (unreachable, refused, the wrong number of
-    /// answers) is sent again item by item, so every group gets its own
-    /// answer or its own error, as without batching.
+    /// Send one batch and hand each group its answer. A batch the transport
+    /// fails as a whole ([`Transport::send_batch`]) or answers with the wrong
+    /// number of answers is sent again item by item, so every group gets its
+    /// own answer or its own error, as without batching.
     async fn send(self: Arc<Self>, target: NodeId, addr: String, items: Vec<Queued>) {
         let requests = items
             .iter()
@@ -526,7 +527,8 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         option: RPCOption,
     ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
         // A heartbeat (nothing to append) joins the peer's batch; entries
-        // always go on their own.
+        // always go on their own, and their round is timed (`timings::APPEND`).
+        let started = (!rpc.entries.is_empty()).then(std::time::Instant::now);
         let send = async {
             if rpc.entries.is_empty() {
                 answered(
@@ -541,6 +543,9 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         let answer = self
             .within(RPCTypes::AppendEntries, option.hard_ttl(), send)
             .await?;
+        if let Some(started) = started {
+            crate::timings::APPEND.observe(started.elapsed());
+        }
         match answer {
             RpcResponse::Append(r) => Ok(r.map_err(Into::into)),
             _ => Err(unexpected()),

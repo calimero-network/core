@@ -118,15 +118,16 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_CLUSTER_IDENTITY")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cluster_identity: Option<String>,
-    /// With `--job-node`: how many compute runs it takes at once [default: 2].
+    /// With `--job-node`: how many compute runs it takes at once [default: 8].
     #[arg(long, env = "MEROD_JOB_SLOTS")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_slots: Option<usize>,
     /// How many milliseconds an access check may reuse a recent system
-    /// read-index round instead of running its own [default: 0]. Zero keeps a
-    /// round per newly-arrived request, so a revocation takes effect at once. A
-    /// non-zero value is the maximum a revocation may lag on a replica that has
-    /// not yet applied it; set it only to a bound your governance accepts.
+    /// read-index round instead of running its own [default: 50]. A non-zero
+    /// value is the maximum a revocation may lag on a replica that has not yet
+    /// applied it; a refusal is judged again on a round of its own, so a grant
+    /// or a new key is honoured at once. Zero keeps a round per newly-arrived
+    /// request, so a revocation takes effect the moment it commits.
     #[arg(long, env = "MEROD_SYS_READ_LEASE_MS")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sys_read_lease_ms: Option<u64>,

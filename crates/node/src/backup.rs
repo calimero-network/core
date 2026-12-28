@@ -85,7 +85,8 @@ pub struct BackupReport {
     /// backed up none of them.
     pub skipped: Vec<String>,
     /// The groups whose backup is behind what the node applied: the snapshot asked for did
-    /// not come in time, so the one before it was taken (or none was there).
+    /// not come in time, so the one before it was taken (or none was there), or the node still
+    /// gets its first copy of the app.
     pub behind: Vec<BehindGroup>,
 }
 

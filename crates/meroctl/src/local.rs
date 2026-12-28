@@ -7,7 +7,7 @@
 //! `compute run` runs one compute method alone, as a job node would.
 
 use std::io::Write as _;
-use std::net::TcpStream;
+use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -28,6 +28,8 @@ const STATE_FILE: &str = "meroctl-local.json";
 /// What a cluster was made with, kept across `down` and `up`: its node count
 /// and Docker volume.
 const CLUSTER_FILE: &str = "cluster.json";
+/// The operator key file `merod local --job-nodes` writes in its state directory.
+const OPERATOR_KEY_FILE: &str = "operator.key";
 /// A new cluster's nodes.
 const DEFAULT_NODES: u16 = 1;
 const READY_TIMEOUT: Duration = Duration::from_secs(180);
@@ -38,7 +40,7 @@ pub struct ClusterArgs {
     /// the count the cluster in `--dir` was made with. Core's own tests run 3.
     #[arg(long)]
     pub nodes: Option<u16>,
-    /// Node i listens on base-port + i (127.0.0.1 only).
+    /// Node i listens on base-port + i (localhost only).
     #[arg(long, default_value_t = 2500)]
     pub base_port: u16,
     /// Where the cluster keeps its state, kept across restarts (default:
@@ -76,6 +78,12 @@ pub struct ClusterArgs {
     /// `{label}.{domain}` (default `localhost`). Kept in `--dir`.
     #[arg(long, value_name = "DOMAIN")]
     pub apps_domain: Option<String>,
+    /// Job nodes to start beside the nodes, so the cluster runs its apps' compute methods
+    /// (default 0, or what the cluster in `--dir` was made with). A new cluster then gets an
+    /// operator key, which `ops` commands against it use without `--operator-key-file`.
+    /// Kept in `--dir`.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(0..=8))]
+    pub job_nodes: Option<u16>,
 }
 
 fn default_image() -> String {
@@ -154,6 +162,9 @@ struct State {
     urls: Vec<String>,
     ops_token: String,
     log: PathBuf,
+    /// The cluster's operator key (a 32-byte seed, hex), when it was made with job nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operator_key_file: Option<PathBuf>,
 }
 
 /// What a cluster in a state directory was made with (`cluster.json`).
@@ -167,6 +178,29 @@ struct Made {
     /// Its browser settings, given once and kept for the next `up`.
     #[serde(flatten)]
     web: Web,
+    /// Its job nodes, given once and kept for the next `up`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    job_nodes: u16,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_zero(n: &u16) -> bool {
+    *n == 0
+}
+
+/// The job nodes `up` starts: `--job-nodes`, else what the cluster kept in `dir` was made with
+/// (`--fresh` keeps nothing).
+fn job_nodes(a: &ClusterArgs, dir: &Path) -> u16 {
+    a.job_nodes.unwrap_or_else(|| {
+        if a.fresh {
+            0
+        } else {
+            made(dir).map_or(0, |m| m.job_nodes)
+        }
+    })
 }
 
 /// The browser settings `up` passes to `merod local`: `--origins`, `--rp-id`
@@ -260,14 +294,17 @@ impl Drop for Started {
 
 fn urls(nodes: u16, base_port: u16) -> Vec<String> {
     (1..=nodes)
-        .map(|i| format!("http://127.0.0.1:{}/", base_port + i))
+        .map(|i| format!("http://localhost:{}/", base_port + i))
         .collect()
 }
 
+/// Whether a node of this cluster answers on its port; nodes listen on the loopback address.
 fn listening(url: &str) -> bool {
-    let addr = url.trim_start_matches("http://").trim_end_matches('/');
+    let Some(port) = url::Url::parse(url).ok().and_then(|u| u.port()) else {
+        return false;
+    };
     TcpStream::connect_timeout(
-        &addr.parse().expect("127.0.0.1:port"),
+        &(Ipv4Addr::LOCALHOST, port).into(),
         Duration::from_millis(300),
     )
     .is_ok()
@@ -332,6 +369,10 @@ pub fn up(a: &ClusterArgs, home: &Home, own: bool) -> eyre::Result<(Value, Optio
     let web = web(a, &dir);
     let registry = home.registry_url(a.registry_url.as_deref());
     let mut local = merod_local_args(a, &registry, nodes, &token, &web);
+    let job_nodes = job_nodes(a, &dir);
+    if job_nodes > 0 {
+        local.extend(["--job-nodes".into(), job_nodes.to_string()]);
+    }
     // The release's image unless `--local` (or MEROD) asks for a `merod` binary:
     // only Docker is needed, on Linux and macOS alike.
     let docker = !a.local && std::env::var_os("MEROD").is_none();
@@ -345,6 +386,7 @@ pub fn up(a: &ClusterArgs, home: &Home, own: bool) -> eyre::Result<(Value, Optio
         nodes,
         volume: docker.then_some(volume.clone()),
         web,
+        job_nodes,
     };
     std::fs::write(dir.join(CLUSTER_FILE), serde_json::to_string_pretty(&kept)?)?;
     let out = std::fs::File::create(&log)?;
@@ -407,12 +449,13 @@ pub fn up(a: &ClusterArgs, home: &Home, own: bool) -> eyre::Result<(Value, Optio
             })?;
         (Some(child.id()), None, Some(child))
     };
-    let state = State {
+    let mut state = State {
         pid,
         container,
         urls: urls.clone(),
         ops_token: token,
         log: log.clone(),
+        operator_key_file: None,
     };
     write_private(
         &dir.join(STATE_FILE),
@@ -444,6 +487,11 @@ pub fn up(a: &ClusterArgs, home: &Home, own: bool) -> eyre::Result<(Value, Optio
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+    state.operator_key_file = operator_key_file(&dir, state.container.as_deref())?;
+    write_private(
+        &dir.join(STATE_FILE),
+        &serde_json::to_string_pretty(&state)?,
+    )?;
     if new_cluster {
         for url in &urls {
             home.save_session(url, None)?;
@@ -482,10 +530,49 @@ fn describe(dir: &Path, state: &State, running: bool) -> Value {
         "node": NODE,
         "urls": state.urls,
         "opsToken": state.ops_token,
+        "operatorKeyFile": state.operator_key_file,
         "dir": dir,
         "log": state.log,
         "docker": state.container,
     })
+}
+
+/// The operator key file `merod local` wrote, once the cluster is up: in the state directory
+/// for a binary (`cluster/operator.key`); for the image, copied out of its volume to
+/// `operator.key` beside it, owner-only. None for a cluster made without one.
+fn operator_key_file(dir: &Path, container: Option<&str>) -> eyre::Result<Option<PathBuf>> {
+    let Some(name) = container else {
+        let file = dir.join("cluster").join(OPERATOR_KEY_FILE);
+        return Ok(file.exists().then_some(file));
+    };
+    let file = dir.join(OPERATOR_KEY_FILE);
+    let copied = Command::new("docker")
+        .args(["cp", &format!("{name}:/data/cluster/{OPERATOR_KEY_FILE}")])
+        .arg(&file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !copied {
+        return Ok(None);
+    }
+    calimero_utils_fs::restrict_existing_to_owner(&file)?;
+    Ok(Some(file))
+}
+
+/// The operator key file of the cluster `local up` runs from the default state directory, if
+/// `url` is one of its nodes: what `ops` commands use without `--operator-key-file`.
+#[must_use]
+pub fn operator_key_file_for(home: &Home, url: &str) -> Option<PathBuf> {
+    let state = read_state(&default_dir(home))?;
+    let same = |u: &String| u.trim_end_matches('/') == url.trim_end_matches('/');
+    state
+        .urls
+        .iter()
+        .any(same)
+        .then_some(state.operator_key_file)
+        .flatten()
+        .filter(|f| f.exists())
 }
 
 /// Stop what `up` started from `dir`; nothing to stop is not an error.
@@ -845,6 +932,7 @@ mod tests {
             nodes,
             volume: volume.map(str::to_owned),
             web: Web::default(),
+            job_nodes: 0,
         };
         std::fs::write(
             dir.join(CLUSTER_FILE),
@@ -947,6 +1035,7 @@ mod tests {
                 nodes: 1,
                 volume: None,
                 web: first.clone(),
+                job_nodes: 0,
             })
             .unwrap(),
         )

@@ -414,6 +414,11 @@ impl Sessions {
         Ok((session.keys.clone(), session.expires, session.peer))
     }
 
+    /// Whether the handshake that opened `id` proved its caller a node of the cluster.
+    pub fn is_proven(&self, id: &SessionId) -> bool {
+        self.identified.contains_key(id)
+    }
+
     /// Record a request id as used. Called only once the request opened, so a
     /// forged request cannot spend an id its client has yet to use.
     pub fn admit(&mut self, id: &SessionId, request_id: u64, now: Instant) -> Result<(), Refusal> {

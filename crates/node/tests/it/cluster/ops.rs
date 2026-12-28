@@ -43,6 +43,57 @@ async fn a_quota_post_changes_only_what_it_names() {
     assert_eq!(ops.ops().quotas_get().await.map(wire).unwrap(), q);
 }
 
+/// How many of `n` organizations `who` makes before one is refused `QUOTA_EXCEEDED`.
+async fn orgs_made(who: &Client, n: usize) -> usize {
+    for i in 0..n {
+        if let Err(e) = who.orgs().create(&format!("Org {i}"), None, None).await {
+            assert_eq!(e.code(), Some("QUOTA_EXCEEDED"), "{e}");
+            return i;
+        }
+    }
+    n
+}
+
+/// `POST /ops/quotas { org: "account:{id}", maxOrgs }` raises one account's bound on its
+/// organizations alone, and cleared the account keeps what it made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_accounts_own_bound_on_its_organizations() {
+    let c = Cluster::start(3).await;
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let (alice, _alice_pk) = signed_up(&c, 1, "alice").await;
+    let (bob, _bob_pk) = signed_up(&c, 2, "bob").await;
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let payer = format!("account:{alice_id}");
+    let set = |body: Value| harness::ops_signed(&ops, "ops/quotas", body);
+    let _ok = set(json!({ "maxOrgsPerAccount": 2 })).await.unwrap();
+    let _ok = set(json!({ "org": payer, "maxOrgs": 4 })).await.unwrap();
+    let q = ops.ops().quotas_get().await.map(wire).unwrap();
+    assert_eq!(q["orgs"][&payer], json!({ "maxOrgs": 4 }), "{q}");
+    assert_eq!(q["maxOrgsPerAccount"], json!(2), "{q}");
+    let e = set(json!({ "org": payer, "maxAppsPerAccount": 1 }))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("UNKNOWN_QUOTA"), "{e}");
+
+    assert_eq!(orgs_made(&alice, 6).await, 4);
+    assert_eq!(orgs_made(&bob, 6).await, 2);
+
+    // Cleared: alice keeps her four, and makes none past the cluster's two.
+    let _ok = set(json!({ "org": payer, "maxOrgs": null })).await.unwrap();
+    let q = ops.ops().quotas_get().await.map(wire).unwrap();
+    assert!(q["orgs"].get(&payer).is_none(), "{q}");
+    let owned = alice.auth().me().await.map(wire).unwrap()["orgs"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(owned, 4);
+    assert_eq!(orgs_made(&alice, 1).await, 0);
+}
+
 /// `--ops-token-sha256`: the node holds only the token's hash, and the token
 /// (not the hash) opens the Ops API; and its Prometheus metrics.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

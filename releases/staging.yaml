@@ -12,9 +12,9 @@ environment: staging
 manager: https://manager.staging.cloud.calimero.network
 frozen: null
 platform:
-  core: "1.0.0-rc.46"
-  build: "rc.46"
-  mero_tee: "2.3.173"
+  core: "1.0.0-rc.47"
+  build: "rc.47"
+  mero_tee: "2.3.174"
 rings:
   candidate: platform
   production-line: production

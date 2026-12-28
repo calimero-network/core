@@ -474,6 +474,37 @@ describe('apps, orgs, teams, invites', () => {
     expect(client.orgs.teamCreate).toHaveBeenCalledWith({ org: 'org-1', name: 'design', join: 'invite', parent: undefined });
   });
 
+  it('reads every page of an org: its members, their capabilities and metadata, and their apps', async () => {
+    // `GET /orgs/{org}` answers its members a page at a time (the caller on every page);
+    // teams and settings come whole on each.
+    const page = (members: string[], next: string | null) => ({
+      orgId: 'org-1',
+      teams: { t1: { name: 'design' } },
+      members: Object.fromEntries(['me', ...members].map((m) => [m, 'member'])),
+      capabilities: Object.fromEntries(members.map((m) => [m, 1])),
+      memberMetadata: Object.fromEntries(members.map((m) => [m, { name: m }])),
+      allApps: members,
+      releaseApprovers: [],
+      publishes: [],
+      newWorkStopped: null,
+      next,
+    });
+    const get = vi.fn(async ({ cursor }: { org: string; cursor?: string }) =>
+      cursor === undefined ? page(['a', 'b'], 'b') : page(['c'], null),
+    );
+    const client = fakeClient({}, { orgs: { get } });
+    const { result } = renderHook(() => useOrg('org-1'), { wrapper: wrapper(client) });
+    await waitFor(() => expect(result.current.data).not.toBeNull());
+    const org = result.current.data!;
+    expect(Object.keys(org.members).sort()).toEqual(['a', 'b', 'c', 'me']);
+    expect(org.capabilities).toEqual({ a: 1, b: 1, c: 1 });
+    expect(Object.keys(org.memberMetadata).sort()).toEqual(['a', 'b', 'c']);
+    expect(org.allApps).toEqual(['a', 'b', 'c']);
+    expect(org.teams).toEqual({ t1: { name: 'design' } });
+    expect(org.next).toBeNull();
+    expect(get.mock.calls.map(([args]) => args.cursor)).toEqual([undefined, 'b']);
+  });
+
   it('mints an invite link that carries the token in the fragment', async () => {
     const client = fakeClient();
     const { result } = renderHook(() => useCreateInvite(), { wrapper: wrapper(client) });

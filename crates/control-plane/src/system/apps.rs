@@ -98,7 +98,7 @@ const NODE_NAMED_TWICE: Rejection =
 /// The command names a bundle the directory does not hold.
 const UNKNOWN_BUNDLE: Rejection = Rejection::new(RejectionKind::Rejected, "unknown bundle");
 /// An app of that id exists already.
-const APP_EXISTS: Rejection = Rejection::new(RejectionKind::Rejected, "app exists");
+pub(super) const APP_EXISTS: Rejection = Rejection::new(RejectionKind::Rejected, "app exists");
 /// An app from a deployment would run a release the deployment does not offer.
 const NOT_OFFERED: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -159,7 +159,7 @@ const DOT_ALIAS: Rejection = Rejection::new(
 /// A new alias past [`MAX_ALIASES`].
 const TOO_MANY_ALIASES: Rejection = Rejection::new(RejectionKind::Rejected, "too many aliases");
 /// A delete by someone neither the app's owner nor an admin of its organization.
-const ONLY_OWNER_OR_ADMIN_DELETES: Rejection = Rejection::new(
+pub(super) const ONLY_OWNER_OR_ADMIN_DELETES: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "only the owner or an org admin may delete",
 );
@@ -235,6 +235,14 @@ const BAD_LINK_RATE: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a public link admits 1 to 600 calls a minute per visitor",
 );
+const BAD_LINK_BODY: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a public link takes visitors' bodies of at most 16 MiB",
+);
+const ONLY_MANAGERS_SET_LINK_BODIES: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "only whoever may change the instance's access sets what its public links take",
+);
 /// A public link's label that is too long or not one line.
 const BAD_LINK_LABEL: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -253,12 +261,25 @@ const ONLY_CREATOR_OR_MANAGERS_REVOKE_INVITE: Rejection = Rejection::new(
     "only the invite's creator or whoever manages the instance's guests may revoke it",
 );
 /// An attachment under a name that is not a reference's.
-const NOT_A_REFERENCE_NAME: Rejection =
+pub(super) const NOT_A_REFERENCE_NAME: Rejection =
     Rejection::new(RejectionKind::Rejected, "not a reference's name");
 /// An attachment under the name of a unit member's link.
-const UNIT_MEMBER_LINKED: Rejection = Rejection::new(
+const UNIT_MEMBER_LINKED: Rejection =
+    Rejection::new(RejectionKind::Rejected, "a unit member's link stays");
+/// A member joining an instance of another organization or owner.
+pub(super) const JOIN_OTHER_OWNER: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "a unit member is linked at create and stays",
+    "a unit member joins an instance of its own organization and owner",
+);
+/// A member joining under a name the instance links or attaches already.
+pub(super) const JOIN_NAME_TAKEN: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the instance already links or attaches an app under this name",
+);
+/// A member joining a unit already nested as deep as a unit goes.
+pub(super) const JOIN_TOO_DEEP: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "apps a release creates nest at most `MAX_UNIT_DEPTH` deep",
 );
 /// An attachment of an app that does not exist.
 const NO_ATTACH_TARGET: Rejection =
@@ -271,6 +292,11 @@ const ATTACH_SAME_ORG: Rejection = Rejection::new(
 /// A new attachment past [`MAX_ATTACHED`].
 const TOO_MANY_ATTACHED: Rejection =
     Rejection::new(RejectionKind::Rejected, "too many attached apps");
+/// An instance's metadata would gain or change `unit`, which only the node sets.
+const UNIT_IS_THE_NODES: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "`unit` in metadata is the node's: it marks the apps a release creates",
+);
 /// A metadata change by someone neither the app's owner nor an admin of its organization.
 const ONLY_OWNER_OR_ADMIN_SETS_METADATA: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -299,10 +325,11 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             run: None,
             consent,
             release,
+            compute_bundle,
             ..
         } => authorize_upgrade(
             proofs,
-            (app_id, bundle, release.as_ref()),
+            (app_id, bundle, compute_bundle.as_deref(), release.as_ref()),
             *by_operator,
             actor,
             *at,
@@ -339,6 +366,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             proofs.states(&statement, app_id, "__transfer", &|a| a["to"] == json!(to))?;
             Ok(Some(used))
         }
+        SystemCmd::SpendJointExport { .. } => joint::authorize_export(proofs, cmd),
         SystemCmd::MoveApp {
             app_id,
             to_org,
@@ -410,6 +438,20 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             proofs.states(&statement, app_id, "__revoke_public_link", &|a| *a == args)?;
             Ok(Some(used))
         }
+        SystemCmd::SetPublicLinkBodies {
+            app_id,
+            link_key,
+            max_body_bytes,
+            actor,
+            consent,
+        } => {
+            let (statement, used) = proofs.fresh(proofs.consent_of(actor, consent)?)?;
+            let args = super::public_link_bodies_args(link_key, *max_body_bytes);
+            proofs.states(&statement, app_id, "__set_public_link_bodies", &|a| {
+                *a == args
+            })?;
+            Ok(Some(used))
+        }
         SystemCmd::RevokeAppInvite {
             app_id,
             invite_key,
@@ -467,7 +509,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
 /// or the actor's consent, each over this bundle.
 fn authorize_upgrade(
     proofs: &Proofs<'_>,
-    (app_id, bundle, release): (&str, &str, Option<&PackageRef>),
+    (app_id, bundle, compute, release): (&str, &str, Option<&str>, Option<&PackageRef>),
     by_operator: bool,
     actor: &str,
     at: u64,
@@ -485,6 +527,9 @@ fn authorize_upgrade(
     // An upgrade key's signature, judged against the key as the log
     // holds it now: revoked or expired, it proves nothing.
     if let (false, Some(key_id)) = (by_operator, crate::proof::key_proof_id(consent)) {
+        if state.is_joint(actor) {
+            return Err(NO_SUCH_API_KEY);
+        }
         let key = state
             .accounts
             .api_keys
@@ -504,8 +549,16 @@ fn authorize_upgrade(
     } else {
         proofs.fresh(proofs.consent_of(actor, consent)?)?
     };
+    // Its members approve the release and its compute component by name: another package may ship
+    // the same bundle with other code beside it.
+    let whole = by_operator || !state.is_joint(actor);
+    if !whole && release.is_some_and(|r| !state.is_whole_release(r, bundle, compute)) {
+        return Err(COMPUTE_NOT_SHIPPED.into());
+    }
+    let says_release =
+        |a: &Value| whole || (a["release"] == json!(release) && a["compute"] == json!(compute));
     proofs.states(&statement, app_id, "__upgrade", &|a| {
-        a["bundle"] == json!(bundle) && says_move(a)
+        a["bundle"] == json!(bundle) && says_move(a) && says_release(a)
     })?;
     Ok(Some(used))
 }
@@ -532,6 +585,10 @@ fn authorize_run_upgrade(
         .values()
         .find_map(|o| o.upgrade_runs.get(run))
         .ok_or(NO_SUCH_UPGRADE_RUN)?;
+    // A run is one person's consent, never a joint account's members'.
+    if state.is_joint(actor) {
+        return Err(NOT_IN_RUN.into());
+    }
     let by = if by_operator { OPERATOR } else { actor };
     let (package, version) = upgrade_run.target_of(app_id);
     let release = state
@@ -696,11 +753,7 @@ fn moved_in(
         id
     });
     for account in accounts {
-        let _kept = state
-            .accounts
-            .records
-            .entry(account.account_id.clone())
-            .or_insert(account);
+        state.hold_account(account);
     }
     Some((app_loaded, source_loaded))
 }
@@ -717,7 +770,8 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             app,
             org,
             unit_offer,
-        } => create_app(state, *app, org.map(|o| *o), unit_offer),
+            join,
+        } => create_app(state, *app, org.map(|o| *o), unit_offer, join),
         cmd @ SystemCmd::UpgradeApp { .. } => upgrade_app(state, cmd),
         cmd @ SystemCmd::UpgradeFailed { .. } => upgrade_failed(state, cmd),
         SystemCmd::StartUpgradeRun {
@@ -765,6 +819,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             org,
             ..
         } => transfer_app(state, app_id, to, actor, org.map(|o| *o)),
+        SystemCmd::SpendJointExport {
+            app_id, to, actor, ..
+        } => joint::export(state, &app_id, &to, &actor),
         SystemCmd::MoveApp {
             app_id,
             to_org,
@@ -865,6 +922,13 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             actor,
             ..
         } => revoke_public_link(state, app_id, link_key, actor),
+        SystemCmd::SetPublicLinkBodies {
+            app_id,
+            link_key,
+            max_body_bytes,
+            actor,
+            ..
+        } => set_public_link_bodies(state, &app_id, &link_key, max_body_bytes, &actor),
         SystemCmd::RevokeAppInvite {
             app_id,
             invite_key,
@@ -902,39 +966,102 @@ fn create_app(
     mut app: AppRecord,
     org: Option<Org>,
     unit_offer: Option<PackageRef>,
+    join: Option<crate::types::UnitJoin>,
 ) -> Result<Value, Rejection> {
-    // The app's organization as its own shard (its tenant group) holds it,
-    // baked into the entry at propose; apply cannot read another shard, so the
-    // membership, capability, installer, grant and team checks all judge against
-    // this one rather than root's copy
-    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    // `None` (the entry carries none) reads
-    // the organization from this state as before.
-    let org = org.as_ref().or_else(|| state.orgs.records.get(&app.org));
-    check_bundle(
-        state,
-        &app.bundle,
-        app.compute_bundle.as_deref(),
-        app.components,
-    )?;
-    check_release_ships(state, app.release.as_ref(), &app.bundle)?;
-    check_components_are_releases(state, &app)?;
-    check_quota(state, &app)?;
-    check_new_app_id(state, &app)?;
-    check_deployment_offer(state, &app, unit_offer.as_ref())?;
-    check_outside_offers(state, &app, unit_offer.as_ref())?;
-    check_org_membership(org, &app)?;
-    check_create_capability(org, &app)?;
-    check_new_package_installer(state, org, &app)?;
-    state.check_grants(&app.org, org, app.access.grants())?;
-    check_team_writes(org, &app)?;
+    state.create_refusal(&app, org.as_ref(), unit_offer.as_ref(), join.as_ref())?;
     *state.apps.next_group = state.apps.next_group.max(1) + 1;
     app.group = *state.apps.next_group;
     app.restore = None;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
     let out = json!({ "appId": app.app_id, "group": app.group, "replicas": app.replicas });
+    // Made where root applies it: the instance counts itself against its deployment's cap
+    // from here on, so the place its install held goes (`ReserveInstance`).
+    let _held = state.deployments.instance_reservations.remove(&app.app_id);
+    if let Some(join) = join {
+        if let Some(instance) = state.apps.records.get_mut(&join.app) {
+            let _was = instance.links.insert(join.name, app.app_id.clone());
+        }
+    }
     let _prev = state.apps.records.insert(app.app_id.clone(), app);
     Ok(out)
+}
+
+impl SystemState {
+    /// The refusal `CreateApp` would answer for `app`, read-only: what apply judges and the
+    /// node asks before a passkey (`org` as baked into the entry).
+    pub fn create_refusal(
+        &self,
+        app: &AppRecord,
+        org: Option<&Org>,
+        unit_offer: Option<&PackageRef>,
+        join: Option<&crate::types::UnitJoin>,
+    ) -> Result<(), Rejection> {
+        // The app's organization as its own shard (its tenant group) holds it, baked into
+        // the entry at propose; apply cannot read another shard
+        // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        // `None` reads the organization from this state.
+        let org = self.org_carried(&app.org, org);
+        check_bundle(
+            self,
+            &app.bundle,
+            app.compute_bundle.as_deref(),
+            app.components,
+        )?;
+        check_release_ships(self, app.release.as_ref(), &app.bundle)?;
+        check_components_are_releases(self, app)?;
+        check_quota(self, app)?;
+        check_new_app_id(self, app)?;
+        check_deployment_offer(self, app, unit_offer)?;
+        check_outside_offers(self, app, unit_offer)?;
+        check_org_membership(org, app)?;
+        check_create_capability(org, app)?;
+        check_new_package_installer(self, org, app)?;
+        self.check_grants(&app.org, org, app.access.grants())?;
+        check_team_writes(org, app)?;
+        check_unit_owned(self, app)?;
+        if let Some(join) = join {
+            check_unit_join(self, app, join)?;
+        }
+        Ok(())
+    }
+}
+
+/// A new app names only apps of its own organization and owner: a unit shares its guest list. Older
+/// clusters took any, so what they logged still applies as it did.
+fn check_unit_owned(state: &SystemState, app: &AppRecord) -> Result<(), Rejection> {
+    let owned = |id: &AppId| {
+        let named = state.apps.records.get(id);
+        named.is_some_and(|m| m.org == app.org && m.owner == app.owner)
+    };
+    if state.cluster_brings(super::cluster_version::Feature::JointAccounts)
+        && !app.links.values().chain(app.attached.values()).all(owned)
+    {
+        return Err(JOIN_OTHER_OWNER);
+    }
+    Ok(())
+}
+
+/// A member joins an instance of its own organization and owner, under a reference's name
+/// none of the instance's links or attachments holds, no deeper than a unit nests.
+fn check_unit_join(
+    state: &SystemState,
+    app: &AppRecord,
+    join: &crate::types::UnitJoin,
+) -> Result<(), Rejection> {
+    let instance = state.apps.records.get(&join.app).ok_or(NO_SUCH_APP)?;
+    if instance.org != app.org || instance.owner != app.owner {
+        return Err(JOIN_OTHER_OWNER);
+    }
+    if !calimero_bundle::is_use_name(&join.name) {
+        return Err(NOT_A_REFERENCE_NAME);
+    }
+    if instance.links.contains_key(&join.name) || instance.attached.contains_key(&join.name) {
+        return Err(JOIN_NAME_TAKEN);
+    }
+    if state.unit_depth(&join.app) >= crate::limits::MAX_UNIT_DEPTH {
+        return Err(JOIN_TOO_DEEP);
+    }
+    Ok(())
 }
 
 /// The bundle is known, is not a compute component where an app component is
@@ -1533,18 +1660,22 @@ fn transfer_app(
     // The app's organization comes from its own shard (its tenant group), baked
     // at propose; `apply` cannot read it from root once org membership moved off
     // root (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    let organization = baked.as_ref().or_else(|| state.orgs.records.get(&org));
+    let organization = state.org_carried(&org, baked.as_ref());
     // An org's app stays with a member of the org (as `CreateApp`).
     let role = organization.and_then(|o| o.role(&to));
     if !role.is_some_and(|r| r >= OrgRole::Member) {
         return Err(super::NEW_OWNER_NOT_A_MEMBER.into());
     }
     let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
+    joint::check_new_owner(state, organization, app, &to)?;
     if !state.manages_app(app, &actor, organization) {
         return Err(ONLY_MANAGERS_TRANSFER.into());
     }
+    let joint = state.is_joint(&to);
     if let Some(app) = state.apps.records.get_mut(&app_id) {
         app.owner = to;
+        // Public file links go off: a joint account has no way to switch them off later.
+        app.egress_epoch += u64::from(joint);
     }
     state.forget_app_origins(&app_id);
     state.forget_operator_grants(&Grantee::App(app_id.clone()));
@@ -1560,10 +1691,14 @@ fn delete_app(
     members: Vec<AppId>,
 ) -> Result<Value, Rejection> {
     let unit = check_delete(state, &app_id, &actor, &members)?;
+    let parent = state.unit_parent(&app_id).map(str::to_owned);
     for member in &unit {
         state.remove_app(member);
     }
     state.remove_app(&app_id);
+    if let Some(instance) = parent.and_then(|p| state.apps.records.get_mut(&p)) {
+        instance.links.retain(|_, m| *m != app_id);
+    }
     Ok(Value::Null)
 }
 
@@ -1584,8 +1719,16 @@ fn check_delete(
     if !may_delete(app) {
         return Err(ONLY_OWNER_OR_ADMIN_DELETES);
     }
-    if state.unit_parent(app_id).is_some() {
-        return Err(UNIT_MEMBER);
+    // A spare member goes alone from `unitJoin` on, which made members without their release.
+    let spare = state.cluster_brings(super::cluster_version::Feature::UnitJoin)
+        && state.spare_member(app_id);
+    match state.unit_parent(app_id) {
+        Some(_) if !spare => return Err(UNIT_MEMBER),
+        // Its link goes too: the instance's, so whoever deletes it may delete that.
+        Some(parent) if !state.apps.records.get(parent).is_some_and(may_delete) => {
+            return Err(ONLY_OWNER_OR_ADMIN_DELETES);
+        }
+        _ => {}
     }
     let unit = state.unit_of(app_id);
     let named: BTreeSet<&AppId> = named.iter().collect();
@@ -1626,6 +1769,9 @@ fn restore_app(
         return Err(RESTORE_REPLICAS_DISTINCT);
     }
     let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
+    if state.joint_owns(state.orgs.records.get(&app.org)) {
+        return Err(joint::JOINT_NOT_RESTORED);
+    }
     state.ships_on_lineage(app, &bundle, compute_bundle.as_deref())?;
     // A pinned store is not rolled back, whoever signs it: an undo is the owner's way back.
     if state.restores_older(app, &bundle, compute_bundle.as_deref()) {
@@ -1704,7 +1850,7 @@ fn check_access(
     baked: Option<&Org>,
 ) -> Result<Access, Rejection> {
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
-    let org = baked.or_else(|| state.orgs.records.get(&app.org));
+    let org = state.org_carried(&app.org, baked);
     if !state.owner_acts(app, actor, org) && !state.may_set_access(app, &access, actor, org) {
         return Err(ONLY_MANAGERS_SET_ACCESS);
     }
@@ -1849,6 +1995,9 @@ fn create_public_link(
     if link.rate_per_minute == 0 || link.rate_per_minute > super::MAX_PUBLIC_LINK_RATE {
         return Err(BAD_LINK_RATE);
     }
+    if link.max_body_bytes > super::MAX_PUBLIC_LINK_BODY_BYTES {
+        return Err(BAD_LINK_BODY);
+    }
     if link.label.as_ref().is_some_and(|l| {
         l.chars().count() > super::MAX_PUBLIC_LINK_LABEL_CHARS || l.chars().any(super::hidden_char)
     }) {
@@ -1895,6 +2044,39 @@ fn revoke_public_link(
     }
     let access = app.access.without_link(&link_key);
     if let Some(app) = state.apps.records.get_mut(&app_id) {
+        app.access = access;
+    }
+    Ok(Value::Null)
+}
+
+/// Set the largest byte body a public link's visitor may send, by whoever may change the
+/// instance's access
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+fn set_public_link_bodies(
+    state: &mut SystemState,
+    app_id: &str,
+    link_key: &str,
+    max_body_bytes: u64,
+    actor: &str,
+) -> Result<Value, Rejection> {
+    let app = state
+        .apps
+        .records
+        .get(app_id)
+        .ok_or(super::PUBLIC_LINK_GONE)?;
+    let link = app.access.link(link_key).ok_or(super::PUBLIC_LINK_GONE)?;
+    if !state.manages_grants_self(app, actor) {
+        return Err(ONLY_MANAGERS_SET_LINK_BODIES);
+    }
+    if max_body_bytes > super::MAX_PUBLIC_LINK_BODY_BYTES {
+        return Err(BAD_LINK_BODY);
+    }
+    let grant = crate::types::LinkGrant {
+        max_body_bytes,
+        ..link.clone()
+    };
+    let access = app.access.replacing_link(grant);
+    if let Some(app) = state.apps.records.get_mut(app_id) {
         app.access = access;
     }
     Ok(Value::Null)
@@ -2060,7 +2242,7 @@ fn check_app_metadata(
 ) -> Result<(), Rejection> {
     metadata_fits(metadata)?;
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
-    let org = baked.or_else(|| state.orgs.records.get(&app.org));
+    let org = state.org_carried(&app.org, baked);
     let manages = state.manages_app(app, actor, org);
     // Someone it does not admit learns nothing of it: refused as an id nobody holds.
     if !manages && !state.may_reach(app, Some(actor), org) {
@@ -2068,6 +2250,15 @@ fn check_app_metadata(
     }
     if !manages {
         return Err(ONLY_OWNER_OR_ADMIN_SETS_METADATA);
+    }
+    // `unit` marks the apps a release creates, which a deployment's cap does not count: only the
+    // node sets it, so no one adds or changes it on an instance from a deployment.
+    if app.deployment.is_some()
+        && metadata.get("unit").is_some()
+        && metadata.get("unit") != app.metadata.get("unit")
+        && state.cluster_brings(super::cluster_version::Feature::InstanceCaps)
+    {
+        return Err(UNIT_IS_THE_NODES);
     }
     Ok(())
 }
@@ -2168,6 +2359,19 @@ impl SystemState {
                     main == bundle && v.compute.get(service).is_some_and(|c| c == compute)
                 })
             })
+    }
+
+    /// Whether `bundle` and `compute` are what the service release `to` names ships, a compute
+    /// component it has not left out.
+    fn is_whole_release(&self, to: &PackageRef, bundle: &str, compute: Option<&str>) -> bool {
+        let package = self.packages.records.get(&to.package);
+        let release = package.as_ref().and_then(|p| p.versions.get(&to.version));
+        let service = to.service.as_deref().unwrap_or_default();
+        self.release_ships(to, bundle)
+            && release
+                .and_then(|v| v.compute.get(service))
+                .map(String::as_str)
+                == compute
     }
 
     /// Note an app's upgrade on the organization-wide run it belongs to.
@@ -2339,6 +2543,8 @@ impl SystemState {
             Some(o) if bring_members => o
                 .members
                 .iter()
+                // A joint account joins an organization only as its owner.
+                .filter(|(m, _)| !self.is_joint(m))
                 .filter(|(m, _)| {
                     self.may_reach(app, Some(m.as_str()), self.orgs.records.get(&app.org))
                 })
@@ -2393,7 +2599,7 @@ impl SystemState {
         if let Some(customer) = self.customer_of(&moved) {
             if self.customer_of(app).as_deref() != Some(customer.as_str()) {
                 let key = crate::usage::share_key(&to_payer, &customer);
-                scopes.push((key, self.payer_quotas(&customer)));
+                scopes.push((key, self.own_quotas(&customer)));
             }
         }
         let granted = |slots: &mut dyn Iterator<Item = &RunSlot>| {

@@ -18,11 +18,13 @@ class RegisterBeginBody:
         name (Union[Unset, str]):
         origin (Union[Unset, str]):
         invite (Union[Unset, str]):
+        deployment (Union[Unset, str]):
     """
 
     name: Union[Unset, str] = UNSET
     origin: Union[Unset, str] = UNSET
     invite: Union[Unset, str] = UNSET
+    deployment: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -31,6 +33,8 @@ class RegisterBeginBody:
         origin = self.origin
 
         invite = self.invite
+
+        deployment = self.deployment
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -41,6 +45,8 @@ class RegisterBeginBody:
             field_dict["origin"] = origin
         if invite is not UNSET:
             field_dict["invite"] = invite
+        if deployment is not UNSET:
+            field_dict["deployment"] = deployment
 
         return field_dict
 
@@ -53,10 +59,13 @@ class RegisterBeginBody:
 
         invite = d.pop("invite", UNSET)
 
+        deployment = d.pop("deployment", UNSET)
+
         register_begin_body = cls(
             name=name,
             origin=origin,
             invite=invite,
+            deployment=deployment,
         )
 
         register_begin_body.additional_properties = d

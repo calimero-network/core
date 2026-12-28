@@ -3,6 +3,7 @@ package com.calimero.mero.agentgate
 import com.calimero.mero.crypto.Hex
 import com.calimero.mero.tee.DcapVerifiedReport
 import com.calimero.mero.tee.DcapVerify
+import com.calimero.mero.tee.FirmwarePair
 import com.calimero.mero.tee.TeeFixtures
 import com.calimero.mero.tee.TeeFixtures.AT
 import com.calimero.mero.tee.TeeFixtures.COLLATERAL
@@ -16,6 +17,7 @@ import com.calimero.mero.tee.assertRefuses
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -90,6 +92,41 @@ class AgentPolicyTest {
     @Test
     fun `refuses a status no DCAP verifier reports`() {
         assertRefuses("only [\"uptodate\"]") { verifier(policy().copy(allowedTcbStatuses = listOf("uptodate", "Fine"))) }
+    }
+
+    // ---- firmware pairs ----
+
+    private val real = FirmwarePair(Hex.encode(SAMPLE_TD.mrTd).uppercase(), Hex.encode(SAMPLE_TD.rtMr0))
+    private val other = FirmwarePair("c".repeat(96), "d".repeat(96))
+
+    // Legacy lists that match nothing, so only the pairs can admit the quote.
+    private fun paired(vararg pairs: FirmwarePair) =
+        policy().copy(allowedMrtd = listOf("e".repeat(96)), allowedRtmr0 = emptyList(), allowedFirmware = pairs.toList())
+
+    @Test
+    fun `admits either listed firmware pair`() {
+        assertTrue(runBlocking { verifier(paired(other, real)).verify(args) })
+        assertTrue(runBlocking { verifier(paired(real, other)).verify(args) })
+    }
+
+    @Test
+    fun `refuses a mixed firmware pair`() {
+        val mixed = listOf(FirmwarePair(real.mrtd, other.rtmr0), FirmwarePair(other.mrtd, real.rtmr0))
+        assertRefuses("not an image") { runBlocking { verifier(policy().copy(allowedFirmware = mixed)).verify(args) } }
+    }
+
+    @Test
+    fun `refuses an empty or malformed pair list, never falling back`() {
+        for (list in listOf(emptyList(), listOf(FirmwarePair(real.mrtd, "ab")))) {
+            assertRefuses("allowed_firmware") { verifier(policy().copy(allowedFirmware = list)) }
+        }
+        val pair = """{"mrtd":"${real.mrtd}","rtmr0":"${real.rtmr0}"}"""
+        for (firmware in listOf("null", "\"nope\"", """[["${real.mrtd}","${real.rtmr0}"]]""", """[{"mrtd":"${real.mrtd}"}]""")) {
+            val json = """{"allowed_firmware":$firmware}"""
+            assertRefuses("allowed_firmware") { AgentPolicy.fromJson(Json.parseToJsonElement(json) as JsonObject) }
+        }
+        val read = AgentPolicy.fromJson(Json.parseToJsonElement("""{"allowed_firmware":[$pair]}""") as JsonObject)
+        assertEquals(listOf(real), read.allowedFirmware)
     }
 
     private val kmsBody = TeeFixtures.text("sealed/mero-kms-v2.3.87.kms-attestation-policy.json")

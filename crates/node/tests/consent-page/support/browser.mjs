@@ -77,6 +77,13 @@ export async function advanceCounter(p) {
  * the real authenticator.
  */
 export async function appPage(p, { label, node = 2 }) {
+  const app = await appShell(p, { label, node });
+  await signInOnApp(app);
+  return app;
+}
+
+/** The app's own page as `appPage` serves it, signed in as no one. */
+export async function appShell(p, { label, node = 2 }) {
   const port = ports()[node - 1];
   const origin = `http://${label}.localhost:${port}`;
   await p.ctx.route(`${origin}/1.0.0/**`, (route) =>
@@ -86,9 +93,26 @@ export async function appPage(p, { label, node = 2 }) {
       body: `<!doctype html><title>app</title><body><script>${scripts()}</script></body>`,
     }),
   );
-  const app = { p, origin, port, back: `${origin}/1.0.0/` };
-  await signInOnApp(app);
-  return app;
+  return { p, origin, port, back: `${origin}/1.0.0/` };
+}
+
+/** A person with no account yet: a browser context whose virtual authenticator holds no passkey. */
+export async function newcomer(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 520, height: 900 }, deviceScaleFactor: 2 });
+  const page = await ctx.newPage();
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2',
+      transport: 'internal',
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  return { ctx, page, cdp, authenticatorId };
 }
 
 async function signInOnApp({ p, back, port }) {

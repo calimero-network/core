@@ -6,10 +6,11 @@ use crate::common;
 
 use std::time::Duration;
 
-use calimero_client::{Client, WatchNotice, WatchStream};
+use calimero_client::{Client, Request, WatchNotice, WatchStream};
 use calimero_identity::testing::SoftAuthenticator;
 use common::{signed_up, typed, wire, Cluster};
 use futures_util::StreamExt;
+use reqwest::Method;
 use serde_json::{json, Value};
 
 /// The watch interval the test asks for: longer than three writes take, on a slow runner too.
@@ -921,9 +922,18 @@ async fn concurrent_watches_cannot_exceed_a_streams_cap_and_large_arguments_are_
 /// refused, and someone else still opens one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn one_caller_cannot_take_every_watch_stream_of_a_node() {
-    let c = Cluster::start(3).await;
+    let c = Cluster::start_with(3, |cfg| cfg.replicas = 1).await;
     let (_alice, mut a, bob, _carol, _org, app) = org_on_one_node(&c).await;
-    let alice = signed_in(&c, 1, &mut a).await;
+    let mut home = None;
+    for _ in 0..100 {
+        home = c.app_leader(&app);
+        if home.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let home = home.expect("the app has a leader");
+    let alice = signed_in(&c, home, &mut a).await;
     let max = calimero_node::watch::MAX_WATCH_STREAMS_PER_CALLER;
     let mut held = Vec::new();
     for _ in 0..max {
@@ -931,10 +941,17 @@ async fn one_caller_cannot_take_every_watch_stream_of_a_node() {
     }
     // Streams outlive their connection for a while: dropping them frees nothing yet.
     held.clear();
-    let Err(e) = alice.watch_stream(&app, None).await else {
-        panic!("a stream past the caller's share");
-    };
-    assert_eq!(code(e).as_deref(), Some("RATE_LIMITED"));
+    // Asked there, and through a node that relays the stream.
+    let relayed = signed_in(&c, (home + 1) % 3, &mut a).await;
+    for client in [&alice, &relayed] {
+        let path = format!("apps/{app}/events");
+        let ask = Request::new(Method::GET, path).query("watch", "true");
+        let refused = client.transport().send(ask).await.unwrap();
+        assert_eq!(refused.status().as_u16(), 429);
+        assert_eq!(refused.headers()["retry-after"], "1");
+        let body: Value = refused.json().await.unwrap();
+        assert_eq!(body["error"], "RATE_LIMITED");
+    }
     let _s = bob.watch_stream(&app, None).await.unwrap();
 }
 

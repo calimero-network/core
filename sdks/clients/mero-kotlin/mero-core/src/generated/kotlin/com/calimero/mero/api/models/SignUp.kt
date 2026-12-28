@@ -29,15 +29,18 @@ import kotlinx.serialization.Serializable
 
 
 /**
- * The cluster's sign-up policy.
+ * The cluster's sign-up policy. `deployments`: a sign-up through a deployment whose own setting admits it, or with an invite.
  *
- * Values: OPEN,INVITE,CLOSED
+ * Values: OPEN,DEPLOYMENTS,INVITE,CLOSED
  */
 @Serializable
 enum class SignUp(val value: kotlin.String) {
 
     @SerialName(value = "open")
     OPEN("open"),
+
+    @SerialName(value = "deployments")
+    DEPLOYMENTS("deployments"),
 
     @SerialName(value = "invite")
     INVITE("invite"),

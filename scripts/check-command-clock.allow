@@ -1,0 +1,7 @@
+# Commands that keep the wall clock (scripts/check-command-clock.py), one per line:
+#   <file> | <CommandName> | <why>
+
+crates/node/src/api/auth.rs | RefreshReused | session times are checked on the wall clock, which equals the command clock while the app clock offset is 0
+crates/node/src/api/auth.rs | UseRefresh | session times are checked on the wall clock, which equals the command clock while the app clock offset is 0
+crates/node/src/api/auth.rs | RevokeSession | session times are checked on the wall clock, which equals the command clock while the app clock offset is 0
+crates/node/src/api/auth.rs | RevokeAllSessions | session times are checked on the wall clock, which equals the command clock while the app clock offset is 0

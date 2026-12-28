@@ -3,6 +3,7 @@ package com.calimero.mero.agentgate
 import com.calimero.mero.tee.Dcap
 import com.calimero.mero.tee.DcapCollateral
 import com.calimero.mero.tee.DcapVerify
+import com.calimero.mero.tee.FirmwarePair
 import com.calimero.mero.tee.PRODUCTION_PROFILE
 import com.calimero.mero.tee.QuoteVerifier
 import com.calimero.mero.tee.QuoteVerifierOptions
@@ -10,7 +11,10 @@ import com.calimero.mero.tee.SignerIdentity
 import com.calimero.mero.tee.Sigstore
 import com.calimero.mero.tee.TCB_STATUSES
 import com.calimero.mero.tee.TeeTrustException
+import com.calimero.mero.tee.TrustedMeasurements
 import com.calimero.mero.tee.createQuoteVerifier
+import com.calimero.mero.tee.firmwarePairs
+import com.calimero.mero.tee.firmwarePairsFromJson
 import com.calimero.mero.tee.jsonString
 import com.calimero.mero.tee.requireTcbList
 import kotlinx.serialization.json.Json
@@ -38,7 +42,7 @@ val KMS_RELEASE_SIGNER: SignerIdentity =
         issuer = "https://token.actions.githubusercontent.com",
     )
 
-/** An agent allowlist, as the KMS release publishes it. Every list must be non-empty. */
+/** An agent allowlist, as the KMS release publishes it. Every list in use must be non-empty. */
 data class AgentPolicy(
     val schemaVersion: Int? = null,
     val role: String? = null,
@@ -51,6 +55,8 @@ data class AgentPolicy(
     val allowedRtmr1: List<String>,
     val allowedRtmr2: List<String>,
     val allowedRtmr3: List<String>,
+    /** `(mrtd, rtmr0)` pairs. When present they replace [allowedMrtd] and [allowedRtmr0]; null is absent. */
+    val allowedFirmware: List<FirmwarePair>? = null,
 ) {
     companion object {
         /** Read the policy's JSON (`allowed_mrtd`, …); a missing list reads as empty. */
@@ -72,6 +78,7 @@ data class AgentPolicy(
                 allowedRtmr1 = list("allowed_rtmr1"),
                 allowedRtmr2 = list("allowed_rtmr2"),
                 allowedRtmr3 = list("allowed_rtmr3"),
+                allowedFirmware = o["allowed_firmware"]?.let(::firmwarePairsFromJson),
             )
         }
     }
@@ -83,7 +90,7 @@ private val policyJson = Json { ignoreUnknownKeys = true }
  * Verify an agent allowlist against its cosign [bundle], as `cosign verify-blob` would, and
  * return it parsed. Throws [TeeTrustException] unless it was signed by the KMS release workflow
  * ([identity], [issuer]), it is an agent allowlist (`role: "agent"`) for [profile], every list
- * in it is non-empty, and [expectedVersion], when given, is its `version`.
+ * in use is non-empty, and [expectedVersion], when given, is its `version`.
  */
 @Suppress("ThrowsCount")
 fun verifySignedAgentPolicy(
@@ -126,19 +133,40 @@ fun verifySignedAgentPolicy(
     issuer: String? = null,
 ): AgentPolicy = verifySignedAgentPolicy(policy.encodeToByteArray(), bundle, profile, expectedVersion, identity, issuer)
 
-private fun checkLists(policy: AgentPolicy) {
+/** Refuses an unusable list; returns the firmware pairs when the policy publishes them. */
+private fun checkLists(policy: AgentPolicy): List<FirmwarePair>? {
+    val pairs = policy.allowedFirmware?.let { firmwarePairs(it, "The agent policy") }
+    val firmware =
+        if (pairs != null) {
+            emptyList()
+        } else {
+            listOf("allowed_mrtd" to policy.allowedMrtd, "allowed_rtmr0" to policy.allowedRtmr0)
+        }
     val lists =
-        listOf(
-            "allowed_tcb_statuses" to policy.allowedTcbStatuses,
-            "allowed_mrtd" to policy.allowedMrtd,
-            "allowed_rtmr0" to policy.allowedRtmr0,
-            "allowed_rtmr1" to policy.allowedRtmr1,
-            "allowed_rtmr2" to policy.allowedRtmr2,
-            "allowed_rtmr3" to policy.allowedRtmr3,
-        )
+        firmware +
+            listOf(
+                "allowed_tcb_statuses" to policy.allowedTcbStatuses,
+                "allowed_rtmr1" to policy.allowedRtmr1,
+                "allowed_rtmr2" to policy.allowedRtmr2,
+                "allowed_rtmr3" to policy.allowedRtmr3,
+            )
     // As the gate's own verifier: an empty list accepts nothing.
     lists.firstOrNull { it.second.isEmpty() }?.let { throw TeeTrustException("The agent policy's ${it.first} is empty, so no agent would be accepted") }
+    return pairs
 }
+
+/** Every pair with every listed RTMR1-3: whole images, so MRTD and RTMR0 never mix. */
+private fun pairedImages(
+    pairs: List<FirmwarePair>,
+    policy: AgentPolicy,
+): List<TrustedMeasurements> =
+    pairs.flatMap { pair ->
+        policy.allowedRtmr1.map(::register).flatMap { rtmr1 ->
+            policy.allowedRtmr2.map(::register).flatMap { rtmr2 ->
+                policy.allowedRtmr3.map(::register).map { rtmr3 -> TrustedMeasurements(pair.mrtd, pair.rtmr0, rtmr1, rtmr2, rtmr3) }
+            }
+        }
+    }
 
 private fun tcbStatus(value: String): String =
     TCB_STATUSES.firstOrNull { it.equals(value.trim(), ignoreCase = true) }
@@ -151,8 +179,8 @@ private fun register(value: String): String = value.trim().replace(HEX_PREFIX, "
 /**
  * A verifier for [attestAgent] that accepts a quote only from an agent image in [policy]: its
  * signature and collateral verify, its TCB status is one the policy allows (never `Revoked`),
- * it is not a debug TD, and each of MRTD and RTMR0-3 is in the policy's list. Mock quotes never
- * pass. The gate sends no collateral, so [fetchCollateral] gets it — for example
+ * it is not a debug TD, and each of MRTD and RTMR0-3 is in the policy's list (with
+ * `allowed_firmware`, MRTD and RTMR0 are one listed pair). Mock quotes never pass. The gate sends no collateral, so [fetchCollateral] gets it, for example
  * [com.calimero.mero.tee.PccsCollateral.fetch].
  */
 fun agentQuoteVerifier(
@@ -161,7 +189,7 @@ fun agentQuoteVerifier(
     dcapVerify: DcapVerify = Dcap,
     now: () -> Long = System::currentTimeMillis,
 ): QuoteVerifier {
-    checkLists(policy)
+    val pairs = checkLists(policy)
     requireTcbList(policy.allowedTcbStatuses, "The agent policy")
     return createQuoteVerifier(
         QuoteVerifierOptions(
@@ -169,11 +197,12 @@ fun agentQuoteVerifier(
             fetchCollateral = fetchCollateral,
             now = now,
             allowedTcbStatuses = policy.allowedTcbStatuses.map(::tcbStatus),
-            allowedMrtd = policy.allowedMrtd.map(::register),
-            allowedRtmr0 = policy.allowedRtmr0.map(::register),
-            allowedRtmr1 = policy.allowedRtmr1.map(::register),
-            allowedRtmr2 = policy.allowedRtmr2.map(::register),
-            allowedRtmr3 = policy.allowedRtmr3.map(::register),
+            allowedMeasurements = pairs?.let { pairedImages(it, policy) },
+            allowedMrtd = policy.allowedMrtd.map(::register).takeIf { pairs == null },
+            allowedRtmr0 = policy.allowedRtmr0.map(::register).takeIf { pairs == null },
+            allowedRtmr1 = policy.allowedRtmr1.map(::register).takeIf { pairs == null },
+            allowedRtmr2 = policy.allowedRtmr2.map(::register).takeIf { pairs == null },
+            allowedRtmr3 = policy.allowedRtmr3.map(::register).takeIf { pairs == null },
         ),
     )
 }

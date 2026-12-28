@@ -53,7 +53,7 @@ party id.
 | Sign in | `/auth/passkey/login/{begin,finish}` | A session for the passkey's account |
 | Add a device | `/auth/passkeys/add/{begin,finish}` (signed in; `finish` answers `412` and is approved by a passkey the account already has) | Another passkey on the account |
 | Recover (lost every passkey) | `/auth/recovery/{begin,start}` (signed out; the account's recovery code and a new passkey), then after 72 hours `/auth/recovery/finish` (the new passkey; `/auth/recovery/cancel` with an existing passkey stops it before) | The code spent and the passkey pending; at finish the passkey on the account, every earlier session and API key revoked, and a session ([Account recovery](#account-recovery)) |
-| Label or remove a device | `POST` / `DELETE /auth/passkeys/{cred}` (removal approved with a passkey, `412` first) | A label; or the passkey gone and its sessions revoked (the last passkey cannot be removed) |
+| Label or remove a device | `POST` / `DELETE /auth/passkeys/{cred}` (removal approved with a passkey, `412` first) | A label; or the passkey gone and its sessions revoked (the last passkey cannot be removed); from cluster version 1.0.2 the removal waits 24 hours ([Changes that wait](#changes-that-wait)) |
 
 A ceremony's challenge lives in the memory of the node that issued it, for 5
 minutes; its id names that node. It may finish on any node: that node takes
@@ -96,6 +96,25 @@ on every other one. Two things keep that from confusing anyone:
 Sign-in and sign-up need the user present. A **step-up** — approving a confirm
 method, an upgrade, an approval or an organization's deletion — needs the user
 **verified** too (PIN or biometric): a touch alone is not consent.
+
+### Accounts made on the account page
+
+An app's own page cannot make an account's first passkey without tying it to
+that site, so an account made there could approve nothing on the cluster's own
+pages. An app's sign-up therefore sends the person to the node's
+[account page](/protocol/consent-page/#the-account-page): the passkey is made
+there on the node's own origin, under the cluster's rpId, and held to no site.
+It signs in on the app's page (a host the cluster serves) with one prompt, as
+any cluster passkey does, and it approves on the consent page. The app gets
+back a session bound to its package and to its holder key, sealed to a key
+only its page holds. Before it goes back, the page offers a recovery code and
+a second passkey, made there too. App pages make no passkey for a new
+account: an app sends its sign-up to the account page. On the cluster's own pages a passkey held to a site is
+refused (`ASSERTION_REFUSED` on the consent page, `401` with `details.reason:
+SITE_PASSKEY` on the account page), and the person is told to go back to the
+app, sign in the way they did before, add a Calimero passkey from there and
+try again. The account page offers the way back to the app; it never offers a
+new account for them.
 
 ## Sessions
 
@@ -189,7 +208,7 @@ signed in with (`addedAt`, `lastSignInAt`), and removing a passkey ends that
 device's sessions. `GET /auth/sessions` lists the account's sessions, the
 passkey each was opened with and the package and origin it is bound to, and
 `DELETE /auth/sessions/{session}` ends one ([Sessions](/operate/auth/#sessions)).
-`GET /auth/activity` lists what each passkey did, the last 100 entries: the
+`GET /auth/activity` lists what each passkey did, the last 100 security entries and the last 100 sign-ins and approvals: the
 package and origin each sign-in was bound to, and the method and subject of
 each change it approved ([Activity](/operate/auth/#activity)).
 These are the account holder's alone: the times come from the log entries a
@@ -260,7 +279,8 @@ answered `404 no such package`, as one the cluster lacks, before the passkey.
   the log cannot sign one.
 - **What it does not**: every other route, reads included, answers `403
   UPGRADE_KEY_ONLY`. A raw bundle, another package, another signer and another
-  app are refused `403`.
+  app are refused `403`, and so is a release that uses an app the instance lacks:
+  creating one needs a person's passkey.
 - **The rules that still apply**: governance holding app upgrades for owners,
   the key's account still [may upgrade](/protocol/upgrades/#who-may-upgrade) the
   app (an admin made a member, or who left, takes the key's power with them),
@@ -483,11 +503,11 @@ that redeems it is logged.
 
 | Step | Route | Who | Proof logged | Effect where it applies |
 | --- | --- | --- | --- | --- |
-| Make a code | `POST /auth/recovery` (`412` first) | The account, on an unbound passkey session | Passkey consent over `account:<a> / __set_recovery / { recoveryKey }` | `SetAccountRecoveryKey`: replaces any code the account had; the answer carries the code, once |
-| Remove it | `DELETE /auth/recovery` (`412` first) | The account | Consent over `account:<a> / __remove_recovery / {}` | `RemoveAccountRecoveryKey` |
+| Make a code | `POST /auth/recovery` (`412` first) | The account, on an unbound passkey session | Passkey consent over `account:<a> / __set_recovery / { recoveryKey }` | `SetAccountRecoveryKey`: replaces any code the account had (from cluster version 1.0.2, 24 hours later: [Changes that wait](#changes-that-wait)); the answer carries the code, once |
+| Remove it | `DELETE /auth/recovery` (`412` first) | The account | Consent over `account:<a> / __remove_recovery / {}` | `RemoveAccountRecoveryKey` (from cluster version 1.0.2, 24 hours later) |
 | Begin | `POST /auth/recovery/begin { code }` | Anyone, signed out | None (nothing is logged) | A passkey registration challenge for the account the code names |
 | Start | `POST /auth/recovery/start { challengeId, code, registration }` | Anyone, signed out | The code key's signature over `recover_message` | `StartAccountRecovery`: the code is spent; `accountRecoveries[a] = { credential, startedAt, readyAt }`; no passkey is added and no session opens |
-| Cancel | `POST /auth/recovery/cancel` (`412` first) | The account, with a passkey it already has | Consent over `account:<a> / __cancel_recovery / { credentialId }` | `CancelAccountRecovery`: the pending recovery goes; the code stays spent |
+| Cancel | `POST /auth/recovery/cancel` (`412` first) | The account, with a passkey it already has (from cluster version 1.0.2, one added before the recovery started and more than 24 hours ago: [Older passkeys outrank newer ones](#older-passkeys-outrank-newer-ones)) | Consent over `account:<a> / __cancel_recovery / { credentialId }` | `CancelAccountRecovery`: the pending recovery goes; the code stays spent |
 | Finish | `POST /auth/recovery/finish { accountId? }` (`412` first) | The new passkey, signed out, at or after `readyAt` | The new passkey's sign-in assertion over `session / __sign_in / sign_in_args(refresh)` | `FinishAccountRecovery`: the passkey is added; every session, refresh token and API key of the account is revoked; the new session's refresh token is recorded |
 
 `recover_message` is
@@ -555,6 +575,240 @@ itself once signed in (`DELETE /auth/apikeys/{key}`).
 | The person, every passkey lost | Yes | Begin and start with the code and a new passkey, wait 72 hours, finish |
 | The person, code and passkeys lost | No | Nobody can |
 
+## Changes that wait
+
+One stolen passkey opens every app of the account, and every passkey used to
+count the same: a thief could add a passkey, replace the recovery code and
+remove the owner's passkeys within minutes, locking the owner out for good.
+From cluster version 1.0.2 (the `changeWaits` feature), the changes that lock
+someone out are slow and visible, and the ones that cut a thief off stay fast:
+
+| Change | Wait | Constant |
+| --- | --- | --- |
+| Remove a passkey (`DELETE /auth/passkeys/{cred}`) | 24 hours | `ACCOUNT_CHANGE_DELAY_SECS` |
+| Replace or remove the recovery code (`POST`, `DELETE /auth/recovery`) | 24 hours | `ACCOUNT_CHANGE_DELAY_SECS` |
+| Sign a device out (`DELETE /auth/sessions/{session}`, `/auth/logout-all`), revoke an API key, add a passkey, set a first code or key | none | |
+
+A change that waits is recorded under way (`Accounts::changes`) with the
+passkey that started it, its `startedAt` and its `readyAt`; nothing of it
+applies before then: the passkey still signs in, the old code still starts a
+recovery. `/auth/me` shows the account's changes under way (`pendingChanges`,
+left out when none) to every signed-in device, as it shows `recoveryPending`.
+One change per passkey and one per code at a time: another is `409
+CHANGE_PENDING`, and removals under way never leave the account without a
+passkey.
+
+Once `readyAt` passed, any signed-in session of the account finishes it
+(`POST /auth/changes/finish { change }`), with no passkey: one approved it
+when it started. Before then it is `409 CHANGE_NOT_READY` with
+`details.readyAt`. Until it finishes, another passkey of the account cancels it
+(`POST /auth/changes/cancel { change }`, `account:<a> / __cancel_change /
+{ change }`); the passkey a removal would take cannot save itself. Removing a passkey ends
+the changes it started, and an account recovery's finish ends every change
+under way.
+
+Each rule is judged at the time the entry carries (the clock of the node that
+took the request, replicated with the command), as `RECOVERY_DELAY_SECS` is,
+never at apply. Below version 1.0.2 every change applies at once, as before.
+
+### Older passkeys outrank newer ones
+
+A passkey's rank is when it was added (`PasskeyTimes::added_at`; one added
+before the node kept the time ranks oldest; two added in one second rank in
+the order they were added). A passkey is newly added for
+`ACCOUNT_CHANGE_DELAY_SECS` after that, unless it is the passkey the account
+was created with, which no one added to it: a sign-up stamps it with the
+account's creation time, and a passkey added at or before that is never new. From cluster version 1.0.2
+(`changeWaits`):
+
+- A newly added passkey removes an older one, replaces the code and cancels a
+  recovery only with the wait: its removals wait, and its cancels are `403
+  PASSKEY_TOO_NEW`.
+- A passkey added after a change or a recovery started does not cancel it,
+  however old it is by then (`403 PASSKEY_TOO_NEW`): a recovery beats a newer
+  cancel.
+- An older passkey removes a newly added one at once, so the owner cuts off a
+  passkey a thief just added without waiting.
+
+## Joint accounts
+
+Whoever owns an organization can upgrade its apps and export them whole. When
+several companies share one app, that is more than any of them should hold
+alone. A joint account is an account that 2 to 10 accounts hold together. It
+owns an organization and its apps like any other account, but acts only when
+enough of its members (`threshold`, all of them unless set lower, never below
+2) approve the same action, each with their own passkey. From cluster version
+1.0.3 (the `jointAccounts` feature).
+
+**Turning them on.** A cluster makes none until its operator says so (`POST
+/ops/joint-accounts { allowed }`, signed as `cluster / __set_joint_accounts`):
+`CreateJointAccount` is refused `409 JOINT_ACCOUNTS_OFF` while it is off. Turned
+off again, the accounts already made are still accepted, approve and act.
+
+**Making one.** A member makes it (`POST /joint-accounts { name, members,
+threshold? }`), and every other member accepts it
+(`POST /joint-accounts/{account}/accept`), each signing its name, members and
+threshold. Until all have accepted it can own and do nothing. Members and
+threshold never change: the account's id is a hash of them, so no node can pass
+another set of members off under it. It has no passkey, API key or recovery code, so nobody
+signs in to it. Where the operator upgrades apps, one is refused: it would hold
+nothing back.
+
+**Handing it an organization.** The owner makes it the owner
+(`POST /orgs/{org}/members { account, role: "owner" }`) and becomes a plain
+member. The host then transfers its apps to the joint account
+(`POST /apps/{app}/transfer`), which takes apps only in an organization it
+owns.
+
+The handover is refused while anyone could alone change who reaches the
+organization's apps, and the refusal names what to remove:
+
+- its other admins and its recovery key;
+- every pending invite of the organization, since whoever holds one can add
+  people;
+- every team lead, the owner's own included;
+- read-only members of an open team, who could make themselves writers;
+- `MANAGE_PACKAGE`, `MANAGE_MEMBERS`, `INVITE_MEMBERS`, `MANAGE_VISIBILITY`,
+  `CREATE_TEAM`, `CREATE_CHILD_TEAM` or `DELETE_TEAM`, held by a member, in a
+  team, or in the defaults of the organization or a team
+  ([Capabilities](/protocol/organizations/#capabilities)).
+
+Do it in this order:
+
+1. Make the joint account and have every member accept it.
+2. Add the people (`POST /orgs/{org}/invites`), install the app
+   (`POST /packages/install`, `POST /apps`), and set up its team, access and
+   release approvals (`POST /orgs/{org}/teams/{team}/members`,
+   `POST /apps/{app}/access`, `POST /orgs/{org}/releases`).
+3. Revoke public links (`DELETE /apps/{app}/public-links/{link}`) and any grant
+   to `anyone` (`POST /apps/{app}/access` without it).
+4. Set the capabilities of the organization's default, each team's default and
+   each member's rows, organization-wide and in each team, to 0
+   (`POST /orgs/{org}/capabilities { team?, account?, capabilities }`, a default
+   when `account` is left out). A row copied from a default keeps its bits, so
+   clearing the default is not enough. Whoever is to approve new node releases
+   keeps `APPROVE_RELEASES`, organization-wide.
+5. Revoke the invites (`GET /orgs/{org}/invites`,
+   `DELETE /orgs/{org}/invites/{key}`), expired ones too.
+6. Make the other admins plain members (`POST /orgs/{org}/members`) and remove
+   the recovery key (`POST /orgs/{org}/recovery { publicKey: null }`).
+7. Make every team lead a plain member
+   (`POST /orgs/{org}/teams/{team}/members { account, lead: false }`), yourself
+   last. Installing an app usually makes the installer its team's lead.
+8. Hand the organization over.
+9. Transfer each app to the joint account.
+
+Until an app is transferred, the former owner still owns it and acts on it
+alone, so transfer right after the handover. An app goes to a joint account only
+without public links and without a grant to `anyone`, and one that is part of
+another app (a unit) only after that app. The transfer turns
+[bytes egress](/protocol/blobs/#bytes-egress) off, so public file links stop.
+
+**Acting.** It upgrades an app, transfers one, and [exports](#joint-exports)
+one or a file of it. Each member makes the same request naming the account
+(`{ jointAccount }` on `POST /apps/{app}/upgrade`, `/transfer`, `/export` and
+`/export/{ref}`). The first proposes the action; each request records its
+member's approval and answers `409 JOINT_APPROVALS_NEEDED` with who approved and
+how many more must. The request that completes the approvals carries the action
+out. If that fails, any member may send it again.
+
+A member may also approve what waits without making the
+request (`POST /joint-accounts/{account}/approve`, by the action's `id` in
+`GET /joint-accounts`): from the command line with
+[`meroctl joint`](/operate/meroctl/#joint), or on the node's
+[account screens](/protocol/consent-page/#the-account-screens), which show the
+app, the release or receiver, and the ids behind the names. That only records
+the approval; whoever asked then sends the request once more. Approvals last 7
+days, count for exactly that action once, and stop counting if the passkey that
+gave them is removed.
+
+The approvals also satisfy a
+[second approver policy](/protocol/upgrades/#a-second-approver), since there are
+always at least two; an ordinary owner or admin still needs another person.
+
+A member approves with a statement of its own (`account:<joint> /
+__approve_joint_action / { action, expiresAt }`), so it is never a consent to
+act for themselves. The command carries every approval, and each replica checks
+them where it applies against the passkeys the members' account records hold:
+approvals for one app, release or receiver do not fit another. An upgrade's
+approvals name the release and its compute component, not only the bundle, and
+the component is that release's own. What
+nodes write themselves rests on the attested nodes, not on the members, as it
+does for every owner: for example the clock that judges when an action expires,
+and the members' account records that nodes copy to an organization's group
+([The system group](/protocol/system-group/)).
+
+A proposal names an app the joint account manages, and an approval has a size
+limit. The list holds 20 actions. Members have equal shares of it for the
+actions they proposed that still wait: 10 each for two members, 6 for three.
+Past a share the proposal is `429 QUOTA_EXCEEDED`. Finished actions make room;
+at worst one that has its approvals but is not yet carried out needs new ones.
+
+**Withdrawing.** A member takes back their own approval with
+`POST /joint-accounts/{account}/withdraw { action, confirm? }`, `action` being
+its `id` in `GET /joint-accounts`, a hash of the whole action, so it never comes
+to name another one. An action with no approvals left disappears.
+This is no guarantee: a node checks the approvals a request carries, not the
+list. An action that already had enough approvals may still go through, and
+whoever kept a copy of an approval given earlier can use it, with enough others,
+until the action expires.
+
+### Joint exports
+
+An app a joint account owns leaves the cluster only by its members' approval:
+the whole app (`POST /apps/{app}/export`), and any one file
+(`POST /apps/{app}/export/{ref}`), which elsewhere every member of the
+organization exports alone. What members see through the app stays the app's
+own code to decide, which they approved.
+
+Each approval names who receives the export (`to`, a member) and, for one file,
+the file. Only that member's request streams it: anyone else's records an
+approval, and answers `needed: 0` once there are enough. Before the first byte
+the organization's log marks the approvals used (`SpendJointExport`), so they
+are good for one export. A stream cut short needs new ones; an export refused
+before it started does not. Every member reads the export log
+(`GET /apps/{app}/export/log`), which names the receiver.
+
+### Under a joint owner
+
+Everything else an owner does stops working, until joint accounts can approve it:
+
+- Nobody deletes an app.
+- Nobody changes the organization's roles, settings, recovery key or outbound
+  approvals, and the joint account cannot hand the organization back.
+- Nobody adds people, changes teams or access, or makes private channels under
+  the app's team.
+- Updates never apply on their own, and the operator cannot restore its apps.
+- Its apps get no new [recovery files](/protocol/storage/#recovery-files). The
+  handover removes the organization's backup key, which is the earlier owner's
+  and would open everything to one person. Files written before are not deleted,
+  so whoever holds that key can still open what they contain. Replication still
+  protects the data; a lost cluster does not come back.
+
+Two things keep working. A member with `CREATE_APP` can still make their own app
+in the organization. `APPROVE_RELEASES` is not checked at the handover: its
+holder still approves which node releases may hold the organization's apps
+([Release approvals](/protocol/governance/#release-approvals)), but not when an
+app upgrades. If no member holds it, nobody approves a new node release for the
+organization.
+
+An app a member still owns stays theirs. With every member needed, one who loses
+their account stops the joint account for good, so consider a lower threshold.
+
+## Security alerts
+
+From cluster version 1.0.2 (`changeWaits`), an account's activity
+(`Accounts::activity`, [Activity](/operate/auth/#activity)) also records the
+changes to its security, written where the entries apply with the time each
+carries and the passkey that approved it: `passkeyAdded`, `changeStarted` (with
+the change and its `readyAt`), `changeCancelled`, `changeApplied` (after the
+wait, or at once when an older passkey removes a newer one) and
+`recoveryStarted`. The passkey consents that make or end an API key, set or
+remove a code or cancel a recovery are already `approval` entries.
+`GET /auth/activity` lists them, newest first, to the account holder's own
+session. Accounts have no contact address, so no alert is emailed; a client
+shows them.
+
 ## Backup keys
 
 The [recovery disk](/protocol/storage/#recovery-files) seals each app's
@@ -610,7 +864,7 @@ Code: `api::auth::follow_ups`, `types::KeyFollowUp`.
 
 ### Activity
 
-- `Accounts::activity` (the accounts area's table, `SystemState::accounts`) keeps the last `types::ACTIVITY_KEPT` `ActivityEntry { at, passkey, kind }` per account, beside `accounts` so `account_args` is unchanged.
+- `Accounts::activity` (the accounts area's table, `SystemState::accounts`) keeps the last `types::SECURITY_KEPT` security and `types::ROUTINE_KEPT` other `ActivityEntry { at, passkey, kind }` per account, beside `accounts` so `account_args` is unchanged.
 - `signIn` entries come from a session's opening record through `system::sign_in_of`.
 - `approval` entries come from one hook in `SystemMachine::run`: `system::approval_of` finds the consent `authorize` verified before the command applies.
 - The time is `proof::Consent::at`; a time of 0 records nothing, so a replayed old log adds nothing.
@@ -627,6 +881,28 @@ Code: `system/recovery.rs`, `api/recovery.rs`; the same `RECOVERY_DELAY_SECS` as
 - `FinishAccountRecovery` (`Pending::RecoverFinish`) is verified at apply under the pending credential, then calls `SystemState::revoke_account_sessions`.
   With `revoke_api_keys` (which the API sets) it also revokes the account's API keys; an entry without the flag replays keeping them.
   The new session is an `api::NewSession`, as `CreateRefresh`; `409 RECOVERY_NOT_READY` before `readyAt` on `app_clock`.
+
+### Changes that wait
+
+Code: `system/accounts.rs` (`remove_passkey`, `cancel_account_change`, `finish_account_change`), `system/recovery.rs` (code changes), `api/recovery.rs` (`/auth/changes/*`).
+
+- `Accounts::changes` (a list of `types::PendingChange` per account) holds the changes under way; it is left out when empty, so earlier state reads and writes as it did.
+- The approving passkey is the credential of the consent `authorize` verified (`accounts::approving_passkey`); the times are the entries' `now` or `at`, taken from `recovery_now` as a recovery's are.
+- `SystemState::newly_added` and `passkey_added_at` judge the rank; `record_change` writes the activity entries only where `changeWaits` is active.
+
+### Joint accounts
+
+Code: `system/joint.rs`, `api/joint.rs`.
+
+- `Account::joint` (`types::JointRule`) names the members and the threshold; a tenant keeps it (`Account::tenant_view`). `Accounts::joint` (`types::JointBook`, on root) keeps the actions waiting.
+- `Proofs::consent_of` sends a joint account's consent to `joint::verify`: a `types::JointConsent`, judged from the members' accounts alone. The command names the members in it, so a tenant is synced with them first (`tenant_sync::named_accounts`).
+- `Fleet::joint_accounts_allowed` (`SetJointAccounts`, the operator's) gates `CreateJointAccount` alone.
+- `joint::JOINT_METHODS` lists what one may do; `joint::refuse_unsigned` refuses a command that acts as one without a consent.
+- `joint::check_org_role` (with `ways_in`) and `check_new_owner` judge what one may own; `SystemState::joint_owns` turns off updates on their own, restores and new recovery files.
+- `recovery::forget_joint_backup_key` drops the organization's backup key when the role changes and when root mirrors the organization.
+- `approve` checks a proposal and keeps the list within each member's share (`make_room`); `withdraw` (`WithdrawJointApproval`) takes one approval back.
+- `joint::authorize_export` and `joint::export` judge `SpendJointExport`; `api/app_export.rs` streams once it applied (`spend_approvals`).
+- `api::joint::as_joint` turns the caller into the account, only in the handlers of those methods; `api::consent` then answers with the approvals (`joint::approvals`).
 
 ### Members' security
 

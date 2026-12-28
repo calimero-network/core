@@ -2,7 +2,7 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-// The docs site: Starlight, the landing's theme (src/styles/theme.css), and hand-authored SVG diagrams
+// The docs site: Starlight, the brand book v1.5 theme (src/styles/theme.css), and hand-authored SVG diagrams
 // (src/components/diagrams) plus the SeqDiagram engine. Content is MDX.
 export default defineConfig({
   site: 'https://calimero-network.github.io',
@@ -48,7 +48,7 @@ export default defineConfig({
     starlight({
       title: 'Calimero Core',
       description:
-        'Build, operate, and understand Calimero — a confidential cloud for collaborative WASM apps: each app replicated by its own Raft log across attested TDX nodes.',
+        'Build, operate, and understand Calimero, the confidential compute platform: WASM apps, each replicated by its own Raft log across attested TDX nodes.',
       logo: {
         light: './src/assets/logo-light.svg',
         dark: './src/assets/logo-dark.svg',
@@ -57,12 +57,18 @@ export default defineConfig({
       },
       favicon: '/favicon.svg',
       customCss: ['./src/styles/theme.css'],
-      // Code blocks in the landing's style: square, ruled, on the paper-2
-      // surface (theme-reactive via the gray vars theme.css maps).
+      // Light by default with a light/dark toggle, never the system setting
+      // (brand book v1.5); see the two components.
+      components: {
+        ThemeProvider: './src/components/ThemeProvider.astro',
+        ThemeSelect: './src/components/ThemeSelect.astro',
+      },
+      // Code blocks in the brand's style: 8px corners, ruled, on the surface
+      // token (theme-reactive via the gray vars theme.css maps).
       expressiveCode: {
         themes: ['github-dark', 'github-light'],
         styleOverrides: {
-          borderRadius: '0',
+          borderRadius: '8px',
           borderColor: 'var(--sl-color-gray-6)',
           codeBackground: 'var(--sl-color-gray-7)',
           codeFontFamily: 'var(--sl-font-mono)',
@@ -77,7 +83,7 @@ export default defineConfig({
         baseUrl: 'https://github.com/calimero-network/core/edit/master/docs/',
       },
       head: [
-        { tag: 'meta', attrs: { name: 'theme-color', content: '#121211' } },
+        { tag: 'meta', attrs: { name: 'theme-color', content: '#F6F6F2' } },
       ],
       social: [
         {

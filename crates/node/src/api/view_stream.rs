@@ -81,6 +81,7 @@ fn excess_loads(pieces: &[StreamPiece], size: u64) -> Result<u64, ApiError> {
 
 /// `429` when `app`'s streams have loaded their budget of bytes beyond what they send this
 /// minute; loads that are sent are free, so dense downloads never count.
+/// It names no time: a client would wait it out, then spend the budget again.
 fn charge_loads(node: &Node, app: &str, excess: u64) -> Result<(), ApiError> {
     let budget = tuned!(node, VIEW_STREAM_LOAD_BUDGET, LOAD_BUDGET_MIB);
     let cost = excess.div_ceil(MIB) as f64;
@@ -374,7 +375,7 @@ fn slot_of(
 fn refusal(full: Full) -> ApiError {
     match full {
         Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
-        Full::Account => ApiError::at_cap(
+        Full::Account | Full::Visitor => ApiError::at_cap(
             "RATE_LIMITED",
             "this caller has reached its share of streams on this node; close one or try later",
         ),

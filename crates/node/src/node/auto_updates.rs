@@ -8,7 +8,7 @@
 //! classifies each move as any upgrade does, newest first, and runs the first green one
 //! of each app (`api::upgrades::auto_upgrade`: a restore point first, then
 //! `UpgradeApp { auto }`, which apply judges again). The pass's time is the one the
-//! upgrade logs (`types::update_now`); nothing judges a node's clock.
+//! upgrade logs (`api::command_time`); nothing judges a node's clock.
 //!
 //! What the leader keeps between passes is in memory only ([`AutoUpdateMemory`]): when to
 //! try again a move that failed before it ran (a replica down, no snapshot yet), with a
@@ -214,7 +214,7 @@ impl Node {
         if !self.leads_system() {
             return 0;
         }
-        let now = crate::types::update_now();
+        let now = crate::api::command_time(self);
         let candidates = self.sys(|s| s.auto_update_candidates(now));
         self.auto_updates.with_memory(|m| {
             let moves: Vec<(String, Vec<PackageRef>)> = candidates

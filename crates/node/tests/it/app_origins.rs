@@ -584,7 +584,7 @@ async fn an_instance_moved_or_transferred_loses_its_origins() {
         .to_owned();
     alice
         .apps()
-        .transfer(&store, &bob_id, Some(&mut alice_pk))
+        .transfer(&store, &bob_id, None, Some(&mut alice_pk))
         .await
         .unwrap();
     assert_site_gone(&alice, &store, &dave).await;
@@ -654,6 +654,11 @@ async fn a_passkey_signs_in_only_on_the_site_it_was_registered_on() {
     let mut here = SoftAuthenticator::with_key(&sibling_pk, SITE_RP, SITE);
     let e = c.client(1).sign_in(&mut here).await.unwrap_err();
     assert_eq!(status(&e), 401, "{e}");
+    assert_eq!(
+        e.details().map(|d| &d["reason"]),
+        Some(&json!("SITE_PASSKEY")),
+        "{e}"
+    );
 
     // The origin registered anew is a new site, even for the same store.
     let _ok = alice

@@ -21,7 +21,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Node, FORWARD_TIMEOUT};
+use super::{Node, FORWARD_TIMEOUT, SYS_FRESH_RETRY};
 use crate::error::ApiError;
 use crate::types::Org;
 
@@ -393,15 +393,36 @@ impl Node {
             .then(|| a.members_digest.unwrap_or_default())
     }
 
-    /// `body` asked of its organization's tenant group's leader: the leader that last
-    /// answered, then the group's voters, following a `421` to the leader a voter names.
+    /// `body` asked of its organization's tenant group's leader, again until `Config::read_wait`
+    /// while the group may be electing one, as [`Node::tenant_fresh_with`] waits with a copy.
     async fn ask_org_leader_for(&self, body: OrgReadRequest) -> Option<OrgReadAnswer> {
-        let org = body.org.as_str();
-        let (group, voters) = self.sys(|s| {
-            let g = *s.tenant_groups.get(org)?;
-            Some((g, voters_of(s, g).unwrap_or_default()))
-        })?;
-        let mut order = ask_order(self.org_leaders.get(group), &voters, self.config.node_id);
+        let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        // Doubled each time: every waiting request asks the voters on its own.
+        let mut pause = SYS_FRESH_RETRY;
+        loop {
+            let (group, voters) = self.sys(|s| {
+                let g = *s.tenant_groups.get(&body.org)?;
+                Some((g, voters_of(s, g).unwrap_or_default()))
+            })?;
+            let answer = self.ask_org_voters(group, &voters, &body).await;
+            let now = tokio::time::Instant::now();
+            if answer.is_some() || now >= deadline {
+                return answer;
+            }
+            tokio::time::sleep_until(deadline.min(now + pause)).await;
+            pause *= 2;
+        }
+    }
+
+    /// `body` asked once of tenant group `group`'s nodes: the leader that last answered, then
+    /// `voters`, following a `421` to the leader a voter names.
+    async fn ask_org_voters(
+        &self,
+        group: u64,
+        voters: &[u64],
+        body: &OrgReadRequest,
+    ) -> Option<OrgReadAnswer> {
+        let mut order = ask_order(self.org_leaders.get(group), voters, self.config.node_id);
         let mut asked: Vec<u64> = Vec::new();
         let mut next = 0;
         while next < order.len() && asked.len() < MAX_ORG_READ_TRIES {
@@ -416,7 +437,7 @@ impl Node {
             };
             let answer = tokio::time::timeout(
                 FORWARD_TIMEOUT,
-                self.peer_post_answer(&addr, "internal/org-read", &body),
+                self.peer_post_answer(&addr, "internal/org-read", body),
             )
             .await;
             match answer {

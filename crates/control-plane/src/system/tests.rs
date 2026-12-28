@@ -42,6 +42,7 @@ mod apps;
 mod compute;
 mod deployments;
 mod fleet;
+mod joint;
 mod orgs;
 mod packages;
 mod recovery;
@@ -49,6 +50,7 @@ mod refusals;
 mod shared;
 mod sign_up;
 mod updates;
+mod waits;
 
 fn account(id: &str) -> SystemCmd {
     SystemCmd::CreateAccount {
@@ -813,6 +815,7 @@ fn instance(id: &str, owner: &str, bundle: &str, deployment: Option<&str>) -> Sy
         ),
         org: None,
         unit_offer: None,
+        join: None,
     }
 }
 

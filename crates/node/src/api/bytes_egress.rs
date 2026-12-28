@@ -122,6 +122,32 @@ pub(super) async fn manager(
     permitted(node, headers, app_id, what, manages_app).await
 }
 
+/// [`manager`], or a member of a joint account that manages the app: what each of them may read
+/// alone.
+pub(super) async fn overseer(
+    node: &Node,
+    headers: &HeaderMap,
+    app_id: &str,
+    what: &str,
+) -> Result<(super::Principal, AppRecord), ApiError> {
+    permitted(node, headers, app_id, what, |node, app, account| {
+        manages_app(node, app, account) || super::joint::shares_management(node, app, account)
+    })
+    .await
+}
+
+/// [`manager`] for a caller already known: the consent page's principal on the node's account
+/// page ([`crate::account_page`]).
+pub(super) async fn manager_as(
+    node: &Node,
+    p: &Principal,
+    app_id: &str,
+    what: &str,
+) -> Result<AppRecord, ApiError> {
+    let app = files_app(node, p, app_id).await?;
+    admit(node, p, app, what, manages_app).await
+}
+
 /// [`manager`] with the rule `may` in place of "manages the app".
 async fn permitted(
     node: &Node,
@@ -428,9 +454,9 @@ impl Node {
     }
 
     /// [`Self::egress_open`] as this node's own replica holds the switch, with no leader read;
-    /// `None` when this node holds no replica.
+    /// `None` when this node has no copy of the app to read it from.
     pub(crate) fn egress_open_here(&self, app: &AppRecord) -> Option<bool> {
-        let g = self.hosted(&app.app_id)?;
+        let g = self.replica_group(app)?;
         let state = g.read_local(|m, _| m.bytes_egress(false));
         Some(self.egress_open(&app.app_id, &app.bundle, state.on_under()))
     }

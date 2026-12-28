@@ -81,6 +81,7 @@ fn a_call_of_the_job_delivery_method_that_is_no_delivery_is_refused() {
     let body = CallBody {
         mark: FileMark::fixture(7, 10),
         uploader: "account:mallory".into(),
+        visitor: None,
         sources: Vec::new(),
         known: false,
     };
@@ -911,6 +912,7 @@ fn a_call_that_is_not_the_rows_final_delivery_is_refused() {
                 received: vec![CallBody {
                     mark: FileMark::fixture(7, 10),
                     uploader: "job:j0-1-0".into(),
+                    visitor: None,
                     sources: Vec::new(),
                     known: false,
                 }],

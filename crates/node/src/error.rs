@@ -94,6 +94,15 @@ impl ApiError {
         Self::new(503, "UNAVAILABLE", message)
     }
 
+    /// [`Self::unavailable`] with `Retry-After: 1`: only for the moment.
+    #[must_use]
+    pub fn unavailable_now(message: &str) -> Self {
+        Self {
+            retry_after: Some(1),
+            ..Self::unavailable(message)
+        }
+    }
+
     /// `503 BUSY` with `Retry-After: 1`: too many requests at once, send it
     /// again in a second.
     #[must_use]

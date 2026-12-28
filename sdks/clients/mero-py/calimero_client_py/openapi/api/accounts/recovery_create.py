@@ -99,7 +99,8 @@ def sync_detailed(
 ) -> Response[Union[Error, RecoveryCode]]:
     """Make a recovery code
 
-     Shown once, replacing any; `412` first.
+     Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours
+    (`pending`); `409 CHANGE_PENDING` while a code change is under way.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -135,7 +136,8 @@ def sync(
 ) -> Optional[Union[Error, RecoveryCode]]:
     """Make a recovery code
 
-     Shown once, replacing any; `412` first.
+     Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours
+    (`pending`); `409 CHANGE_PENDING` while a code change is under way.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -166,7 +168,8 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, RecoveryCode]]:
     """Make a recovery code
 
-     Shown once, replacing any; `412` first.
+     Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours
+    (`pending`); `409 CHANGE_PENDING` while a code change is under way.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -200,7 +203,8 @@ async def asyncio(
 ) -> Optional[Union[Error, RecoveryCode]]:
     """Make a recovery code
 
-     Shown once, replacing any; `412` first.
+     Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours
+    (`pending`); `409 CHANGE_PENDING` while a code change is under way.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

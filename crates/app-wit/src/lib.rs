@@ -72,7 +72,7 @@ pub const COMPUTE_WORLD: &str = app!("compute");
 pub const LAST_1_0_PATCH: u32 = 8;
 
 /// The last patch of the 1.1 minor; a 1.2 host still links its components.
-pub const LAST_1_1_PATCH: u32 = 0;
+pub const LAST_1_1_PATCH: u32 = 1;
 
 /// Most bytes one `wasi:random` call returns; the host refuses more and the SDK asks in pieces.
 pub const MAX_RANDOM_BYTES_PER_CALL: usize = 1024 * 1024;
@@ -191,5 +191,5 @@ pub fn names_compute_world(world: &str) -> bool {
     };
     (w_major, w_minor) == (major, minor) && w_patch <= newest
         || (w_major, w_minor) == (1, 0) && w_patch <= LAST_1_0_PATCH
-        || (w_major, w_minor) == (1, 1) && w_patch == LAST_1_1_PATCH
+        || (w_major, w_minor) == (1, 1) && w_patch <= LAST_1_1_PATCH
 }

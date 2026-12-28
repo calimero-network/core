@@ -151,7 +151,14 @@ async fn a_link_visitor_still_needs_the_declaration_and_the_switch() {
     let made = w
         .alice
         .apps()
-        .public_link_create(&w.app, Some("Link"), None, Some(60), Some(&mut w.alice_pk))
+        .public_link_create(
+            &w.app,
+            Some("Link"),
+            None,
+            Some(60),
+            None,
+            Some(&mut w.alice_pk),
+        )
         .await
         .map(wire)
         .unwrap();

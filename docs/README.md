@@ -4,7 +4,7 @@ The Calimero Core documentation site, built with [Astro Starlight](https://starl
 and published to <https://calimero-network.github.io/core/>.
 
 - **Astro Starlight** shell — sidebar, built-in search, dark/light, responsive.
-- The **Calimero theme** (light and dark) ported into Starlight tokens (`src/styles/theme.css`).
+- The **Calimero theme** (brand book v1.5: light by default, a dark toggle) ported into Starlight tokens (`src/styles/theme.css`), with Power Grotesk for h1 and h2 (`public/fonts/powerGrotesk/`).
 - **MDX authoring** — content as Markdown, diffs cleanly in PRs.
 - A **bespoke animated-SVG diagram engine** mounted as an Astro island
   (`src/components/SeqDiagram.astro`) for sequences, and hand-authored structural

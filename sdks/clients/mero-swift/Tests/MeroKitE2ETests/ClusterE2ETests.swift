@@ -141,7 +141,7 @@ final class ClusterE2ETests: XCTestCase {
         let phone = try client(1)
         try await phone.signIn(passkey)
 
-        let sessions = try JSONValue(encoding: try await laptop.auth.sessionsList())["sessions"]?.arrayValue ?? []
+        let sessions = try JSONValue(encoding: try await laptop.auth.sessionsList())["items"]?.arrayValue ?? []
         XCTAssertEqual(sessions.count, 2)
         let own = sessions.first { $0["current"]?.boolValue == true }
         let other = sessions.first { $0["current"]?.boolValue != true }
@@ -159,13 +159,18 @@ final class ClusterE2ETests: XCTestCase {
     func testListsTheAccountsActivity() async throws {
         let (laptop, passkey) = try await person(0, "alice-activity")
         let mine = try await me(laptop)
-        var activity = try JSONValue(encoding: try await laptop.auth.activityList())["activity"]?.arrayValue ?? []
+        var activity = try JSONValue(encoding: try await laptop.auth.activityList())["items"]?.arrayValue ?? []
         XCTAssertEqual(activity.map { $0["kind"]?.stringValue }, ["signIn"])
         _ = try await laptop.auth.apikeyCreate(label: "ci", passkey: passkey)
-        activity = try JSONValue(encoding: try await laptop.auth.activityList())["activity"]?.arrayValue ?? []
-        XCTAssertEqual(activity.map { $0["kind"]?.stringValue }, ["approval", "signIn"])
-        XCTAssertEqual(activity.first?["method"]?.stringValue, "__create_api_key")
-        XCTAssertEqual(activity.first?["passkey"]?.stringValue, mine["passkeyId"]?.stringValue)
+        activity = try JSONValue(encoding: try await laptop.auth.activityList())["items"]?.arrayValue ?? []
+        // Newest first by `at`, which counts seconds: a sign-in and an approval in
+        // the same second come in no set order.
+        let at = activity.map { $0["at"]?.intValue ?? 0 }
+        XCTAssertEqual(at, at.sorted(by: >), "\(activity)")
+        XCTAssertEqual(activity.compactMap { $0["kind"]?.stringValue }.sorted(), ["approval", "signIn"])
+        let approval = activity.first { $0["kind"]?.stringValue == "approval" }
+        XCTAssertEqual(approval?["method"]?.stringValue, "__create_api_key")
+        for a in activity { XCTAssertEqual(a["passkey"]?.stringValue, mine["passkeyId"]?.stringValue) }
     }
 
     func testStartsAnAccountRecoveryWithACodeAndTheOldPasskeyCancelsIt() async throws {
@@ -220,10 +225,10 @@ final class ClusterE2ETests: XCTestCase {
         XCTAssertNotNil(required.details["challenge"] ?? required.details["challengeId"])
         let created = try JSONValue(encoding: try await alice.auth.apikeyCreate(label: "ci", passkey: passkey))
         let keyId = try XCTUnwrap(created["keyId"]?.stringValue)
-        var keys = try JSONValue(encoding: try await alice.auth.apikeyList())["keys"]?.arrayValue ?? []
+        var keys = try JSONValue(encoding: try await alice.auth.apikeyList())["items"]?.arrayValue ?? []
         XCTAssertTrue(keys.contains { $0["keyId"]?.stringValue == keyId })
         _ = try await alice.auth.apikeyRevoke(key: keyId, passkey: passkey)
-        keys = try JSONValue(encoding: try await alice.auth.apikeyList())["keys"]?.arrayValue ?? []
+        keys = try JSONValue(encoding: try await alice.auth.apikeyList())["items"]?.arrayValue ?? []
         XCTAssertFalse(keys.contains { $0["keyId"]?.stringValue == keyId })
 
         // The client-wide step-up answers a 412 for a request that names no passkey.

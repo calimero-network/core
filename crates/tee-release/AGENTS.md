@@ -128,6 +128,9 @@ published-mrtds.json                       NodeRelease { version: "2.3.72", prof
 - **A profile must pin the image**: MRTD, RTMR1, RTMR2 and RTMR3 all non-empty.
   RTMR3 names the image only when the firmware, kernel and initrd before it are pinned too, so a profile that skips one is dropped with a warning, never matched on fewer registers.
 - **RTMR0 is optional**: it varies with the VM's shape, so it is compared only when the profile pins it.
+- **Firmware pairs**: `allowed_firmware: [{"mrtd", "rtmr0"}, ...]` (1 to 32) admits a quote only when its MRTD and RTMR0 are one listed pair, so two firmware rollouts cannot be mixed.
+  When present it replaces `allowed_mrtd` and `allowed_rtmr0` (which then hold the pairs' unique values), and RTMR0 is always compared since a pair carries it.
+  A present list that is empty, too long or malformed fails the parse instead of falling back to the legacy lists.
 - **`matching_profile`** returns the first of the caller's allowed profiles whose lists contain every register of the quote. A release's `debug` profile is in the file, but a verifier that allows only `locked-read-only` never matches it.
 
 ## Versions

@@ -23,6 +23,7 @@ use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::node::{CallRequest, NOT_REACHED};
+use calimero_node::system::shard::{refresh_shard, session_group};
 use calimero_node::types::Caller;
 use calimero_node::{run, Running};
 use serde_json::json;
@@ -168,6 +169,7 @@ impl ProxiedCluster {
                 .iter()
                 .all(|r| r.node.sys(|s| s.fleet.nodes.len() == 3))
             {
+                harness::session_groups_led(&c.nodes.iter().collect::<Vec<_>>()).await;
                 return c;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -216,6 +218,35 @@ impl ProxiedCluster {
                 };
                 found = (0..3)
                     .any(|i| self.nodes[i].node.leads_org(org))
+                    .then(|| (0..3).find(|i| !leads(*i)))
+                    .flatten();
+                found.is_some()
+            },
+        )
+        .await;
+        found.expect("a node that leads neither")
+    }
+
+    /// A node that leads neither root nor the session group of `refresh`, a refresh token:
+    /// holding it holds back no leader its account's writes read.
+    async fn follower_of_session(&self, refresh: &str) -> usize {
+        let group = session_group(refresh_shard(refresh).expect("a sharded session"));
+        let mut found = None;
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            "the session's group has a leader",
+            || {
+                let leads_session = |i: usize| {
+                    self.nodes[i]
+                        .node
+                        .root_and_session_statuses()
+                        .iter()
+                        .any(|s| s.group == group && s.is_leader)
+                };
+                let leads =
+                    |i: usize| self.nodes[i].node.system.status().is_leader || leads_session(i);
+                found = (0..3)
+                    .any(leads_session)
                     .then(|| (0..3).find(|i| !leads(*i)))
                     .flatten();
                 found.is_some()
@@ -715,7 +746,7 @@ async fn a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfe
     c.hold[follower].send_replace(true);
     bob_on_leader
         .apps()
-        .transfer(&app, &alice_id, Some(&mut b))
+        .transfer(&app, &alice_id, None, Some(&mut b))
         .await
         .unwrap();
     assert_eq!(
@@ -794,7 +825,7 @@ async fn a_follower_behind_the_transfer_answers_the_new_owner() {
     let tenant = follower_node.sys(|s| s.tenant_groups[&org]);
     calimero_log::testing::hold_apply(&dir, tenant);
     bob.apps()
-        .transfer(&app, &alice_id, Some(&mut b))
+        .transfer(&app, &alice_id, None, Some(&mut b))
         .await
         .unwrap();
     assert_eq!(
@@ -918,8 +949,11 @@ async fn attestation_binds_only_a_bundle_the_node_runs() {
 async fn a_deployment_deleted_through_the_leader_is_gone_on_a_follower_behind() {
     let c = ProxiedCluster::start().await;
     let leader = c.system_leader();
-    let follower = (0..3).find(|i| *i != leader).unwrap();
     let (alice, mut alice_pk) = signed_up(&c, leader, "alice").await;
+    // The delete reads alice's session on its group's leader, which must not be held.
+    let follower = c
+        .follower_of_session(&alice.session().await.unwrap().refresh_token)
+        .await;
     let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
         .as_str()
         .unwrap()
@@ -1214,6 +1248,7 @@ fn undo_release(version: &str, wasm: &[u8]) -> Vec<u8> {
         services: None,
         files: None,
         bytes: None,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };
@@ -1494,4 +1529,245 @@ async fn a_credential_that_cannot_be_valid_costs_no_system_read_round() {
             table.join("\n")
         );
     }
+}
+
+/// Under a read-index lease (`Config::sys_read_lease`), a grant committed
+/// through the leader is honoured at once by a follower whose leased index
+/// predates it: the follower ran a round a moment before, and a refusal judged
+/// on that leased index is judged again on a round of its own. Without that,
+/// the lease would refuse a just-granted account until it lapsed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once() {
+    let c = ProxiedCluster::start_with(|cfg| {
+        cfg.sys_read_lease = Duration::from_millis(500);
+    })
+    .await;
+    let leader = c.system_leader();
+    let (alice, mut a) = signed_up(&c, leader, "alice").await;
+    let (bob, mut b) = signed_up(&c, leader, "bob").await;
+    let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let org = shared_org(&alice, &mut a, &bob).await;
+    let follower = c.follower_of(&org).await;
+    let bob = c.client(follower);
+    let _s = bob.sign_in(&mut b).await.unwrap();
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let created = alice
+        .apps()
+        .create(typed(json!({
+            "name": "kv", "bundle": bundle, "org": org, "grants": [],
+        })))
+        .await
+        .map(wire)
+        .unwrap();
+    let app = created["appId"].as_str().unwrap().to_owned();
+    let follower_node = &c.nodes[follower].node;
+    let _record = follower_node.app(&app).await.unwrap();
+
+    // Hold the leader's appends to the follower; Bob's view of the app through
+    // it now, refused before the grant, confirms root's and the organization's
+    // rounds, which the lease lets the next checks reuse.
+    c.hold[follower].send_replace(true);
+    let refused = bob
+        .apps()
+        .view(
+            &app,
+            "get",
+            Some(json!({ "key": "k" })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .expect_err("Bob has no grant yet");
+    assert!(refused.to_string().starts_with("404"), "{refused}");
+    let _ok = alice
+        .apps()
+        .access(
+            &app,
+            vec![typed(json!({ "kind": "account", "account": bob_id }))],
+        )
+        .await
+        .unwrap();
+
+    let call = tokio::spawn({
+        let app = app.clone();
+        async move {
+            bob.apps()
+                .view(
+                    &app,
+                    "get",
+                    Some(json!({ "key": "k" })),
+                    Some(ViewsRequestConsistency::Strong),
+                    None,
+                )
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    c.hold[follower].send_replace(false);
+    let read = call.await.unwrap();
+    assert!(
+        read.is_ok(),
+        "a grant committed within the lease must be honoured: {:?}",
+        read.err()
+    );
+}
+
+/// Under a read-index lease, `GET /apps/{app}` honours a grant committed through the leader
+/// at once on a follower whose leased state predates it, as `gate` does: a refusal is
+/// judged again on rounds of its own ([`Node::leased`]). Without that it answered `404`
+/// until the lease lapsed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn under_a_lease_an_app_granted_elsewhere_is_readable_at_once() {
+    let c = ProxiedCluster::start_with(|cfg| {
+        cfg.sys_read_lease = Duration::from_millis(500);
+    })
+    .await;
+    let leader = c.system_leader();
+    let (alice, mut a) = signed_up(&c, leader, "alice").await;
+    let (bob, mut b) = signed_up(&c, leader, "bob").await;
+    let bob_id = bob.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let org = shared_org(&alice, &mut a, &bob).await;
+    let follower = c.follower_of(&org).await;
+    let bob = c.client(follower);
+    let _s = bob.sign_in(&mut b).await.unwrap();
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let created = alice
+        .apps()
+        .create(typed(json!({
+            "name": "kv", "bundle": bundle, "org": org, "grants": [],
+        })))
+        .await
+        .map(wire)
+        .unwrap();
+    let app = created["appId"].as_str().unwrap().to_owned();
+    let follower_node = &c.nodes[follower].node;
+    let _record = follower_node.app(&app).await.unwrap();
+
+    // Hold the leader's appends to the follower; Bob's view of the app through
+    // it now, refused before the grant, confirms root's and the organization's
+    // rounds, which the lease lets the next checks reuse.
+    c.hold[follower].send_replace(true);
+    let refused = bob
+        .apps()
+        .view(
+            &app,
+            "get",
+            Some(json!({ "key": "k" })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .expect_err("Bob has no grant yet");
+    assert!(refused.to_string().starts_with("404"), "{refused}");
+    let _ok = alice
+        .apps()
+        .access(
+            &app,
+            vec![typed(json!({ "kind": "account", "account": bob_id }))],
+        )
+        .await
+        .unwrap();
+
+    let call = tokio::spawn({
+        let app = app.clone();
+        async move { bob.apps().get(&app).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    c.hold[follower].send_replace(false);
+    let read = call.await.unwrap();
+    assert!(
+        read.is_ok(),
+        "an app granted within the lease must be readable: {:?}",
+        read.err()
+    );
+}
+
+/// Under a read-index lease, a fresh read made outside an access check takes a round of its
+/// own every time: code that looks again after a refresh (a passkey's origin, an
+/// organization made a moment ago, a session to revoke) never reads a leased state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn under_a_lease_a_fresh_read_outside_an_access_check_takes_its_own_round() {
+    let c = ProxiedCluster::start_with(|cfg| {
+        cfg.sys_read_lease = Duration::from_millis(500);
+    })
+    .await;
+    let node = &c.nodes[1].node;
+    assert!(node.sys_fresh().await);
+    let before = node.sys_rounds.load(std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..3 {
+        assert!(node.sys_fresh().await);
+    }
+    let after = node.sys_rounds.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        after - before,
+        3,
+        "a fresh read outside a check reused a leased round"
+    );
+}
+
+/// Under a read-index lease, an API key made through the leader is accepted at
+/// once on a follower whose leased index predates it, and is never remembered
+/// as unknown: a missing key is looked for again after a round of its own.
+/// Without that, the key was refused and then refused for `UNKNOWN_API_KEY_TTL`
+/// (60 s) on that node, far past the lease.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn under_a_lease_a_key_made_elsewhere_is_accepted_at_once() {
+    let c = ProxiedCluster::start_with(|cfg| {
+        cfg.sys_read_lease = Duration::from_millis(500);
+    })
+    .await;
+    let leader = c.system_leader();
+    let (alice, mut pk) = signed_up(&c, leader, "alice").await;
+    // Making the key reads alice's session on its group's leader: holding that leader
+    // would cost each try a forward timeout.
+    let follower = c
+        .follower_of_session(&alice.session().await.unwrap().refresh_token)
+        .await;
+    let warm = c.client(follower);
+    let _s = warm.sign_in(&mut pk).await.unwrap();
+
+    c.hold[follower].send_replace(true);
+    warm.auth().me().await.unwrap();
+    let key = alice
+        .auth()
+        .apikey_create(typed(json!({ "label": "ci" })), Some(&mut pk))
+        .await
+        .map(|k| k.key)
+        .unwrap();
+    let keyed = c.client(follower);
+    keyed.use_api_key(&key).await;
+    let me = tokio::spawn(async move {
+        let first = keyed.auth().me().await.map(|_| ());
+        let again = keyed.auth().me().await.map(|_| ());
+        (first, again)
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    c.hold[follower].send_replace(false);
+    let (first, again) = me.await.unwrap();
+    assert!(
+        first.is_ok(),
+        "a key made within the lease must be accepted: {:?}",
+        first.err()
+    );
+    assert!(
+        again.is_ok(),
+        "and not remembered as unknown: {:?}",
+        again.err()
+    );
 }

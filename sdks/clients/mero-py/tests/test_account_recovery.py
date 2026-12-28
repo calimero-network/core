@@ -123,5 +123,11 @@ def test_a_recovery_code_starts_a_recovery_the_account_can_cancel(cluster):
         )
     assert code(e.value) == "RECOVERY_PENDING"
     alice.json.auth.account_recovery_cancel(confirm=old)
-    alice.json.auth.recovery_remove(confirm=old)
-    assert alice.json.auth.me()["recoveryCode"] is False
+    # It waits a day, so the code stands until then.
+    waits = alice.json.auth.recovery_remove(confirm=old)["pending"]
+    assert waits["change"]["kind"] == "recoveryCode"
+    assert waits["readyAt"] - waits["startedAt"] == 24 * 3600
+    assert alice.json.auth.me()["recoveryCode"] is True
+    with pytest.raises(CloudError) as e:
+        alice.json.auth.change_finish(change=waits["change"])
+    assert code(e.value) == "CHANGE_NOT_READY"

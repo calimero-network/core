@@ -5,8 +5,9 @@ use std::sync::Arc;
 use calimero_app_host::{
     Audience, Directory, Event, HostCore, InvocationKind, OrgRole, Status, Usage,
     EMIT_BAD_AUDIENCE, EMIT_DATA_TOO_LARGE, EMIT_FOREIGN_ORG, EMIT_NAME_TOO_LONG, EMIT_TOO_MANY,
-    EMIT_TOO_MANY_ACCOUNTS, EMIT_UNKNOWN_TEAM, MAX_AUDIENCE_ACCOUNTS, MAX_EVENTS,
-    MAX_EVENT_DATA_BYTES, MAX_EVENT_NAME_BYTES, MAX_RUN_BYTES,
+    EMIT_TOO_MANY_ACCOUNTS, EMIT_TOO_MANY_VISITORS, EMIT_UNKNOWN_TEAM, EMIT_VISITORS_NOT_ACTIVE,
+    MAX_AUDIENCE_ACCOUNTS, MAX_AUDIENCE_VISITORS, MAX_EVENTS, MAX_EVENT_DATA_BYTES,
+    MAX_EVENT_NAME_BYTES, MAX_RUN_BYTES,
 };
 
 use crate::common::{base, core_for, event, inv};
@@ -52,6 +53,44 @@ fn audience_accounts_count_against_the_run_and_are_capped() {
     let mut e = event();
     e.audience = Audience::Accounts((0..MAX_AUDIENCE_ACCOUNTS).map(|i| i.to_string()).collect());
     assert_eq!(host.emit(e), Ok(Ok(())));
+}
+
+/// A `visitors` audience is refused until the embedder turns it on (a node does once the cluster
+/// version brings `visitorEvents`, so no entry an older node cannot decode is written); then it
+/// takes 1 to `MAX_AUDIENCE_VISITORS` visitor keys of 64 lowercase hex.
+#[test]
+fn a_visitors_audience_waits_for_the_embedder_and_takes_only_visitor_keys() {
+    let state = base(&[]);
+    let inv = inv(InvocationKind::Call);
+    let key = |i: usize| format!("{i:064x}");
+    let emit = |on: bool, keys: Vec<String>| {
+        let mut host = core_for(&state, &inv).with_visitor_audience(on);
+        let mut e = event();
+        e.audience = Audience::Visitors(keys);
+        let answer = host.emit(e);
+        let kept = host.finish(Status::Ok, Vec::new(), Usage::default()).events;
+        (answer, kept.len())
+    };
+    assert_eq!(
+        emit(false, vec![key(1)]),
+        (Ok(Err(EMIT_VISITORS_NOT_ACTIVE.to_owned())), 0)
+    );
+    assert_eq!(emit(true, vec![key(1)]), (Ok(Ok(())), 1));
+    for bad in [
+        vec![],
+        vec!["AB".repeat(32)],
+        vec!["ab".repeat(31)],
+        vec![String::new()],
+    ] {
+        assert_eq!(emit(true, bad), (Ok(Err(EMIT_BAD_AUDIENCE.to_owned())), 0));
+    }
+    let at_cap: Vec<String> = (0..MAX_AUDIENCE_VISITORS).map(key).collect();
+    assert_eq!(emit(true, at_cap), (Ok(Ok(())), 1));
+    let past: Vec<String> = (0..=MAX_AUDIENCE_VISITORS).map(key).collect();
+    assert_eq!(
+        emit(true, past),
+        (Ok(Err(EMIT_TOO_MANY_VISITORS.to_owned())), 0)
+    );
 }
 
 #[test]

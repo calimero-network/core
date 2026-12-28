@@ -14,6 +14,8 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::attest::Mode;
 use calimero_node::{run, run_job, Config, JobConfig, Running, RunningJob};
 
+use crate::harness::poll;
+
 pub mod egress;
 pub mod paging;
 
@@ -65,6 +67,8 @@ pub const ORIGIN: &str = "http://localhost:3000";
 
 /// The operator key test clusters start with (`Config::operator_key`).
 pub const OPERATOR_SEED: [u8; 32] = [9; 32];
+/// How long an upgrade run may take: each step's compile takes up to 5 s under a full `it` run.
+pub const RUN_FINISHES: Duration = Duration::from_secs(20);
 
 /// [`OPERATOR_SEED`]'s public key, hex, as `--operator-key` takes it.
 pub fn operator_public() -> String {
@@ -367,6 +371,21 @@ impl Cluster {
             .unwrap()
             .applied()
     }
+
+    /// Waits until node `i` has applied what `app`'s leader has, and answers its index:
+    /// a call is answered once a majority holds it, which may leave node `i` out.
+    pub async fn caught_up_on(&self, i: usize, app: &str) -> u64 {
+        poll::found(
+            poll::EVENTUALLY,
+            &format!("node {i} applied what the leader has"),
+            || {
+                let target = self.applied_on(self.app_leader(app)?, app);
+                let group = self.nodes[i].as_ref()?.node.hosted(app)?;
+                Some(group.applied()).filter(|applied| *applied >= target)
+            },
+        )
+        .await
+    }
 }
 
 /// A job node started next to a cluster ([`Cluster::start_job_node`]).
@@ -622,6 +641,7 @@ fn mpk_build(
         services: None,
         files,
         bytes,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };
@@ -770,6 +790,35 @@ pub async fn drain(mut resp: reqwest::Response) -> (usize, bool) {
             Err(_) => return (bytes, false),
         }
     }
+}
+
+/// `who`'s upgrade run `run` of `org`, once it finished.
+pub async fn finished_run(who: &Client, org: &str, run: &str) -> serde_json::Value {
+    crate::harness::poll::eventually(RUN_FINISHES, &format!("run {run} finished"), || async {
+        let r = who
+            .orgs()
+            .upgrade_status(org, run, None, None)
+            .await
+            .map(wire)
+            .unwrap();
+        if r["finished"] == serde_json::json!(true) {
+            Ok(r)
+        } else {
+            Err(r)
+        }
+    })
+    .await
+}
+
+/// Sets the cluster's `maxAppsPerAccount` to `cap`, as its operator.
+pub async fn set_app_cap(ops: &Client, cap: u32) {
+    let mut quotas = ops.ops().quotas_get().await.map(wire).unwrap();
+    quotas["maxAppsPerAccount"] = serde_json::json!(cap);
+    let _ok = ops
+        .ops()
+        .quotas_set(typed(quotas), Some(&operator_sign))
+        .await
+        .unwrap();
 }
 
 /// The apps of an upgrade run's page that have `status` (`pending`, `done` or `failed`).

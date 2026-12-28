@@ -11,10 +11,11 @@ T = TypeVar("T", bound="RecoveryNotReady")
 
 @_attrs_define
 class RecoveryNotReady:
-    """`details` of a `409 RECOVERY_NOT_READY`: when the recovery may finish (Unix seconds).
+    """`details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix
+    seconds).
 
-    Attributes:
-        ready_at (int):
+        Attributes:
+            ready_at (int):
     """
 
     ready_at: int

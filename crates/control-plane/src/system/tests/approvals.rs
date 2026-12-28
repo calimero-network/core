@@ -166,6 +166,7 @@ fn a_release_deadline_stops_new_work_until_the_release_is_approved() {
         ),
         org: None,
         unit_offer: None,
+        join: None,
     };
     let upgrade = |id: &str, actor: &str, at: u64| SystemCmd::UpgradeApp {
         compute_bundle: None,

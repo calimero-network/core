@@ -218,11 +218,12 @@ pub(crate) fn confirmation(details: &Value, passkey: &mut dyn Passkey) -> Result
     Ok(json!({ "challengeId": details["challengeId"], "assertion": assertion }))
 }
 
-/// The error a node's answer `status` with body `v` stands for.
+/// The error a node's answer `status` with body `v` stands for, in either envelope.
 pub(crate) fn api_error(status: u16, v: &Value) -> Error {
-    let code = v["error"].as_str().unwrap_or("ERROR").to_owned();
-    let message = v["message"].as_str().unwrap_or_default().to_owned();
-    let details = v.get("details").cloned().unwrap_or(Value::Null);
+    let (code, message, details) = calimero_sealed::client::refusal_fields(v);
+    let code = code.unwrap_or("ERROR").to_owned();
+    let message = message.unwrap_or_default().to_owned();
+    let details = details.cloned().unwrap_or(Value::Null);
     if status == 421 && code == "WRONG_NODE" {
         return Error::WrongNode { message, details };
     }
@@ -1136,6 +1137,29 @@ mod tests {
         assert_eq!(e.details().unwrap()["challengeId"], "c");
         assert!(matches!(
             api_error(421, &json!({ "error": "WRONG_NODE" })),
+            Error::WrongNode { .. }
+        ));
+    }
+
+    /// A node released before the common error shape refuses with
+    /// `{error: {code, message}}`; both are the same error.
+    #[test]
+    fn a_refusal_reads_the_same_from_either_envelope() {
+        let new = json!({ "status": 412, "error": "CONFIRM_REQUIRED", "message": "m", "details": { "challengeId": "c" } });
+        let old = json!({ "error": { "code": "CONFIRM_REQUIRED", "message": "m", "details": { "challengeId": "c" } } });
+        for v in [new, old] {
+            let e = api_error(412, &v);
+            assert!(
+                matches!(&e, Error::Api { status: 412, code, message, details }
+                    if code == "CONFIRM_REQUIRED" && message == "m" && details["challengeId"] == "c"),
+                "{v}"
+            );
+        }
+        assert!(matches!(
+            api_error(
+                421,
+                &json!({ "error": { "code": "WRONG_NODE", "message": "m" } })
+            ),
             Error::WrongNode { .. }
         ));
     }
