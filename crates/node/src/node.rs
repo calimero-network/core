@@ -51,11 +51,13 @@ pub(crate) mod org_read;
 pub(crate) mod peers;
 pub(crate) mod present_secrets;
 pub(crate) use present_secrets::KEPT_SECRETS_FOR;
+pub mod pieces;
 pub mod proof;
 pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
 pub(crate) mod restore;
 mod restore_points;
+pub mod uploaded;
 pub use auto_updates::{AUTO_UPDATE_EVERY, AUTO_UPDATE_RETRY_MAX_SECS, MAX_AUTO_UPDATES_PER_PASS};
 pub use backup_files::SEGMENT_COPY_PER_PASS;
 pub use builds::BUILT_DIR;
@@ -216,6 +218,15 @@ pub struct FamilyHeld {
     pub session_applied: u64,
 }
 
+/// The program that copies the backup directory to a bucket.
+#[derive(Clone, Debug)]
+pub struct BackupUpload {
+    /// The file it keeps its state in.
+    pub state: PathBuf,
+    /// Where it copies to.
+    pub url: String,
+}
+
 /// Node configuration.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -259,6 +270,8 @@ pub struct Config {
     /// The state file of the program that uploads `backup_dir`, if one is set up
     /// (`backup::uploads`).
     pub backup_upload_state: Option<PathBuf>,
+    /// Where that program copies to, as the state file names it.
+    pub backup_upload_url: Option<String>,
     /// The recovery disk (`--recovery-dir`), if any: backups sealed to the
     /// key of whoever upgrades each app, which outlive every mero-kms
     /// ([`crate::recovery_disk`]).
@@ -862,6 +875,7 @@ pub struct Node {
     /// What this node's last backup pass found in `--backup-dir` (`GET /ops/status`).
     backups_checked: Mutex<Option<Arc<crate::backup::Checked>>>,
     pub(crate) backup_files: backup_files::BackupFiles,
+    pub(crate) pieces: pieces::Pieces,
     /// Held while this node places a new tenant or session group and records it
     /// (`FoundGroup`), so the groups it founds in one reconcile each count the ones before
     /// in their load rather than all picking the same voters.
@@ -2076,6 +2090,7 @@ impl Node {
             unkept_builds: Mutex::default(),
             backups_checked: Mutex::new(None),
             backup_files: backup_files::BackupFiles::default(),
+            pieces: pieces::Pieces::default(),
             placing: tokio::sync::Mutex::new(()),
             inflight,
             apps: RwLock::new(HashMap::new()),
@@ -6663,6 +6678,9 @@ impl Node {
             if self.leave_to_its_seed(group).await {
                 continue;
             }
+            if let Some(g) = self.app_group(group) {
+                self.write_last_piece(&g, pieces::LAST_PIECE_WITHIN).await;
+            }
             let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
             self.drop_left(group, stopped).await;
         }
@@ -9948,6 +9966,10 @@ impl Node {
             }
         }))
         .await;
+        if !everything {
+            failed.extend(self.write_pieces(&dir, &listed).await);
+        }
+        let in_pieces = self.backs_apps_up_in_pieces();
         let mut covered: Vec<Covered> = Vec::new();
         let mut until = None;
         for ((item, ours), fresh) in listed.iter().zip(ours).zip(fresh) {
@@ -9971,6 +9993,17 @@ impl Node {
                     "skipped backing up a group this node holds nothing of yet"
                 );
                 report.skipped.push(subject);
+                continue;
+            }
+            if let (Listed::App(app, g), false, true) = (item, everything, in_pieces) {
+                if !ours() {
+                    report.skipped.push(subject);
+                    continue;
+                }
+                let before = last.as_ref().and_then(|l| l.groups.get(app));
+                let found = off_workers(|| self.checked_pieces(app, g, before));
+                let _none = checked.groups.insert(subject.clone(), found);
+                report.backed_up.push(subject);
                 continue;
             }
             let mut fault = (!caught_up).then_some(reason::BEHIND);
@@ -10132,6 +10165,10 @@ impl Node {
             }
             if unreadable {
                 report.unreadable.push(c.subject.clone());
+            }
+            let mut newest = newest;
+            if c.app && in_pieces {
+                newest.keep_segments();
             }
             let _none = checked.groups.insert(c.subject, newest);
         }

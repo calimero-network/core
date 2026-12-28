@@ -801,6 +801,55 @@ fn a_copy_is_taken_only_from_before_the_end_and_an_older_one_where_the_newest_gi
     assert_eq!(plan(&b, 1).unwrap_err().code(), "NOT_PROVEN");
 }
 
+/// Minutes 2 and 4 to 9 have no row: in 2 the log went on, from 4 to 9 it did not.
+#[test]
+fn a_minute_without_a_row_is_quiet_only_between_two_that_name_one_end() {
+    let rows = vec![
+        says(1, Some((11, 20)), 20),
+        says(3, Some((21, 35)), 35),
+        says(10, None, 35),
+    ];
+    let b = backups(good(), rows.clone());
+    let expected = (10, vec![20, 35], 35, vec![10, 20, 35]);
+    for minute in 4..10 {
+        let p = plan(&b, minute).unwrap();
+        assert_eq!((told(&p), p.minute), (expected.clone(), minute));
+    }
+    let not_named = |before, after| Refusal::NotNamed(near(before, after));
+    assert_eq!(plan(&b, 2).unwrap_err(), not_named(Some(1), Some(3)));
+    assert_eq!(plan(&b, 0).unwrap_err(), not_named(None, Some(1)));
+    assert_eq!(plan(&b, 11).unwrap_err(), not_named(Some(10), None));
+
+    let refused = |edit: fn(&mut [Says])| {
+        let mut rows = rows.clone();
+        edit(&mut rows);
+        plan(&backups(good(), rows), 5).unwrap_err()
+    };
+    // A pack with 36 to 38 was lost.
+    assert_eq!(
+        refused(|r| (r[2].committed, r[2].proof) = (38, None)),
+        not_named(Some(3), None)
+    );
+    assert_eq!(refused(|r| r[2].complete = false), not_named(Some(3), None));
+    assert_eq!(
+        refused(|r| r[1].complete = false),
+        not_named(Some(1), Some(10))
+    );
+    assert_eq!(refused(|r| r[2].term = (2, 2)), not_named(Some(3), None));
+    assert_eq!(refused(|r| r[2].of.group = 6), not_named(Some(3), None));
+    let e = refused(|r| r[2].of.founding = "f1".into());
+    assert_eq!(e.code(), "FOUNDING_NOT_CLEAR");
+    let mut other = rows;
+    other[2].of.founding = "f1".into();
+    let want = Want {
+        minute: 5,
+        founding: Some("f0".into()),
+        unproven: false,
+    };
+    let e = backups(good(), other).plan(&want, &CancellationToken::new());
+    assert_eq!(e.unwrap_err(), not_named(Some(3), None));
+}
+
 /// The pack's pieces go, and not what its row says: the minute still ends there, proven.
 #[test]
 fn a_pack_set_aside_still_names_the_end() {

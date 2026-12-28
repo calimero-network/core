@@ -1167,6 +1167,7 @@ pub(crate) fn empty_copies_answer_as_earlier(data_dir: &std::path::Path) -> bool
 
 /// Data directories whose node keeps the app groups it is no longer meant to hold.
 static KEPT_APP_GROUPS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+static HELD_COPIES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Make the node whose data directory is `data_dir` keep every app group it holds when it
 /// is no longer meant to (`Node::reconcile` drops none), as it does until its next reconcile
@@ -1190,6 +1191,15 @@ pub fn confirm_no_group(data_dir: &std::path::Path, on: bool) {
 
 pub(crate) fn unconfirmed(data_dir: &std::path::Path) -> bool {
     is_on(&UNCONFIRMED, data_dir)
+}
+
+/// Have the node whose data directory is `data_dir` write full copies only when the test asks.
+pub fn hold_copies(data_dir: &std::path::Path, on: bool) {
+    toggle(&HELD_COPIES, data_dir, on);
+}
+
+pub(crate) fn copies_held(data_dir: &std::path::Path) -> bool {
+    is_on(&HELD_COPIES, data_dir)
 }
 
 /// Make the node whose data directory is `data_dir` leave queued xcalls undelivered.
@@ -1221,6 +1231,124 @@ pub fn fail_backup_sync(dir: &std::path::Path, on: bool) {
 
 pub(crate) fn backup_renamed(dir: &std::path::Path) -> std::io::Result<()> {
     if is_on(&UNSYNCED_BACKUPS, dir) {
+        return Err(std::io::ErrorKind::Other.into());
+    }
+    Ok(())
+}
+
+/// Nodes that tell no other the digests of their state, and those that tell another's, by public
+/// URL.
+static HIDDEN_DIGESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static OTHER_DIGESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn list_url(list: &Mutex<Vec<String>>, url: &str, on: bool) {
+    if let Ok(mut l) = list.lock() {
+        l.retain(|u| u != url);
+        l.extend(on.then(|| url.to_owned()));
+    }
+}
+
+/// Have the node at `public_url` tell no other node its digests, or tell them again.
+pub fn hide_digests(public_url: &str, on: bool) {
+    list_url(&HIDDEN_DIGESTS, public_url, on);
+}
+
+/// Have the node at `public_url` tell the digests of another state than it has, or its own again.
+pub fn tell_other_digests(public_url: &str, on: bool) {
+    list_url(&OTHER_DIGESTS, public_url, on);
+}
+
+/// What the node at `public_url` tells of `digests`.
+pub(crate) fn told_digests(
+    public_url: &str,
+    mut digests: calimero_log::Digests,
+) -> Option<calimero_log::Digests> {
+    let listed = |l: &Mutex<Vec<String>>| l.lock().is_ok_and(|l| l.iter().any(|u| u == public_url));
+    if listed(&HIDDEN_DIGESTS) {
+        return None;
+    }
+    if listed(&OTHER_DIGESTS) {
+        let other = calimero_log::StateDigest::of_row(b"another", b"state");
+        for d in digests.recorded.iter_mut().chain([&mut digests.applied]) {
+            d.digest = d.digest.plus(other);
+        }
+    }
+    Some(digests)
+}
+
+/// The time each node's backups go by, Unix seconds, by data directory.
+static BACKUP_CLOCKS: Mutex<Vec<(std::path::PathBuf, u64)>> = Mutex::new(Vec::new());
+
+/// Have the backups of the node of `data_dir` go by the time `at`, not by the clock.
+pub fn backup_clock(data_dir: &std::path::Path, at: u64) {
+    if let Ok(mut c) = BACKUP_CLOCKS.lock() {
+        c.retain(|(d, _)| d != data_dir);
+        c.push((data_dir.to_owned(), at));
+    }
+}
+
+pub(crate) fn backup_clock_of(data_dir: &std::path::Path) -> Option<u64> {
+    let clocks = BACKUP_CLOCKS.lock().ok()?;
+    clocks
+        .iter()
+        .find(|(d, _)| d == data_dir)
+        .map(|(_, at)| *at)
+}
+
+/// Directories of packs whose writer stops after a step, as a crash there would stop it.
+static STOPPED_PIECES: Mutex<Vec<(std::path::PathBuf, crate::node::pieces::Step)>> =
+    Mutex::new(Vec::new());
+
+/// Have the writer of the packs in `dir` stop after `step`, or not (`None`).
+pub fn stop_pieces(dir: &std::path::Path, step: Option<crate::node::pieces::Step>) {
+    if let Ok(mut s) = STOPPED_PIECES.lock() {
+        s.retain(|(d, _)| d != dir);
+        s.extend(step.map(|step| (dir.to_owned(), step)));
+    }
+}
+
+pub(crate) fn pieces_stop(dir: &std::path::Path, step: crate::node::pieces::Step) -> bool {
+    let stopped = STOPPED_PIECES.lock();
+    stopped.is_ok_and(|s| s.iter().any(|(d, at)| d == dir && *at == step))
+}
+
+/// Directories of packs that are damaged as they get their name.
+static DAMAGED_PACKS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Have each pack written into `dir` be another file than was written, or not.
+pub fn damage_packs(dir: &std::path::Path, on: bool) {
+    toggle(&DAMAGED_PACKS, dir, on);
+}
+
+pub(crate) fn damage_pack(dir: &std::path::Path, name: &str) -> std::io::Result<()> {
+    if !is_on(&DAMAGED_PACKS, dir) {
+        return Ok(());
+    }
+    let path = dir.join(name);
+    let mut bytes = std::fs::read(&path)?;
+    // The first piece: the table, by which alone it opens, stays whole.
+    if let Some(byte) = bytes.get_mut(60) {
+        *byte ^= 1;
+    }
+    std::fs::write(path, bytes)
+}
+
+/// The apps whose log does not read for a pack.
+static UNREAD_PIECES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Have the log of `app` not read while a pack is written, or read again.
+pub fn fail_piece(app: &str, on: bool) {
+    if let Ok(mut u) = UNREAD_PIECES.lock() {
+        u.retain(|a| a != app);
+        u.extend(on.then(|| app.to_owned()));
+    }
+}
+
+pub(crate) fn read_piece(app: &str) -> std::io::Result<()> {
+    if UNREAD_PIECES
+        .lock()
+        .is_ok_and(|u| u.iter().any(|a| a == app))
+    {
         return Err(std::io::ErrorKind::Other.into());
     }
     Ok(())

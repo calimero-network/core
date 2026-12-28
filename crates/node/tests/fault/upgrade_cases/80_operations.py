@@ -434,6 +434,51 @@ class StateOfAMinute(DeepCase):
             self._last(w, s, node)
 
 
+class BackupPieces(DeepCase):
+    name = "ops-backup-pieces"
+    area = "Ops"
+    since = "1.0.8"
+    seeds = "an app with a row, then the state file of a program that copies the backups away"
+    verifies = ("the node that backs the app up writes its log entries into a pack, tells the piece and a full copy "
+                "in `GET /ops/status`, and goes on with new pieces after a write")
+
+    def populate(self, w):
+        state = Path(w.fleet.workdir) / "uploaded.json"
+        state.write_text(json.dumps({"format": 1, "url": "https://bucket.test/backups",
+                                     "answeredAt": int(time.time()), "done": {}}))
+        s = {"app": person(w, "bertil").deploy(kv_wasm(w, self.since), "backup-pieces"), "writes": 0}
+        self._write(w, s)
+        self.check(w, s)
+        return s
+
+    def _write(self, w, s):
+        s["writes"] += 1
+        person(w, "bertil").a.call(s["app"], "set", {"key": "k", "value": str(s["writes"])})
+
+    def check(self, w, s):
+        # The nodes' own passes write them, once a minute.
+        until("the app's last entry is in a pack", lambda: self._in_a_pack(w, s), 200, 2)
+
+    def _in_a_pack(self, w, s):
+        found = []
+        for node in w.members():
+            more = None
+            while True:
+                page = ops(w, "GET", "ops/status" + (f"?{more}" if more else ""), node=node)
+                found += [g for g in page["items"] if g["app"] == s["app"] and (g.get("backup") or {}).get("pieces")]
+                more = next_page(page, "cursor")
+                if more is None:
+                    break
+        check(found, "no node backs the app up in pieces")
+        check(any(g["backup"]["index"] == g["status"]["applied"] for g in found), f"the last piece: {found}")
+        packs = (Path(w.fleet.workdir) / "backups" / "pieces").glob("[!.]*.pack")
+        check(list(packs), "no pack in the backup directory")
+
+    def exercise(self, w, s):
+        self._write(w, s)
+        self.check(w, s)
+
+
 @case
 class ControlGroups(DeepCase):
     name = "ops-control-groups"

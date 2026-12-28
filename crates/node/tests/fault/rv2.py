@@ -282,6 +282,9 @@ class Cluster:
         self.dir(i).mkdir(parents=True, exist_ok=True)
         out = open(self.workdir / f"node{i}.log", "ab") if self.log else subprocess.DEVNULL
         env = dict(os.environ)
+        # No program copies the backups away until a case writes this file.
+        env.update(MEROD_BACKUP_UPLOAD_STATE=str(self.workdir / "uploaded.json"),
+                   MEROD_BACKUP_UPLOAD_URL="https://bucket.test/backups")
         env.update(self.node_env.get(i, {}))
         # Its own session: a signal to the runner's process group does not reach the node, and
         # stop_all (atexit, SIGINT, SIGTERM) kills every child the runner started.

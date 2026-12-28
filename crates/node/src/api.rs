@@ -3116,6 +3116,19 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "File segments no app lists any more that this node keeps only until a backup copied them, at its last sweep.",
         held,
     );
+    if let Some(checked) = node.backups_checked() {
+        let (groups, good) = checked.counts();
+        gauge(
+            "calimero_backup_groups_not_good",
+            "Groups this node backs up whose newest backup is not good, at its last backup pass (GET /ops/status says why).",
+            (groups - good) as u64,
+        );
+    }
+    gauge(
+        "calimero_backup_pieces_stopped",
+        "1 while the apps' log entries are backed up no more: nothing takes the packs away, and the backup directory's disk is nearly full.",
+        u64::from(node.pieces_stopped()),
+    );
     gauge(
         "calimero_event_streams",
         "Event and presence streams open on this node.",

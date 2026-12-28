@@ -171,6 +171,10 @@ pub enum Feature {
     /// The operator's decision on a difference between an app's replicas (`DecideDifference`): an
     /// older node would keep no decision, and its operator would be told of the difference again.
     ProvenHistory,
+    /// The node that backs an app up writes its log entries every minute and a full copy about once
+    /// a week, which an older node does not read. Nothing is refused for it. Only together with the
+    /// clean-up of uploaded packs: a program that copies them away stops at too many files.
+    BackupPieces,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -214,6 +218,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::EmbedPages,
     Feature::SessionMoves,
     Feature::ProvenHistory,
+    Feature::BackupPieces,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -263,6 +268,7 @@ impl Feature {
             Self::EmbedPages => "embedPages",
             Self::SessionMoves => "sessionMoves",
             Self::ProvenHistory => "provenHistory",
+            Self::BackupPieces => "backupPieces",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -322,6 +328,8 @@ impl Feature {
             Self::SessionMoves => "1.0.14",
             // Above 1.0.15, the newest version a feature built beside it already takes.
             Self::ProvenHistory => "1.0.16",
+            // Above 1.0.16, which builds without the writer of pieces advertise.
+            Self::BackupPieces => "1.0.17",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

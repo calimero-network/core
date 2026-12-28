@@ -620,7 +620,29 @@ impl<'a> Founded<'a> {
     /// Where the app's log ended in `minute`, and which log that was: of an app that moved to
     /// another group, the newer one's.
     fn end_of(&self, minute: u64) -> Result<(&'a History, LogId), Refusal> {
-        let rows = self.minutes.get(&minute).map_or(&[][..], Vec::as_slice);
+        match self.minutes.get(&minute) {
+            Some(rows) => Self::end_in(rows),
+            None => self.end_around(minute),
+        }
+    }
+
+    /// Where the log ended in a `minute` no row is of: nothing happened in it when the nearest rows
+    /// before and after it name one end. A log only grows, so the later one would show an entry in
+    /// between, also when its pack was lost.
+    fn end_around(&self, minute: u64) -> Result<(&'a History, LogId), Refusal> {
+        let before = self.minutes.range(..minute).next_back();
+        let after = self.minutes.range(minute..).next();
+        let (Some((_, before)), Some((_, after))) = (before, after) else {
+            return Err(Refusal::NotNamed(Near::default()));
+        };
+        match (Self::end_in(before), Self::end_in(after)) {
+            (Ok(end), Ok(same)) if end == same => Ok(end),
+            _ => Err(Refusal::NotNamed(Near::default())),
+        }
+    }
+
+    /// Where the log ended in the minute all of `rows` are of.
+    fn end_in(rows: &[&'a RowAt]) -> Result<(&'a History, LogId), Refusal> {
         let mut found: Option<(&History, LogId, &str)> = None;
         for r in rows.iter().filter(|r| r.row.complete) {
             let Some(committed) = r.row.committed else {

@@ -363,6 +363,33 @@ pub(crate) fn write_proof_file(dir: &Path, key: &[u8; 32], name: &str, json: &se
     std::fs::write(dir.join("app").join(&file), sealed).unwrap();
 }
 
+/// Writes node 1's copy, in `dir`, of a state of one row at `last`.
+#[cfg(test)]
+pub(crate) fn write_one(
+    dir: &Path,
+    key: &[u8; 32],
+    of: History,
+    last: LogId,
+    (k, v): (&[u8], &[u8]),
+) -> String {
+    let manifest = CopyManifest {
+        format: COPY_FORMAT,
+        merod: crate::RELEASE_VERSION.to_owned(),
+        release: String::new(),
+        node: 1,
+        of,
+        last,
+        digest: StateDigest::of_row(k, v),
+        digest_version: calimero_log::DIGEST_VERSION,
+        state_bytes: 0,
+        state_rows: 0,
+        at: 1,
+        sha256: String::new(),
+        needed_to_read: Vec::new(),
+    };
+    write(dir, key, manifest, |out| out.row(k, v)).unwrap()
+}
+
 /// Seals the manifest of the copy `name` in `dir` anew, for the file as it is now, after `edit`.
 #[cfg(test)]
 pub(crate) fn reseal(dir: &Path, key: &[u8; 32], name: &str, edit: impl FnOnce(&mut CopyManifest)) {

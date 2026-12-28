@@ -378,6 +378,8 @@ pub struct Pack<R> {
     from: FrameSource<R>,
     pub head: Head,
     rows: Vec<Row>,
+    /// Where its table begins, after the last piece.
+    table_at: u64,
 }
 
 fn read<T: DeserializeOwned>(item: &[u8]) -> eyre::Result<T> {
@@ -425,13 +427,28 @@ impl<R: Read + Seek> Pack<R> {
             damaged("a pack's table is not whole")
         );
         check(&rows, pieces_from, table_at)?;
-        Ok(Self { from, head, rows })
+        Ok(Self {
+            from,
+            head,
+            rows,
+            table_at: table_at.offset,
+        })
     }
 
     /// How many apps it names.
     #[must_use]
     pub fn apps(&self) -> usize {
         self.rows.len()
+    }
+
+    /// How many bytes of the file the pieces of row `n` take.
+    #[must_use]
+    pub fn piece_bytes(&self, n: usize) -> u64 {
+        let first = |n: usize| {
+            let mut rest = self.rows.iter().skip(n).flat_map(|r| &r.pieces);
+            rest.next().map_or(self.table_at, |p| p.offset)
+        };
+        first(n + 1).saturating_sub(first(n))
     }
 
     /// Which app row `n` is of, whether or not this release can read the rest.

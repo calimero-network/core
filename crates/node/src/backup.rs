@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use calimero_log::state_copy::COPY_FORMAT;
 use calimero_log::store::Sealer;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
@@ -147,6 +148,20 @@ pub struct GroupBackup {
     pub good: bool,
     /// Why it is not good, `None` when it is.
     pub reason: Option<String>,
+    /// Of an app whose entries are backed up: `index` and `written_at` are its last piece's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<PiecesBackup>,
+}
+
+/// What stands beside the pieces of an app's entries.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiecesBackup {
+    /// The index of the newest state a majority of the voters had.
+    pub proven: Option<u64>,
+    /// The index of the node's newest full copy, and when it was written, Unix seconds.
+    pub copy: Option<u64>,
+    pub copy_written_at: Option<u64>,
 }
 
 /// Why a group's newest backup is not good ([`GroupBackup::reason`]).
@@ -158,6 +173,10 @@ pub(crate) mod reason {
     pub(crate) const FILES: &str = "files"; // some of its files' bytes are not in the directory
     pub(crate) const UNCLEAR: &str = "unclear"; // log indexes and times name different files
     pub(crate) const KEY_COPY: &str = "keyCopy"; // the cluster key's copy does not open
+    pub(crate) const GAP: &str = "gap"; // entries are in no pack, and no full copy is after them
+    pub(crate) const DIFFERS: &str = "differs"; // the replicas have different states
+    pub(crate) const NOT_PROVEN: &str = "notProven"; // no majority confirmed a state for too long
+    pub(crate) const LOW_DISK: &str = "lowDisk"; // the disk is nearly full, so none is written
 }
 
 /// What a backup pass found in the directory once it had written there
@@ -209,6 +228,32 @@ struct Opened {
 }
 
 impl CheckedGroup {
+    /// The backup of an app whose entries are in packs, whose state lists `segments`.
+    pub(crate) fn of_pieces(
+        group: u64,
+        found: GroupBackup,
+        segments: Vec<String>,
+        last: Option<&Self>,
+    ) -> Self {
+        let same =
+            |l: &Self| l.opened.is_some() && l.group == group && l.found.index == found.index;
+        Self {
+            group,
+            relisted: !last.is_some_and(same),
+            opened: Some(Opened {
+                files: [None, None],
+                segments,
+            }),
+            found,
+            ..Self::default()
+        }
+    }
+
+    /// Has no segment dropped: a pack may list one that no whole state does.
+    pub(crate) fn keep_segments(&mut self) {
+        self.written = None;
+    }
+
     /// The newest backup's segments and when it was written, once it opened.
     pub(crate) fn segments(&self) -> Option<(&Arc<[SegmentHash]>, u64)> {
         let opened = self.opened.as_ref()?;
@@ -1083,7 +1128,7 @@ fn whole(
 
 /// Make the names in `dir` (a file renamed or written into it) durable: a
 /// rename reaches the disk with the directory, not with the file.
-fn sync_dir(dir: &Path) -> eyre::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> eyre::Result<()> {
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     #[cfg(not(unix))]
@@ -1461,6 +1506,7 @@ fn newest(
     subject: &str,
     counts: impl Fn(u64, &str) -> bool,
     seen: &Seen,
+    pass_over_copies: bool,
 ) -> (Seen, Option<Span>, Result<Candidate, BackupError>) {
     let at = dir.join(subject);
     let mut now = Seen::new();
@@ -1487,6 +1533,13 @@ fn newest(
         let written_at = match known {
             Some(w) => Ok(w),
             None => match read_manifest(&at, cluster_key, subject, &name) {
+                // Its state may list files too: no one may say when the last that did is gone.
+                Err(BackupError::UnknownFormat { format, .. })
+                    if pass_over_copies && format == COPY_FORMAT =>
+                {
+                    written = None;
+                    continue;
+                }
                 Err(e @ BackupError::UnknownFormat { .. }) if wanted => return (now, None, Err(e)),
                 Ok(Some(m)) => Ok(m.written_at),
                 Ok(None) => Err(format!(
@@ -1558,7 +1611,7 @@ pub fn find_newest(
     subject: &str,
     counts: impl Fn(u64, &str) -> bool,
 ) -> Result<Found, BackupError> {
-    let (_seen, _written, newest) = newest(dir, cluster_key, subject, counts, &Seen::new());
+    let (_seen, _written, newest) = newest(dir, cluster_key, subject, counts, &Seen::new(), false);
     let misnamed = backup_names(&dir.join(subject))
         .unwrap_or_default()
         .iter()
@@ -1612,6 +1665,7 @@ pub(crate) fn check_newest(
         subject,
         |g, _| g == group,
         last.map_or(&none, |l| &l.seen),
+        true,
     );
     let (mut opened, mut damaged) = (None, None);
     let (found, wrong) = match newest {
@@ -2710,7 +2764,33 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _old = add_backup(dir.path(), "app", 50, 2, 100);
         let _new = add_backup(dir.path(), "app", 9, 3, 500);
-        let written = || newest(dir.path(), &[7; 32], "app", |g, _| g == 3, &Seen::new()).1;
+        let written = || {
+            newest(
+                dir.path(),
+                &[7; 32],
+                "app",
+                |g, _| g == 3,
+                &Seen::new(),
+                true,
+            )
+            .1
+        };
+        assert_eq!(written(), Some((100, 500)));
+        // The state of a full copy may list files too.
+        let of = pack::History {
+            app: "app".into(),
+            group: 3,
+            founding: "f0".into(),
+        };
+        let last = calimero_log::testing::entry(1, 700, None).log_id;
+        let copied = copy::write_one(dir.path(), &[7; 32], of, last, (b"k", b"v"));
+        assert_eq!(written(), None);
+        for file in [
+            manifest_path(&dir.path().join("app"), &copied),
+            dir.path().join("app").join(&copied),
+        ] {
+            std::fs::remove_file(file).unwrap();
+        }
         assert_eq!(written(), Some((100, 500)));
         std::fs::write(dir.path().join("app").join(file_name(1, 2, "1-1-a")), b"x").unwrap();
         assert_eq!(written(), None);
@@ -2995,6 +3075,7 @@ pub(crate) mod tests {
             written_at: index.map(|_| 5),
             good: reason.is_none(),
             reason: reason.map(str::to_owned),
+            pieces: None,
         };
         let good = check(None);
         assert_eq!(good.found, expect(Some(9), None));

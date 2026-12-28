@@ -1,0 +1,963 @@
+//! The packs of apps' log entries a node writes every minute, on a real cluster whose backups go
+//! by a clock the test sets
+//! ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#pieces)).
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use calimero_client::Client;
+use calimero_node::backup::build::{Build, BuildError, Builds, Built, Room};
+use calimero_node::backup::chain::Want;
+use calimero_node::backup::copy::{self, Copy, CopyManifest};
+use calimero_node::backup::pack::{Content, Pack, Row};
+use calimero_node::backup::GroupBackup;
+use calimero_node::node::pieces::Step;
+use calimero_node::system::cluster_version::Feature;
+use calimero_node::{testing, BackupUpload, Config, Node, Running};
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+use crate::common::egress;
+use crate::harness::poll::{found, until, EVENTUALLY};
+use crate::harness::{kv_wasm, signed_up, typed, wire, Cluster};
+
+/// A minute that no row of every app is due in, if the last was in the one before.
+const START: u64 = 29_000_001;
+
+struct World {
+    c: Cluster,
+    alice: Client,
+    app: String,
+}
+
+/// A pack as it reads: its minute, its node, and its rows, each piece read to its end.
+#[derive(Debug)]
+struct Read {
+    minute: u64,
+    node: u64,
+    rows: Vec<Row>,
+}
+
+impl World {
+    async fn new() -> Self {
+        // Dense: the test names the nodes that hold the app.
+        let c = Cluster::start_dense_with(3, uploads).await;
+        let (alice, _pk) = signed_up(&c, 0, "alice").await;
+        until(EVENTUALLY, "the cluster writes pieces", || {
+            let mut nodes = c.nodes.iter().flatten();
+            nodes.all(|r| r.node.sys(|s| s.cluster_brings(Feature::BackupPieces)))
+        })
+        .await;
+        for r in c.nodes.iter().flatten() {
+            answered(&r.node, START * 60);
+        }
+        let app = deploy(&alice, "kv").await;
+        Self { c, alice, app }
+    }
+
+    async fn leader(&self) -> Arc<Node> {
+        leader_of(&self.c, &self.app).await
+    }
+
+    async fn write(&self, value: u64) {
+        set(&self.alice, &self.app, value).await;
+    }
+}
+
+/// Has a program copy the node's backup directory away.
+fn uploads(config: &mut Config) {
+    testing::hold_copies(&config.data_dir, true);
+    config.backup_upload = Some(BackupUpload {
+        state: config.data_dir.join("uploaded.json"),
+        url: "https://bucket.test".into(),
+    });
+}
+
+const DAY: u64 = 24 * 60;
+
+/// The program that copies the node's backup directory says when it was answered, Unix seconds.
+fn answered(node: &Node, at: u64) {
+    let upload = node.config.backup_upload.as_ref().unwrap();
+    let state = json!({ "format": 1, "url": upload.url, "answeredAt": at, "done": {} });
+    std::fs::write(&upload.state, state.to_string()).unwrap();
+}
+
+/// The operator's client of that node.
+async fn ops_of(w: &World, node: &Arc<Node>) -> Client {
+    let ours = |r: &Option<_>| {
+        r.as_ref()
+            .is_some_and(|r: &Running| Arc::ptr_eq(&r.node, node))
+    };
+    let ops = w.c.client(w.c.nodes.iter().position(ours).unwrap());
+    ops.use_api_key("ops-secret").await;
+    ops
+}
+
+/// The app's backup as `GET /ops/status` tells it.
+async fn status(w: &World, node: &Arc<Node>) -> GroupBackup {
+    let all = wire(
+        ops_of(w, node)
+            .await
+            .ops()
+            .status(None, None)
+            .await
+            .unwrap(),
+    );
+    let mut items = all["items"].as_array().unwrap().iter();
+    let of = items.find(|i| i["app"] == json!(w.app)).unwrap();
+    serde_json::from_value(of["backup"].clone()).unwrap()
+}
+
+/// The value `/ops/metrics` of the node shows.
+async fn metric(w: &World, node: &Arc<Node>, name: &str) -> String {
+    let text = ops_of(w, node).await.ops().metrics().await.unwrap();
+    let mut values = text
+        .lines()
+        .filter_map(|l| l.strip_prefix(name)?.strip_prefix(' '));
+    values.next().unwrap().to_owned()
+}
+
+async fn deploy(cl: &Client, name: &str) -> String {
+    let bundle = cl.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let body = typed(json!({ "name": name, "bundle": bundle }));
+    let created = wire(cl.apps().create(body).await.unwrap());
+    created["appId"].as_str().unwrap().to_owned()
+}
+
+async fn set(cl: &Client, app: &str, value: u64) {
+    let args = json!({ "key": format!("k{}", value % 5), "value": value.to_string() });
+    let apps = cl.apps();
+    let _done = (apps.call(app, "set", Some(args), None, None, None).await).unwrap();
+}
+
+async fn leader_of(c: &Cluster, app: &str) -> Arc<Node> {
+    let at = found(EVENTUALLY, "the app has a leader", || c.app_leader(app)).await;
+    Arc::clone(&c.nodes[at].as_ref().unwrap().node)
+}
+
+fn packs_of(node: &Node) -> PathBuf {
+    node.config.backup_dir.as_ref().unwrap().join("pieces")
+}
+
+/// The files in the node's directory of packs, also those not finished.
+fn files(node: &Node) -> BTreeSet<String> {
+    std::fs::read_dir(packs_of(node))
+        .map(|d| (d.map(|f| f.unwrap().file_name().into_string().unwrap())).collect())
+        .unwrap_or_default()
+}
+
+/// The backup pass of `minute`.
+async fn pass(node: &Node, minute: u64) -> eyre::Result<()> {
+    testing::backup_clock(&node.config.data_dir, minute * 60);
+    node.backup().await.map(drop)
+}
+
+/// Every pack of the node, the oldest first.
+fn read(node: &Node) -> Vec<Read> {
+    let mut all = Vec::new();
+    for name in files(node).iter().filter(|n| !n.starts_with('.')) {
+        let file = std::fs::File::open(packs_of(node).join(name)).unwrap();
+        let mut pack = Pack::open(file, node.cluster_key(), name, "99.0.0").unwrap();
+        let rows: Vec<Row> = (0..pack.apps())
+            .map(|n| pack.row(n).unwrap().clone())
+            .collect();
+        for (n, row) in rows.iter().enumerate() {
+            for (p, piece) in row.pieces.iter().enumerate() {
+                let mut entries = 0;
+                let each = |c: Content| {
+                    if let Content::Entries(e) = c {
+                        entries += e.len() as u64;
+                    }
+                    Ok(())
+                };
+                pack.piece(n, p, each).unwrap();
+                assert_eq!(entries, piece.entries);
+            }
+        }
+        all.push(Read {
+            minute: pack.head.minute,
+            node: pack.head.node,
+            rows,
+        });
+    }
+    all.sort_by_key(|r| r.minute);
+    all
+}
+
+/// The first and the last index of each piece of `app`, and the minute of its pack.
+fn pieces(node: &Node, app: &str) -> Vec<(u64, u64, u64)> {
+    let packs = read(node);
+    let rows = packs
+        .iter()
+        .flat_map(|p| p.rows.iter().map(|r| (p.minute, r)));
+    rows.filter(|(_, r)| r.of.app == app)
+        .flat_map(|(minute, r)| {
+            let of =
+                move |p: &calimero_node::backup::pack::Piece| (minute, p.first.index, p.last.index);
+            r.pieces.iter().map(of)
+        })
+        .collect()
+}
+
+/// That the pieces hold every entry of the app's log once, up to the last applied one.
+fn assert_whole(node: &Node, app: &str) {
+    let mut next = 0;
+    for (_, first, last) in pieces(node, app) {
+        assert_eq!(first, next, "{:?}", pieces(node, app));
+        next = last + 1;
+    }
+    assert_eq!(next, node.hosted(app).unwrap().applied() + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn each_minute_has_the_entries_since_the_last_and_a_quiet_one_no_file() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let quiet = deploy(&w.alice, "quiet").await;
+    until(EVENTUALLY, "one node leads both apps", || {
+        w.c.app_leader(&quiet).is_some()
+    })
+    .await;
+    let mut minute = START;
+    for value in 0..3 {
+        w.write(value).await;
+        pass(&node, minute).await.unwrap();
+        assert_whole(&node, &w.app);
+        minute += 1;
+    }
+    assert_eq!(pieces(&node, &w.app).len(), 3);
+    for pack in read(&node) {
+        assert_eq!(pack.node, node.config.node_id);
+        let row = pack.rows.iter().find(|r| r.of.app == w.app).unwrap();
+        assert!(row.complete, "{row:?}");
+        assert_eq!(row.committed, Some(row.pieces[0].last));
+    }
+    // Nothing happens until every app is due: the ninth minute after the first.
+    let before = files(&node);
+    while minute < START + 9 {
+        pass(&node, minute).await.unwrap();
+        minute += 1;
+    }
+    assert_eq!(files(&node), before);
+    pass(&node, minute).await.unwrap();
+    let all = read(&node);
+    let last = all.last().unwrap();
+    assert_eq!(
+        (last.minute, files(&node).len()),
+        (minute, before.len() + 1)
+    );
+    let row = last.rows.iter().find(|r| r.of.app == w.app).unwrap();
+    assert!(row.complete && row.pieces.is_empty());
+    assert_eq!(
+        row.committed.unwrap().index,
+        node.hosted(&w.app).unwrap().applied()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_crash_at_any_step_loses_no_entry() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    pass(&node, START).await.unwrap();
+    let steps = [
+        Step::Written,
+        Step::FileSynced,
+        Step::Renamed,
+        Step::Synced,
+        Step::ReadBack,
+    ];
+    for (n, step) in steps.into_iter().enumerate() {
+        let minute = START + 1 + 2 * n as u64;
+        w.write(minute).await;
+        let before = files(&node);
+        testing::stop_pieces(&packs_of(&node), Some(step));
+        let _stopped = pass(&node, minute).await.unwrap_err();
+        testing::stop_pieces(&packs_of(&node), None);
+        assert_eq!(
+            files(&node).len(),
+            before.len() + 1,
+            "{step:?} leaves its file"
+        );
+        node.forget_pieces();
+        w.write(minute + 1).await;
+        pass(&node, minute + 1).await.unwrap();
+        assert!(files(&node).iter().all(|f| !f.starts_with('.')), "{step:?}");
+        // What was written before the crash is not written again.
+        assert_whole(&node, &w.app);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pack_that_does_not_read_back_is_written_again_and_the_third_in_a_row_is_an_error() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    pass(&node, START).await.unwrap();
+    let before = files(&node);
+    testing::damage_packs(&packs_of(&node), true);
+    for n in 1..=3 {
+        w.write(n).await;
+        let e = pass(&node, START + n).await.unwrap_err();
+        assert!(format!("{e:#}").contains("pieces"), "{e:#}");
+        assert_eq!(files(&node), before, "nothing of it stays");
+        let told = (n == 3).then_some("failed");
+        assert_eq!(status(&w, &node).await.reason.as_deref(), told);
+    }
+    testing::damage_packs(&packs_of(&node), false);
+    pass(&node, START + 4).await.unwrap();
+    assert_eq!(status(&w, &node).await.reason, None);
+    assert_whole(&node, &w.app);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_fails_keeps_no_other_waiting() {
+    let w = World::new().await;
+    // Another app the same node leads: leadership is spread, so one of a few is.
+    let node = w.leader().await;
+    let mut other = None;
+    for n in 0..9 {
+        let app = deploy(&w.alice, &format!("other{n}")).await;
+        if leader_of(&w.c, &app).await.config.node_id == node.config.node_id {
+            other = Some(app);
+            break;
+        }
+    }
+    let other = other.expect("a second app on the node");
+    testing::fail_piece(&w.app, true);
+    let e = pass(&node, START).await.unwrap_err();
+    assert!(format!("{e:#}").contains(&w.app), "{e:#}");
+    assert_eq!(pieces(&node, &w.app), []);
+    assert_whole(&node, &other);
+    assert_eq!(files(&node).len(), 1, "the void one is gone");
+    testing::fail_piece(&w.app, false);
+    pass(&node, START + 1).await.unwrap();
+    assert_whole(&node, &w.app);
+}
+
+type Rows = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// The rows of the app's state on the node now.
+fn live_rows(node: &Node, app: &str) -> Rows {
+    let mut rows = Vec::new();
+    let each = |k: &[u8], v: &[u8]| {
+        rows.push((k.to_vec(), v.to_vec()));
+        Ok(true)
+    };
+    node.hosted(app).unwrap().state().scan(&[], each).unwrap();
+    rows
+}
+
+/// The state of the app in `minute`, built from the node's backups, and what the build says of it.
+fn build(node: &Node, app: &str, minute: u64) -> Result<(Built, Rows), BuildError> {
+    build_as(node, app, minute, false)
+}
+
+fn build_as(
+    node: &Node,
+    app: &str,
+    minute: u64,
+    unproven: bool,
+) -> Result<(Built, Rows), BuildError> {
+    let to = tempfile::tempdir().unwrap();
+    let want = Want {
+        minute,
+        founding: None,
+        unproven,
+    };
+    let built = Build {
+        dir: node.config.backup_dir.as_ref().unwrap(),
+        cluster_key: node.cluster_key(),
+        app,
+        want: &want,
+        own: calimero_node::RELEASE_VERSION,
+        release: "test",
+        node: node.config.node_id,
+        to: to.path(),
+        stopping: &CancellationToken::new(),
+    }
+    .run(&Builds::default().start().unwrap(), Room::default())?;
+    let key = node.cluster_key();
+    let found = calimero_node::backup::find(to.path(), key, app, &built.name).unwrap();
+    let mut rows = Vec::new();
+    let (group, id) = (built.of.group, &found.snapshot_id);
+    calimero_log::read_snapshot_file(key, group, id, &found.path, |k, v| {
+        rows.push((k.to_vec(), v.to_vec()));
+        Ok(())
+    })
+    .unwrap();
+    Ok((built, rows))
+}
+
+/// The manifests of the full copies of `app` the node has, the oldest first.
+fn copies(node: &Node, app: &str) -> Vec<CopyManifest> {
+    let dir = node.config.backup_dir.as_ref().unwrap();
+    let names = copy::names(&dir.join(app)).unwrap();
+    let look = |name: &String| Copy::look(dir, node.cluster_key(), app, name, "99.0.0").unwrap();
+    names.iter().filter_map(look).collect()
+}
+
+/// [`pass`], and the full copies that are due after it.
+async fn pass_and_copies(node: &Node, minute: u64) {
+    pass(node, minute).await.unwrap();
+    let failed = node.write_due_copies().await;
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn each_minute_is_built_with_the_rows_the_app_had() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let mut had = Vec::new();
+    // Quiet from the third minute to the ninth, in which every app has a row.
+    for minute in START..=START + 10 {
+        if !(START + 2..=START + 9).contains(&minute) {
+            for value in 0..6 {
+                w.write(minute * 10 + value).await;
+            }
+        }
+        applied_everywhere(&w).await;
+        pass_and_copies(&node, minute).await;
+        had.push((minute, live_rows(&node, &w.app)));
+    }
+    // The last state is proven by the row of the next pack.
+    pass_and_copies(&node, START + 11).await;
+    let of = copies(&node, &w.app);
+    assert_eq!(
+        of.len(),
+        1,
+        "a new group has one at once, and then one a day"
+    );
+    assert_eq!(of[0].node, node.config.node_id);
+    for (minute, rows) in had {
+        let (built, got) = build(&node, &w.app, minute).unwrap();
+        assert_eq!((built.minute, built.proven), (minute, true));
+        assert!(
+            got == rows,
+            "minute {minute}: {} rows, {}",
+            got.len(),
+            rows.len()
+        );
+        assert!(built.unread.files.is_empty(), "{:?}", built.unread);
+    }
+    let after = build(&node, &w.app, START + 12).unwrap_err();
+    assert_eq!(after.code(), "MINUTE_NOT_BACKED_UP");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_day_of_an_app_makes_one_copy_and_an_idle_one_none() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    assert_eq!(copies(&node, &w.app).len(), 1);
+    let day = DAY;
+    // Idle since the copy.
+    pass_and_copies(&node, START + 2 * day).await;
+    assert_eq!(copies(&node, &w.app).len(), 1);
+    w.write(2).await;
+    pass_and_copies(&node, START + 2 * day + 1).await;
+    // What the node knows of it is in the directory.
+    node.forget_pieces();
+    pass_and_copies(&node, START + 3 * day).await;
+    assert_eq!(copies(&node, &w.app).len(), 1);
+    pass_and_copies(&node, START + 3 * day + 1).await;
+    let of = copies(&node, &w.app);
+    assert_eq!(of.len(), 2);
+    assert_eq!(of[1].at, (START + 3 * day + 1) * 60);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pass_has_the_full_copies_written_that_are_due() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    testing::hold_copies(&node.config.data_dir, false);
+    w.write(1).await;
+    pass(&node, START).await.unwrap();
+    let copied = || copies(&node, &w.app).len() == 1;
+    until(EVENTUALLY, "the copy is written", copied).await;
+}
+
+/// The log is cut past the last pack while the node writes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn after_a_gap_a_copy_is_due_at_once_and_what_follows_is_built() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    for value in 2..8 {
+        w.write(value).await;
+    }
+    let g = node.hosted(&w.app).unwrap();
+    let cut = g.applied() - 1;
+    g.snapshot_through(cut, EVENTUALLY).await.unwrap();
+    g.purge_log_through(cut, EVENTUALLY).await.unwrap();
+    pass(&node, START + 1).await.unwrap();
+    assert_eq!(status(&w, &node).await.reason.as_deref(), Some("gap"));
+    // One that fails is still due.
+    let dir = node.config.backup_dir.as_ref().unwrap();
+    std::fs::rename(dir.join(&w.app), dir.join("aside")).unwrap();
+    std::fs::write(dir.join(&w.app), b"in the way").unwrap();
+    assert_eq!(node.write_due_copies().await.len(), 1);
+    std::fs::remove_file(dir.join(&w.app)).unwrap();
+    std::fs::rename(dir.join("aside"), dir.join(&w.app)).unwrap();
+    assert_eq!(node.write_due_copies().await.len(), 0);
+    pass_and_copies(&node, START + 1).await;
+    assert_eq!(status(&w, &node).await.reason, None);
+    let of = pieces(&node, &w.app);
+    let last = of.last().unwrap();
+    assert!(last.1 > of[of.len() - 2].2 + 1, "a gap: {of:?}");
+    assert_eq!(copies(&node, &w.app).len(), 2);
+    w.write(9).await;
+    pass_and_copies(&node, START + 2).await;
+    let (_, got) = build_as(&node, &w.app, START + 2, true).unwrap();
+    assert!(got == live_rows(&node, &w.app));
+}
+
+/// The app's lead goes to another node and comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_writer_that_comes_back_goes_on_from_its_mark() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    let own = node.config.node_id;
+    let other =
+        w.c.nodes
+            .iter()
+            .flatten()
+            .find(|r| r.node.config.node_id != own);
+    let other = Arc::clone(&other.unwrap().node);
+    hand_lead(&w, &node, &other).await;
+    w.write(2).await;
+    pass_and_copies(&node, START + 1).await;
+    pass_and_copies(&other, START + 1).await;
+    assert_eq!(
+        pieces(&node, &w.app).len(),
+        1,
+        "it writes for the app no more"
+    );
+    assert_whole(&other, &w.app);
+    assert_eq!(copies(&other, &w.app).len(), 0, "it may not keep the app");
+    hand_lead(&w, &other, &node).await;
+    w.write(3).await;
+    pass_and_copies(&node, START + 2).await;
+    assert_whole(&node, &w.app);
+    assert_eq!(copies(&node, &w.app).len(), 1);
+    hand_lead(&w, &node, &other).await;
+    w.write(4).await;
+    pass_and_copies(&other, START + 11).await;
+    assert_eq!(
+        copies(&other, &w.app).len(),
+        1,
+        "it has written for ten minutes"
+    );
+}
+
+async fn hand_lead(w: &World, from: &Node, to: &Node) {
+    let id = to.config.node_id;
+    until(EVENTUALLY, "the lead moves", || {
+        let (from, to) = (from.hosted(&w.app).unwrap(), to.hosted(&w.app).unwrap());
+        drop(tokio::spawn(async move { from.hand_lead_to(id).await }));
+        to.status().is_leader
+    })
+    .await;
+    until(EVENTUALLY, "every node knows it", || {
+        let mut nodes = w.c.nodes.iter().flatten();
+        nodes.all(|r| r.node.hosted(&w.app).unwrap().status().leader == Some(id))
+    })
+    .await;
+}
+
+async fn applied_everywhere(w: &World) {
+    let applied = |n: &Node| n.hosted(&w.app).unwrap().applied();
+    until(EVENTUALLY, "every replica applied the same", || {
+        let all: BTreeSet<u64> = (w.c.nodes.iter().flatten())
+            .map(|r| applied(&r.node))
+            .collect();
+        all.len() == 1
+    })
+    .await;
+}
+
+/// The index each row of the app in the node's packs is proven at, by minute.
+fn proofs(node: &Node, app: &str) -> Vec<(u64, Option<u64>)> {
+    let packs = read(node);
+    let rows = packs
+        .iter()
+        .flat_map(|p| p.rows.iter().map(|r| (p.minute, r)));
+    rows.filter(|(_, r)| r.of.app == app)
+        .map(|(minute, r)| (minute, r.proof.as_ref().map(|p| p.at.index)))
+        .collect()
+}
+
+/// The public URLs of the nodes that do not write for the app.
+fn others(w: &World, writer: &Arc<Node>) -> Vec<String> {
+    let nodes = w.c.nodes.iter().flatten();
+    nodes
+        .filter(|r| !Arc::ptr_eq(&r.node, writer))
+        .map(|r| r.node.config.public_url.clone())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_went_idle_is_proven_by_a_row_of_its_own() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START).await;
+    let last = node.hosted(&w.app).unwrap().applied();
+    assert_eq!(proofs(&node, &w.app), [(START, Some(last))]);
+    // No other node says what it has: the state is not proven, and the pieces go on.
+    let others = others(&w, &node);
+    others
+        .iter()
+        .for_each(|url| testing::hide_digests(url, true));
+    w.write(2).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START + 1).await;
+    pass_and_copies(&node, START + 2).await;
+    assert_eq!(proofs(&node, &w.app)[1..], [(START + 1, Some(last))]);
+    let e = build(&node, &w.app, START + 1).unwrap_err();
+    assert_eq!(e.code(), "NOT_PROVEN");
+    others
+        .iter()
+        .for_each(|url| testing::hide_digests(url, false));
+    pass_and_copies(&node, START + 3).await;
+    pass_and_copies(&node, START + 4).await;
+    assert_eq!(proofs(&node, &w.app)[2..], [(START + 3, Some(last + 1))]);
+    let rows = live_rows(&node, &w.app);
+    // After a start too a row carries the last there is.
+    node.forget_pieces();
+    others
+        .iter()
+        .for_each(|url| testing::hide_digests(url, true));
+    w.write(3).await;
+    pass_and_copies(&node, START + 5).await;
+    let of = proofs(&node, &w.app).pop();
+    assert_eq!(of, Some((START + 5, Some(last + 1))));
+    let (built, got) = build(&node, &w.app, START + 2).unwrap();
+    assert!(built.proven && got == rows);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_full_copy_waits_for_its_proof_and_an_app_that_differs_gets_none() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let others = others(&w, &node);
+    let proven = || {
+        let dir = node.config.backup_dir.as_ref().unwrap();
+        let files = std::fs::read_dir(dir.join(&w.app)).unwrap();
+        let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
+        names.filter(|n| n.ends_with(".proof")).count()
+    };
+    others
+        .iter()
+        .for_each(|url| testing::hide_digests(url, true));
+    w.write(1).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START).await;
+    assert_eq!((copies(&node, &w.app).len(), proven()), (1, 0));
+    // The replicas agree with each other on another state.
+    for url in &others {
+        testing::hide_digests(url, false);
+        testing::tell_other_digests(url, true);
+    }
+    w.write(2).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START + 1).await;
+    assert_eq!(proven(), 0);
+    let none = [(START, None), (START + 1, None)];
+    assert_eq!(proofs(&node, &w.app), none);
+    assert_whole(&node, &w.app);
+    others
+        .iter()
+        .for_each(|url| testing::tell_other_digests(url, false));
+    // Now by what the replicas recorded at most 16 entries after the copy.
+    for value in 3..20 {
+        w.write(value).await;
+    }
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START + 2).await;
+    assert_eq!(proven(), 1);
+    assert!(build(&node, &w.app, START + 2).unwrap().0.proven);
+}
+
+/// The names of the full copies of the app the node has.
+fn copies_of(node: &Node, app: &str) -> Vec<String> {
+    let all = copies(node, app);
+    let names = all.iter().map(|m| m.name(node.cluster_key()).unwrap());
+    names.collect()
+}
+
+/// The files of whole states the node has of the app, the oldest first.
+fn snapshots(node: &Node, app: &str) -> Vec<String> {
+    let dir = node.config.backup_dir.as_ref().unwrap().join(app);
+    let mut names = copy::names(&dir).unwrap();
+    let copies = copies_of(node, app);
+    names.retain(|n| !copies.contains(n));
+    names
+}
+
+fn snapshot(node: &Node, app: &str) -> String {
+    snapshots(node, app).pop().unwrap()
+}
+
+fn states(node: &Node, app: &str) -> usize {
+    snapshots(node, app).len()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn without_a_program_that_takes_them_away_no_pieces_are_begun() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    // It was last answered more than a week ago.
+    answered(&node, (START - 7 * DAY) * 60 - 1);
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    assert_eq!((files(&node).len(), states(&node, &w.app)), (0, 1));
+    assert_eq!(status(&w, &node).await.pieces, None);
+    // Lately, and the pieces take the place of the states.
+    answered(&node, START * 60);
+    w.write(2).await;
+    pass_and_copies(&node, START + 1).await;
+    assert_eq!((files(&node).len(), states(&node, &w.app)), (1, 1));
+    // It stops: they go on while the disk has room.
+    answered(&node, 0);
+    w.write(3).await;
+    pass_and_copies(&node, START + 2).await;
+    assert_whole(&node, &w.app);
+    assert_eq!((files(&node).len(), states(&node, &w.app)), (2, 1));
+    assert!(
+        status(&w, &node).await.good,
+        "{:?}",
+        status(&w, &node).await
+    );
+
+    let dir = node.config.backup_dir.clone().unwrap();
+    testing::low_disk(&dir, true);
+    w.write(4).await;
+    pass_and_copies(&node, START + 3).await;
+    assert_eq!((files(&node).len(), states(&node, &w.app)), (2, 1));
+    assert_eq!(status(&w, &node).await.reason.as_deref(), Some("lowDisk"));
+    assert_eq!(
+        metric(&w, &node, "calimero_backup_pieces_stopped").await,
+        "1"
+    );
+    assert_ne!(
+        metric(&w, &node, "calimero_backup_groups_not_good").await,
+        "0"
+    );
+    // With a program that takes them away again they go on, however full the disk is.
+    answered(&node, (START + 4) * 60);
+    pass_and_copies(&node, START + 4).await;
+    assert_whole(&node, &w.app);
+    assert_eq!(files(&node).len(), 3);
+    assert_eq!(status(&w, &node).await.reason, None);
+    testing::low_disk(&dir, false);
+    assert_eq!(
+        metric(&w, &node, "calimero_backup_pieces_stopped").await,
+        "0"
+    );
+    assert_eq!(
+        metric(&w, &node, "calimero_backup_groups_not_good").await,
+        "0"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_status_tells_the_last_piece_the_proof_and_the_copy() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START).await;
+    pass_and_copies(&node, START + 1).await;
+    let applied = node.hosted(&w.app).unwrap().applied();
+    let of = status(&w, &node).await;
+    let at = Some(START * 60);
+    assert_eq!(
+        (of.index, of.written_at, of.reason),
+        (Some(applied), at, None)
+    );
+    let pieces = of.pieces.unwrap();
+    assert_eq!((pieces.proven, pieces.copy), (Some(applied), Some(applied)));
+    assert_eq!(pieces.copy_written_at, at);
+
+    let others = others(&w, &node);
+    others
+        .iter()
+        .for_each(|url| testing::hide_digests(url, true));
+    w.write(2).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START + 2).await;
+    pass_and_copies(&node, START + 11).await;
+    assert_eq!(status(&w, &node).await.reason, None);
+    pass_and_copies(&node, START + 12).await;
+    let of = status(&w, &node).await;
+    assert_eq!((of.good, of.reason.as_deref()), (false, Some("notProven")));
+    others
+        .iter()
+        .for_each(|url| testing::hide_digests(url, false));
+    others
+        .iter()
+        .for_each(|url| testing::tell_other_digests(url, true));
+    w.write(3).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START + 13).await;
+    let last = proofs(&node, &w.app).pop();
+    assert_eq!(last, Some((START + 13, None)), "nor an earlier one");
+    assert_eq!(status(&w, &node).await.reason.as_deref(), Some("differs"));
+    others
+        .iter()
+        .for_each(|url| testing::tell_other_digests(url, false));
+    pass_and_copies(&node, START + 14).await;
+    assert_eq!(status(&w, &node).await.reason, None);
+
+    testing::fail_piece(&w.app, true);
+    w.write(3).await;
+    let _failed = pass(&node, START + 15).await.unwrap_err();
+    assert_eq!(status(&w, &node).await.reason.as_deref(), Some("failed"));
+    testing::fail_piece(&w.app, false);
+}
+
+/// A restore moves the app into a new group, and the node drops the old one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_group_that_goes_leaves_its_last_entries_in_a_pack() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    let _states = node.backup_everything().await.unwrap();
+    let state = snapshot(&node, &w.app);
+    w.write(2).await;
+    let old = node.hosted(&w.app).unwrap();
+    let (group, last) = (old.id(), old.applied());
+    // Given up at once, it says so, and the group can go.
+    let packs = files(&node).len();
+    node.write_last_piece(&old, Duration::ZERO).await;
+    assert_eq!(files(&node).len(), packs);
+    pass_and_copies(&node, START).await;
+    w.write(3).await;
+    let nodes = &w.c.nodes;
+    let at = nodes
+        .iter()
+        .position(|r| Arc::ptr_eq(&r.as_ref().unwrap().node, &node));
+    let body = json!({ "backup": state });
+    testing::keep_app_groups(&node.config.data_dir, true);
+    let _done = crate::restore::restore(&w.c, at.unwrap(), &w.app, body)
+        .await
+        .unwrap();
+    until(EVENTUALLY, "the app is in its new group", || {
+        node.hosted(&w.app).is_some_and(|g| g.id() != group)
+    })
+    .await;
+    // A pass before the node drops the old one.
+    let _done = pass(&node, START + 1).await;
+    testing::keep_app_groups(&node.config.data_dir, false);
+    let ends = || {
+        let rows = read(&node).into_iter().flat_map(|p| p.rows);
+        let of = rows.filter(|r| r.of.group == group);
+        of.flat_map(|r| r.pieces).map(|p| p.last.index).max()
+    };
+    until(EVENTUALLY, "its last entry is in a pack", || {
+        ends() == Some(last + 1)
+    })
+    .await;
+    // The new group begins a chain of its own, with a full copy at once.
+    let writer = w.leader().await;
+    pass_and_copies(&writer, START + 2).await;
+    let of = copies(&writer, &w.app);
+    let new = node.hosted(&w.app).unwrap().id();
+    assert_eq!(of.last().unwrap().of.group, new);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn below_the_cluster_version_that_brings_them_no_pieces_are_written() {
+    let c = Cluster::start_dense_with(3, |config| {
+        uploads(config);
+        testing::advertise_cluster_version(&config.public_url, Some("1.0.7"));
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let app = deploy(&alice, "kv").await;
+    let node = leader_of(&c, &app).await;
+    answered(&node, START * 60);
+    pass(&node, START).await.unwrap();
+    assert_eq!((files(&node).len(), states(&node, &app)), (0, 1));
+}
+
+/// An app with a file, whose backups are pieces.
+async fn with_a_file() -> (egress::World, Arc<Node>) {
+    let w = egress::open_with(true, uploads).await;
+    let mut nodes = w.c.nodes.iter().flatten();
+    until(EVENTUALLY, "the cluster writes pieces", || {
+        let mut nodes = w.c.nodes.iter().flatten();
+        nodes.all(|r| r.node.sys(|s| s.cluster_brings(Feature::BackupPieces)))
+    })
+    .await;
+    let leads = |r: &&Running| r.node.hosted(&w.app).is_some_and(|g| g.status().is_leader);
+    let node = Arc::clone(&nodes.find(leads).unwrap().node);
+    answered(&node, START * 60);
+    (w, node)
+}
+
+/// The bytes of an app's files wait for the backup before the piece that lists them is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn no_piece_is_written_whose_files_cannot_be_kept() {
+    let (w, node) = with_a_file().await;
+    let dir = node.config.backup_dir.as_ref().unwrap().join(&w.app);
+    let note = dir.join("segments").join(".unlisted");
+    std::fs::create_dir_all(dir.join("segments")).unwrap();
+    std::fs::create_dir(&note).unwrap();
+    let e = pass(&node, START).await.unwrap_err();
+    assert!(format!("{e:#}").contains(&w.app), "{e:#}");
+    assert_eq!(pieces(&node, &w.app), []);
+    std::fs::remove_dir(&note).unwrap();
+    pass(&node, START + 1).await.unwrap();
+    assert_eq!(pieces(&node, &w.app).len(), 1);
+    // Copied beside the packs as beside whole states.
+    let kept = std::fs::read_dir(dir.join("segments")).unwrap();
+    let names = kept.map(|f| f.unwrap().file_name().into_string().unwrap());
+    assert_eq!(names.filter(|n| !n.starts_with('.')).count(), 1);
+}
+
+/// A segment that no whole state lists may be one that a pack lists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn whole_states_beside_the_packs_drop_no_file_bytes() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    // Beside a full copy the newest whole state is found.
+    let _states = node.backup_everything().await.unwrap();
+    let of = status(&w, &node).await;
+    let applied = node.hosted(&w.app).unwrap().applied();
+    assert_eq!(
+        (of.index, of.reason, of.pieces),
+        (Some(applied), None, None)
+    );
+    for name in copies_of(&node, &w.app) {
+        let app_dir = node.config.backup_dir.as_ref().unwrap().join(&w.app);
+        for name in [format!("{name}.manifest"), name] {
+            std::fs::remove_file(app_dir.join(name)).unwrap();
+        }
+    }
+    let dir = node.config.backup_dir.as_ref().unwrap().join(&w.app);
+    let segment = dir.join("segments").join("ab".repeat(32));
+    std::fs::create_dir_all(dir.join("segments")).unwrap();
+    std::fs::write(&segment, b"sealed").unwrap();
+    let _states = node.backup_everything().await.unwrap();
+    for file in std::fs::read_dir(&dir).unwrap() {
+        let path = file.unwrap().path();
+        if path.to_string_lossy().contains(".snap") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    // Whole seconds tell which was written first.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    w.write(2).await;
+    let _states = node.backup_everything().await.unwrap();
+    assert!(segment.exists());
+}

@@ -326,6 +326,27 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   does not change it afterwards. A manifest appears just before its snapshot and is
   final once that is there: copy a manifest only then, and the two together.
 
+### Packs of entries
+
+With `--backup-upload-state` and `--backup-upload-url` a node writes each app's log entries every
+minute instead of its state ([Pieces](/protocol/operator/#pieces)). `backup.reason` of an app in `ops
+status` then says what is wrong, beside the reasons above:
+
+- `failed`: the app could not be read, or no pack could be written three times in a row (log line `no
+  pack of the apps' entries could be written`). Look for a full or read-only disk. The entries wait in
+  the log and go into the next pack.
+- `gap`: entries left the log before they were in a pack. The node writes a full copy at once, and
+  minutes from then on can be built; those in the gap cannot.
+- `differs`: the replicas have different states ([A replica's state differs](#a-replicas-state-differs)).
+- `notProven`: no majority of the app's voters confirmed a state for 10 minutes. Look for voters that
+  are down or far behind.
+- `lowDisk`: the program that takes the packs away stopped, less than 15 % of the backup directory's
+  disk is free, and nothing is written for any app (`calimero_backup_pieces_stopped` is 1). Bring the
+  program back, or make room. The node deletes nothing. If the log was cut meanwhile, a `gap` follows.
+
+A node that shows no `backup.pieces` still writes whole states: its state file does not name that
+URL, is not of format 1, or its `answeredAt` is older than 7 days or in the future.
+
 ### Schedule, RPO and RTO
 
 - **RPO** (what a restore loses) is the time since the backup restored, at
