@@ -401,6 +401,8 @@ impl Node {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn digest(of: u8) -> StateDigest {
@@ -449,18 +451,13 @@ mod tests {
     /// and none where they agree.
     #[test]
     fn the_widest_difference_is_the_latest_most_replicas_recorded() {
-        let of = |applied: (u64, u8), recorded: &[(u64, u8)]| Digests {
-            version: calimero_log::DIGEST_VERSION,
-            applied: calimero_log::DigestAt {
-                index: applied.0,
-                digest: digest(applied.1),
-            },
-            recorded: (recorded.iter())
-                .map(|(index, d)| calimero_log::DigestAt {
-                    index: *index,
-                    digest: digest(*d),
-                })
-                .collect(),
+        let at_index = |&(index, d): &(u64, u8)| json!({ "index": index, "digest": digest(d) });
+        let of = |applied: (u64, u8), recorded: &[(u64, u8)]| -> Digests {
+            let recorded: Vec<_> = recorded.iter().map(at_index).collect();
+            let version = calimero_log::DIGEST_VERSION;
+            let applied = at_index(&applied);
+            let digests = json!({ "version": version, "applied": applied, "recorded": recorded });
+            serde_json::from_value(digests).unwrap()
         };
         let mut replicas: BTreeMap<NodeId, Digests> = [
             (1, of((50, 5), &[(16, 1), (32, 2), (48, 3)])),
