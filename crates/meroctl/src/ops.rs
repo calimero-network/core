@@ -98,7 +98,7 @@ pub enum OpsCmd {
         #[arg(long, conflicts_with_all = ["right", "index"])]
         none_right: bool,
         /// The Raft group, where more than one of the instance's has a difference.
-        #[arg(long)]
+        #[arg(long = "raft", value_name = "ID")]
         group: Option<u64>,
         /// The log index, where the node differed at more than one.
         #[arg(long)]
@@ -706,7 +706,7 @@ impl<'a> Decision<'a> {
         found.push(one);
         let each: Vec<String> = found.iter().map(ToString::to_string).collect();
         eyre::bail!(
-            "more than one difference of {app}: name one with --group or --index, and look again \
+            "more than one difference of {app}: name one with --raft or --index, and look again \
              after each decision\n{}",
             each.join("\n")
         )
@@ -739,7 +739,7 @@ impl<'a> Decision<'a> {
 impl std::fmt::Display for Decision<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let item = self.item;
-        write!(f, "instance {} group {}", item.app, item.group)?;
+        write!(f, "instance {} Raft group {}", item.app, item.group)?;
         if self.side.is_none() {
             write!(f, ": no replica was right")?;
             if item.full {
@@ -855,7 +855,7 @@ mod tests {
     fn a_decision_is_shown_and_needs_a_yes() {
         let items = open();
         let one = Decision::pick(&items, "a", None, Some(9), Some(1)).unwrap();
-        let shown = "instance a group 5\n  index 9\n    right: nodes [1, 2] digest aa\n    \
+        let shown = "instance a Raft group 5\n  index 9\n    right: nodes [1, 2] digest aa\n    \
                      wrong: nodes [3] digest bb";
         assert_eq!(one.to_string(), shown);
         let whole = Decision::pick(&items, "a", Some(5), None, None).unwrap();

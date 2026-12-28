@@ -73,15 +73,15 @@ def _parse_response(
 
         return response_415
 
-    if response.status_code == 421:
-        response_421 = Error.from_dict(response.json())
-
-        return response_421
-
     if response.status_code == 428:
         response_428 = Error.from_dict(response.json())
 
         return response_428
+
+    if response.status_code == 503:
+        response_503 = Error.from_dict(response.json())
+
+        return response_503
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -106,14 +106,16 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: OpsDigestDifferenceBody,
 ) -> Response[Union[DifferenceDecided, Error]]:
-    """Decide which of an app's differing replicas is right
+    """Decide which state was right where an app's replicas differed
 
-     Signed over `<app> / __digest_difference / { right }`: `right` is a voter of the app whose digest is
-    known where the replicas' states differed (`difference` in `GET /ops/status`). Every node lets go of
-    the difference it stored. It proves no state and changes no replica: replace the nodes in `replace`
-    with `POST /ops/apps/{app}/replicas`. `409 DIGEST_UNKNOWN` also once the app was moved off every
-    node the difference names: restore the app from a backup, into a new group, or delete it. A node
-    that knows of no difference names the app group's leader (`421`).
+     Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET
+    /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the
+    item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right.
+    Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with
+    `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more,
+    so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group,
+    so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its
+    voters had that state. `503` while nobody can say who votes.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -149,14 +151,16 @@ def sync(
     client: AuthenticatedClient,
     body: OpsDigestDifferenceBody,
 ) -> Optional[Union[DifferenceDecided, Error]]:
-    """Decide which of an app's differing replicas is right
+    """Decide which state was right where an app's replicas differed
 
-     Signed over `<app> / __digest_difference / { right }`: `right` is a voter of the app whose digest is
-    known where the replicas' states differed (`difference` in `GET /ops/status`). Every node lets go of
-    the difference it stored. It proves no state and changes no replica: replace the nodes in `replace`
-    with `POST /ops/apps/{app}/replicas`. `409 DIGEST_UNKNOWN` also once the app was moved off every
-    node the difference names: restore the app from a backup, into a new group, or delete it. A node
-    that knows of no difference names the app group's leader (`421`).
+     Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET
+    /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the
+    item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right.
+    Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with
+    `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more,
+    so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group,
+    so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its
+    voters had that state. `503` while nobody can say who votes.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -187,14 +191,16 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: OpsDigestDifferenceBody,
 ) -> Response[Union[DifferenceDecided, Error]]:
-    """Decide which of an app's differing replicas is right
+    """Decide which state was right where an app's replicas differed
 
-     Signed over `<app> / __digest_difference / { right }`: `right` is a voter of the app whose digest is
-    known where the replicas' states differed (`difference` in `GET /ops/status`). Every node lets go of
-    the difference it stored. It proves no state and changes no replica: replace the nodes in `replace`
-    with `POST /ops/apps/{app}/replicas`. `409 DIGEST_UNKNOWN` also once the app was moved off every
-    node the difference names: restore the app from a backup, into a new group, or delete it. A node
-    that knows of no difference names the app group's leader (`421`).
+     Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET
+    /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the
+    item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right.
+    Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with
+    `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more,
+    so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group,
+    so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its
+    voters had that state. `503` while nobody can say who votes.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -228,14 +234,16 @@ async def asyncio(
     client: AuthenticatedClient,
     body: OpsDigestDifferenceBody,
 ) -> Optional[Union[DifferenceDecided, Error]]:
-    """Decide which of an app's differing replicas is right
+    """Decide which state was right where an app's replicas differed
 
-     Signed over `<app> / __digest_difference / { right }`: `right` is a voter of the app whose digest is
-    known where the replicas' states differed (`difference` in `GET /ops/status`). Every node lets go of
-    the difference it stored. It proves no state and changes no replica: replace the nodes in `replace`
-    with `POST /ops/apps/{app}/replicas`. `409 DIGEST_UNKNOWN` also once the app was moved off every
-    node the difference names: restore the app from a backup, into a new group, or delete it. A node
-    that knows of no difference names the app group's leader (`421`).
+     Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET
+    /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the
+    item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right.
+    Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with
+    `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more,
+    so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group,
+    so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its
+    voters had that state. `503` while nobody can say who votes.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its

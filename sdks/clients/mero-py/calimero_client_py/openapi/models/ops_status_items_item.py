@@ -12,7 +12,6 @@ from typing import Union
 if TYPE_CHECKING:
     from ..models.group_status import GroupStatus
     from ..models.group_backup import GroupBackup
-    from ..models.app_difference import AppDifference
 
 
 T = TypeVar("T", bound="OpsStatusItemsItem")
@@ -33,20 +32,16 @@ class OpsStatusItemsItem:
             a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of
             the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest
             log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied.
-        difference (Union[Unset, AppDifference]): The log index an app's replicas had different states at, and the nodes
-            that agreed with each other there with their state digest (hex), the largest side first.
     """
 
     app: str
     status: "GroupStatus"
     backup: Union[Unset, "GroupBackup"] = UNSET
-    difference: Union[Unset, "AppDifference"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.group_status import GroupStatus
         from ..models.group_backup import GroupBackup
-        from ..models.app_difference import AppDifference
 
         app = self.app
 
@@ -55,10 +50,6 @@ class OpsStatusItemsItem:
         backup: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.backup, Unset):
             backup = self.backup.to_dict()
-
-        difference: Union[Unset, dict[str, Any]] = UNSET
-        if not isinstance(self.difference, Unset):
-            difference = self.difference.to_dict()
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -70,8 +61,6 @@ class OpsStatusItemsItem:
         )
         if backup is not UNSET:
             field_dict["backup"] = backup
-        if difference is not UNSET:
-            field_dict["difference"] = difference
 
         return field_dict
 
@@ -79,7 +68,6 @@ class OpsStatusItemsItem:
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         from ..models.group_status import GroupStatus
         from ..models.group_backup import GroupBackup
-        from ..models.app_difference import AppDifference
 
         d = dict(src_dict)
         app = d.pop("app")
@@ -93,18 +81,10 @@ class OpsStatusItemsItem:
         else:
             backup = GroupBackup.from_dict(_backup)
 
-        _difference = d.pop("difference", UNSET)
-        difference: Union[Unset, AppDifference]
-        if isinstance(_difference, Unset):
-            difference = UNSET
-        else:
-            difference = AppDifference.from_dict(_difference)
-
         ops_status_items_item = cls(
             app=app,
             status=status,
             backup=backup,
-            difference=difference,
         )
 
         ops_status_items_item.additional_properties = d

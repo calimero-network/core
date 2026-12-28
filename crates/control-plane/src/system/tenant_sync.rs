@@ -747,8 +747,12 @@ pub fn apply_mirror(
                 if record.is_some() {
                     let _held = s.deployments.instance_reservations.remove(&id);
                 }
+                let ran_on = held.map(|h| h.group);
                 put(&mut s.apps.records, id.clone(), record.map(|a| *a));
                 let _known = s.apps.moved_in.remove(&id);
+                if let Some(group) = ran_on {
+                    s.note_left_group(&id, group);
+                }
                 s.follow_replicas(&id);
                 if handed_on {
                     s.forget_app_origins(&id);

@@ -20,17 +20,29 @@ T = TypeVar("T", bound="OpsDigestDifferenceBody")
 class OpsDigestDifferenceBody:
     """
     Attributes:
-        right (int):
+        group (int):
+        seen (str):
+        index (Union[Unset, int]):
+        right (Union[Unset, str]):
         operator_proof (Union[Unset, OperatorProof]): The operator key's Ed25519 signature (hex) over the statement a
             `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
     """
 
-    right: int
+    group: int
+    seen: str
+    index: Union[Unset, int] = UNSET
+    right: Union[Unset, str] = UNSET
     operator_proof: Union[Unset, "OperatorProof"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.operator_proof import OperatorProof
+
+        group = self.group
+
+        seen = self.seen
+
+        index = self.index
 
         right = self.right
 
@@ -42,9 +54,14 @@ class OpsDigestDifferenceBody:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "right": right,
+                "group": group,
+                "seen": seen,
             }
         )
+        if index is not UNSET:
+            field_dict["index"] = index
+        if right is not UNSET:
+            field_dict["right"] = right
         if operator_proof is not UNSET:
             field_dict["operatorProof"] = operator_proof
 
@@ -55,7 +72,13 @@ class OpsDigestDifferenceBody:
         from ..models.operator_proof import OperatorProof
 
         d = dict(src_dict)
-        right = d.pop("right")
+        group = d.pop("group")
+
+        seen = d.pop("seen")
+
+        index = d.pop("index", UNSET)
+
+        right = d.pop("right", UNSET)
 
         _operator_proof = d.pop("operatorProof", UNSET)
         operator_proof: Union[Unset, OperatorProof]
@@ -65,6 +88,9 @@ class OpsDigestDifferenceBody:
             operator_proof = OperatorProof.from_dict(_operator_proof)
 
         ops_digest_difference_body = cls(
+            group=group,
+            seen=seen,
+            index=index,
             right=right,
             operator_proof=operator_proof,
         )

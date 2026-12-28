@@ -128,6 +128,7 @@ from .openapi.api.ops import ops_deployer_revoke_delete as _ops_deployer_revoke_
 from .openapi.api.ops import ops_deployer_revoke_post as _ops_deployer_revoke_post
 from .openapi.api.ops import ops_deployment as _ops_deployment
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
+from .openapi.api.ops import ops_differences as _ops_differences
 from .openapi.api.ops import ops_digest_difference as _ops_digest_difference
 from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_instance_cap_get as _ops_instance_cap_get
@@ -3807,13 +3808,18 @@ _OPS_DEPLOYMENTS_GRANTED = Operation(
     answer="json",
     operator=True,
 )
+_OPS_DIFFERENCES = Operation(
+    _ops_differences,
+    "ops_differences",
+    body="none",
+    answer="json",
+)
 _OPS_DIGEST_DIFFERENCE = Operation(
     _ops_digest_difference,
     "ops_digest_difference",
     body=OpsDigestDifferenceBody,
     answer="json",
     operator=True,
-    leader=True,
 )
 _OPS_GROUPS = Operation(
     _ops_groups,
@@ -4321,15 +4327,31 @@ class Ops(Group):
             _OPS_DEPLOYMENTS_GRANTED, (), {}, {}, operator_proof=operator_proof
         )
 
-    def digest_difference(self, *, app, right, operator_proof=None):
-        """Decide which of an app's differing replicas is right (`POST /ops/apps/{app}/digest-difference`, `ops_digest_difference`).
+    def differences(self):
+        """The differences between apps' replicas (`GET /ops/differences`, `ops_differences`).
 
-        Signed over `<app> / __digest_difference / { right }`: `right` is a voter of the app whose digest is known where the replicas' states differed (`difference` in `GET /ops/status`). Every node lets go of the difference it stored. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIGEST_UNKNOWN` also once the app was moved off every node the difference names: restore the app from a backup, into a new group, or delete it. A node that knows of no difference names the app group's leader (`421`).
+        What waits for the operator's decision, though the replicas agree again and also for a group the app left. Every node shows what root's log has; what only the node that found it has yet (`logged: false`) and `notCompared` are the answering node's own.
+
+        **Who:** the ops token.
+
+        Returns: OpsDifferences
+        """
+        return self._run(_OPS_DIFFERENCES, (), {}, None)
+
+    def digest_difference(
+        self, *, app, group, index=UNSET, seen, right=UNSET, operator_proof=None
+    ):
+        """Decide which state was right where an app's replicas differed (`POST /ops/apps/{app}/digest-difference`, `ops_digest_difference`).
+
+        Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more, so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group, so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its voters had that state. `503` while nobody can say who votes.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
         Args:
             app: path
+            group: body `group`
+            index: body `index`
+            seen: body `seen`
             right: body `right`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
@@ -4339,7 +4361,7 @@ class Ops(Group):
             _OPS_DIGEST_DIFFERENCE,
             (app,),
             {},
-            {"right": right},
+            {"group": group, "index": index, "seen": seen, "right": right},
             operator_proof=operator_proof,
         )
 

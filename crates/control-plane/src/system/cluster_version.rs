@@ -1245,6 +1245,8 @@ mod tests {
             version: 1,
             digests: Default::default(),
             more: false,
+            founding: None,
+            confirmed: false,
             by: 1,
             at: 0,
         };

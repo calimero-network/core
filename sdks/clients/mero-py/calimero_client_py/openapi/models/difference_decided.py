@@ -7,28 +7,31 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 T = TypeVar("T", bound="DifferenceDecided")
 
 
 @_attrs_define
 class DifferenceDecided:
-    """What `POST /ops/apps/{app}/digest-difference` answers: the log index of the difference, the node taken for right,
-    the replicas whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and
-    what the operator does next (`next`).
+    """What `POST /ops/apps/{app}/digest-difference` answers: what was decided, the replicas of the app whose state was
+    another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next
+    (`next`).
 
         Attributes:
             app (str):
-            index (int):
-            right (int):
+            group (int):
+            index (Union[None, int]):
+            right (Union[None, str]):
             replace (list[int]):
             proven (bool):
             next_ (str):
     """
 
     app: str
-    index: int
-    right: int
+    group: int
+    index: Union[None, int]
+    right: Union[None, str]
     replace: list[int]
     proven: bool
     next_: str
@@ -37,8 +40,12 @@ class DifferenceDecided:
     def to_dict(self) -> dict[str, Any]:
         app = self.app
 
+        group = self.group
+
+        index: Union[None, int]
         index = self.index
 
+        right: Union[None, str]
         right = self.right
 
         replace = self.replace
@@ -52,6 +59,7 @@ class DifferenceDecided:
         field_dict.update(
             {
                 "app": app,
+                "group": group,
                 "index": index,
                 "right": right,
                 "replace": replace,
@@ -67,9 +75,21 @@ class DifferenceDecided:
         d = dict(src_dict)
         app = d.pop("app")
 
-        index = d.pop("index")
+        group = d.pop("group")
 
-        right = d.pop("right")
+        def _parse_index(data: object) -> Union[None, int]:
+            if data is None:
+                return data
+            return cast(Union[None, int], data)
+
+        index = _parse_index(d.pop("index"))
+
+        def _parse_right(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        right = _parse_right(d.pop("right"))
 
         replace = cast(list[int], d.pop("replace"))
 
@@ -79,6 +99,7 @@ class DifferenceDecided:
 
         difference_decided = cls(
             app=app,
+            group=group,
             index=index,
             right=right,
             replace=replace,

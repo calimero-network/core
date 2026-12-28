@@ -46,7 +46,8 @@ pub enum Found {
     Open,
     /// There were some, and the operator decided on each, last at this time (Unix ms).
     Closed { decided_at_ms: u64 },
-    /// None was found.
+    /// No difference has reached root so far, which is not that there was none: a node that found
+    /// one may not have reported it yet.
     Never,
     /// This node cannot tell: treat it as [`Self::Open`].
     NotKnown,
@@ -139,12 +140,6 @@ struct LatestDigests {
     groups: BTreeMap<GroupId, Digests>,
 }
 
-/// The digest `of` has at `index`, where it still knows one.
-fn digest_at(of: &Digests, index: u64) -> Option<StateDigest> {
-    let mut known = of.recorded.iter().chain([&of.applied]);
-    known.find(|d| d.index == index).map(|d| d.digest)
-}
-
 fn sighting(
     index: u64,
     digests: impl IntoIterator<Item = (NodeId, StateDigest)>,
@@ -158,8 +153,8 @@ fn sighting(
 fn widest(me: NodeId, replicas: &BTreeMap<NodeId, Digests>) -> Option<Sighting> {
     let mut at: BTreeMap<u64, BTreeMap<NodeId, StateDigest>> = BTreeMap::new();
     for (id, digests) in replicas {
-        for d in digests.recorded.iter().chain([&digests.applied]) {
-            let _same = at.entry(d.index).or_default().insert(*id, d.digest);
+        for (index, digest) in digests.at() {
+            let _same = at.entry(index).or_default().insert(*id, digest);
         }
     }
     at.into_iter()
@@ -524,14 +519,18 @@ impl Node {
         for (group, held) in self.unreported_differences() {
             // An app deleted before its difference was reported has none to decide on.
             let gone = |s: &crate::system::SystemState| !s.apps.records.contains_key(&held.app);
-            if self.app_group(group).is_none()
-                && self.sys(gone)
-                && self.sys_caught_up().await
-                && self.sys(gone)
-            {
-                let mut kept = lock(&self.differences.kept);
-                let _deleted = kept.remove(&group);
-                self.save_differences(&kept);
+            if self.sys(gone) {
+                if self.app_group(group).is_some() {
+                    continue;
+                }
+                if !self.sys_caught_up().await {
+                    return;
+                }
+                if self.sys(gone) {
+                    let mut kept = lock(&self.differences.kept);
+                    let _deleted = kept.remove(&group);
+                    self.save_differences(&kept);
+                }
                 continue;
             }
             for sighting in held.open {
@@ -543,18 +542,20 @@ impl Node {
                     version: sighting.version,
                     digests: sighting.digests(),
                     more,
+                    founding: self.sys(|s| s.founding_id.clone()),
+                    confirmed: false,
                     by: self.config.node_id,
-                    at: now_ms(),
+                    at: crate::api::command_time_ms(self),
                 };
                 match self.sys_write(&report).await {
                     Ok(_) => self.drop_sighting(group, &sighting, more),
                     Err(e) if e.code == crate::api::FEATURE_NOT_ACTIVE => return,
                     Err(e) => {
-                        warn!(group, app = held.app, code = %e.code, error = %e.message,
+                        warn!(group, app = held.app, code = %e.code,
                             "a difference between replicas is not in root's log yet: it is \
                              reported again with the next comparison");
-                        // Each other one would wait as long.
-                        if e.status == 503 {
+                        // Root does not answer: each other one would wait as long.
+                        if e.code == "UNAVAILABLE" {
                             return;
                         }
                     }
@@ -617,21 +618,29 @@ impl Node {
             };
             if let Err(e) = self.sys_write(&agreed).await {
                 debug!(group = c.group, node, code = %e.code, "an agreement was not logged");
+                if e.code == "UNAVAILABLE" {
+                    return;
+                }
             }
         }
     }
 
     /// Refuse a system command of `caller`'s about differences that is not its own, or that this
-    /// node, where it hosts the group, knows to be wrong.
-    pub(crate) fn judge_report(&self, caller: NodeId, cmd: &SystemCmd) -> Result<(), ApiError> {
-        let (group, index, by, digests) = match cmd {
+    /// node, where it hosts the group, knows to be wrong. A report it cannot check is taken, and
+    /// says so: the node that made it may be the only one left that knows.
+    pub(crate) fn judge_report(&self, caller: NodeId, cmd: &mut SystemCmd) -> Result<(), ApiError> {
+        let (group, index, by, report) = match cmd {
             SystemCmd::ReportDifference {
                 group,
                 index,
                 by,
                 digests,
+                confirmed,
                 ..
-            } => (*group, *index, *by, Some(digests)),
+            } => {
+                *confirmed = false;
+                (*group, *index, *by, Some((&*digests, confirmed)))
+            }
             SystemCmd::NoteAgreement {
                 group, index, by, ..
             } => (*group, *index, *by, None),
@@ -647,12 +656,15 @@ impl Node {
             return Ok(());
         };
         if index > status.applied {
-            return Err(ApiError::unavailable(
+            // Not `UNAVAILABLE`, which is sent again until the write's deadline: other apps wait.
+            return Err(ApiError::new(
+                503,
+                "REPLICA_BEHIND",
                 "this replica has not applied the index of that report; try again",
             ));
         }
-        let said = digests.and_then(|d| d.get(&self.config.node_id));
-        let known = ours.and_then(|d| digest_at(&d, index));
+        let said = (report.as_ref()).and_then(|(d, _)| d.get(&self.config.node_id));
+        let known = ours.and_then(|d| d.at().remove(&index));
         let as_here = said
             .zip(known)
             .map(|(said, known)| *said == known.to_string());
@@ -661,11 +673,15 @@ impl Node {
                 "this replica had another state at that index than the report says",
             ));
         }
-        // One that left the group since is heard where this replica bears it out.
-        if !status.voters.contains(&caller) && as_here != Some(true) {
+        // One that left the group since is heard unless this replica could bear it out and does not.
+        let heard = as_here == Some(true) || report.is_some() && known.is_none();
+        if !status.voters.contains(&caller) && !heard {
             return Err(ApiError::forbidden(
                 "the reporting node is no voter of that group",
             ));
+        }
+        if let Some((_, confirmed)) = report {
+            *confirmed = as_here == Some(true);
         }
         Ok(())
     }

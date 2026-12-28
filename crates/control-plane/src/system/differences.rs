@@ -13,7 +13,7 @@ use super::*;
 pub const MAX_DIFFERING_NODES: usize = 64;
 /// The most open sightings one group's record keeps: one more marks it `full`.
 pub const MAX_SIGHTINGS: usize = 16;
-/// The most open records of one app's earlier groups that a report may add to.
+/// The most groups an app left that root keeps, the latest: a report on another is refused.
 pub const MAX_EARLIER_GROUPS: usize = 16;
 
 /// A decision on a sighting that is not, or no longer, as the operator saw it.
@@ -35,9 +35,9 @@ pub(super) const NO_DIFFERENCE_REPORTED: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a report names 2 to 64 nodes, the one that reports among them, and at least two different digests",
 );
-const TOO_MANY_EARLIER_GROUPS: Rejection = Rejection::new(
+const UNKNOWN_GROUP: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "too many earlier groups of this app have an open difference",
+    "the app never ran on that group, as far as this founding of the cluster knows",
 );
 
 /// The states an app's replicas had at one log index, at least two of them different.
@@ -51,6 +51,10 @@ pub struct Sighting {
     /// Who reported it, and when (Unix ms).
     #[serde(default)]
     pub reported: BTreeMap<u64, u64>,
+    /// Whether a replica that heard each report had the state there that it says. `false`: only the
+    /// word of those that reported it.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 /// A node named wrong, or one of a closed record nobody was right in.
@@ -94,6 +98,7 @@ impl Sighting {
             version,
             sides,
             reported: BTreeMap::new(),
+            confirmed: false,
         })
     }
 
@@ -187,6 +192,7 @@ impl DifferenceRecord {
                     held.sides.entry(digest).or_default().extend(nodes);
                 }
                 held.reported.extend(new.reported);
+                held.confirmed &= new.confirmed;
                 return;
             }
         }
@@ -220,13 +226,14 @@ pub fn difference_args(group: u64, index: Option<u64>, seen: &str, right: Option
     json!({ "group": group, "index": index, "seen": seen, "right": right })
 }
 
-/// `new` of `app`'s group `group`, reported by `by`.
+/// The difference that `digests` show at `index` in `app_id`'s group `group` of `founding`,
+/// reported by `by`.
 pub(super) fn report(
     state: &mut SystemState,
-    (app_id, group): (AppId, u64),
+    (app_id, group, founding): (AppId, u64, Option<&str>),
     (index, version): (u64, u32),
     digests: &BTreeMap<u64, String>,
-    (by, at): (u64, u64),
+    (by, at, confirmed): (u64, u64, bool),
     more: bool,
 ) -> Result<Value, Rejection> {
     let runs_on = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?.group;
@@ -238,19 +245,18 @@ pub(super) fn report(
     let new = Sighting::of(index, version, digests).filter(|_| named);
     let mut new = new.ok_or(NO_DIFFERENCE_REPORTED)?;
     new.reported = [(by, at)].into();
+    new.confirmed = confirmed;
+    if founding != state.founding_id.as_deref() {
+        return Err(UNKNOWN_GROUP);
+    }
+    let left = state.apps.earlier_groups.get(&app_id);
     match state.apps.differences.get(&group) {
         Some(held) if held.app != app_id => return Err(NO_DIFFERENCE_REPORTED),
         Some(held) if held.knows(&new) && !more => return Ok(Value::Null),
-        Some(_) => {}
-        None if runs_on == group => {}
-        None => {
-            let earlier = |(g, r): &(&u64, &DifferenceRecord)| {
-                r.app == app_id && r.is_open() && **g != runs_on
-            };
-            if state.apps.differences.iter().filter(earlier).count() >= MAX_EARLIER_GROUPS {
-                return Err(TOO_MANY_EARLIER_GROUPS);
-            }
+        None if runs_on != group && !left.is_some_and(|l| l.contains(&group)) => {
+            return Err(UNKNOWN_GROUP);
         }
+        _ => {}
     }
     let record = state.apps.differences.entry(group).or_default();
     record.app = app_id;
@@ -344,11 +350,28 @@ pub(super) fn decide(
 }
 
 impl SystemState {
+    /// Note that `app_id` ran on `group` before: a node may still report a difference in it.
+    pub(super) fn note_left_group(&mut self, app_id: &str, group: u64) {
+        let ran_on = self.apps.records.get(app_id).map(|a| a.group);
+        if ran_on.is_none_or(|now| now == group)
+            || !self.cluster_brings(cluster_version::Feature::ProvenHistory)
+        {
+            return;
+        }
+        let left = self.apps.earlier_groups.entry(app_id.to_owned());
+        let left = left.or_default();
+        let _new = left.insert(group);
+        while left.len() > MAX_EARLIER_GROUPS {
+            let _oldest = left.pop_first();
+        }
+    }
+
     /// Bring the differences of `app_id` to its record, which a tenant's mirror changed: they go
     /// with the app, and a node decided wrong that left counts again.
     pub(super) fn follow_replicas(&mut self, app_id: &str) {
         let Some(app) = self.apps.records.get(app_id) else {
             self.apps.differences.retain(|_, r| r.app != app_id);
+            let _left = self.apps.earlier_groups.remove(app_id);
             return;
         };
         let left = |r: &DifferenceRecord| -> Vec<u64> {

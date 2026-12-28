@@ -843,7 +843,7 @@ async fn ops_digest_difference(
             index: b.index,
             seen: b.seen,
             right: b.right.clone(),
-            at: crate::types::now_ms(),
+            at: super::command_time_ms(&node),
             proof,
         })
         .await?;
@@ -2282,6 +2282,9 @@ pub(super) struct DifferenceSighting {
     /// The largest first.
     sides: Vec<DifferenceSide>,
     reported: Vec<DifferenceReport>,
+    /// Whether a replica that heard each report had the state there that it says; `false`: only the
+    /// word of the nodes in `reported`.
+    confirmed: bool,
 }
 
 /// The nodes that had the same state digest (hex).
@@ -2330,6 +2333,7 @@ impl DifferenceSighting {
             seen: of.seen(app, group),
             sides,
             reported: of.reported.iter().map(report).collect(),
+            confirmed: of.confirmed,
         }
     }
 }

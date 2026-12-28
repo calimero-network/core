@@ -820,6 +820,7 @@ A difference in an app group is kept (`node/difference.rs`).
 `Node::note_difference` writes it to the node's own row `unreported_differences` (`Engine::put_node_meta`, which a release that does not know the name never reads, so the store's format is unchanged).
 After a comparison that found one, the leader asks the replicas for their digests again and takes the index at which most of them are known, since a comparison names two nodes.
 Each minute, and after a restart, a node sends what its row holds to root, and drops what root's record `knows`.
+A report that is refused waits for the next minute and holds up no other app's; the pass ends early only where root does not answer.
 A peer that takes the command from another node (`Node::judge_report`) refuses one that is not in the sender's own name; if it hosts the group, also one for an index it has not applied, one that gives it another digest than it had there, and one of a node that is no voter, unless the report gives the receiver's own digest as it was.
 Root keeps one `system::DifferenceRecord` for each app group (`differences`, `system/differences.rs` of `calimero-control-plane`).
 

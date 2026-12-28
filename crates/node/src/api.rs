@@ -2814,7 +2814,12 @@ async fn org_consent(
 /// The single source of a logged command's time: this node's clock (tests move it with
 /// `Node::advance_clock`), stamped once and replicated with the command.
 pub(crate) fn command_time(node: &Node) -> u64 {
-    node.app_clock().now_ms() / 1000
+    command_time_ms(node) / 1000
+}
+
+/// [`command_time`] in milliseconds, for a command that is compared with such times.
+pub(crate) fn command_time_ms(node: &Node) -> u64 {
+    node.app_clock().now_ms()
 }
 
 // ---------------------------------------------------------------- internal (peers)

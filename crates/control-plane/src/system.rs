@@ -3050,6 +3050,7 @@ impl SystemState {
             let _note = self.apps.moved_out.remove(app_id);
         }
         self.apps.differences.retain(|_, r| r.app != app_id);
+        let _left = self.apps.earlier_groups.remove(app_id);
         self.forget_app_origins(app_id);
         self.forget_operator_grants(&Grantee::App(app_id.to_owned()));
         // A grant from or to the app goes with it. The accounts and apps that name it are
@@ -7890,7 +7891,7 @@ pub enum SystemCmd {
         proof: Value,
     },
     /// Node `by` reports that replicas of an app had different states at one log index
-    /// ([`differences`]). Taken from a peer only where that is `by`.
+    /// ([`DifferenceRecord`]). Taken from a peer only where that is `by`.
     ReportDifference {
         app_id: AppId,
         /// The app's group they are in, also one it left since.
@@ -7903,6 +7904,12 @@ pub enum SystemCmd {
         /// More differences than these were seen and could not be kept until reported.
         #[serde(default)]
         more: bool,
+        /// [`SystemState::founding_id`] of the logs it was seen in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        founding: Option<String>,
+        /// [`Sighting::confirmed`], set by the node that takes it from a peer.
+        #[serde(default)]
+        confirmed: bool,
         by: u64,
         at: u64,
     },
