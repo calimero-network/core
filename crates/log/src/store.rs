@@ -236,8 +236,11 @@ pub struct DbMemory {
 /// What [`crate::Engine::applied_entries`] read.
 #[derive(Clone, Debug)]
 pub enum LogRead {
-    /// In order and without a hole; empty when nothing newer is applied.
-    Entries(Vec<Entry>),
+    /// In order and without a hole. `applied` is the last entry applied here: where `entries` end
+    /// before it, there are more to read.
+    Entries { entries: Vec<Entry>, applied: u64 },
+    /// Nothing is applied here, or not as far as `after`: whether anything newer is, is not known.
+    Behind,
     /// The entry after `after` is not here, or the state here did not come from it.
     Cut,
 }
@@ -1254,33 +1257,52 @@ impl Db {
     pub(crate) fn applied_entries(
         &self,
         group: GroupId,
-        after: u64,
+        after: Option<u64>,
         max_bytes: usize,
     ) -> eyre::Result<LogRead> {
-        // Asked last: a state put in place meanwhile did not come from the entries before it.
-        let built = || {
-            let installed = self.get_meta::<Installed>(group, INSTALLED_META)?;
-            eyre::Ok(installed.is_none_or(|from| from.index <= after))
+        self.applied_entries_with(group, after, max_bytes, &|| {})
+    }
+
+    /// [`Self::applied_entries`], with `between` run between any two of its reads.
+    fn applied_entries_with(
+        &self,
+        group: GroupId,
+        after: Option<u64>,
+        max_bytes: usize,
+        between: &dyn Fn(),
+    ) -> eyre::Result<LogRead> {
+        let first = after.map_or(0, |at| at.saturating_add(1));
+        let Some(applied) = crate::machine::last_applied(self, group)? else {
+            return Ok(LogRead::Behind);
         };
-        let applied = crate::machine::last_applied(self, group)?;
-        let Some(applied) = applied.filter(|at| at.index > after) else {
-            let begins = applied.is_some() || after == 0;
-            return Ok(if begins && built()? {
-                LogRead::Entries(Vec::new())
-            } else {
-                LogRead::Cut
-            });
+        between();
+        let entries = if applied.index >= first {
+            // Under a snapshot just installed may lie entries never applied: the log is the applied
+            // one only if it holds the last applied entry.
+            let last = self.range(group, applied.index, applied.index, 0)?;
+            between();
+            let entries = self.range(group, first, applied.index, max_bytes)?;
+            between();
+            let whole = (entries.iter().zip(first..)).all(|(e, at)| e.log_id.index == at);
+            if entries.is_empty() || !whole || last.iter().all(|e| e.log_id != applied) {
+                return Ok(LogRead::Cut);
+            }
+            entries
+        } else if after == Some(applied.index) {
+            Vec::new()
+        } else {
+            return Ok(LogRead::Behind);
         };
-        // Under a snapshot just installed may lie entries never applied: the log is the applied
-        // one only if it holds the last applied entry.
-        let last = self.range(group, applied.index, applied.index, 0)?;
-        let entries = self.range(group, after + 1, applied.index, max_bytes)?;
-        let whole = (entries.iter().zip(after + 1..)).all(|(e, at)| e.log_id.index == at);
-        let follows = !entries.is_empty() && whole && last.iter().any(|e| e.log_id == applied);
-        if !follows || !built()? {
+        // Asked last, the generation first: a state put in place since did not come from them.
+        let generation = load_generation(self, group)?;
+        between();
+        let from = self.get_meta::<Installed>(group, INSTALLED_META)?;
+        let from = from.filter(|from| from.generation == generation);
+        if from.is_none_or(|from| from.index > after.unwrap_or(0)) {
             return Ok(LogRead::Cut);
         }
-        Ok(LogRead::Entries(entries))
+        let applied = applied.index;
+        Ok(LogRead::Entries { entries, applied })
     }
 
     fn last(&self, group: GroupId) -> eyre::Result<Option<Entry>> {
@@ -2699,13 +2721,168 @@ mod append_size {
         let membership = crate::types::StoredMembership::default();
         let row = serde_json::json!({ "last_applied": at, "membership": membership });
         db.put_meta(1, "applied", &row).unwrap();
+        came_from(db, 0, 0);
+    }
+
+    fn came_from(db: &Db, index: u64, generation: u32) {
+        let from = Installed::new(index, generation);
+        db.put_meta(1, INSTALLED_META, &from).unwrap();
     }
 
     /// The indexes [`Db::applied_entries`] answers; `None` for a cut.
-    fn read(db: &Db, after: u64, max_bytes: usize) -> Option<Vec<u64>> {
-        match db.applied_entries(1, after, max_bytes).unwrap() {
-            LogRead::Entries(e) => Some(e.iter().map(|e| e.log_id.index).collect()),
+    fn read(db: &Db, after: impl Into<Option<u64>>, max_bytes: usize) -> Option<Vec<u64>> {
+        indexes(&db.applied_entries(1, after.into(), max_bytes).unwrap())
+    }
+
+    fn indexes(read: &LogRead) -> Option<Vec<u64>> {
+        match read {
+            LogRead::Entries { entries, .. } => {
+                Some(entries.iter().map(|e| e.log_id.index).collect())
+            }
             LogRead::Cut => None,
+            LogRead::Behind => panic!("not applied here"),
+        }
+    }
+
+    /// A group whose log has the entries `0..=6`, of which 6 is not applied.
+    fn applied_through_5(dir: &Path) -> (Arc<Db>, LogStore) {
+        let db = Db::open(dir, &[1; 32]).unwrap();
+        let entries: Vec<_> = (0..=6).map(|i| entry(i, 100)).collect();
+        let log = LogStore::open(&GroupState::new(Arc::clone(&db), 1, 0)).unwrap();
+        log.put_entries(&entries).unwrap();
+        applied(&db, entries[5].log_id);
+        (db, log)
+    }
+
+    #[tokio::test]
+    async fn a_new_groups_log_is_read_from_its_first_entry_until_that_is_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, mut log) = applied_through_5(dir.path());
+        assert_eq!(read(&db, None, usize::MAX), Some(vec![0, 1, 2, 3, 4, 5]));
+        assert_eq!(read(&db, 0, usize::MAX), Some(vec![1, 2, 3, 4, 5]));
+        log.purge(entry(0, 0).log_id).await.unwrap();
+        assert_eq!(read(&db, None, usize::MAX), None, "the first is cut");
+        assert_eq!(read(&db, 0, usize::MAX), Some(vec![1, 2, 3, 4, 5]));
+    }
+
+    #[test]
+    fn entries_a_state_did_not_come_from_are_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _log) = applied_through_5(dir.path());
+        for (from, whole) in [(0, true), (1, false), (3, false)] {
+            came_from(&db, from, 0);
+            assert_eq!(read(&db, None, usize::MAX).is_some(), whole, "{from}");
+            assert!(read(&db, from, usize::MAX).is_some(), "{from}");
+        }
+        assert_eq!(read(&db, 2, usize::MAX), None);
+        came_from(&db, 6, 0);
+        assert_eq!(read(&db, 5, usize::MAX), None, "nor is there nothing newer");
+        came_from(&db, 0, 1);
+        for after in [None, Some(0), Some(2), Some(5)] {
+            assert_eq!(read(&db, after, usize::MAX), None, "of another generation");
+        }
+        db.drop_meta(1, INSTALLED_META).unwrap();
+        for after in [None, Some(0), Some(2), Some(5)] {
+            assert_eq!(read(&db, after, usize::MAX), None, "not known");
+        }
+    }
+
+    #[test]
+    fn a_replica_that_is_behind_does_not_say_that_nothing_is_newer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _log) = applied_through_5(dir.path());
+        let read = |after| db.applied_entries(1, after, usize::MAX).unwrap();
+        let nothing_newer =
+            |read| matches!(read, LogRead::Entries { entries, applied: 5 } if entries.is_empty());
+        assert!(nothing_newer(read(Some(5))));
+        assert!(matches!(read(Some(6)), LogRead::Behind));
+        db.drop_group(1).unwrap();
+        for after in [None, Some(0), Some(5)] {
+            assert!(matches!(read(after), LogRead::Behind), "{after:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_of_a_log_says_that_there_is_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _log) = applied_through_5(dir.path());
+        let (mut after, mut pages) = (None, Vec::new());
+        loop {
+            let read = db.applied_entries(1, after, 1).unwrap();
+            let LogRead::Entries { entries, applied } = read else {
+                panic!("{read:?}");
+            };
+            assert_eq!(applied, 5);
+            after = entries.last().map(|e| e.log_id.index);
+            pages.push(entries.len());
+            if after == Some(applied) {
+                break;
+            }
+        }
+        assert_eq!(pages, [1; 6]);
+    }
+
+    /// What may happen to a group's log and state while it is read.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Meanwhile {
+        Cut,
+        Installed,
+        Replaced,
+    }
+
+    impl Meanwhile {
+        fn run(self, db: &Db, log: &LogStore) {
+            let switch = |from: u64| {
+                let mut tx = Transaction::default();
+                db.stage_meta(&mut tx, 1, "generation", &1_u32).unwrap();
+                let from = Installed::new(from, 1);
+                db.stage_meta(&mut tx, 1, INSTALLED_META, &from).unwrap();
+                db.commit(&tx, true).unwrap();
+            };
+            match self {
+                Self::Cut => log.drop_through(entry(4, 0).log_id).unwrap(),
+                Self::Installed => {
+                    let membership = crate::types::StoredMembership::default();
+                    let at = entry(9, 0).log_id;
+                    let row = serde_json::json!({ "last_applied": at, "membership": membership });
+                    db.put_meta(1, "applied", &row).unwrap();
+                    switch(9);
+                    log.drop_through(at).unwrap();
+                }
+                Self::Replaced => switch(6),
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_or_another_state_between_two_reads_leaves_no_wrong_answer() {
+        for change in [Meanwhile::Cut, Meanwhile::Installed, Meanwhile::Replaced] {
+            for (after, whole) in [(None, 0..6), (Some(2), 3..6), (Some(5), 6..6)] {
+                let mut steps = 0;
+                for at in 1.. {
+                    let dir = tempfile::tempdir().unwrap();
+                    let (db, log) = applied_through_5(dir.path());
+                    let step = std::cell::Cell::new(0);
+                    let between = || {
+                        step.set(step.get() + 1);
+                        if step.get() == at {
+                            change.run(&db, &log);
+                        }
+                    };
+                    let read = db.applied_entries_with(1, after, usize::MAX, &between);
+                    if step.get() < at {
+                        break;
+                    }
+                    steps = at;
+                    let got = indexes(&read.unwrap());
+                    let cut = change == Meanwhile::Cut;
+                    let right = got
+                        .as_ref()
+                        .is_none_or(|got| cut && got.iter().copied().eq(whole.clone()));
+                    assert!(right, "{change:?} at {at}, after {after:?}: {got:?}");
+                }
+                assert_eq!(steps, if after == Some(5) { 2 } else { 4 });
+            }
         }
     }
 
@@ -2713,8 +2890,6 @@ mod append_size {
     async fn the_applied_entries_are_read_in_pages_and_without_a_hole() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path(), &[1; 32]).unwrap();
-        assert_eq!(read(&db, 0, 9), Some(vec![]), "nothing applied");
-        assert_eq!(read(&db, 1, 9), None, "a group that is gone from here");
         let entries: Vec<_> = (1..=6).map(|i| entry(i, 100)).collect();
         let mut log = LogStore::open(&GroupState::new(Arc::clone(&db), 1, 0)).unwrap();
         log.put_entries(&entries).unwrap();
@@ -2733,7 +2908,6 @@ mod append_size {
         assert_eq!(read(&db, 1, 2 * one - 1), Some(vec![2]));
         assert_eq!(read(&db, 1, one - 1), Some(vec![2]), "the first one always");
         assert_eq!(read(&db, 5, usize::MAX), Some(vec![]));
-        assert_eq!(read(&db, 9, usize::MAX), Some(vec![]));
 
         log.purge(entries[1].log_id).await.unwrap();
         assert_eq!(read(&db, 1, usize::MAX), None);

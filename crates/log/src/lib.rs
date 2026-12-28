@@ -53,7 +53,7 @@ pub mod types;
 
 use backup_holds::{node_most, BackupHolds, Space};
 pub use cut::LogBudget;
-pub use digest::{Comparison, DigestAt, Digests, LogEnd, StateDigest, DIGEST_VERSION};
+pub use digest::{Comparison, DigestAt, Digests, LogEnd, OwnDigests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use leases::SnapshotLease;
 pub use machine::replay::{Replay, ReplayError};
@@ -2016,10 +2016,7 @@ impl<M: Machine> Group<M> {
             machine::read_applied(&self.shared).unwrap_or_else(std::sync::PoisonError::into_inner);
         Some(Digests {
             version: DIGEST_VERSION,
-            applied: DigestAt {
-                index: st.applied_index(),
-                digest: st.digest,
-            },
+            applied: st.digest_at(),
             recorded: st.recorded.latest(),
             installed: None,
         })
@@ -3028,8 +3025,8 @@ impl<M: Machine> RpcTarget for Group<M> {
 
     fn cut_log(&self, budget: LogBudget) -> BoxFuture<()> {
         let holds = &self.reopen.backup_holds;
-        let unknown = self.reopen.db.log_bytes(self.id).is_ok_and(|b| b.is_none());
-        if unknown && holds.needs_count(self.id) {
+        let unknown = || self.reopen.db.log_bytes(self.id).is_ok_and(|b| b.is_none());
+        if holds.holds(self.id) && unknown() && holds.needs_count(self.id) {
             // The checks of the node's other groups do not wait for it.
             drop(tokio::spawn(self.count_held_log()));
         }
@@ -3461,12 +3458,12 @@ impl Engine {
         self.db.log_bytes(group)
     }
 
-    /// The applied entries of `group` after `after`, as many as fit in `max_bytes`, the first one
-    /// always. Whether or not it runs here. Blocks on the disk.
+    /// The applied entries of `group` after `after`, or from the log's first on, as many as fit in
+    /// `max_bytes`, the first one always. Whether or not it runs here. Blocks on the disk.
     pub fn applied_entries(
         &self,
         group: GroupId,
-        after: u64,
+        after: Option<u64>,
         max_bytes: usize,
     ) -> eyre::Result<LogRead> {
         self.db.applied_entries(group, after, max_bytes)

@@ -245,9 +245,11 @@ same index hold the same digest exactly when they hold the same rows.
 - **Proven by a majority.** A state is proven at an index when a majority of the
   voters, the node that asks included (during a change of members a majority of
   both sets), had the same digest there and no voter that answered had another at
-  any index. A learner does not count, nor does a replica whose state came from a
-  snapshot taken after the last proven index, or from one it does not know of,
-  unless every voter answered with the same digest.
+  any index. A learner does not count. Nor does a replica whose state came from a
+  snapshot, unless every voter answered with the same digest, or the state of the
+  node that asks was proven at that snapshot's index or later. Each node keeps the
+  last index its own state was proven at, and forgets it once another state takes
+  its place (a snapshot, a restore).
 - **Across releases**: replicas compare only digests of the same
   `DIGEST_VERSION`, raised with any change to a row's stored shape; a peer on a
   release before digests answers `404` and is not compared.
