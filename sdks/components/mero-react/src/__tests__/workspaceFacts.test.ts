@@ -8,10 +8,11 @@ import {
   codeLine,
   dataStatements,
   docParagraphs,
-  exceptions,
   firstSentence,
   humanize,
   MAX_DOC_CHARS,
+  openAccess,
+  outsideHosts,
   reachable,
   rawFacts,
   shortSigner,
@@ -369,7 +370,7 @@ describe("a publisher-controlled abi", () => {
     expect(line(odd, "public")).toBeUndefined();
     expect(line(odd, "publicCalls")).toBeUndefined();
     expect(line(odd, "apps")?.title).toBe("No other app can use your data");
-    expect(exceptions(odd)).toEqual([]);
+    expect([...openAccess(odd), ...outsideHosts(odd)]).toEqual([]);
   });
 
   it("still counts a passkey method it hides nothing about", () => {
@@ -383,7 +384,9 @@ describe("a publisher-controlled abi", () => {
   });
 });
 
-describe("exceptions", () => {
+describe("openAccess and outsideHosts", () => {
+  const exceptions = (card: PackageCapabilities, sealed = true) => [...openAccess(card), ...outsideHosts(card, sealed)];
+
   it("names each public view, each public call and each outbound host", () => {
     expect(exceptions(crm)).toEqual(["Anyone can see: Pipeline summary", "Leaves the sealed hardware: api.stripe.com"]);
     const c = caps({ abi: abi({ ping: method({ public: true }), listDeals: method({ kind: "view" }), openDeals: method({ kind: "view", public: true }) }) });

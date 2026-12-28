@@ -653,6 +653,16 @@ describe('a noun for the thing being created', () => {
     await toReview('L', 'Me', 'Lobby name');
     expect((await screen.findByRole('alert')).textContent).toContain('You can still create the lobby.');
   });
+
+  it('hands the app\'s sentence for what is public on to the review', async () => {
+    const joinGame = { kind: 'call', params: [], returns: null, confirm: false, public: true, allowSystem: false };
+    const abi = { abiVersion: '1', world: 'calimero:app@0.5.1', state: '', errors: [], events: {}, methods: { joinGame } };
+    const client = fakeClient({ verification: () => verified, verify: async () => verified, packageCapabilities: vi.fn(async () => ({ ...card, abi })), nodes: [NODE] });
+    lobby({ labels: { noun: 'lobby', publicAccess: 'Players can join without an account.' } }, client);
+    await toReview('L', 'Me', 'Lobby name');
+    expect(await screen.findByText('Players can join without an account.')).toBeTruthy();
+    expect(screen.getByText('Anyone can change: Join game').closest('details')).toBeTruthy();
+  });
 });
 
 describe('extra fields on the names step', () => {

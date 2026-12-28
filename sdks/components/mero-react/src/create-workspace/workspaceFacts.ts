@@ -275,11 +275,15 @@ export function actionGroups(card: ReviewCard): ActionGroup[] {
   return groups.filter((g) => g.items.length > 0);
 }
 
-/** Amber lines for what leaves the sealed boundary: each public view, each public call and each outside host. A test server has no sealed hardware to leave. */
-export function exceptions(card: ReviewCard, sealed = true): string[] {
+/** One line for each public view and each public call: what works without signing in. */
+export function openAccess(card: ReviewCard): string[] {
   const named = (pick: (m: AppAbiMethod) => boolean, prefix: string) => allMethods(card.abi).filter(([, m]) => pick(m)).map(([name]) => `${prefix}${humanize(name)}`);
-  const hosts = card.outbound.map((host) => `${sealed ? "Leaves the sealed hardware" : "Contacts"}: ${hostOf(host)}`);
-  return [...named(publicView, "Anyone can see: "), ...named(publicCall, "Anyone can change: "), ...hosts];
+  return [...named(publicView, "Anyone can see: "), ...named(publicCall, "Anyone can change: ")];
+}
+
+/** One line for each outside host. A test server has no sealed hardware to leave. */
+export function outsideHosts(card: ReviewCard, sealed = true): string[] {
+  return card.outbound.map((host) => `${sealed ? "Leaves the sealed hardware" : "Contacts"}: ${hostOf(host)}`);
 }
 
 /** Level 3: the signed hashes, in full. */
