@@ -24,6 +24,7 @@ imbl.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "fs", "io-util", "macros"] }
 tracing.workspace = true
+zstd-sys.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true

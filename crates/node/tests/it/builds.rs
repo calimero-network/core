@@ -966,7 +966,7 @@ async fn a_restore_onto_a_full_disk_is_refused_before_it_begins() {
         .unwrap();
     let now = read(&w.alice, &w.app).await;
     let body = json!({ "built": built["name"] });
-    testing::low_disk(data_dir(&w.c, 0), true);
+    testing::disk_free(data_dir(&w.c, 0), 0);
     let e = restore(&w.c, 0, &w.app, body.clone()).await.unwrap_err();
     assert_eq!(said(&e), (409, "NO_DISK_SPACE"), "{e}");
     assert_eq!(read(&w.alice, &w.app).await, now);

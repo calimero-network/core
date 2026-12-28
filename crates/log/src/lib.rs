@@ -42,6 +42,7 @@ pub mod network;
 pub mod quiet;
 pub mod sealed_file;
 mod sizes;
+mod squeeze;
 pub mod state_copy;
 pub mod store;
 #[cfg(feature = "testing")]

@@ -4,6 +4,7 @@ use calimero_log::testing::{entry, members};
 
 use super::*;
 use crate::backup::BackupError;
+use crate::component::{encode_entry, InstanceSecret, SecretValue};
 
 const KEY: [u8; 32] = [6; 32];
 const NAME: &str = "29720000.1.0000000000000000.pack";
@@ -227,6 +228,57 @@ fn opened(bytes: &[u8]) -> Vec<(u8, Vec<u8>)> {
     }
 }
 
+#[test]
+fn a_frame_with_an_entry_that_sets_a_secret_is_not_compressed_nor_cut_for_it() {
+    let value = SecretValue("v".repeat(40_000));
+    let secret = InstanceSecret {
+        fingerprint: value.fingerprint(),
+        value,
+        set_by: "account:a".into(),
+        set_at: 9,
+    };
+    let set = ComponentCmd::SecretSet {
+        name: "KEY".into(),
+        secret,
+    };
+    let clear = ComponentCmd::SecretClear { name: "KEY".into() };
+    let of = |i, cmd: &ComponentCmd| entry(1, i, Some(encode_entry(cmd)));
+    let other = |i, bytes| entry(1, i, Some(vec![7; bytes]));
+    // A frame ends after each entry of 1 MiB.
+    let all = [
+        other(2, 1 << 20),
+        other(3, 10),
+        of(4, &set),
+        other(5, 10),
+        other(6, 1 << 20),
+        of(7, &clear),
+        other(8, 40_000),
+    ];
+    let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
+    let of_a = piece(Some(id(1)), &all, &[]);
+    w.app(app("a", 8, Some(of_a))).unwrap();
+    let bytes = w.finish().unwrap();
+
+    let mut pack = open(&bytes).unwrap();
+    let entries = |of: &[Entry]| Content::Entries(of.to_vec());
+    let frames = [entries(&all[..1]), entries(&all[1..5]), entries(&all[5..])];
+    assert_eq!(contents(&mut pack, 0).unwrap(), frames);
+    let piece = pack.rows[0].pieces[0].clone();
+    let context = of_piece(&history("a"), 0, piece.first).unwrap();
+    let from = Cursor::new(&bytes);
+    let mut from = FrameSource::open(from, &KEY, PACK_FORMAT, MAX_FRAME_BYTES).unwrap();
+    let mut steps = || {
+        let at = from.at().offset;
+        from.next(&context).unwrap();
+        (from.at().offset - at) / 1_024
+    };
+    let [before, with, after] = [steps(), steps(), steps()];
+    assert!(
+        before <= 4 && with > 1_024 && after <= 3,
+        "{before} {with} {after}"
+    );
+}
+
 /// The names the fields have in the file, in words of the test's own: one renamed in the code
 /// alone would still read what the code writes.
 #[test]
@@ -389,11 +441,24 @@ fn the_names_in_the_table_are_these() {
 fn a_pack_written_by_this_release_is_read_by_every_later_one() {
     let kept_bytes = hex::decode(include_str!("v1.hex").trim()).unwrap();
     let mut kept = open(&kept_bytes).unwrap();
-    let new = pack();
-    let new = open(&new).unwrap();
-    assert_eq!((&kept.head, &kept.rows), (&new.head, &new.rows));
+    let new_bytes = pack();
+    let new = open(&new_bytes).unwrap();
+    // Where a piece starts depends on the length of the frames before it, which is random.
+    let placed = |mut rows: Vec<Row>| {
+        for piece in rows.iter_mut().flat_map(|row| &mut row.pieces) {
+            piece.offset = 0;
+        }
+        rows
+    };
+    assert_eq!(kept.head, new.head);
+    assert_eq!(placed(kept.rows.clone()), placed(new.rows));
     // And this release writes what the kept one holds, byte for byte before it is sealed.
-    assert_eq!(opened(&kept_bytes), opened(&pack()));
+    let frames = |bytes| {
+        let mut frames = opened(bytes);
+        let table = frames.pop().unwrap();
+        (frames, table.0)
+    };
+    assert_eq!(frames(&kept_bytes), frames(&new_bytes));
     assert_eq!(contents(&mut kept, 0).unwrap(), of_a());
     assert_eq!(
         contents(&mut kept, 2).unwrap(),
