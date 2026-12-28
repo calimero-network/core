@@ -1230,6 +1230,18 @@ pub fn fail_differences(data_dir: &std::path::Path, on: bool) {
     toggle(&UNWRITTEN_DIFFERENCES, data_dir, on);
 }
 
+/// Data directories of nodes that ask no other replica about a difference they found.
+static UNWIDENED_DIFFERENCES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Have the node at `data_dir` get no answer when it asks the other replicas about a difference.
+pub fn answer_no_difference(data_dir: &std::path::Path, on: bool) {
+    toggle(&UNWIDENED_DIFFERENCES, data_dir, on);
+}
+
+pub(crate) fn differences_unanswered(data_dir: &std::path::Path) -> bool {
+    is_on(&UNWIDENED_DIFFERENCES, data_dir)
+}
+
 pub(crate) fn differences_fail(data_dir: &std::path::Path) -> bool {
     is_on(&UNWRITTEN_DIFFERENCES, data_dir)
 }
@@ -1258,6 +1270,31 @@ fn list_url(list: &Mutex<Vec<String>>, url: &str, on: bool) {
     if let Ok(mut l) = list.lock() {
         l.retain(|u| u != url);
         l.extend(on.then(|| url.to_owned()));
+    }
+}
+
+/// Nodes that wait before they ask for a proof, and whether one does, by data directory.
+static HELD_PROOFS: PerNode<(bool, bool)> = PerNode::new();
+
+/// Have the node whose data directory is `data_dir` wait before it asks the voters for a proof, once
+/// it read what is recorded of a difference between them, or go on.
+pub fn hold_proofs(data_dir: &std::path::Path, on: bool) {
+    HELD_PROOFS.set(data_dir, (on, false));
+}
+
+/// Whether that node waits there.
+#[must_use]
+pub fn holds_proofs(data_dir: &std::path::Path) -> bool {
+    HELD_PROOFS.get(data_dir) == Some((true, true))
+}
+
+pub(crate) async fn wait_to_prove(data_dir: &std::path::Path) {
+    let held = |h: &mut (bool, bool)| {
+        h.1 = h.0;
+        h.0
+    };
+    while HELD_PROOFS.update(data_dir, held) == Some(true) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 

@@ -311,7 +311,7 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     crate::harness::poll::until(
         Duration::from_secs(30),
         "the founding answers an id of its own",
-        || founder.node.founding_id() != first,
+        || founder.node.founding_id().is_some_and(|id| id != first),
     )
     .await;
     let full = founder.node.backup_everything().await.unwrap();

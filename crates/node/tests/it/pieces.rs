@@ -14,14 +14,16 @@ use calimero_node::backup::copy::{self, Copy, CopyManifest};
 use calimero_node::backup::pack::{Content, Pack, Row};
 use calimero_node::backup::GroupBackup;
 use calimero_node::node::pieces::{CopyReason, Step};
+use calimero_node::node::SYSTEM_GROUP;
 use calimero_node::system::cluster_version::Feature;
+use calimero_node::system::SystemCmd;
 use calimero_node::{testing, Config, Node, Running};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::common::egress;
-use crate::harness::poll::{found, until, EVENTUALLY};
-use crate::harness::{kv_wasm, signed_up, typed, wire, Cluster};
+use crate::harness::poll::{eventually, found, until, EVENTUALLY};
+use crate::harness::{kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
 
 /// A minute that no row of every app is due in, if the last was in the one before.
 const START: u64 = 29_000_001;
@@ -725,6 +727,138 @@ async fn nothing_of_an_app_that_differs_is_proven_until_the_operator_decides() {
     assert_eq!(status(&w, &node).await.reason.as_deref(), Some("differs"));
     let not_good = metric(&w, &node, "calimero_backup_groups_not_good").await;
     assert_ne!(not_good, "0");
+}
+
+/// Has root's log record that the `nth` other replica had another state than `node` at `index`.
+async fn differ(w: &World, node: &Node, index: u64, nth: usize) {
+    let mut nodes = w.c.nodes.iter().flatten();
+    let root = nodes.find(|r| r.node.system.status().is_leader).unwrap();
+    let voters = root.node.sys(|s| s.apps.records[&w.app].replicas.clone());
+    let own = node.config.node_id;
+    let wrong = *voters.iter().filter(|id| **id != own).nth(nth).unwrap();
+    let digest = |id: &u64| (*id, hex::encode([u8::from(*id == wrong); 32]));
+    let report = SystemCmd::ReportDifference {
+        app_id: w.app.clone(),
+        group: root.node.sys(|s| s.apps.records[&w.app].group),
+        index,
+        version: calimero_log::DIGEST_VERSION,
+        digests: voters.iter().map(digest).collect(),
+        more: false,
+        by: root.node.config.node_id,
+        at: calimero_node::types::now_ms(),
+    };
+    let _reported = root.node.sys_write(&report).await.unwrap();
+}
+
+/// The operator's decision on that: the state most of them had was right.
+async fn decide(w: &World, node: &Arc<Node>) {
+    let ops = ops_of(w, node).await;
+    let open = wire(ops.ops().differences().await.unwrap());
+    let sighting = &open["items"][0]["sightings"][0];
+    let body = json!({
+        "group": open["items"][0]["group"], "index": sighting["index"], "seen": sighting["seen"],
+        "right": sighting["sides"][0]["digest"],
+    });
+    let path = format!("ops/apps/{}/digest-difference", w.app);
+    let _decided = ops_signed(&ops, &path, body).await.unwrap();
+}
+
+/// ... also of one only root's log tells of, and no answer from before the decision counts after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_proof_is_of_the_time_after_the_last_decision() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let last = |minute| {
+        let of = proofs(&node, &w.app).pop().unwrap();
+        assert_eq!(of.0, minute, "no row of that minute");
+        of.1
+    };
+    let applied = || Some(node.hosted(&w.app).unwrap().applied());
+    w.write(1).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START).await;
+    assert_eq!(last(START), applied(), "none was ever found");
+
+    differ(&w, &node, 1, 0).await;
+    decide(&w, &node).await;
+    pass(&node, START + 1).await.unwrap();
+    pass(&node, START + 2).await.unwrap();
+    assert_eq!(last(START + 2), applied(), "an idle app is proven anew");
+
+    w.write(2).await;
+    applied_everywhere(&w).await;
+    differ(&w, &node, applied().unwrap(), 1).await;
+    pass(&node, START + 3).await.unwrap();
+    assert_eq!(last(START + 3), None, "one is open");
+    assert_eq!(status(&w, &node).await.reason.as_deref(), Some("differs"));
+
+    w.write(3).await;
+    applied_everywhere(&w).await;
+    let dir = &node.config.data_dir;
+    testing::hold_proofs(dir, true);
+    let passes = tokio::spawn({
+        let node = Arc::clone(&node);
+        async move { pass(&node, START + 4).await }
+    });
+    until(EVENTUALLY, "it is about to ask", || {
+        testing::holds_proofs(dir)
+    })
+    .await;
+    decide(&w, &node).await;
+    testing::hold_proofs(dir, false);
+    passes.await.unwrap().unwrap();
+    assert_eq!(last(START + 4), None, "it was decided meanwhile");
+    pass(&node, START + 5).await.unwrap();
+    assert_eq!(last(START + 5), applied());
+
+    // After a start a pack does not say which decision its proof was given after.
+    node.forget_pieces();
+    let others = others(&w, &node);
+    others
+        .iter()
+        .for_each(|url| testing::hide_digests(url, true));
+    w.write(4).await;
+    applied_everywhere(&w).await;
+    pass(&node, START + 6).await.unwrap();
+    assert_eq!(last(START + 6), None);
+}
+
+/// A node that root's leader does not answer does not know whether the replicas differ.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn without_an_answer_of_root_nothing_is_proven() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let good = || async {
+        let found = status(&w, &node).await;
+        (found.good, found.reason)
+    };
+    let cut_off = |minute| {
+        let node = Arc::clone(&node);
+        async move {
+            node.set_system_outage(true);
+            let _root_fails = pass(&node, minute).await;
+            node.set_system_outage(false);
+        }
+    };
+    w.write(1).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START).await;
+    // Proven, and idle since: for ten minutes that is enough.
+    cut_off(START + 1).await;
+    assert_eq!(good().await, (true, None));
+    cut_off(START + 11).await;
+    assert_eq!(good().await, (false, Some("notProven".into())));
+    w.write(2).await;
+    applied_everywhere(&w).await;
+    cut_off(START + 12).await;
+    assert_eq!(proofs(&node, &w.app).pop(), Some((START + 12, None)));
+    pass(&node, START + 13).await.unwrap();
+    let applied = node.hosted(&w.app).unwrap().applied();
+    assert_eq!(
+        proofs(&node, &w.app).pop(),
+        Some((START + 13, Some(applied)))
+    );
+    assert_eq!(good().await, (true, None));
 }
 
 /// A leader without its majority may hold entries that another leader's replace.

@@ -29,9 +29,10 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * What `POST /ops/apps/{app}/digest-difference` answers: the log index of the difference, the node taken for right, the replicas whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`).
+ * What `POST /ops/apps/{app}/digest-difference` answers: what was decided, the replicas of the app whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`).
  *
  * @param app 
+ * @param group 
  * @param index 
  * @param right 
  * @param replace 
@@ -45,11 +46,14 @@ data class DifferenceDecided (
     @SerialName(value = "app")
     val app: kotlin.String,
 
+    @SerialName(value = "group")
+    val group: kotlin.Long,
+
     @SerialName(value = "index")
-    val index: kotlin.Long,
+    val index: kotlin.Long?,
 
     @SerialName(value = "right")
-    val right: kotlin.Long,
+    val right: kotlin.String?,
 
     @SerialName(value = "replace")
     val replace: kotlin.collections.List<kotlin.Long>,

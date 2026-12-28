@@ -260,7 +260,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
   `node/segments.rs`, `node/disk.rs`, `backup.rs` and `backup/`, `node/backup_files.rs`, `node/builds.rs` (the state of a minute, `api/builds.rs`), `node/restore.rs`, `recovery_disk.rs` and
   `node/recovery_disk.rs`, `node/digests.rs`, `node/difference.rs` (a
-  difference between an app's replicas, kept in the node's own store until the operator decides),
+  difference between an app's replicas, until root's log has it, and what is known of one),
   `node/pieces.rs` (the packs of apps' log entries and
   their full copies), `node/proof.rs` (which state a majority of the voters
   proves, and where a group's log ends).

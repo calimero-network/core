@@ -4,9 +4,8 @@
 // A test below names `super::apps::RELEASE_NOT_USABLE`, as it did in `system/tests.rs`; from here
 // `super::apps` is this module, which imports it.
 use super::super::apps::{
-    DIFFERENCE_NAMES_NO_SIDES, DIFFERENCE_OF_ANOTHER_GROUP, JOIN_NAME_TAKEN, JOIN_OTHER_OWNER,
-    JOIN_TOO_DEEP, MOVE_NAMES_NO_STEP, MOVE_STEPS_TOO_EARLY, NOT_A_REFERENCE_NAME,
-    RELEASE_NOT_USABLE, RIGHT_IS_NO_REPLICA,
+    JOIN_NAME_TAKEN, JOIN_OTHER_OWNER, JOIN_TOO_DEEP, MOVE_NAMES_NO_STEP, MOVE_STEPS_TOO_EARLY,
+    NOT_A_REFERENCE_NAME, RELEASE_NOT_USABLE,
 };
 use super::*;
 use crate::limits::MAX_UNIT_DEPTH;
@@ -5701,107 +5700,4 @@ fn a_target_seeded_again_knows_what_root_was_handed() {
     let _ok = (s.target.run_unproven(delete_app("oa", "alice"))).unwrap();
     s.mirror();
     assert_eq!(s.named(), None);
-}
-
-/// The operator's decision that `right` holds the state where the app's replicas differed.
-fn decide(group: u64, index: u64, right: u64, wrong: &[u64]) -> SystemCmd {
-    SystemCmd::DecideDifference {
-        app_id: "app".into(),
-        group,
-        index,
-        right,
-        wrong: wrong.iter().copied().collect(),
-        proof: signed("app", "__digest_difference", &json!({ "right": right })),
-    }
-}
-
-/// The operator's signature names the app and the node taken for right, once.
-#[test]
-fn a_difference_is_decided_with_the_operators_signature() {
-    let (mut m, ..) = proven_cluster();
-    needs_signature(
-        &mut m,
-        ("app", "__digest_difference"),
-        &json!({ "right": 1 }),
-        &json!({ "right": 3 }),
-        |proof| SystemCmd::DecideDifference {
-            app_id: "app".into(),
-            group: 2,
-            index: 9,
-            right: 1,
-            wrong: [3].into(),
-            proof,
-        },
-    );
-    let decided = &m.state.apps.difference_decisions["app"];
-    assert_eq!((decided.group, decided.index, decided.right), (2, 9, 1));
-    assert_eq!(decided.wrong, [3].into());
-}
-
-/// A decision names a replica of the app, the log it runs on and at least one node that differs.
-#[test]
-fn a_decision_on_a_difference_names_a_replica_the_log_and_the_others() {
-    let (mut m, ..) = proven_cluster();
-    let too_many: Vec<u64> = (10..75).collect();
-    for (cmd, why) in [
-        (decide(3, 9, 1, &[3]), DIFFERENCE_OF_ANOTHER_GROUP),
-        (decide(2, 9, 4, &[3]), RIGHT_IS_NO_REPLICA),
-        (decide(2, 9, 1, &[]), DIFFERENCE_NAMES_NO_SIDES),
-        (decide(2, 9, 1, &[1, 3]), DIFFERENCE_NAMES_NO_SIDES),
-        (decide(2, 9, 1, &too_many), DIFFERENCE_NAMES_NO_SIDES),
-    ] {
-        assert_eq!(m.run(cmd).unwrap_err(), why);
-    }
-    assert!(m.state.apps.difference_decisions.is_empty());
-}
-
-/// A decision settles its own difference and the same nodes differing on, not a further one:
-/// another node that differs, another log, or a node that left and was added again.
-#[test]
-fn a_decision_covers_the_nodes_it_names_wrong() {
-    let mut decided = crate::system::DifferenceDecision {
-        group: 2,
-        index: 9,
-        right: 1,
-        wrong: [3].into(),
-        left: Default::default(),
-    };
-    let at = |of: &[(u64, &'static str)]| of.iter().copied().collect::<BTreeMap<u64, _>>();
-    let three_differs = at(&[(1, "a"), (2, "a"), (3, "b")]);
-    assert!(decided.covers(2, 9, &three_differs));
-    assert!(decided.covers(2, 40, &three_differs));
-    assert!(!decided.covers(5, 9, &three_differs), "another log");
-    assert!(!decided.covers(2, 40, &at(&[(1, "a"), (2, "c"), (3, "b")])));
-    decided.left = [3].into();
-    assert!(decided.covers(2, 9, &three_differs), "told late");
-    assert!(!decided.covers(2, 40, &three_differs), "added again");
-}
-
-/// A second decision in the same log keeps the nodes the first found wrong, but for one that is
-/// no replica any more and for the one found right now.
-#[test]
-fn a_later_decision_keeps_the_nodes_an_earlier_one_found_wrong() {
-    let (mut m, ..) = proven_cluster();
-    let _ok = m.run(decide(2, 9, 1, &[3])).unwrap();
-    let _ok = m.run(decide(2, 20, 1, &[2])).unwrap();
-    let decided = |m: &SystemMachine| m.state.apps.difference_decisions["app"].clone();
-    assert_eq!(decided(&m).wrong, [2, 3].into());
-    let _ok = m
-        .run(SystemCmd::DecideDifference {
-            app_id: "app".into(),
-            group: 2,
-            index: 30,
-            right: 3,
-            wrong: [1].into(),
-            proof: signed("app", "__digest_difference", &json!({ "right": 3 })),
-        })
-        .unwrap();
-    assert_eq!(decided(&m).wrong, [1, 2].into());
-    m.state.apps.records.get_mut("app").unwrap().replicas = vec![1, 3];
-    let _ok = m.run(decide(2, 40, 1, &[3, 4])).unwrap();
-    assert_eq!(decided(&m).wrong, [3, 4].into());
-    assert_eq!(decided(&m).left, [4].into(), "no replica as it is decided");
-    m.state.apps.records.get_mut("app").unwrap().replicas = vec![1, 3, 4];
-    let _ok = m.run(decide(2, 50, 1, &[3])).unwrap();
-    assert_eq!(decided(&m).wrong, [3].into(), "4 was added again");
 }

@@ -2488,8 +2488,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Decide which of an app's differing replicas is right
-         * @description Signed over `<app> / __digest_difference / { right }`: `right` is a voter of the app whose digest is known where the replicas' states differed (`difference` in `GET /ops/status`). Every node lets go of the difference it stored. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIGEST_UNKNOWN` also once the app was moved off every node the difference names: restore the app from a backup, into a new group, or delete it. A node that knows of no difference names the app group's leader (`421`).
+         * Decide which state was right where an app's replicas differed
+         * @description Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more, so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group, so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its voters had that state. `503` while nobody can say who votes.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -2789,6 +2789,28 @@ export interface paths {
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
         put: operations["ops_instance_cap_set"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/differences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The differences between apps' replicas
+         * @description What waits for the operator's decision, though the replicas agree again and also for a group the app left. Every node shows what root's log has; what only the node that found it has yet (`logged: false`) and `notCompared` are the answering node's own.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_differences"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -5552,7 +5574,7 @@ export interface components {
         OperatorSecretCleared: {
             name: string;
         };
-        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. An item's `difference` says that the app's replicas' states differed and the operator has not decided which is right (`POST /ops/apps/{app}/digest-difference`). */
+        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. */
         OpsStatus: {
             /** Format: int64 */
             node: number;
@@ -5562,7 +5584,6 @@ export interface components {
                 app: string;
                 status: components["schemas"]["GroupStatus"];
                 backup?: components["schemas"]["GroupBackup"];
-                difference?: components["schemas"]["AppDifference"];
             }[];
             next: string | null;
             nodes: components["schemas"]["NodeRecord"][];
@@ -5596,13 +5617,52 @@ export interface components {
             pieces: boolean;
             piecesFault: string | null;
         };
-        /** @description The log index an app's replicas had different states at, and the nodes that agreed with each other there with their state digest (hex), the largest side first. */
-        AppDifference: {
+        /** @description `GET /ops/differences`. `items`: the differences between apps' replicas that wait for the operator's decision; `fresh`: whether this node had caught up with root's log. `recorded`: whether the cluster version records them there (from 1.0.16 on); below it only the node that found one shows it. `notCompared`: the apps this node leads whose state it has not compared with each other voter's since it leads. */
+        OpsDifferences: {
+            /** Format: int64 */
+            node: number;
+            fresh: boolean;
+            recorded: boolean;
+            items: components["schemas"]["OpenDifference"][];
+            notCompared: components["schemas"]["AppNotCompared"][];
+        };
+        /** @description The differences between the replicas of one app group. `current`: the app runs on this group now, else it left it (a restore, an undo). `logged`: root's log has them, so every node shows them and they can be decided on; else only the node that answers has them yet. `full`: it differed more often than `sightings` shows, and only a decision that no replica was right closes it, which signs this `seen`. */
+        OpenDifference: {
+            app: string;
+            /** Format: int64 */
+            group: number;
+            current: boolean;
+            logged: boolean;
+            full: boolean;
+            seen: string;
+            sightings: components["schemas"]["DifferenceSighting"][];
+        };
+        /** @description A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. */
+        DifferenceSighting: {
             /** Format: int64 */
             index: number;
+            seen: string;
             sides: {
                 digest: string;
                 nodes: number[];
+            }[];
+            reported: {
+                /** Format: int64 */
+                node: number;
+                at: string;
+            }[];
+        };
+        /** @description An app whose leader has not compared its state with each other voter's since it leads, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind). */
+        AppNotCompared: {
+            app: string;
+            /** Format: int64 */
+            group: number;
+            since: string;
+            missing: {
+                /** Format: int64 */
+                node: number;
+                /** @enum {string} */
+                why: "noDigests" | "notComparable";
             }[];
         };
         /** @description A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index), `keyCopy`, or, of an app whose log entries are backed up, `gap` (entries are in no pack, and no full copy is after them), `differs` (its replicas have different states), `notProven` (no majority of its voters confirmed a state for 10 minutes) or `lowDisk` (the disk has no room for more). An idle group's backup stays the newest while `index` is what the group applied. `pieces` is there while the app's log entries are backed up every minute: `index` and `writtenAt` are then its last piece's, `proven` the index of the newest state a majority of its voters confirmed, `copy` the index of the node's newest full copy and `copyWrittenAt` when that was written (Unix seconds). */
@@ -5731,13 +5791,14 @@ export interface components {
             status: components["schemas"]["GroupStatus"];
             unchanged: boolean;
         };
-        /** @description What `POST /ops/apps/{app}/digest-difference` answers: the log index of the difference, the node taken for right, the replicas whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`). */
+        /** @description What `POST /ops/apps/{app}/digest-difference` answers: what was decided, the replicas of the app whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`). */
         DifferenceDecided: {
             app: string;
             /** Format: int64 */
-            index: number;
+            group: number;
             /** Format: int64 */
-            right: number;
+            index: number | null;
+            right: string | null;
             replace: number[];
             proven: boolean;
             next: string;
@@ -19817,7 +19878,11 @@ export interface operations {
             content: {
                 "application/json": {
                     /** Format: int64 */
-                    right: number;
+                    group: number;
+                    /** Format: int64 */
+                    index?: number;
+                    seen: string;
+                    right?: string;
                     operatorProof?: components["schemas"]["OperatorProof"];
                 };
             };
@@ -19832,7 +19897,7 @@ export interface operations {
                     "application/json": components["schemas"]["DifferenceDecided"];
                 };
             };
-            /** @description `BAD_REQUEST`: the request is malformed; `NOT_A_VOTER` */
+            /** @description `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19859,7 +19924,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `DIGEST_UNKNOWN`; `FEATURE_NOT_ACTIVE`; `NO_DIFFERENCE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            /** @description `DIFFERENCE_CHANGED`; `FEATURE_NOT_ACTIVE`; `NO_DIFFERENCE`; `RIGHT_SIDE_LEFT`; `STILL_IN_GROUP`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -19886,8 +19951,8 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `NOT_LEADER`: send it to the leader named in `details.leaderUrl`. `details` of `NOT_LEADER`: a `NotLeader`. */
-            421: {
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19895,8 +19960,8 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
-            428: {
+            /** @description `UNAVAILABLE`: the cluster cannot answer now */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21056,6 +21121,44 @@ export interface operations {
             };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_differences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsDifferences"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

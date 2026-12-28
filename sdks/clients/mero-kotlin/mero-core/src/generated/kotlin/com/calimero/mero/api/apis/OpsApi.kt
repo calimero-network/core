@@ -59,6 +59,7 @@ import com.calimero.mero.api.models.OpsApps
 import com.calimero.mero.api.models.OpsBuildRequest
 import com.calimero.mero.api.models.OpsClusterOwnerRequest
 import com.calimero.mero.api.models.OpsDeployment
+import com.calimero.mero.api.models.OpsDifferences
 import com.calimero.mero.api.models.OpsDigestDifferenceRequest
 import com.calimero.mero.api.models.OpsGroups
 import com.calimero.mero.api.models.OpsInstanceCapSetRequest
@@ -1179,9 +1180,79 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     }
 
     /**
+     * GET /ops/differences
+     * The differences between apps&#39; replicas
+     * What waits for the operator&#39;s decision, though the replicas agree again and also for a group the app left. Every node shows what root&#39;s log has; what only the node that found it has yet (&#x60;logged: false&#x60;) and &#x60;notCompared&#x60; are the answering node&#39;s own.  **Who:** the ops token.
+     * @return OpsDifferences
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsDifferences() : OpsDifferences = withContext(Dispatchers.IO) {
+        val localVarResponse = opsDifferencesWithHttpInfo()
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as OpsDifferences
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/differences
+     * The differences between apps&#39; replicas
+     * What waits for the operator&#39;s decision, though the replicas agree again and also for a group the app left. Every node shows what root&#39;s log has; what only the node that found it has yet (&#x60;logged: false&#x60;) and &#x60;notCompared&#x60; are the answering node&#39;s own.  **Who:** the ops token.
+     * @return ApiResponse<OpsDifferences?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsDifferencesWithHttpInfo() : ApiResponse<OpsDifferences?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsDifferencesRequestConfig()
+
+        return@withContext request<Unit, OpsDifferences>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsDifferences
+     *
+     * @return RequestConfig
+     */
+    fun opsDifferencesRequestConfig() : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/differences",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * POST /ops/apps/{app}/digest-difference
-     * Decide which of an app&#39;s differing replicas is right
-     * Signed over &#x60;&lt;app&gt; / __digest_difference / { right }&#x60;: &#x60;right&#x60; is a voter of the app whose digest is known where the replicas&#39; states differed (&#x60;difference&#x60; in &#x60;GET /ops/status&#x60;). Every node lets go of the difference it stored. It proves no state and changes no replica: replace the nodes in &#x60;replace&#x60; with &#x60;POST /ops/apps/{app}/replicas&#x60;. &#x60;409 DIGEST_UNKNOWN&#x60; also once the app was moved off every node the difference names: restore the app from a backup, into a new group, or delete it. A node that knows of no difference names the app group&#39;s leader (&#x60;421&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Decide which state was right where an app&#39;s replicas differed
+     * Signed over &#x60;&lt;app&gt; / __digest_difference / { group, index, seen, right }&#x60;: a sighting of &#x60;GET /ops/differences&#x60; (its &#x60;index&#x60; and &#x60;seen&#x60;) and the &#x60;digest&#x60; of its side that was right, or the item&#39;s own &#x60;seen&#x60; with &#x60;index&#x60; and &#x60;right&#x60; left out (signed as &#x60;null&#x60;) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in &#x60;replace&#x60; with &#x60;POST /ops/apps/{app}/replicas&#x60;. &#x60;409 DIFFERENCE_CHANGED&#x60;: it is not as it was signed for any more, so look again. &#x60;409 STILL_IN_GROUP&#x60;: that none was right is taken only once the app left the group, so restore it from a backup first. &#x60;409 RIGHT_SIDE_LEFT&#x60;: the app runs on the group and none of its voters had that state. &#x60;503&#x60; while nobody can say who votes.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param app 
      * @param opsDigestDifferenceRequest 
      * @return DifferenceDecided
@@ -1213,8 +1284,8 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
 
     /**
      * POST /ops/apps/{app}/digest-difference
-     * Decide which of an app&#39;s differing replicas is right
-     * Signed over &#x60;&lt;app&gt; / __digest_difference / { right }&#x60;: &#x60;right&#x60; is a voter of the app whose digest is known where the replicas&#39; states differed (&#x60;difference&#x60; in &#x60;GET /ops/status&#x60;). Every node lets go of the difference it stored. It proves no state and changes no replica: replace the nodes in &#x60;replace&#x60; with &#x60;POST /ops/apps/{app}/replicas&#x60;. &#x60;409 DIGEST_UNKNOWN&#x60; also once the app was moved off every node the difference names: restore the app from a backup, into a new group, or delete it. A node that knows of no difference names the app group&#39;s leader (&#x60;421&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Decide which state was right where an app&#39;s replicas differed
+     * Signed over &#x60;&lt;app&gt; / __digest_difference / { group, index, seen, right }&#x60;: a sighting of &#x60;GET /ops/differences&#x60; (its &#x60;index&#x60; and &#x60;seen&#x60;) and the &#x60;digest&#x60; of its side that was right, or the item&#39;s own &#x60;seen&#x60; with &#x60;index&#x60; and &#x60;right&#x60; left out (signed as &#x60;null&#x60;) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in &#x60;replace&#x60; with &#x60;POST /ops/apps/{app}/replicas&#x60;. &#x60;409 DIFFERENCE_CHANGED&#x60;: it is not as it was signed for any more, so look again. &#x60;409 STILL_IN_GROUP&#x60;: that none was right is taken only once the app left the group, so restore it from a backup first. &#x60;409 RIGHT_SIDE_LEFT&#x60;: the app runs on the group and none of its voters had that state. &#x60;503&#x60; while nobody can say who votes.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param app 
      * @param opsDigestDifferenceRequest 
      * @return ApiResponse<DifferenceDecided?>

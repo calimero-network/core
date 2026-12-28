@@ -2553,7 +2553,15 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
-    /// Decide which of an app's differing replicas is right.
+    /// The differences between apps' replicas.
+    ///
+    /// `GET /ops/differences` (`ops_differences`). Who: the ops token.
+    pub async fn differences(self) -> Result<OpsDifferences> {
+        let req = Request::new(Method::GET, "ops/differences");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Decide which state was right where an app's replicas differed.
     ///
     /// `POST /ops/apps/{app}/digest-difference` (`ops_digest_difference`). Who: the ops token.
     ///
@@ -2561,11 +2569,17 @@ impl Ops<'_> {
     pub async fn digest_difference(
         self,
         app: &str,
-        right: u64,
+        group: u64,
+        seen: &str,
+        index: Option<u64>,
+        right: Option<&str>,
         operator: Option<&OperatorSigner<'_>>,
     ) -> Result<DifferenceDecided> {
         let mut fields = Map::new();
-        route::put(&mut fields, "right", &right)?;
+        route::put(&mut fields, "group", &group)?;
+        route::put(&mut fields, "seen", &seen)?;
+        route::put_some(&mut fields, "index", index)?;
+        route::put_some(&mut fields, "right", right)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

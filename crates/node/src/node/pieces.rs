@@ -10,6 +10,7 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -25,6 +26,7 @@ use calimero_log::{
 use tracing::{error, warn};
 
 use super::backup_files::{disk_is_low, NoRoom};
+use super::difference::Found;
 use super::proof::{Outcome, Proof};
 use super::{off_workers, Listed, Node};
 use crate::app::AppMachine;
@@ -163,6 +165,10 @@ struct Chain {
     segments: Option<Arc<[SegmentHash]>>,
     /// The newest state of it that is proven.
     proof: Option<Proof>,
+    /// What was recorded of a difference between the replicas when `proof` was given.
+    under: Option<Found>,
+    /// Since when that cannot be told, Unix seconds.
+    not_known_since: Option<u64>,
     /// Why a full copy was asked for since the last.
     asked: Option<CopyReason>,
     /// Why the last full copy that was due was not written, one of [`reason`]'s.
@@ -561,6 +567,22 @@ impl Chain {
         }
     }
 
+    /// Takes in what is recorded of a difference between the replicas at `now`. A proof given before
+    /// the operator's last decision does not say that the replicas are right since.
+    fn settle(&mut self, found: Found, now: u64) {
+        if found == Found::NotKnown {
+            let _since = self.not_known_since.get_or_insert(now);
+            return;
+        }
+        self.not_known_since = None;
+        // A pack does not say what its proof was given under: only without any difference is it known.
+        let under = *self.under.get_or_insert(Found::Never);
+        if is_settled(found) && found != under {
+            (self.proof, self.under) = (None, Some(found));
+            let _since = self.unproven_since.get_or_insert(now);
+        }
+    }
+
     fn count(&mut self, at: u64, last: LogId, bytes: u64, work: u64) {
         let begun = self.since.last().is_some_and(|s| s.at / HOUR == at / HOUR);
         if !begun {
@@ -663,6 +685,11 @@ impl Chain {
             _ => bytes.div_ceil(ROW_BYTES),
         }
     }
+}
+
+/// Whether a state may be proven while that is recorded of a difference between the replicas.
+const fn is_settled(found: Found) -> bool {
+    matches!(found, Found::Never | Found::Closed { .. })
 }
 
 /// Whether what is dated `at` is `age` old at `now`. One of a later date is: the clock was ahead, and
@@ -904,7 +931,7 @@ impl Node {
         }
         let apps = listed.iter().filter_map(|item| match item {
             Listed::App(app, g) if self.still_ours(item, false)() => {
-                Some((app.clone(), Arc::clone(g)))
+                Some((self.history(app, g)?, Arc::clone(g)))
             }
             _ => None,
         });
@@ -954,8 +981,11 @@ impl Node {
         let last = tokio::time::timeout(within, async {
             let _one = self.backing_up.lock().await;
             let mut failed = Vec::new();
-            let apps = vec![(app.clone(), Arc::clone(g))];
-            let ready = self.ready(apps, false, &mut failed).await;
+            let of = self.history(&app, g);
+            let of = of.ok_or_else(|| eyre::eyre!("root's state is not here"))?;
+            let ready = self
+                .ready(vec![(of, Arc::clone(g))], false, &mut failed)
+                .await;
             let wrote = off_workers(|| self.write_packs(&place, ready, &mut failed))?;
             failed.pop().map_or(Ok(wrote), |(_, e)| Err(e))
         });
@@ -972,14 +1002,11 @@ impl Node {
         g: &AppGroup,
         last: Option<&CheckedGroup>,
     ) -> CheckedGroup {
-        let of = self.history(app, g);
-        let listed = segments_of(g);
-        let now = self.backup_clock();
-        let differs = self.may_differ(g.id());
-        let listed = match listed {
-            Ok(listed) => listed,
-            Err(_not_a_hash) => return CheckedGroup::default(),
+        let (Some(of), Ok(listed)) = (self.history(app, g), segments_of(g)) else {
+            return CheckedGroup::default();
         };
+        let now = self.backup_clock();
+        let differs = self.differs(g.id());
         let mut state = self.pieces.state();
         let failed = state.failed.contains(app) || state.failed_in_a_row >= FAILED_IN_A_ROW;
         let mode = state.mode;
@@ -998,7 +1025,9 @@ impl Node {
             Some(reason::DIFFERS)
         } else if let Some(fault) = chain.copy_fault {
             Some(fault)
-        } else if chain.unproven_since.is_some_and(unproven) {
+        } else if chain.unproven_since.is_some_and(unproven)
+            || chain.not_known_since.is_some_and(unproven)
+        {
             Some(reason::NOT_PROVEN)
         } else {
             None
@@ -1037,17 +1066,18 @@ impl Node {
         crate::types::now_secs()
     }
 
-    fn history(&self, app: &str, g: &AppGroup) -> History {
-        History {
+    /// Which log `g` is of the app's; `None` until root's state is here, and nothing is written then.
+    fn history(&self, app: &str, g: &AppGroup) -> Option<History> {
+        Some(History {
             app: app.to_owned(),
             group: g.id(),
-            founding: self.founding_id(),
-        }
+            founding: self.founding_id()?,
+        })
     }
 
     /// Lets go of the logs of groups this node no longer writes for, and holds the whole log of one
     /// it begins with. One its app moved out of waits for its last piece.
-    fn hold_only(&self, apps: &[(String, Arc<AppGroup>)]) {
+    fn hold_only(&self, apps: &[(History, Arc<AppGroup>)]) {
         let ours: BTreeSet<GroupId> = apps.iter().map(|(_, g)| g.id()).collect();
         let held: BTreeSet<GroupId> = self.pieces.held().keys().copied().collect();
         let waits = |id: GroupId| {
@@ -1064,15 +1094,14 @@ impl Node {
     }
 
     /// Reads the marks from the directory, once since the start.
-    fn know_marks(&self, place: &Place<'_>, apps: &[(String, Arc<AppGroup>)]) -> eyre::Result<()> {
+    fn know_marks(&self, place: &Place<'_>, apps: &[(History, Arc<AppGroup>)]) -> eyre::Result<()> {
         if !self.pieces.state().read {
             let chains = off_workers(|| read_chains(place))?;
             let mut state = self.pieces.state();
             (state.chains, state.read) = (chains, true);
         }
-        for (app, g) in apps {
-            let of = self.history(app, g);
-            let mark = self.pieces.state().chains.get(&of).and_then(|c| c.mark);
+        for (of, g) in apps {
+            let mark = self.pieces.state().chains.get(of).and_then(|c| c.mark);
             if let Some(mark) = mark {
                 self.hold_log(g.id(), mark.index);
             }
@@ -1081,10 +1110,10 @@ impl Node {
     }
 
     /// Notes which of the apps' full copies are gone from the directory.
-    fn look_for_copies(&self, place: &Place<'_>, apps: &[(String, Arc<AppGroup>)]) {
-        for (app, g) in apps {
-            let of = self.history(app, g);
-            let known = |state: &State| state.chains.get(&of).and_then(|c| c.copy.clone());
+    fn look_for_copies(&self, place: &Place<'_>, apps: &[(History, Arc<AppGroup>)]) {
+        for (of, _) in apps {
+            let app = &of.app;
+            let known = |state: &State| state.chains.get(of).and_then(|c| c.copy.clone());
             let Some(copy) = known(&self.pieces.state()) else {
                 continue;
             };
@@ -1093,7 +1122,7 @@ impl Node {
             }
             warn!(app = %app, copy = %copy.name, "a full copy is gone from the backup directory");
             let mut state = self.pieces.state();
-            let chain = state.chains.get_mut(&of);
+            let chain = state.chains.get_mut(of);
             // Unless another was written meanwhile.
             if let Some(chain) = chain.filter(|c| c.copy.as_ref() == Some(&copy)) {
                 chain.copy_gone(place.minute * 60);
@@ -1104,36 +1133,42 @@ impl Node {
     /// The rows of the minute's pack: of `all` the apps, or of those with something to say.
     async fn ready(
         &self,
-        apps: Vec<(String, Arc<AppGroup>)>,
+        apps: Vec<(History, Arc<AppGroup>)>,
         all: bool,
         failed: &mut Vec<(String, eyre::Report)>,
     ) -> Vec<Ready> {
-        let chain = |app: &str, g: &AppGroup| {
+        let chain = |of: &History| {
             let chains = &self.pieces.state().chains;
-            chains
-                .get(&self.history(app, g))
-                .cloned()
-                .unwrap_or_default()
+            chains.get(of).cloned().unwrap_or_default()
         };
         // Of an app that went idle too, until its last state is proven.
         let unproven = apps
             .iter()
-            .filter(|(app, g)| chain(app, g).proven_at() < Some(g.applied()) && g.applied() > 0);
-        let asks = unproven.map(|(app, g)| (g.id(), chain(app, g).proven_at()));
+            .filter(|(of, g)| chain(of).proven_at() < Some(g.applied()) && g.applied() > 0);
+        let asks = unproven.map(|(of, _)| (of.group, chain(of).proven_at()));
         let asks: Vec<_> = asks.collect();
-        let mut proofs = self.prove_groups(&asks).await;
-        self.note_differences(&proofs);
+        let of: Vec<&History> = apps.iter().map(|(of, _)| of).collect();
+        let (found, mut proofs) = self.proven(&of, self.prove_groups(&asks)).await;
+        let now = self.backup_clock();
+        for of in of {
+            if let Some(chain) = self.pieces.state().chains.get_mut(of) {
+                chain.settle(found[&of.group], now);
+            }
+        }
+        let is_new = |chain: &Chain, proof: &Option<Proof>| {
+            proof.as_ref().map(|p| p.at.index) > chain.proven_at()
+        };
         let mut due = Vec::new();
-        for (app, g) in apps {
-            let of = self.history(&app, &g);
-            let chain = chain(&app, &g);
-            let proof = match proofs.remove(&g.id()) {
-                Some(Outcome::Proven(p)) if Some(p.at.index) > chain.proven_at() => Some(p),
-                _ => None,
-            };
+        for (of, g) in apps {
+            let chain = chain(&of);
+            // One that was given before too: whichever pack is lost, a later one has it.
+            let proof = (proofs.remove(&of.group))
+                .filter(|p| Some(p.at.index) > chain.proven_at())
+                .or_else(|| chain.proof.clone())
+                .filter(|_| is_settled(found[&of.group]));
             let quiet = chain.told.is_some_and(|(_, complete)| complete)
                 && chain.mark.is_some_and(|m| m.index >= g.applied());
-            if all || !quiet || proof.is_some() {
+            if all || !quiet || is_new(&chain, &proof) {
                 due.push((of, g, chain, proof));
             }
         }
@@ -1144,7 +1179,7 @@ impl Node {
         for (of, g, chain, proof) in due {
             let end = ends.get(&g.id()).copied().flatten();
             let app = of.app.clone();
-            let new_proof = proof.is_some();
+            let new_proof = is_new(&chain, &proof);
             match off_workers(|| self.row_of(of, g, &chain, end, proof)) {
                 Ok(r)
                     if all
@@ -1189,10 +1224,8 @@ impl Node {
             .or(base.as_ref().map(|b| b.at))
             .or(chain.mark);
         let last = last.ok_or_else(|| eyre::eyre!("an app without an entry"))?;
-        // One that was given before too: whichever pack is lost, a later one has it.
-        let proof = proof.or_else(|| chain.proof.clone());
         Ok(Ready {
-            proof: proof.filter(|_| !self.may_differ(group.id())),
+            proof,
             group,
             of,
             committed: end.map_or(last, |end| end.max(last)),
@@ -1221,7 +1254,7 @@ impl Node {
         };
         let some = |read: &LogRead| matches!(read, LogRead::Entries { entries, .. } if !entries.is_empty());
         let first = read(before)?;
-        // No gap: what came after the mark is not known until this state has caught up.
+        // No gap: the app fails this pass, and the next ones until this state has caught up.
         eyre::ensure!(
             !matches!(first, LogRead::Behind),
             "the state here is older than the last pack"
@@ -1444,18 +1477,17 @@ impl Node {
                 .chains
                 .iter()
                 .filter_map(|(of, c)| Some((of, c.copy.as_ref()?)));
-            let waiting = copies
-                .filter(|(_, c)| !c.proven && c.digest_version == DIGEST_VERSION)
-                .filter(|(of, ..)| !self.may_differ(of.group));
+            let waiting = copies.filter(|(_, c)| !c.proven && c.digest_version == DIGEST_VERSION);
             let waiting = waiting.map(|(of, c)| (of.clone(), c.clone()));
             waiting.collect()
         };
         let asks = (waiting.iter()).map(|(of, c)| (of.group, c.last.index));
-        let mut proofs = self.prove_copies_at(&asks.collect::<Vec<_>>()).await;
-        self.note_differences(&proofs);
+        let asks: Vec<_> = asks.collect();
+        let of: Vec<_> = waiting.iter().map(|(of, _)| of).collect();
+        let (_, mut proofs) = self.proven(&of, self.prove_copies_at(&asks)).await;
         let mut failed = Vec::new();
         for (of, copied) in waiting {
-            let Some(Outcome::Proven(proof)) = proofs.remove(&of.group) else {
+            let Some(proof) = proofs.remove(&of.group) else {
                 continue;
             };
             if let Err(e) = self.keep_proof(dir, &of, &copied, &proof) {
@@ -1474,7 +1506,7 @@ impl Node {
         proof: &Proof,
     ) -> eyre::Result<()> {
         let holds = copied.as_kept || proof.at.index == copied.last.index;
-        if !holds || self.may_differ(of.group) {
+        if !holds {
             return Ok(());
         }
         off_workers(|| put_proof(dir, &self.cluster_key, of, copied, proof))?;
@@ -1486,19 +1518,57 @@ impl Node {
         Ok(())
     }
 
-    /// Whether the replicas' states differ and nobody decided which is right. While they may, no
-    /// state is proven and no copy counts as good.
-    fn may_differ(&self, group: GroupId) -> bool {
-        self.differs(group)
-    }
-
-    /// Keeps what `outcomes` say of replicas with different states until the operator decides.
-    fn note_differences(&self, outcomes: &BTreeMap<GroupId, Outcome>) {
-        for (group, outcome) in outcomes {
+    /// What `ask` proves of the logs `of`, and what is recorded of a difference between the replicas
+    /// of each. That is read again after the voters answered: where it changed they may have answered
+    /// before it did, so it is not known until the next time, and proves nothing.
+    async fn proven(
+        &self,
+        of: &[&History],
+        ask: impl Future<Output = BTreeMap<GroupId, Outcome>>,
+    ) -> (BTreeMap<GroupId, Found>, BTreeMap<GroupId, Proof>) {
+        let before = self.recorded(of).await;
+        #[cfg(feature = "testing")]
+        crate::testing::wait_to_prove(&self.config.data_dir).await;
+        let outcomes = ask.await;
+        for (group, outcome) in &outcomes {
             if let Outcome::Differ { index, digests } = outcome {
                 self.note_difference(*group, *index, digests);
             }
         }
+        // Not known before, it is not known now: root is not waited for twice.
+        let mut found = if before.values().all(|f| *f == Found::NotKnown) {
+            before.clone()
+        } else {
+            self.recorded(of).await
+        };
+        for (group, now) in &mut found {
+            if before[group] != *now {
+                *now = Found::NotKnown;
+            }
+        }
+        let proofs = outcomes.into_iter().filter_map(|(group, o)| match o {
+            Outcome::Proven(proof) if is_settled(found[&group]) => Some((group, proof)),
+            _ => None,
+        });
+        let proofs = proofs.collect();
+        (found, proofs)
+    }
+
+    /// What is recorded of a difference between the replicas of each of `of`, by one round of root's.
+    async fn recorded(&self, of: &[&History]) -> BTreeMap<GroupId, Found> {
+        let (mut found, mut root) = (BTreeMap::new(), None);
+        let mut answers = true;
+        for of in of {
+            let mut state = Found::NotKnown;
+            // Each of many apps would wait for a leader of root that does not answer.
+            if answers {
+                let known = self.recorded_difference(&of.app, of.group, root).await;
+                answers = known.root_index.is_some() || known.found == Found::Open;
+                (state, root) = (known.found, known.root_index.or(root));
+            }
+            let _group = found.insert(of.group, state);
+        }
+        found
     }
 
     /// Has the next pass write a full copy of `app` for `why`, at most one a day. Answers whether it
@@ -1508,7 +1578,10 @@ impl Node {
         let Some(g) = self.hosted(app) else {
             return false;
         };
-        let (of, now) = (self.history(app, &g), self.backup_clock());
+        let Some(of) = self.history(app, &g) else {
+            return false;
+        };
+        let now = self.backup_clock();
         let mut state = self.pieces.state();
         state.uploads && state.chains.get_mut(&of).is_some_and(|c| c.ask(why, now))
     }
@@ -1529,7 +1602,9 @@ impl Node {
         let _one = self.pieces.copying.lock().await;
         for item in self.backup_groups(false) {
             let Listed::App(app, g) = &item else { continue };
-            let of = self.history(app, g);
+            let Some(of) = self.history(app, g) else {
+                continue;
+            };
             let uploads = self.pieces.state().uploads;
             let due = |c: &Chain| {
                 let state = self.engine.state_bytes(g.id()).ok().flatten();
@@ -1608,12 +1683,9 @@ impl Node {
         // Never before the state was this one: a build would take the log for further than it was.
         let at = self.backup_clock();
         // Before the copy is written: the replicas know a digest for a few minutes only.
-        let mut asked = self.prove_copies_at(&[(g.id(), index)]).await;
-        self.note_differences(&asked);
-        let proof = match asked.remove(&g.id()) {
-            Some(Outcome::Proven(proof)) if proof.at.index == index => Some(proof),
-            _ => None,
-        };
+        let asks = [(g.id(), index)];
+        let (_, mut proofs) = self.proven(&[of], self.prove_copies_at(&asks)).await;
+        let proof = proofs.remove(&g.id()).filter(|p| p.at.index == index);
         let last = self.id_at(g, index);
         let last = last.ok_or_else(|| eyre::eyre!("the state's last entry is not in the log"))?;
         let copied = off_workers(|| {

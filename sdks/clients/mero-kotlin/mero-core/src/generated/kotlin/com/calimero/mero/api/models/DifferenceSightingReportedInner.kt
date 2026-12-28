@@ -23,27 +23,26 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.AppDifferenceSidesInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The log index an app's replicas had different states at, and the nodes that agreed with each other there with their state digest (hex), the largest side first.
+ * 
  *
- * @param index 
- * @param sides 
+ * @param node 
+ * @param at 
  */
 @Serializable
 
-data class AppDifference (
+data class DifferenceSightingReportedInner (
 
-    @SerialName(value = "index")
-    val index: kotlin.Long,
+    @SerialName(value = "node")
+    val node: kotlin.Long,
 
-    @SerialName(value = "sides")
-    val sides: kotlin.collections.List<AppDifferenceSidesInner>
+    @SerialName(value = "at")
+    val at: kotlin.String
 
 ) {
 

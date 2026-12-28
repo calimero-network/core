@@ -8,11 +8,11 @@ from ..types import UNSET, Unset
 
 from typing import cast
 
-T = TypeVar("T", bound="AppDifferenceSidesItem")
+T = TypeVar("T", bound="DifferenceSightingSidesItem")
 
 
 @_attrs_define
-class AppDifferenceSidesItem:
+class DifferenceSightingSidesItem:
     """
     Attributes:
         digest (str):
@@ -46,13 +46,13 @@ class AppDifferenceSidesItem:
 
         nodes = cast(list[int], d.pop("nodes"))
 
-        app_difference_sides_item = cls(
+        difference_sighting_sides_item = cls(
             digest=digest,
             nodes=nodes,
         )
 
-        app_difference_sides_item.additional_properties = d
-        return app_difference_sides_item
+        difference_sighting_sides_item.additional_properties = d
+        return difference_sighting_sides_item
 
     @property
     def additional_keys(self) -> list[str]:

@@ -105,10 +105,6 @@ async fn ops_status(
         .filter_map(|(app, _g)| {
             node.hosted_even_empty(&app).map(|g| HostedGroup {
                 status: g.status(),
-                difference: node.difference_of(g.id()).map(|d| AppDifference {
-                    index: d.index,
-                    sides: d.sides().into_iter().map(DifferenceSide::from).collect(),
-                }),
                 backup: checked.as_ref().and_then(|c| c.group(&app)),
                 app,
             })
@@ -721,86 +717,149 @@ fn led_by(node: &Node, leader: Option<u64>) -> ApiError {
     membership_err(&calimero_log::WriteError::NotLeader { leader: addr })
 }
 
-/// Record which replica is right where an app's differ (`Node::difference_of`), so every node lets
-/// go of the difference. It proves no state and changes no replica: the operator then moves the app
-/// off the wrong ones. A node that knows of no difference sends the caller to the app's leader.
+/// `GET /ops/differences`: every difference between replicas that waits for the operator, on any
+/// node ([`crate::system::DifferenceRecord`]), and what only this node can say: those it found that
+/// root's log does not have yet, and the apps it leads without a whole comparison.
+async fn ops_differences(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<OpsDifferences>> {
+    operator(&node, &headers)?;
+    let fresh = node.sys_fresh().await;
+    let runs_on = |app: &str| node.sys(|s| s.apps.records.get(app).map(|a| a.group));
+    let shown = |logged: bool| {
+        move |(group, r): (u64, crate::system::DifferenceRecord)| OpenDifference {
+            current: runs_on(&r.app) == Some(group),
+            logged,
+            full: r.full,
+            seen: r.seen(group),
+            sightings: (r.open.iter())
+                .map(|s| DifferenceSighting::of(&r.app, group, s))
+                .collect(),
+            app: r.app,
+            group,
+        }
+    };
+    let logged = node.open_differences().into_iter().map(shown(true));
+    let waiting = node.unreported_differences().into_iter().map(shown(false));
+    let missing = |(id, why)| MissingVoter { node: id, why };
+    let not_compared = node
+        .apps_not_compared()
+        .into_iter()
+        .map(|n| AppNotCompared {
+            app: n.app,
+            group: n.group,
+            since: crate::system::rfc3339(n.since / 1000),
+            missing: n.missing.into_iter().map(missing).collect(),
+        });
+    Ok(Json(OpsDifferences {
+        node: node.config.node_id,
+        fresh,
+        recorded: node.feature_logged(crate::system::cluster_version::Feature::ProvenHistory),
+        items: logged.chain(waiting).collect(),
+        not_compared: not_compared.collect(),
+    }))
+}
+
+/// Refuse `side` as the right one of an app's group unless one of its `voters` is on it; `503`
+/// while nobody knows them, which says nothing about the side.
+fn right_side_votes(
+    voters: Option<&std::collections::BTreeSet<u64>>,
+    side: &std::collections::BTreeSet<u64>,
+) -> Result<(), ApiError> {
+    let voters = voters.ok_or_else(|| {
+        ApiError::unavailable("nobody could say who votes in this app's group; try again")
+    })?;
+    if side.is_disjoint(voters) {
+        return Err(ApiError::new(
+            409,
+            "RIGHT_SIDE_LEFT",
+            "no voter of this app is known to have had that state: name another side, or restore \
+             the app from a backup, which puts it into a new group, and then decide that none was \
+             right",
+        ));
+    }
+    Ok(())
+}
+
+/// Record which state was right where an app's replicas differed, or that none was. Any node
+/// answers. It proves no state and changes no replica: the operator then moves the app off the
+/// wrong ones, or restored it already.
 async fn ops_digest_difference(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
     Json(b): Json<DifferenceBody>,
 ) -> ApiResult<Json<DifferenceDecided>> {
+    use crate::system::{DIFFERENCE_CHANGED, STILL_IN_GROUP};
     let app_id = node.canonical_app_id(&app_id);
     operator(&node, &headers)?;
-    // As the app's organization has it now: root's mirror may still name a group the app left.
-    let (app, _org) = node.app_now(&app_id, &[]).await?;
-    let hosted = node.hosted_even_empty(&app_id).map(|g| g.status());
-    let Some(difference) = node.difference_of(app.group) else {
-        let leader = (node.app_group_leader(app.group).await?).map(|(id, _)| id);
-        if leader != Some(node.config.node_id) {
-            let known = hosted.map_or(app.replicas.first().copied(), |st| st.leader);
-            return Err(led_by(&node, leader.or(known)));
-        }
+    node.require_features(&[crate::system::cluster_version::Feature::ProvenHistory])
+        .await?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let app = node.app(&app_id).await?;
+    let open = node.open_differences().remove(&b.group);
+    let Some(open) = open.filter(|r| r.app == app_id) else {
         return Err(ApiError::new(
             409,
             "NO_DIFFERENCE",
-            "no difference between this app's replicas is waiting for a decision",
+            "no difference between this app's replicas in that group waits for a decision",
         ));
     };
-    let voters = hosted.map(|st| st.voters).unwrap_or_default();
-    if !difference.digests.keys().any(|id| voters.contains(id)) {
-        return Err(ApiError::new(
-            409,
-            "DIGEST_UNKNOWN",
-            &format!(
-                "no voter of this app is known to have had a state at index {}, where its replicas differed: \
-                 none can be named right. Restore the app from a backup, which puts it into a new group, or delete it",
-                difference.index
-            ),
-        ));
+    let changed = || crate::node::rejected(&DIFFERENCE_CHANGED);
+    let current = app.group == b.group;
+    let mut replace = std::collections::BTreeSet::new();
+    if let Some(right) = &b.right {
+        let sighting = (open.open.iter())
+            .find(|s| Some(s.index) == b.index && s.seen(&app_id, b.group) == b.seen)
+            .ok_or_else(changed)?;
+        let side = sighting.sides.get(right).ok_or_else(changed)?;
+        if current {
+            let members = node.app_group_leader(b.group).await?;
+            right_side_votes(members.and_then(|(_, m)| settled_voters(&m)).as_ref(), side)?;
+            let wrong = sighting.nodes().filter(|n| !side.contains(n));
+            replace = wrong.filter(|n| app.replicas.contains(n)).collect();
+        }
+    } else {
+        if b.index.is_some() || open.seen(b.group) != b.seen {
+            return Err(changed());
+        }
+        if current {
+            return Err(crate::node::rejected(&STILL_IN_GROUP));
+        }
     }
-    if !voters.contains(&b.right) {
-        return Err(ApiError::bad_request(
-            "NOT_A_VOTER",
-            &format!("node {} is no voter of this app", b.right),
-        ));
-    }
-    let Some(wrong) = difference.wrong(b.right) else {
-        return Err(ApiError::new(
-            409,
-            "DIGEST_UNKNOWN",
-            &format!(
-                "node {}'s digest at index {} is not known: it cannot be told right from wrong there",
-                b.right, difference.index
-            ),
-        ));
-    };
-    node.require_features(&[crate::system::cluster_version::Feature::ProvenHistory])
-        .await?;
+    let right = b.right.as_deref();
     let proof = operator_proof(
         &node,
         &app_id,
         "__digest_difference",
-        &json!({ "right": b.right }),
+        &crate::system::difference_args(b.group, b.index, &b.seen, right),
         b.operator_proof,
     )?;
     let _decided = node
         .sys_write(&SystemCmd::DecideDifference {
             app_id: app_id.clone(),
-            group: app.group,
-            index: difference.index,
-            right: b.right,
-            wrong: wrong.clone(),
+            group: b.group,
+            index: b.index,
+            seen: b.seen,
+            right: b.right.clone(),
+            at: crate::types::now_ms(),
             proof,
         })
         .await?;
+    let next = if replace.is_empty() {
+        "this proves no state; no replica of the app is left to replace"
+    } else {
+        "this proves no state: replace the replicas named with `meroctl ops move`"
+    };
     Ok(Json(DifferenceDecided {
         app: app_id,
-        index: difference.index,
+        group: b.group,
+        index: b.index,
         right: b.right,
-        replace: wrong,
+        replace,
         proven: false,
-        next: "this proves no state: replace the replicas named with `meroctl ops move`".to_owned(),
+        next: next.to_owned(),
     }))
 }
 
@@ -2067,6 +2126,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             "/ops/apps/{app}/digest-difference",
             post(ops_digest_difference),
         )
+        .route("/ops/differences", get(ops_differences))
         .route("/ops/backup", post(ops_backup))
         .route("/ops/quotas", get(ops_quotas_get).post(ops_quotas_set))
         .route("/ops/pools", get(ops_pools_get).post(ops_pools_set))
@@ -2191,17 +2251,45 @@ pub(super) struct HostedGroup {
     /// Its newest backup, while this node backs it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backup: Option<crate::backup::GroupBackup>,
-    /// Its replicas' states differed, and the operator has not decided which is right.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    difference: Option<AppDifference>,
 }
 
-/// Which of an app's replicas agreed with each other where their states differed: the log index,
-/// and each side's digest and nodes, the largest side first.
+/// `GET /ops/differences`.
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct AppDifference {
+#[serde(rename_all = "camelCase")]
+pub(super) struct OpsDifferences {
+    node: u64,
+    fresh: bool,
+    /// Whether the cluster version records differences in the log.
+    recorded: bool,
+    items: Vec<OpenDifference>,
+    not_compared: Vec<AppNotCompared>,
+}
+
+/// The differences between the replicas of one app group that wait for the operator.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct OpenDifference {
+    app: String,
+    group: u64,
+    /// Whether the app runs on this group now.
+    current: bool,
+    /// Whether they are in root's log; else only the node that answers has them.
+    logged: bool,
+    /// More were found than are shown.
+    full: bool,
+    /// What a decision that none was right names.
+    seen: String,
+    sightings: Vec<DifferenceSighting>,
+}
+
+/// One index an app's replicas had different states at.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DifferenceSighting {
     index: u64,
+    /// What a decision on it names.
+    seen: String,
+    /// The largest first.
     sides: Vec<DifferenceSide>,
+    reported: Vec<DifferenceReport>,
 }
 
 /// The nodes that had the same state digest (hex).
@@ -2211,20 +2299,60 @@ pub(super) struct DifferenceSide {
     nodes: std::collections::BTreeSet<u64>,
 }
 
-impl From<crate::node::difference::Side> for DifferenceSide {
-    fn from(side: crate::node::difference::Side) -> Self {
+/// The node that reported a sighting, and when.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DifferenceReport {
+    node: u64,
+    at: String,
+}
+
+/// An app the answering node leads and has not compared with each of its voters.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AppNotCompared {
+    app: String,
+    group: u64,
+    since: String,
+    missing: Vec<MissingVoter>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct MissingVoter {
+    node: u64,
+    why: crate::node::difference::Missing,
+}
+
+impl DifferenceSighting {
+    fn of(app: &str, group: u64, of: &crate::system::Sighting) -> Self {
+        let side = |(digest, nodes): (&String, &std::collections::BTreeSet<u64>)| DifferenceSide {
+            digest: digest.clone(),
+            nodes: nodes.clone(),
+        };
+        let mut sides: Vec<_> = of.sides.iter().map(side).collect();
+        sides.sort_by_key(|s| std::cmp::Reverse(s.nodes.len()));
+        let report = |(node, at): (&u64, &u64)| DifferenceReport {
+            node: *node,
+            at: crate::system::rfc3339(at / 1000),
+        };
         Self {
-            digest: side.digest.to_string(),
-            nodes: side.nodes,
+            index: of.index,
+            seen: of.seen(app, group),
+            sides,
+            reported: of.reported.iter().map(report).collect(),
         }
     }
 }
 
-/// `POST /ops/apps/{app}/digest-difference`: the replica the operator takes for right.
+/// `POST /ops/apps/{app}/digest-difference`: a sighting and the digest of its side the operator
+/// takes for right, or neither where no replica was right.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct DifferenceBody {
-    right: u64,
+    group: u64,
+    #[serde(default)]
+    index: Option<u64>,
+    seen: String,
+    #[serde(default)]
+    right: Option<String>,
     #[serde(default)]
     operator_proof: Option<OperatorProofBody>,
 }
@@ -2233,9 +2361,10 @@ pub(super) struct DifferenceBody {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct DifferenceDecided {
     app: String,
-    index: u64,
-    right: u64,
-    /// The replicas whose state was another than `right`'s there.
+    group: u64,
+    index: Option<u64>,
+    right: Option<String>,
+    /// The replicas of the app whose state was another than the right one there.
     replace: std::collections::BTreeSet<u64>,
     /// Always `false`: the operator's word is no proof of a state.
     proven: bool,
@@ -2467,7 +2596,7 @@ pub(super) struct BackupWritten {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{few_may_stay, settled_voters};
+    use super::{few_may_stay, right_side_votes, settled_voters};
 
     #[test]
     fn an_app_stays_on_few_nodes_only_where_exactly_those_vote_and_no_restore_runs() {
@@ -2486,5 +2615,14 @@ mod tests {
         assert_eq!(of(&[(2, true), (3, true)]), both);
         assert_eq!(of(&[(2, true), (3, true), (4, false)]), both);
         assert_eq!(of(&[(1, false), (2, false), (3, false)]), None);
+    }
+
+    #[test]
+    fn a_side_is_refused_for_its_voters_only_once_they_are_known() {
+        let (side, others) = (BTreeSet::from([1, 2]), BTreeSet::from([3]));
+        assert!(right_side_votes(Some(&BTreeSet::from([2, 3])), &side).is_ok());
+        let left = right_side_votes(Some(&others), &side).unwrap_err();
+        assert_eq!((left.status, left.code.as_str()), (409, "RIGHT_SIDE_LEFT"));
+        assert_eq!(right_side_votes(None, &side).unwrap_err().status, 503);
     }
 }

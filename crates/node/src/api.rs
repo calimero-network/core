@@ -3093,10 +3093,24 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "App groups this node leads.",
         hosted.iter().filter(|(_, s)| s.is_leader).count() as u64,
     );
+    let (open, waiting) = (node.open_differences(), node.unreported_differences());
+    let differing: std::collections::BTreeSet<_> = open.keys().chain(waiting.keys()).collect();
     gauge(
         "calimero_apps_differing",
-        "Apps this node keeps a replica of whose replicas' states differed, until the operator decides which is right.",
-        node.apps_differing() as u64,
+        "App groups, also ones their app left, whose replicas' states differed and that wait for the operator's decision, though the replicas agree again; the same on every node.",
+        differing.len() as u64,
+    );
+    gauge(
+        "calimero_differences_full",
+        "Those of `calimero_apps_differing` that differed more often than their record shows: only a decision that no replica was right closes one.",
+        open.values().chain(waiting.values()).filter(|r| r.full).count() as u64,
+    );
+    let now = crate::types::now_ms();
+    let not_compared = node.apps_not_compared();
+    gauge(
+        "calimero_apps_not_compared",
+        "Apps this node leads whose state it could not compare with every other voter's for over an hour, so nobody can say whether they differ (0 below the cluster version that records differences).",
+        not_compared.iter().filter(|n| n.is_long(now)).count() as u64,
     );
     gauge(
         "calimero_segments_missing",

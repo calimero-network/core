@@ -13,7 +13,7 @@ from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, host
                           new_org, ops, ops_text, person, refused, release_key, rolled_from, same_decisions, same_read,
                           scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
-from rv2 import HttpError, items, next_page
+from rv2 import CliError, HttpError, items, next_page
 from upgrade_path import case
 
 
@@ -969,10 +969,11 @@ class DigestDifference(DeepCase):
     area = "Ops"
     since = "1.0.0-rc.48"
     seeds = "an app with data on three nodes, whose replicas agree"
-    verifies = ("no node reports a difference between the app's replicas (`difference` in `GET /ops/status`, "
+    verifies = ("no node reports a difference between the app's replicas (`GET /ops/differences`, "
                 "`calimero_apps_differing`); the operator's decision on one (`POST /ops/apps/{app}/digest-difference`) is "
-                "answered `NO_DIFFERENCE` by the app's leader, which the other nodes name and `meroctl ops "
-                "digest-difference` follows; the app keeps its data")
+                "answered `NO_DIFFERENCE` by every node once the cluster version records differences, "
+                "`FEATURE_NOT_ACTIVE` before; `meroctl ops differences` asks every node and `meroctl ops "
+                "digest-difference` finds none to sign; the app keeps its data")
 
     def populate(self, w):
         petra = person(w, "petra")
@@ -985,21 +986,27 @@ class DigestDifference(DeepCase):
         ours = [n for n in w.members() if DIFFERING in ops_text(w, "ops/metrics", n)]
         for node in ours:
             check(f"\n{DIFFERING} 0\n" in ops_text(w, "ops/metrics", node), f"node {node} reports a difference")
-            shown = [i["app"] for i in ops(w, "GET", "ops/status", node=node)["items"] if "difference" in i]
-            eq(shown, [], f"the apps node {node} reports a difference of")
+            eq(ops(w, "GET", "ops/differences", node=node)["items"], [], f"the differences node {node} reports")
+
+        mixed = w.phase == "mixed"
 
         def answers():
             path = f"ops/apps/{app}/digest-difference"
-            got = [refused(("NO_DIFFERENCE", "NOT_LEADER"), lambda n=n: ops(w, "POST", path, {"right": right}, n),
-                           f"a decision on no difference at node {n}") for n in ours]
-            check("NO_DIFFERENCE" in got, f"no node answered as the app's leader: {got}")
+            body = {"group": 1, "index": 1, "seen": "", "right": ""}
+            want = ("NO_DIFFERENCE", "FEATURE_NOT_ACTIVE") if mixed else "NO_DIFFERENCE"
+            for n in ours:
+                refused(want, lambda n=n: ops(w, "POST", path, body, n), f"a decision on no difference at node {n}")
 
         if ours:
-            until("the app's leader answers", answers, 30)
-        if w.phase != "mixed":  # the app's leader may be a node without the route until then
-            until("meroctl asks the leader", lambda: refused(
-                "NO_DIFFERENCE", lambda: w.fleet.operate("digest-difference", app, "--right", str(right)),
-                "meroctl's decision on no difference"), 30)
+            until("every node answers a decision", answers, 60)
+        if ours and not mixed:
+            shown = w.fleet.operate("differences")
+            eq((shown["items"], shown["unanswered"]), ([], []), "what meroctl reads of every node")
+            try:
+                said = w.fleet.operate("digest-difference", app, "--right", str(right), "--yes")
+            except CliError as e:
+                said = str(e)
+            check("no such difference" in str(said), f"meroctl's decision on no difference: {said}")
         eq(person(w, "petra").result(app, "get", {"key": "kept"}), "v", "what the app holds")
 
 

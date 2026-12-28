@@ -1605,8 +1605,6 @@ pub struct OpsStatusItemsItem {
     pub status: GroupStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<GroupBackup>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub difference: Option<AppDifference>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1623,7 +1621,7 @@ pub struct OpsStatusOutbound {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. An item's `difference` says that the app's replicas' states differed and the operator has not decided which is right (`POST /ops/apps/{app}/digest-difference`).
+/// `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpsStatus {
     pub node: u64,
@@ -1672,8 +1670,37 @@ pub struct BackupsStatus {
     pub extra: Map<String, Value>,
 }
 
+/// `GET /ops/differences`. `items`: the differences between apps' replicas that wait for the operator's decision; `fresh`: whether this node had caught up with root's log. `recorded`: whether the cluster version records them there (from 1.0.16 on); below it only the node that found one shows it. `notCompared`: the apps this node leads whose state it has not compared with each other voter's since it leads.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct AppDifferenceSidesItem {
+pub struct OpsDifferences {
+    pub node: u64,
+    pub fresh: bool,
+    pub recorded: bool,
+    pub items: Vec<OpenDifference>,
+    #[serde(rename = "notCompared")]
+    pub not_compared: Vec<AppNotCompared>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The differences between the replicas of one app group. `current`: the app runs on this group now, else it left it (a restore, an undo). `logged`: root's log has them, so every node shows them and they can be decided on; else only the node that answers has them yet. `full`: it differed more often than `sightings` shows, and only a decision that no replica was right closes it, which signs this `seen`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpenDifference {
+    pub app: String,
+    pub group: u64,
+    pub current: bool,
+    pub logged: bool,
+    pub full: bool,
+    pub seen: String,
+    pub sightings: Vec<DifferenceSighting>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DifferenceSightingSidesItem {
     pub digest: String,
     pub nodes: Vec<u64>,
     /// The fields this client does not name, as the node sent them.
@@ -1681,11 +1708,81 @@ pub struct AppDifferenceSidesItem {
     pub extra: Map<String, Value>,
 }
 
-/// The log index an app's replicas had different states at, and the nodes that agreed with each other there with their state digest (hex), the largest side first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct AppDifference {
+pub struct DifferenceSightingReportedItem {
+    pub node: u64,
+    pub at: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DifferenceSighting {
     pub index: u64,
-    pub sides: Vec<AppDifferenceSidesItem>,
+    pub seen: String,
+    pub sides: Vec<DifferenceSightingSidesItem>,
+    pub reported: Vec<DifferenceSightingReportedItem>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AppNotComparedMissingItemWhy {
+    /// `noDigests`.
+    NoDigests,
+    /// `notComparable`.
+    NotComparable,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl AppNotComparedMissingItemWhy {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::NoDigests => "noDigests",
+            Self::NotComparable => "notComparable",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for AppNotComparedMissingItemWhy {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for AppNotComparedMissingItemWhy {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "noDigests" => Self::NoDigests,
+            "notComparable" => Self::NotComparable,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AppNotComparedMissingItem {
+    pub node: u64,
+    pub why: AppNotComparedMissingItemWhy,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An app whose leader has not compared its state with each other voter's since it leads, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppNotCompared {
+    pub app: String,
+    pub group: u64,
+    pub since: String,
+    pub missing: Vec<AppNotComparedMissingItem>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1900,12 +1997,13 @@ pub struct ReplicasSet {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /ops/apps/{app}/digest-difference` answers: the log index of the difference, the node taken for right, the replicas whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`).
+/// What `POST /ops/apps/{app}/digest-difference` answers: what was decided, the replicas of the app whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DifferenceDecided {
     pub app: String,
-    pub index: u64,
-    pub right: u64,
+    pub group: u64,
+    pub index: Option<u64>,
+    pub right: Option<String>,
     pub replace: Vec<u64>,
     pub proven: bool,
     pub next: String,

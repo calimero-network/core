@@ -397,6 +397,34 @@ fn a_state_is_unproven_from_its_piece_to_its_proof() {
     assert_eq!(chain.unproven_since, None);
 }
 
+#[test]
+fn a_proof_goes_with_the_decision_after_it_and_not_with_a_root_that_does_not_answer() {
+    let given = || Chain {
+        proof: Some(proof_of(4, digest(4))),
+        ..Chain::default()
+    };
+    let decided = |at| Found::Closed { decided_at_ms: at };
+    let mut chain = given();
+    for found in [Found::Never, Found::Open, Found::NotKnown, Found::Never] {
+        chain.settle(found, 60);
+        assert_eq!(chain.proven_at(), Some(4), "{found:?}");
+    }
+    assert_eq!(chain.unproven_since, None);
+    chain.settle(decided(1), 120);
+    assert_eq!((chain.proven_at(), chain.unproven_since), (None, Some(120)));
+    chain.proof = given().proof;
+    chain.settle(Found::NotKnown, 180);
+    chain.settle(Found::NotKnown, 240);
+    assert_eq!(chain.not_known_since, Some(180));
+    chain.settle(decided(1), 300);
+    assert_eq!((chain.proven_at(), chain.not_known_since), (Some(4), None));
+    chain.settle(decided(2), 360);
+    assert_eq!(chain.proven_at(), None, "decided once more");
+    let mut after_a_start = given();
+    after_a_start.settle(decided(2), 360);
+    assert_eq!(after_a_start.proven_at(), None);
+}
+
 fn proof_of(index: u64, digest: StateDigest) -> Proof {
     Proof {
         at: DigestAt { index, digest },
