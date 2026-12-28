@@ -4976,8 +4976,19 @@ mod held_logs {
         assert_eq!(proven(&c), None, "not of this state");
         c.groups[&1].note_proven(at).unwrap();
         assert_eq!(proven(&c), Some(last));
-        let _group = c.restart(1).await;
+        drop(c.restart(1).await);
         assert_eq!(proven(&c), Some(last));
+        let _leads = c.leader().await;
+
+        let state = c.groups[&1].state().clone();
+        let mut tx = StateTx::new(&state);
+        tx.put(b"n".to_vec(), b"changed".to_vec());
+        tx.commit().unwrap();
+        drop(state);
+        for _ in 0..2 {
+            drop(c.restart(1).await);
+            assert_eq!(proven(&c), None, "rows changed outside the log");
+        }
         let _leads = c.leader().await;
 
         let row = PortableRow::Plain {

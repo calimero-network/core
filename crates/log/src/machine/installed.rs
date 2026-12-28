@@ -125,6 +125,20 @@ async fn a_state_an_earlier_release_left_came_from_where_it_was_found() {
 }
 
 #[tokio::test]
+async fn a_state_an_earlier_release_put_in_place_before_any_entry_is_no_state_built_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let sm = open(dir.path());
+    let row = PortableRow::Plain {
+        key: b"k".to_vec(),
+        value: b"v".to_vec(),
+    };
+    let _rows = replace_state_rows(&sm.state(), &sm.shared(), |put| put(row)).unwrap();
+    sm.db.drop_meta(GROUP, INSTALLED_META).unwrap();
+    drop(sm);
+    assert_eq!(installed(&open(dir.path())), Some(1));
+}
+
+#[tokio::test]
 async fn a_snapshot_of_the_first_entry_is_no_state_built_here() {
     for index in [0, 1] {
         let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

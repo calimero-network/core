@@ -344,7 +344,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   replicas share. `Group::digests_after` answers all it keeps after an index and `installed`, the
   snapshot the state came from (meta row `installed`, 0: every entry applied here; written by an
   install and `replace_state*` with the generation they switch to, so a release without the row
-  leaves one that no longer counts). `Group::log_end` answers the last entry of this replica's log
+  leaves one that no longer counts). The row also names the last index the state was proven at
+  (`Group::note_proven`), dropped when the digest is taken again from the rows. `Group::log_end` answers the last entry of this replica's log
   and, on a leader a majority just answered, the last committed one, without a message. The node
   compares the digests across replicas. Tests: `digest::tests`,
   `replicas_that_applied_the_same_entries_hold_the_same_digest`,
