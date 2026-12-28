@@ -452,7 +452,27 @@ async fn a_guest_the_grants_do_not_reach_needs_the_switch() {
 /// twice, each on a round of root and one of the organization.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_logged_stream_or_export_costs_the_leader_no_read_round() {
-    let mut w = open(true).await;
+    let lease = std::time::Duration::from_millis(500); // a stream starts within it
+    assert_eq!(
+        rounds_of_a_stream_and_an_export(lease).await,
+        [(2, 2), (0, 0)]
+    );
+}
+
+/// A stream that takes longer to start than the access-check lease, as any does without one, has
+/// the switch judged once more, before its bytes go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stream_that_starts_slower_than_the_lease_has_the_switch_judged_once_more() {
+    let lease = std::time::Duration::ZERO;
+    assert_eq!(
+        rounds_of_a_stream_and_an_export(lease).await,
+        [(3, 3), (0, 0)]
+    );
+}
+
+/// The rounds of root and of the organization a stream, and an export, cost the app's leader.
+async fn rounds_of_a_stream_and_an_export(lease: std::time::Duration) -> [(u64, u64); 2] {
+    let mut w = open_with(true, |cfg| cfg.sys_read_lease = lease).await;
     set(&mut w, true).await;
     let node = |i: usize| Arc::clone(&w.c.nodes[i].as_ref().unwrap().node);
     // A leader of root or of the organization confirms the other nodes' rounds as its own.
@@ -491,5 +511,5 @@ async fn a_logged_stream_or_export_costs_the_leader_no_read_round() {
             least.1 = least.1.min(after.1 - before.1);
         }
     }
-    assert_eq!(fewest, [(2, 2), (0, 0)], "a stream, an export");
+    fewest
 }

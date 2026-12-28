@@ -325,7 +325,6 @@ async fn turning_egress_off_cuts_a_public_stream_in_progress() {
     assert_eq!(resp.status().as_u16(), 200);
     let first = resp.chunk().await.unwrap().unwrap();
     set(&mut w, false).await;
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     let (rest, ended_whole) = drain(resp).await;
     assert!(!ended_whole, "the stream ended whole");
     assert!(

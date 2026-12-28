@@ -14,8 +14,9 @@
 //! too, and is neither logged nor limited.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
@@ -24,6 +25,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::task::JoinHandle;
+use tokio::time::{sleep_until, timeout_at, Instant};
 
 use super::files::Logged;
 use super::{
@@ -44,6 +46,8 @@ const NOT_DECLARED: &str = "BYTES_EGRESS_NOT_DECLARED";
 pub(crate) const EGRESS_UNCONFIRMED: &str = "EGRESS_UNCONFIRMED"; // a view whose switch could not be confirmed
 const EGRESS_RECHECK: Duration = Duration::from_millis(250); // how often a non-member's stream asks if egress is still on
 const EGRESS_GRACE: Duration = Duration::from_secs(5); // how long a stream goes on without a confirmation
+const TURNED_OFF: &str = "public file links were turned off"; // why a stream is cut
+const UNCONFIRMED: &str = "public file links could not be confirmed"; // the same, for want of an answer
 const SETS: &str = "sets its public file links"; // finishes "only the app's owner or an admin ..."
 
 pub(super) fn routes() -> Router<Arc<Node>> {
@@ -332,56 +336,136 @@ pub(super) async fn bytes_egress_log(
     )))
 }
 
-/// A stream asking, off its send loop, whether egress is still open for its app (unless the
-/// caller is `inside`) and for the apps its bytes came from: a definite no cuts it at once, a
-/// check that cannot be answered only once none was for [`EGRESS_GRACE`].
+/// A stream asking whether egress is still open for its app (unless the caller is `inside`) and
+/// for the apps its bytes came from.
 pub(crate) struct EgressWatch {
     app: AppRecord,
     sources: Vec<String>,
     inside: bool,
-    confirmed: Instant,
-    asked: Instant,
-    check: Option<JoinHandle<Result<bool, ApiError>>>,
+    answers: Answers,
 }
 
 impl EgressWatch {
-    pub(crate) fn new(app: AppRecord, sources: Vec<String>, inside: bool) -> Self {
+    /// A watch of a stream whose egress was last asked about at `asked`.
+    pub(crate) fn new(app: AppRecord, sources: Vec<String>, inside: bool, asked: Instant) -> Self {
         Self {
             app,
             sources,
             inside,
-            confirmed: Instant::now(),
-            asked: Instant::now(),
+            answers: Answers::since(asked),
+        }
+    }
+
+    /// Whether the stream may send on, else why it is cut. After a pause longer than the
+    /// access-check lease it waits for an answer.
+    pub(crate) async fn keep(&mut self, node: &Arc<Node>) -> Result<(), &'static str> {
+        let grace = tuned!(node, EGRESS_GRACE, EGRESS_GRACE);
+        let (app, sources, inside) = (&self.app, &self.sources, self.inside);
+        let ask = || {
+            let (node, app, sources) = (Arc::clone(node), app.clone(), sources.clone());
+            async move {
+                Ok((inside || node.egress_open_now(&app).await?)
+                    && node.sources_open(&sources).await?)
+            }
+        };
+        let kept = (self.answers)
+            .keep(node.config.sys_read_lease, grace, ask)
+            .await;
+        #[cfg(feature = "testing")]
+        if kept == Err(UNCONFIRMED) {
+            crate::testing::note_egress_unconfirmed_cut(&node.config.data_dir);
+        }
+        kept
+    }
+}
+
+/// The answers a stream had to whether its egress is open: a definite no cuts it at once, a check
+/// that cannot be answered only once none was for the grace.
+struct Answers {
+    confirmed: Instant, // when the last yes was asked for, which may be long before it was read
+    asked: Instant,
+    judged: Instant,
+    check: Option<JoinHandle<Result<bool, ApiError>>>,
+}
+
+impl Answers {
+    fn since(asked: Instant) -> Self {
+        Self {
+            confirmed: asked,
+            asked,
+            judged: asked,
             check: None,
         }
     }
 
-    /// Whether the stream may send on, else why it is cut.
-    pub(crate) async fn keep(&mut self, node: &Arc<Node>) -> Result<(), &'static str> {
-        if self.check.as_ref().is_some_and(JoinHandle::is_finished) {
-            if let Some(check) = self.check.take() {
-                match check.await {
-                    Ok(Ok(false)) => return Err("public file links were turned off"),
-                    Ok(Ok(true)) => self.confirmed = Instant::now(),
-                    Ok(Err(_)) | Err(_) => {}
-                }
+    /// Whether a stream may send on, asking off its send loop; one last judged `lease` ago or
+    /// longer sends nothing before an answer asked for now.
+    async fn keep<F, A>(
+        &mut self,
+        lease: Duration,
+        grace: Duration,
+        ask: F,
+    ) -> Result<(), &'static str>
+    where
+        F: Fn() -> A,
+        A: Future<Output = Result<bool, ApiError>> + Send + 'static,
+    {
+        if self.judged.elapsed() >= lease {
+            self.ask_anew(grace, ask).await?;
+        } else {
+            self.ask_beside(grace, ask).await?;
+        }
+        self.judged = Instant::now();
+        Ok(())
+    }
+
+    async fn ask_beside<F, A>(&mut self, grace: Duration, ask: F) -> Result<(), &'static str>
+    where
+        F: Fn() -> A,
+        A: Future<Output = Result<bool, ApiError>> + Send + 'static,
+    {
+        if let Some(check) = self.check.take_if(|check| check.is_finished()) {
+            match check.await {
+                Ok(Ok(false)) => return Err(TURNED_OFF),
+                Ok(Ok(true)) => self.confirmed = self.asked,
+                Ok(Err(_)) | Err(_) => {}
             }
         }
         if self.check.is_none() && self.asked.elapsed() >= EGRESS_RECHECK {
             self.asked = Instant::now();
-            let (node, app) = (Arc::clone(node), self.app.clone());
-            let (sources, inside) = (self.sources.clone(), self.inside);
-            self.check = Some(tokio::spawn(async move {
-                Ok((inside || node.egress_open_now(&app).await?)
-                    && node.sources_open(&sources).await?)
-            }));
+            self.check = Some(tokio::spawn(ask()));
         }
-        if self.confirmed.elapsed() >= tuned!(node, EGRESS_GRACE, EGRESS_GRACE) {
-            #[cfg(feature = "testing")]
-            crate::testing::note_egress_unconfirmed_cut(&node.config.data_dir);
-            return Err("public file links could not be confirmed");
+        if self.confirmed.elapsed() >= grace {
+            return Err(UNCONFIRMED);
         }
         Ok(())
+    }
+
+    /// Waits for an answer for at most the grace, however long ago the last yes was.
+    async fn ask_anew<F, A>(&mut self, grace: Duration, ask: F) -> Result<(), &'static str>
+    where
+        F: Fn() -> A,
+        A: Future<Output = Result<bool, ApiError>>,
+    {
+        self.check = None;
+        let until = Instant::now() + grace;
+        let answered = async {
+            loop {
+                self.asked = Instant::now();
+                if let Ok(open) = ask().await {
+                    return open;
+                }
+                sleep_until(self.asked + EGRESS_RECHECK).await;
+            }
+        };
+        match timeout_at(until, answered).await {
+            Ok(true) => {
+                self.confirmed = self.asked;
+                Ok(())
+            }
+            Ok(false) => Err(TURNED_OFF),
+            Err(_) => Err(UNCONFIRMED),
+        }
     }
 }
 

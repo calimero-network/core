@@ -488,6 +488,21 @@ pub fn egress_unconfirmed_cut_at(data_dir: &std::path::Path) -> Option<std::time
     EGRESS_UNCONFIRMED_CUTS.get(data_dir)
 }
 
+/// How many pieces each node let go on streams that ask about bytes egress, and when the last was.
+static EGRESS_SENT: PerNode<(u64, std::time::Instant)> = PerNode::new();
+
+/// Notes that the node whose data directory is `data_dir` just let a piece of such a stream go.
+pub(crate) fn note_egress_sent(data_dir: &std::path::Path) {
+    let sent = egress_sent(data_dir).map_or(0, |(n, _)| n);
+    EGRESS_SENT.set(data_dir, (sent + 1, std::time::Instant::now()));
+}
+
+/// How many pieces the node whose data directory is `data_dir` let go on streams that ask about
+/// bytes egress, and when the last was: one that waits for its reader lets none go.
+pub fn egress_sent(data_dir: &std::path::Path) -> Option<(u64, std::time::Instant)> {
+    EGRESS_SENT.get(data_dir)
+}
+
 /// The egress starts a caller may make on one app per minute.
 pub(crate) static EGRESS_STARTS: PerNode<u32> = PerNode::new();
 
