@@ -1394,18 +1394,26 @@ groups the old fleet formed (`formed_groups`), so the new fleet forms its tenant
 and session groups afresh and seeds each tenant from root's mirror. The recovery
 disk's system file holds root's state with the sessions folded in
 (`Node::sys_with_sessions`). A session root holds but its group does not moves
-into its group on its first refresh (`PutSession`); one root holds revoked stays
+into its group on its first refresh (`MoveSession`); one root holds revoked stays
 refused, and the gate checks root's revocations as well as the group's. A
 refresh token exchanged before the backup and presented again afterwards ends
 its session in the group (`RevokeSession`), as before the backup; the token
 itself stays out of the group, which keeps only so many exchanged tokens of a
-session. Root keeps its copy of a session that moved, and the copy counts, for a
-refresh, the session list and the usage report, only while the group holds
-nothing of the session: no live token, no exchanged one and no end. So before
-such a session ends, its group takes an exchanged token of it
-(`PutSession { exchanged }`, `Node::note_session_moved`) that lasts longer than
-root's copy by `REVOKED_SESSION_KEEP_SECS`, more than two nodes' clocks differ.
-It goes in first, because a group takes nothing of an ended session. A node
+session. A session holds a token for each app it opened, and one entry moves all
+of them. The log decides it: the entry changes nothing where the group holds
+anything of the session (a live token, an exchanged one or its end), and the
+refresh goes on with what the group says, so a move that is late, sent twice or
+raced by another app's brings nothing back. Root keeps its copy of a session
+that moved, and the copy counts, for a refresh, the session list and the usage
+report, only while the group holds nothing of the session. So that this stays
+true for as long as root's copy lasts, the move leaves a mark in the group: an
+exchanged token no exchange pushes out (`moved_mark`), which outlasts the copy
+by `REVOKED_SESSION_KEEP_SECS`, more than two nodes' clocks differ. Without it a
+group could forget a session's end and every token it exchanged first. A session
+that ends before it moved gets the same mark (`PutSession { exchanged }`,
+`Node::note_session_moved`), which goes in before the end, because a group takes
+nothing of an ended session. A move needs cluster version 1.0.14
+(`Feature::SessionMoves`): below it the refresh answers `503`. A node
 reads root's copy only once its replicas of root and of the group caught up, and
 answers `503` otherwise, also while it has not opened the group. An exchange the
 log refuses is judged again on the group's latest state: a token still live there

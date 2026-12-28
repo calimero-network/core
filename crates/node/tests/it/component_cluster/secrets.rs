@@ -1589,7 +1589,8 @@ async fn enrich_spending(
 /// limit and never the value, and nothing goes out; another organization is unaffected, and
 /// its instance, whose app reports no usage at all, is stopped by the node's own count of the
 /// requests it sent. The ops route answers what each grantee spent this month once the nodes
-/// logged it, and no answer carries the value.
+/// logged it, and no answer carries the value. `perOrg` stops an organization too, one the
+/// secret reaches through another grant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_operator_secret_stops_at_its_ceiling_for_the_grantee_that_reached_it() {
     const PREFIX: &str = "https://echo.outbound.test/v1/";
@@ -1736,6 +1737,35 @@ async fn an_operator_secret_stops_at_its_ceiling_for_the_grantee_that_reached_it
     assert_eq!(ours["requests"], json!(1), "{usage}");
     assert_eq!(ours["units"]["tokens_in:*"], json!(150), "{usage}");
     assert_eq!(usage["limits"], limits, "{usage}");
+
+    // Granted to the instance alone, `perOrg` still stops its organization: one request was
+    // spent above, so one more goes out.
+    let limits = json!({ "perOrg": { "requests": 2 } });
+    let set = put(
+        "ops/secrets/ECHO_KEY",
+        json!({ "value": OPERATORS, "packages": [PACKAGE], "signers": [signer],
+            "hosts": [HOST], "limits": limits }),
+    )
+    .await;
+    assert_eq!(set["limits"], limits, "{set}");
+    let _ = put(
+        &format!("ops/secrets/ECHO_KEY/grants/app:{metered}"),
+        json!({}),
+    )
+    .await;
+    let org = format!("ops/secrets/ECHO_KEY/grants/org:{home}");
+    let _ = common::ops_signed_delete(&ops, &org).await.unwrap();
+    let sent = enrich_spending(&alice, metered, "enrich", 0, &mut round).await;
+    assert_eq!(sent, Ok(json!([OPERATORS.len()])));
+    let refused = enrich_spending(&alice, metered, "enrich", 0, &mut round)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("SecretLimitReached")
+            && refused.contains("2 requests a month for its organization"),
+        "{refused}"
+    );
+    assert!(!refused.contains(OPERATORS), "{refused}");
     answers.push(usage);
     for answer in &answers {
         assert!(!answer.to_string().contains(OPERATORS), "{answer}");

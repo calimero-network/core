@@ -92,7 +92,8 @@ def sync_detailed(
     approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the
     organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for
     `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the
-    apps deleted) for `deleteOrg`; absent for the other kinds.
+    apps deleted) for `deleteOrg`, `{ mode, teams }` (what `POST /orgs/{org}/app-teams` answers) for
+    `addApps`; absent for the other kinds.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -129,7 +130,8 @@ def sync(
     approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the
     organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for
     `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the
-    apps deleted) for `deleteOrg`; absent for the other kinds.
+    apps deleted) for `deleteOrg`, `{ mode, teams }` (what `POST /orgs/{org}/app-teams` answers) for
+    `addApps`; absent for the other kinds.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -161,7 +163,8 @@ async def asyncio_detailed(
     approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the
     organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for
     `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the
-    apps deleted) for `deleteOrg`; absent for the other kinds.
+    apps deleted) for `deleteOrg`, `{ mode, teams }` (what `POST /orgs/{org}/app-teams` answers) for
+    `addApps`; absent for the other kinds.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -196,7 +199,8 @@ async def asyncio(
     approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the
     organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for
     `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the
-    apps deleted) for `deleteOrg`; absent for the other kinds.
+    apps deleted) for `deleteOrg`, `{ mode, teams }` (what `POST /orgs/{org}/app-teams` answers) for
+    `addApps`; absent for the other kinds.
 
     **Who:** a passkey session (an API key is refused).
 

@@ -632,6 +632,7 @@
     plainList(t, "Secrets, new or bound elsewhere", u.secrets && u.secrets.words);
     diff(t, "Frontend aliases", f.aliases);
     diff(t, "Addresses the page may connect to", f.connect);
+    diff(t, "Pages other websites may frame", f.embed);
     diff(t, "Interfaces used", u.interfaces && u.interfaces.uses);
     diff(t, "Interfaces exported", u.interfaces && u.interfaces.exports);
     diff(t, "Methods", u.methods);
@@ -705,14 +706,12 @@
   // The passkey over `d`, then the approval. Called inside the click when `d` was ready.
   function ask(d) {
     step(2);
-    return passkeyPrompt(function () {
-      return navigator.credentials.get({ publicKey: {
-        challenge: b64urlToBytes(d.challenge),
-        rpId: d.rpId,
-        allowCredentials: (d.allowCredentials || []).map(function (c) { return { type: "public-key", id: b64urlToBytes(c) }; }),
-        userVerification: "required",
-        timeout: 120000,
-      } });
+    return passkeyPrompt("get", {
+      challenge: b64urlToBytes(d.challenge),
+      rpId: d.rpId,
+      allowCredentials: (d.allowCredentials || []).map(function (c) { return { type: "public-key", id: b64urlToBytes(c) }; }),
+      userVerification: "required",
+      timeout: 120000,
     }).then(function (cred) {
       step(3);
       challenge = asking = null;

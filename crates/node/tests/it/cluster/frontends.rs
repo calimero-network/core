@@ -3,6 +3,115 @@
 
 use super::*;
 
+/// `PUT /ops/app-names` serves a package at `{name}.{apps_domain}` as on its own host, on every
+/// node with none restarted: one site, so a passkey made on either answers on both. A name whose
+/// package the cluster lacks, one taken back, and any other name under the domain answer `404`; a
+/// node whose own address is under the domain answers there, whatever is named after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_named_app_is_its_packages_own_site() {
+    const PACKAGE: &str = "com.test.named";
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.apps_domain = Some("localhost".into());
+        cfg.public_url = cfg.public_url.replace("127.0.0.1", "n1.localhost");
+    })
+    .await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("Alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+    let html: &[u8] = b"<!doctype html><html><head></head><body>named</body></html>";
+    let bundle = mpk_full(
+        PACKAGE,
+        "0.1.0",
+        &kv_wasm(),
+        &publisher,
+        &[],
+        &[("frontend/index.html", html)],
+        None,
+    );
+    let _ = alice.packages().upload(bundle, None).await.unwrap();
+
+    let ports: Vec<u16> = c
+        .urls
+        .iter()
+        .map(|u| url::Url::parse(u).unwrap().port().unwrap())
+        .collect();
+    let port = ports[0];
+    let web = reqwest::Client::new();
+    let get = |port: u16, host: &str, path: &str| {
+        web.get(format!("http://127.0.0.1:{port}{path}"))
+            .header("host", format!("{host}:{port}"))
+            .header("accept", "text/html")
+            .send()
+    };
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let set = |names: serde_json::Value| {
+        let request = Request::new(Method::PUT, "ops/app-names").json(json!({ "names": names }));
+        let ops = &ops;
+        async move {
+            ops.transport()
+                .approved(request, None, Some(&harness::operator_sign))
+                .await
+        }
+    };
+
+    assert_eq!(
+        get(port, "chat.localhost", "/0.1.0/")
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let names = json!({ "chat": PACKAGE, "missing": "com.test.missing", "n1": PACKAGE });
+    assert_eq!(set(names.clone()).await.unwrap(), json!({ "names": names }));
+    assert_eq!(
+        ops.ops().app_names_get().await.map(wire).unwrap(),
+        json!({ "names": names })
+    );
+    let label = calimero_node::app_host::label(PACKAGE);
+    for &port in &ports {
+        // A node behind the leader serves the name once it has applied the entry.
+        let mut page = get(port, "chat.localhost", "/0.1.0/").await.unwrap();
+        for _ in 0..50 {
+            if page.status() == 200 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            page = get(port, "chat.localhost", "/0.1.0/").await.unwrap();
+        }
+        assert_eq!(page.status(), 200, "node at {port}");
+        assert_eq!(page.bytes().await.unwrap(), html, "node at {port}");
+    }
+    let page = get(port, &format!("{label}.localhost"), "/0.1.0/")
+        .await
+        .unwrap();
+    assert_eq!(page.bytes().await.unwrap(), html);
+    for host in ["missing.localhost", "other.localhost"] {
+        let page = get(port, host, "/health").await.unwrap();
+        assert_eq!(page.status(), 404, "{host}");
+    }
+    let own = get(port, "n1.localhost", "/health").await.unwrap();
+    assert_eq!(own.status(), 200, "the node's own address");
+
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let named = format!("http://chat.localhost:{port}");
+    let labelled = format!("http://{label}.localhost:{port}");
+    assert_eq!(node.app_origin_package(&named).as_deref(), Some(PACKAGE));
+    let site = |origin: &str| node.sys(|s| node.app_origin_site_in(s, origin));
+    assert_eq!(site(&named), site(&labelled));
+
+    let refused = set(json!({ "Chat": PACKAGE })).await.unwrap_err();
+    assert_eq!(refused.code(), Some("REJECTED"), "{refused:?}");
+    let _none = set(json!({})).await.unwrap();
+    assert_eq!(
+        get(port, "chat.localhost", "/0.1.0/")
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+}
+
 /// `GET /packages/{package}/{version}/frontend` answers, to anyone signed out, every file the
 /// node serves for a release's frontend with the SHA-256 of the bytes it serves at
 /// `/{version}/{path}`: what a client that attested the node checks the page against. A release
@@ -247,6 +356,186 @@ async fn a_page_on_staging_may_reach_stagings_attestation_mirror() {
     assert!(
         !csp.contains("https://cloud.calimero.network"),
         "production's mirror is not staging's: {csp}"
+    );
+}
+
+/// A release whose signed manifest marks pages other websites may frame records them at
+/// install and lists them by release in the well-known file, while every page it serves,
+/// a marked one included, keeps `frame-ancestors 'self'`: no owner can name a website yet
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_release_lists_the_pages_it_marks_for_framing_and_frames_none_yet() {
+    const DOMAIN: &str = "apps.test";
+    let registry = FakeRegistry::default();
+    let url = registry.serve().await;
+    let c = Cluster::start_with(1, |cfg| {
+        cfg.apps_domain = Some(DOMAIN.into());
+        cfg.registry = Some(url.clone());
+    })
+    .await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("Alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let html: &[u8] = b"<!doctype html><html><body></body></html>";
+    registry.publish(
+        "com.test.embed",
+        "0.1.0",
+        mpk_edited(
+            "com.test.embed",
+            "0.1.0",
+            &kv_wasm(),
+            &publisher,
+            &[],
+            &[
+                ("frontend/index.html", html),
+                ("frontend/widget/index.html", html),
+            ],
+            |m| {
+                if let Some(f) = m.frontend.as_mut() {
+                    f.embed = vec!["widget/*".into()];
+                }
+            },
+        ),
+    );
+    let _ = alice
+        .packages()
+        .install("com.test.embed", "0.1.0", None)
+        .await
+        .unwrap();
+
+    let label = calimero_node::app_host::label("com.test.embed");
+    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let host = format!("{label}.{DOMAIN}");
+    let web = reqwest::Client::builder()
+        .resolve(&host, ([127, 0, 0, 1], port).into())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let known: Value = web
+        .get(format!("http://{host}:{port}/.well-known/calimero.json"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(known["embed"], json!({ "0.1.0": ["widget/*"] }), "{known}");
+    let page = web
+        .get(format!("http://{host}:{port}/0.1.0/widget/"))
+        .header("accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 200);
+    let csp = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(
+        csp.contains("; frame-ancestors 'self'; connect-src "),
+        "no website frames it yet: {csp}"
+    );
+}
+
+/// A release an older node installed is recorded without the pages it marks for framing (it
+/// drops `frontendEmbed`), so none of them is framed. An update from it to a release marking
+/// the same pages frames pages that were not: the node shows it red (`embedAdded`) and applies
+/// it as the log judges it, never green from the manifests and then refused
+/// `409 UPGRADE_CLASS_MISMATCH`
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_update_from_a_release_recorded_without_its_framed_pages_is_red() {
+    use sha2::Digest;
+    const PACKAGE: &str = "com.test.embedold";
+    let registry = FakeRegistry::default();
+    let url = registry.serve().await;
+    let c = Cluster::start_with(1, |cfg| {
+        cfg.apps_domain = Some("apps.test".into());
+        cfg.registry = Some(url.clone());
+    })
+    .await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("Alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+    let html: &[u8] = b"<!doctype html><html><body></body></html>";
+    let release = |version: &str| {
+        mpk_edited(
+            PACKAGE,
+            version,
+            &kv_wasm(),
+            &publisher,
+            &[],
+            &[
+                ("frontend/index.html", html),
+                ("frontend/widget/index.html", html),
+            ],
+            |m| {
+                if let Some(f) = m.frontend.as_mut() {
+                    f.embed = vec!["widget/*".into()];
+                }
+            },
+        )
+    };
+    let older = release("0.1.0");
+    registry.publish(PACKAGE, "0.1.0", older.clone());
+    registry.publish(PACKAGE, "0.2.0", release("0.2.0"));
+    let _ = alice
+        .packages()
+        .install(PACKAGE, "0.2.0", None)
+        .await
+        .unwrap();
+    // 0.1.0 as an older node logs it: the same release, without `frontendEmbed`.
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let (signer_id, mut recorded) = node.sys(|s| {
+        let p = &s.packages.records[PACKAGE];
+        (p.signer_id.clone(), p.versions["0.2.0"].clone())
+    });
+    recorded.version = "0.1.0".into();
+    recorded.mpk = hex::encode(sha2::Sha256::digest(&older));
+    recorded.mpk_size = older.len() as u64;
+    recorded.frontend_embed = Vec::new();
+    let _ok = node
+        .sys_write(&calimero_node::system::SystemCmd::InstallPackage {
+            package: PACKAGE.into(),
+            signer_id,
+            release: recorded,
+        })
+        .await
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "old", "package": PACKAGE, "version": "0.1.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let update: Value = alice
+        .transport()
+        .json(Request::new(Method::GET, format!("apps/{app}/update")))
+        .await
+        .unwrap();
+    let available = &update["available"];
+    assert_eq!(available["version"], "0.2.0", "{update}");
+    assert_eq!(available["class"], "red", "{update}");
+    assert_eq!(
+        available["reasons"],
+        json!([{ "code": "embedAdded", "member": null, "package": PACKAGE, "patterns": ["widget/*"] }]),
+        "{update}"
+    );
+    let _ = alice
+        .apps()
+        .upgrade(&app, typed(json!({ "version": "0.2.0" })), Some(&mut pk))
+        .await
+        .unwrap();
+    let last = node.sys(|s| s.apps.records[&app].last_upgrade.clone().unwrap());
+    assert!(last.ok, "{last:?}");
+    assert!(
+        last.reasons
+            .iter()
+            .any(|r| matches!(r, calimero_bundle::update::Reason::EmbedAdded { .. })),
+        "{last:?}"
     );
 }
 

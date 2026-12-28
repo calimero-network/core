@@ -112,6 +112,18 @@ pub enum Feature {
     /// app's leader refuse until the logged cluster version brings it
     /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
     VisitorBodies,
+    /// `SetAppNames`: names the operator gives packages under the apps domain
+    /// ([Named hosts](https://calimero-network.github.io/core/protocol/packages/#named-hosts)).
+    AppNames,
+    /// `RefreshRecord::opens` and `OpenAppSession`: an older node would drop the packages a
+    /// session may open and skip the sessions it opens
+    /// ([Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)).
+    OpenApps,
+    /// A ceiling on what each organization's instances spend with an operator's secret,
+    /// whatever grant reached them (`limits.perOrg`).
+    ///
+    /// Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
+    SecretLimitsPerOrg,
     /// A call or tick entry with `event_budget`: the app keeps the number in its state and its
     /// event ring drops the oldest events past that many bytes. An older node would keep them.
     /// ([Events](https://calimero-network.github.io/core/protocol/reads/#events))
@@ -146,6 +158,16 @@ pub enum Feature {
     /// one logged with no present values kept for it waits, where below it takes the backup's
     /// ([A restore keeps the present values](https://calimero-network.github.io/core/protocol/secrets/#a-restore-keeps-the-present-values)).
     PresentSecrets,
+    /// Pages of a release's frontend other websites may frame: an `InstallPackage` whose
+    /// release records them (`PackageVersion::frontend_embed`), which an older node drops,
+    /// an upgrade carrying `Reason::EmbedAdded`, which it cannot decode, and an
+    /// `ImportHolder` whose slice carries either (a release, an app's last upgrade, an
+    /// organization's pending approval)
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    EmbedPages,
+    /// `MoveSession`: a session only root holds after a founding from backups moves into its
+    /// session group whole, once. Below it the refresh that would move it answers `503`.
+    SessionMoves,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -174,6 +196,9 @@ pub const FEATURES: &[Feature] = &[
     Feature::VisitorPresence,
     Feature::VisitorEvents,
     Feature::VisitorBodies,
+    Feature::AppNames,
+    Feature::OpenApps,
+    Feature::SecretLimitsPerOrg,
     Feature::EventByteBudget,
     Feature::CallUnits,
     Feature::RepeatedRemovals,
@@ -183,6 +208,8 @@ pub const FEATURES: &[Feature] = &[
     Feature::WaitingMoves,
     Feature::WholeUndos,
     Feature::PresentSecrets,
+    Feature::EmbedPages,
+    Feature::SessionMoves,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -217,6 +244,9 @@ impl Feature {
             Self::VisitorPresence => "visitorPresence",
             Self::VisitorEvents => "visitorEvents",
             Self::VisitorBodies => "visitorBodies",
+            Self::AppNames => "appNames",
+            Self::OpenApps => "openApps",
+            Self::SecretLimitsPerOrg => "secretLimitsPerOrg",
             Self::EventByteBudget => "eventByteBudget",
             Self::CallUnits => "callUnits",
             Self::RepeatedRemovals => "repeatedRemovals",
@@ -226,6 +256,8 @@ impl Feature {
             Self::WaitingMoves => "waitingMoves",
             Self::WholeUndos => "wholeUndos",
             Self::PresentSecrets => "presentSecrets",
+            Self::EmbedPages => "embedPages",
+            Self::SessionMoves => "sessionMoves",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -258,7 +290,10 @@ impl Feature {
             | Self::JointAccounts
             | Self::VisitorPresence
             | Self::VisitorEvents
-            | Self::VisitorBodies => "1.0.3",
+            | Self::VisitorBodies
+            | Self::AppNames
+            | Self::OpenApps
+            | Self::SecretLimitsPerOrg => "1.0.3",
             // Above 1.0.3, which builds with `RingReplayEvents` alone advertise.
             Self::EventByteBudget | Self::CallUnits => "1.0.4",
             // Above 1.0.4, which builds without `RepeatedRemovals` advertise.
@@ -275,6 +310,11 @@ impl Feature {
             Self::WholeUndos => "1.0.11",
             // Above 1.0.11, which builds without `PresentSecrets` advertise.
             Self::PresentSecrets => "1.0.12",
+            // Above 1.0.12, the newest version a feature built beside it already takes, so
+            // no two features share a version that some builds advertise with one alone.
+            Self::EmbedPages => "1.0.13",
+            // Above 1.0.13, which builds without `SessionMoves` advertise.
+            Self::SessionMoves => "1.0.14",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -513,7 +553,10 @@ impl SystemCmd {
         match self {
             Self::SetClusterVersion { .. } => vec![Feature::ClusterVersion],
             Self::SetOperatorSecret { limits, .. } if !limits.is_empty() => {
-                vec![Feature::OperatorSecretLimits]
+                [Feature::OperatorSecretLimits]
+                    .into_iter()
+                    .chain((!limits.per_org.is_empty()).then_some(Feature::SecretLimitsPerOrg))
+                    .collect()
             }
             Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
             Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
@@ -521,13 +564,19 @@ impl SystemCmd {
                 standing: Some(_), ..
             } => vec![Feature::PackageHandover, Feature::CarriedStandings],
             Self::HandOverPackage { .. } => vec![Feature::PackageHandover],
-            Self::ImportHolder { slice, .. }
+            Self::ImportHolder { slice, .. } => {
+                let mut out = Vec::new();
                 if slice
                     .packages
                     .values()
-                    .any(PackageRecord::has_handover_state) =>
-            {
-                vec![Feature::PackageHandover]
+                    .any(PackageRecord::has_handover_state)
+                {
+                    out.push(Feature::PackageHandover);
+                }
+                if frames_pages(slice) {
+                    out.push(Feature::EmbedPages);
+                }
+                out
             }
             Self::SetReplicas { step: Some(_), .. } => vec![Feature::ReplicaMoveSteps],
             Self::MoveApp { waits: true, .. }
@@ -539,16 +588,10 @@ impl SystemCmd {
             Self::SeedTenant { moved_in, .. } if !moved_in.is_empty() => {
                 vec![Feature::WaitingMoves]
             }
-            Self::UpgradeApp { class, group, .. } => {
-                let moves =
-                    (class.as_ref().is_some_and(moves_lineage)).then_some(Feature::LineageMove);
-                (moves.into_iter())
-                    .chain(group.map(|_| Feature::WholeUndos))
-                    .collect()
-            }
-            Self::ApproveUpgrade { class, .. } if moves_lineage(class) => {
-                vec![Feature::LineageMove]
-            }
+            Self::UpgradeApp { class, group, .. } => (class.iter().flat_map(class_features))
+                .chain(group.map(|_| Feature::WholeUndos))
+                .collect(),
+            Self::ApproveUpgrade { class, .. } => class_features(class),
             Self::GrantOperatorSecret {
                 grantee: super::Grantee::Deployment(_),
                 ..
@@ -557,10 +600,15 @@ impl SystemCmd {
                 grantee: super::Grantee::Deployment(_),
                 ..
             } => vec![Feature::DeploymentGrants],
-            Self::InstallPackage { release, .. }
-                if release.uses.values().any(|u| u.methods.is_some()) =>
-            {
-                vec![Feature::DeclaredXcalls]
+            Self::InstallPackage { release, .. } => {
+                let mut out = Vec::new();
+                if release.uses.values().any(|u| u.methods.is_some()) {
+                    out.push(Feature::DeclaredXcalls);
+                }
+                if !release.frontend_embed.is_empty() {
+                    out.push(Feature::EmbedPages);
+                }
+                out
             }
             Self::SetDeploymentGate { .. } => vec![Feature::DeploymentGates],
             Self::SetInstanceCap { .. }
@@ -576,9 +624,29 @@ impl SystemCmd {
                 ..
             }
             | Self::SetDeploymentSignUp { .. } => vec![Feature::DeploymentSignUp],
-            Self::CreateAccount { account, .. } if account.deployment.is_some() => {
-                vec![Feature::DeploymentSignUp]
+            Self::CreateAccount {
+                account, refresh, ..
+            } => {
+                let through = account.deployment.is_some();
+                let opens = refresh
+                    .as_ref()
+                    .is_some_and(|grant| !grant.record.opens.is_empty());
+                through
+                    .then_some(Feature::DeploymentSignUp)
+                    .into_iter()
+                    .chain(opens.then_some(Feature::OpenApps))
+                    .collect()
             }
+            Self::CreateRefresh { record, .. }
+            | Self::UseRefresh { record, .. }
+            | Self::PutSession { record, .. }
+            | Self::NoteSignIn { record }
+                if !record.opens.is_empty() =>
+            {
+                vec![Feature::OpenApps]
+            }
+            Self::OpenAppSession { .. } => vec![Feature::OpenApps],
+            Self::MoveSession { .. } => vec![Feature::SessionMoves],
             Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
             Self::BindPublisher {
                 standing: Some(_), ..
@@ -626,14 +694,47 @@ impl SystemCmd {
             | Self::WithdrawJointApproval { .. }
             | Self::SpendJointExport { .. }
             | Self::SetJointAccounts { .. } => vec![Feature::JointAccounts],
+            Self::SetAppNames { .. } => vec![Feature::AppNames],
             _ => Vec::new(),
         }
     }
 }
 
-fn moves_lineage(class: &crate::types::UpgradeClass) -> bool {
+/// What `class`'s reasons need of a node to be decoded.
+fn class_features(class: &crate::types::UpgradeClass) -> Vec<Feature> {
     use calimero_bundle::update::Reason;
-    (class.reasons.iter()).any(|r| matches!(r, Reason::MovesLineage { .. }))
+    let has = |f: fn(&Reason) -> bool| class.reasons.iter().any(f);
+    let moves = has(|r| matches!(r, Reason::MovesLineage { .. })).then_some(Feature::LineageMove);
+    let frames = has(|r| matches!(r, Reason::EmbedAdded { .. })).then_some(Feature::EmbedPages);
+    moves.into_iter().chain(frames).collect()
+}
+
+/// Whether an imported `slice` carries what [`Feature::EmbedPages`] brings: a release that
+/// records pages other websites may frame, or an app's last upgrade or an organization's
+/// pending approval whose class says `embedAdded`. An older node drops the first and cannot
+/// decode the others.
+fn frames_pages(slice: &super::HolderSlice) -> bool {
+    use calimero_bundle::update::Reason;
+    let added = |reasons: &[Reason]| {
+        reasons
+            .iter()
+            .any(|r| matches!(r, Reason::EmbedAdded { .. }))
+    };
+    slice
+        .packages
+        .values()
+        .flat_map(|p| p.versions.values())
+        .any(|v| !v.frontend_embed.is_empty())
+        || slice
+            .apps
+            .values()
+            .filter_map(|a| a.last_upgrade.as_ref())
+            .any(|u| added(&u.reasons))
+        || slice
+            .org
+            .iter()
+            .flat_map(|o| o.pending_upgrades.values())
+            .any(|p| added(&p.class.reasons))
 }
 
 /// Whether a node advertising `advertised` may join the system group at the
@@ -770,6 +871,56 @@ mod tests {
         assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
         assert!(install(without).features().is_empty());
         assert!(install(json!({})).features().is_empty());
+    }
+
+    /// A release that marks pages other websites may frame is an entry an older node applies
+    /// without them, and an approval adding one carries a reason it cannot decode: both are
+    /// refused below the version that brings `embedPages`; a release marking none needs nothing.
+    #[test]
+    fn framed_pages_need_embed_pages() {
+        let install = |embed: Value| {
+            let release = serde_json::from_value(json!({
+                "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
+                "services": {}, "installedBy": "alice", "installedAt": 0, "frontendEmbed": embed,
+            }))
+            .unwrap();
+            SystemCmd::InstallPackage {
+                package: "p".into(),
+                signer_id: String::new(),
+                release,
+            }
+        };
+        let approval = |reasons: Value| SystemCmd::ApproveUpgrade {
+            app_id: "kv".into(),
+            package: "p".into(),
+            version: "1.1.0".into(),
+            targets: std::collections::BTreeMap::new(),
+            class: serde_json::from_value(json!({ "class": "red", "reasons": reasons })).unwrap(),
+            actor: "alice".into(),
+            at: 0,
+            consent: Value::Null,
+            standing: None,
+        };
+        let added = json!([{ "code": "embedAdded", "member": null, "package": "p", "patterns": ["widget/*"] }]);
+        for cmd in [install(json!(["widget/*"])), approval(added)] {
+            assert_gated(&cmd, Feature::EmbedPages);
+            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["needs"], "1.0.13");
+        }
+        assert!(install(json!([])).features().is_empty());
+        let pinned = json!([{ "code": "pinsLineage", "member": null, "package": "p" }]);
+        assert!(approval(pinned).features().is_empty());
+    }
+
+    /// An older node cannot decode a session's move.
+    #[test]
+    fn a_session_moves_only_from_its_cluster_version_on() {
+        let cmd = SystemCmd::MoveSession {
+            session: "s".into(),
+            tokens: Vec::new(),
+        };
+        assert_gated(&cmd, Feature::SessionMoves);
+        assert!(check(Some(Feature::EmbedPages.since()), &cmd.features()).is_err());
     }
 
     /// A deployment's instance cap and the place an install holds under it are refused

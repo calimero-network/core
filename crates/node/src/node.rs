@@ -1864,6 +1864,13 @@ pub(crate) fn file_too_large() -> ApiError {
     )
 }
 
+/// `401 UNAUTHENTICATED` for a visitor whose public link no longer admits visitors (revoked,
+/// expired or turned off), judged on fresh state after its credential was taken
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+pub(crate) fn link_no_longer_admits() -> ApiError {
+    ApiError::unauthenticated("this public link no longer admits visitors")
+}
+
 pub(crate) fn part_too_large() -> ApiError {
     ApiError::new(
         413,
@@ -3085,11 +3092,9 @@ impl Node {
         by: tokio::time::Instant,
     ) -> Result<(), ApiError> {
         let copies = self.sys(|s| s.sessions.tokens_of(session));
-        let Some(mut record) = copies.into_iter().max_by_key(|r| r.expires_at) else {
+        let Some((hash, record)) = crate::system::moved_mark(session, &copies) else {
             return Ok(());
         };
-        // Past root's copy by more than two nodes' clocks differ.
-        record.expires_at += crate::system::REVOKED_SESSION_KEEP_SECS;
         let noted = self.session_sys(session, |s| {
             let mut exchanged = s.sessions.exchanged_of(session).into_iter();
             exchanged.any(|r| r.expires_at >= record.expires_at)
@@ -3100,8 +3105,7 @@ impl Node {
         let _noted = self
             .sys_write_by(
                 &SystemCmd::PutSession {
-                    // No token's hash, which has no colon.
-                    hash: format!("moved:{session}"),
+                    hash,
                     record,
                     exchanged: true,
                 },
@@ -8135,9 +8139,13 @@ impl Node {
                             // names reached the run (a kind of grant the meter does not
                             // know): the secret's total still counts it.
                             let meter = (!o.limits.is_empty()).then(|| {
-                                let grantees = s.operator_grantees(name, app_id);
+                                let reach = crate::secret_use::Reach {
+                                    grantees: s.operator_grantees(name, app_id),
+                                    org: (s.apps.records.get(app_id))
+                                        .map(|a| crate::system::Grantee::Org(a.org.clone())),
+                                };
                                 calimero_outbound::SecretMeterRef(Arc::new(
-                                    spend.meter(name, grantees),
+                                    spend.meter(name, reach),
                                 ))
                             });
                             let secret = calimero_outbound::Secret {

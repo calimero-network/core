@@ -699,3 +699,165 @@ async fn an_apps_frontend_changes_and_deletes_its_server_on_the_page() {
     };
     assert_eq!(status(&e), 404, "{e}");
 }
+
+/// One app's page asks for others in an organization: one approval gives each package its app
+/// team, and that package's own page then works there. The asking app gains nothing in them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_apps_frontend_adds_other_apps_on_the_page() {
+    let mut s = Server::start().await;
+    let (alice_app, back) = (&s.alice_app, s.back.clone());
+    let (mail, tasks) = ("com.test.mail", "com.test.tasks");
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[12; 32]);
+    for (package, name) in [(mail, "Mail"), (tasks, "Tasks")] {
+        let d = Declares {
+            name: Some(name),
+            ..Declares::default()
+        };
+        let (mpk, _) = release_of(package, "1.0.0", &kv_wasm(), &publisher, &d);
+        let _r = s.alice.packages().upload(mpk, Some(&s.org)).await.unwrap();
+    }
+    let add = |org: &str, packages: &[&str]| json!({ "org": org, "packages": packages });
+
+    // An organization that keeps no list of its apps, and one who is no admin.
+    assert_eq!(
+        refused(alice_app, &back, "addApps", add(&s.org, &[mail])).await,
+        409
+    );
+    assert_eq!(
+        refused(&s.bob_app, &back, "addApps", add(&s.org, &[mail])).await,
+        403
+    );
+
+    let (_, _, made) = approved(
+        &s.c,
+        alice_app,
+        &back,
+        "createOrg",
+        json!({ "name": "Acme" }),
+        &mut s.alice_page,
+    )
+    .await;
+    let org = made["outcome"]["orgId"].as_str().unwrap().to_owned();
+    let _o = get_until(&s.alice, &format!("orgs/{org}"), |o| o["name"] == "Acme").await;
+    for (packages, code) in [
+        (vec![], 400),
+        (vec![mail, mail], 400),
+        (vec!["com.test.none"], 404),
+        (vec![PACKAGE], 409),
+    ] {
+        assert_eq!(
+            refused(alice_app, &back, "addApps", add(&org, &packages)).await,
+            code,
+            "{packages:?}"
+        );
+    }
+    assert_eq!(
+        refused(&s.bob_app, &back, "addApps", add(&org, &[mail])).await,
+        404,
+        "not his organization"
+    );
+
+    // The one it has already is left out.
+    let (model, args, result) = approved(
+        &s.c,
+        alice_app,
+        &back,
+        "addApps",
+        add(&org, &[PACKAGE, mail, tasks]),
+        &mut s.alice_page,
+    )
+    .await;
+    assert_eq!(model["title"], "Add 2 apps to Acme", "{model}");
+    assert_eq!(
+        model["points"][0], "Acme gets Mail (com.test.mail), Tasks (com.test.tasks).",
+        "every app is in the line the main view shows: {model}"
+    );
+    assert_eq!(
+        model["points"][1], "Everyone in Acme can use them, except its guests.",
+        "{model}"
+    );
+    assert_eq!(args["__method"], "__scope_apps", "{args}");
+    assert_eq!(args["shared"], false, "every team stays open: {args}");
+    let teams = result["outcome"]["teams"].as_array().unwrap();
+    assert_eq!(teams.len(), 2, "{result}");
+    assert_eq!(result["outcome"]["mode"], "standalone", "{result}");
+    let team = teams[0]["teamId"].as_str().unwrap();
+    assert_eq!(teams[0]["package"], mail, "{result}");
+
+    // Mail's own page makes its instance there; the page that asked may not.
+    let port = url::Url::parse(&s.c.urls[1]).unwrap().port().unwrap();
+    let at = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::label(mail)
+    );
+    let in_mail = s.c.client(1);
+    let mut key = SoftAuthenticator::with_key(&s.alice_page, "localhost", &at);
+    let _s = in_mail.sign_in(&mut key).await.unwrap();
+    let inbox = json!({
+        "name": "Inbox", "package": mail, "org": org,
+        "grants": [{ "kind": "team", "team": team }],
+    });
+    let e = alice_app.post("apps", inbox.clone()).await.unwrap_err();
+    assert_eq!(status(&e), 403, "{e}");
+    let made = in_mail.post("apps", inbox).await.unwrap();
+    assert!(made["appId"].is_string(), "{made}");
+}
+
+/// Where one app is only its own people's, an app added is too: nobody else gets it, and the
+/// apps open to everyone stay open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_added_beside_a_closed_one_is_its_own_peoples_and_closes_no_other() {
+    let mut s = Server::start().await;
+    let org = s.org.clone();
+    let (crm, mail) = ("com.test.crm", "com.test.mail");
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[12; 32]);
+    for package in [crm, mail] {
+        let (mpk, _) = release_of(
+            package,
+            "1.0.0",
+            &kv_wasm(),
+            &publisher,
+            &Declares::default(),
+        );
+        let _r = s.alice.packages().upload(mpk, Some(&org)).await.unwrap();
+    }
+    let mut key = SoftAuthenticator::with_key(&s.alice_page, "localhost", ORIGIN);
+    let apps = json!([
+        { "package": PACKAGE, "join": "invite", "keep": [] },
+        { "package": crm, "join": "everyone" },
+    ]);
+    let made = s
+        .alice
+        .post_confirmed(
+            &format!("orgs/{org}/app-teams"),
+            json!({ "apps": apps }),
+            &mut key,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made["mode"], "shared", "{made}");
+    let open = made["teams"][1]["teamId"].as_str().unwrap().to_owned();
+
+    s.alice_page = SoftAuthenticator::with_key(&key, "localhost", &origin(&s.c.urls[1]));
+    let (model, _, result) = approved(
+        &s.c,
+        &s.alice_app,
+        &s.back,
+        "addApps",
+        json!({ "org": org, "packages": [mail] }),
+        &mut s.alice_page,
+    )
+    .await;
+    assert_eq!(result["outcome"]["mode"], "shared", "{result}");
+    let added = result["outcome"]["teams"][0]["teamId"].as_str().unwrap();
+    let o = s.org_until(|o| o["teams"].get(added).is_some()).await;
+    assert_eq!(o["teams"][&open]["join"], "everyone", "{o}");
+    let team = &o["teams"][added];
+    assert_eq!(team["join"], "invite", "{o}");
+    assert_eq!(team["members"], json!({ &s.alice_id: true }), "{o}");
+    assert_eq!(
+        model["points"][1],
+        "You can use each one, and so can whoever gets every app added later. You choose who else does.",
+        "{model}"
+    );
+}
