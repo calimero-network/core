@@ -552,6 +552,11 @@ async fn a_stream_ends_while_its_node_cannot_see_where_its_app_moved() {
     let early = tokio::time::timeout(HELD, stream.next()).await;
     assert!(early.is_err(), "the session is waited for: {early:?}");
     let moving = p.lagging(&target, Lag::LetGo).await;
+    // `lagging` waits for the leader only.
+    until(EVENTUALLY, "the node applied that the app left", || {
+        node.sys_org(&p.org, |s| s.apps.in_use(&p.app).is_none())
+    })
+    .await;
     drop(session);
     assert_eq!(next(&mut stream).await, None);
     assert!(!node.sys(|s| s.apps.records[&p.app].access.0.is_empty()));
