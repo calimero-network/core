@@ -1113,10 +1113,11 @@ impl Node {
             Some(reason::LOW_DISK)
         } else if failed || chain.mark.is_none() {
             Some(reason::FAILED)
+        } else if differs {
+            // Before a gap, which ends by itself: the operator has to decide.
+            Some(reason::DIFFERS)
         } else if chain.lacks_copy() {
             Some(chain.copy_fault.unwrap_or(reason::GAP))
-        } else if differs {
-            Some(reason::DIFFERS)
         } else if let Some(fault) = chain.copy_fault {
             Some(fault)
         } else if chain.unproven_since.is_some_and(unproven)

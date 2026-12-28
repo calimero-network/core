@@ -1844,7 +1844,7 @@ async fn a_difference_the_writer_had_no_part_in_is_not_kept() {
     let others = ids.iter().filter(|id| **id != me).zip([b"one", b"two"]);
     let others = others.map(|(id, of)| (*id, heard(*id, g.applied(), of)));
     let own = heard(me, g.applied() - 1, b"before");
-    let found = prove(&own, &others.collect(), &[ids.clone()]);
+    let found = prove(&own, &others.collect(), std::slice::from_ref(&ids));
     let Outcome::Differ { index, digests } = found else {
         panic!("{found:?}")
     };

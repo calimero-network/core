@@ -885,7 +885,9 @@ async fn a_difference_the_disk_did_not_take_is_written_again() {
     let foreign = Sighting::of(7, calimero_log::DIGEST_VERSION, &foreign.into());
     let record = stored.get_mut(&s.group).unwrap();
     record.open.push(foreign.unwrap());
-    (node.engine.put_node_meta("unreported_differences", &stored)).unwrap();
+    #[allow(clippy::disallowed_methods, reason = "a test may block its thread")]
+    let stored = (node.engine).put_node_meta("unreported_differences", &stored);
+    stored.unwrap();
     drop(node);
     s.c.stop(by).await;
     s.c.start_again(by).await;
