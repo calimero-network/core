@@ -24,19 +24,21 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.DifferenceSighting
+import com.calimero.mero.api.models.OpenDifferenceFullByInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The differences between the replicas of one app group. `current`: the app runs on this group now, else it left it (a restore, an undo). `logged`: root's log has them, so every node shows them and they can be decided on; else only the node that answers has them yet. `full`: it differed more often than `sightings` shows, and only a decision that no replica was right closes it, which signs this `seen`.
+ * The differences between the replicas of one app group. `current`: the app runs on this group now, else it left it (a restore, an undo). `logged`: root's log has them, so every node shows them and they can be decided on; else only the node that answers has them yet. `full`: it differed more often than `sightings` shows, as the nodes in `fullBy` reported (when: RFC 3339). `seen`: what a decision on all of it signs, that no replica of a group the app left was right, or, once each sighting is decided, that `full` is signed off.
  *
  * @param app 
  * @param group 
  * @param current 
  * @param logged 
  * @param full 
+ * @param fullBy 
  * @param seen 
  * @param sightings 
  */
@@ -58,6 +60,9 @@ data class OpenDifference (
 
     @SerialName(value = "full")
     val full: kotlin.Boolean,
+
+    @SerialName(value = "fullBy")
+    val fullBy: kotlin.collections.List<OpenDifferenceFullByInner>,
 
     @SerialName(value = "seen")
     val seen: kotlin.String,

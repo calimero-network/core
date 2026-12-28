@@ -172,12 +172,43 @@ impl Setup {
     }
 
     async fn moved_to(&self, nodes: &[usize]) {
+        self.move_app(&self.app, nodes).await;
+    }
+
+    async fn move_app(&self, app: &str, nodes: &[usize]) {
         let target: Vec<u64> = nodes.iter().map(|i| id(*i)).collect();
-        let path = format!("ops/apps/{}/replicas", self.app);
-        let ops = ops_at(&self.c, self.leader).await;
-        let _moved = ops_signed(&ops, &path, json!({ "replicas": target }))
-            .await
-            .unwrap();
+        let path = format!("ops/apps/{app}/replicas");
+        eventually(EVENTUALLY, "the app's leader takes the move", || async {
+            let leader = self.c.app_leader(app).ok_or("no leader".to_owned())?;
+            let ops = ops_at(&self.c, leader).await;
+            let moved = ops_signed(&ops, &path, json!({ "replicas": target })).await;
+            moved.map_err(|e| e.to_string())
+        })
+        .await;
+    }
+
+    /// Have the node that leads root among the app's replicas, or not.
+    async fn on_roots_leader(&mut self, wanted: bool) {
+        let root = system_leader(&self.c).await;
+        let on = self.on();
+        if on.contains(&root) == wanted {
+            return;
+        }
+        let nodes = if wanted {
+            [root, on[0], on[1]]
+        } else {
+            on.map(|i| if i == root { self.off } else { i })
+        };
+        self.moved_to(&nodes).await;
+        until(EVENTUALLY, "the app moved", || {
+            let on = |i: usize| self.node(i).hosted(&self.app).is_some();
+            self.c.app_leader(&self.app).is_some()
+                && (0..self.c.nodes.len()).all(|i| on(i) == nodes.contains(&i))
+        })
+        .await;
+        self.leader = self.c.app_leader(&self.app).unwrap();
+        let followers: Vec<usize> = nodes.into_iter().filter(|i| *i != self.leader).collect();
+        self.followers = followers.try_into().unwrap();
     }
 
     /// Restore the app from a backup of now, into a new group.
@@ -210,12 +241,13 @@ impl Setup {
         ops.ops().differences().await.map(wire).unwrap()
     }
 
-    /// Have every node refuse a report another one forwards to it, or none.
+    /// Have every node refuse a report another one forwards to it, or none. For good: a write that
+    /// is only unavailable is tried again for ten seconds.
     fn refuse_reports(&self, on: bool) {
         for url in &self.c.urls {
             let refused: testing::WriteFilter = |cmd| {
                 let report = matches!(cmd, SystemCmd::ReportDifference { .. });
-                report.then(|| calimero_node::error::ApiError::unavailable("the test refuses it"))
+                report.then(|| calimero_node::error::ApiError::forbidden("the test refuses it"))
             };
             testing::refuse_writes(url, on.then_some(refused));
         }
@@ -263,7 +295,13 @@ fn digests(of: &[(usize, u8)]) -> BTreeMap<u64, StateDigest> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_difference_between_replicas_is_kept_until_the_operator_decides() {
     let mut s = Setup::new(|_| {}).await;
-    let [wrong, other] = s.followers;
+    // Root's leader confirms the difference, so it stays up.
+    s.on_roots_leader(true).await;
+    let root = system_leader(&s.c).await;
+    let [mut wrong, mut other] = s.followers;
+    if wrong == root {
+        (wrong, other) = (other, wrong);
+    }
     for differs in [true, false] {
         s.rows_differ(wrong, differs).await;
         s.compared(wrong, differs).await;
@@ -328,12 +366,25 @@ async fn a_difference_between_replicas_is_kept_until_the_operator_decides() {
     assert!(s.open(s.leader).await.is_some(), "a new difference");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_difference_outlasts_a_move_off_the_node_that_leads_root() {
+    let mut s = Setup::on_nodes(6, |_| {}).await;
+    s.on_roots_leader(true).await;
+    outlasts_a_move_and_a_restore(s).await;
+}
+
+/// Root's leader takes the report of a node that left the app, though it cannot check it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_difference_outlasts_a_move_onto_the_node_that_leads_root() {
+    let mut s = Setup::on_nodes(6, |_| {}).await;
+    s.on_roots_leader(false).await;
+    outlasts_a_move_and_a_restore(s).await;
+}
+
 /// A difference outlasts a move of the whole app, also one only the leader it was moved off knew:
 /// that node keeps it until root takes it. Then no state can be named right, and that none was
 /// right is taken once the app was restored into another group.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_difference_outlasts_a_move_of_the_whole_app_and_a_restore() {
-    let mut s = Setup::on_nodes(6, |_| {}).await;
+async fn outlasts_a_move_and_a_restore(mut s: Setup) {
     let by = s.reporter().await;
     let others: Vec<usize> = s.on().into_iter().filter(|i| *i != by).collect();
     s.refuse_reports(true);
@@ -367,6 +418,9 @@ async fn a_difference_outlasts_a_move_of_the_whole_app_and_a_restore() {
     })
     .await;
     assert!(s.stored(by).is_empty());
+    let shown = s.differences(new[0]).await;
+    let sighting = &shown["items"][0]["sightings"][0];
+    assert_eq!(sighting["confirmed"], json!([]), "{shown}");
     for i in 0..6 {
         assert_eq!(s.recorded(i).await, Found::Open, "node {}", id(i));
     }
@@ -408,6 +462,15 @@ async fn a_difference_outlasts_an_undo() {
     for i in 0..4 {
         assert_eq!(s.recorded(i).await, Found::Open, "node {}", id(i));
     }
+    let shown = s.differences(s.off).await;
+    assert_eq!(shown["items"][0]["current"], false, "{shown}");
+    let decided = s.decide(s.off, Some((5, s.leader))).await.unwrap();
+    assert_eq!(decided["replace"], json!([]), "none is left there");
+    for i in 0..4 {
+        assert!(matches!(s.recorded(i).await, Found::Closed { .. }));
+        let shown = s.differences(i).await;
+        assert_eq!(shown["items"], json!([]), "of any group of the app");
+    }
 }
 
 /// What a follower found reaches the leader, and a second difference stays beside the first: each
@@ -419,7 +482,7 @@ async fn each_difference_is_decided_as_the_operator_saw_it() {
     let path = format!("ops/apps/{}/digest-difference", s.app);
     let body = json!({ "group": s.group, "index": 5, "seen": "", "right": "" });
     let ops = ops_at(&s.c, a).await;
-    let none = ops_signed(&ops, &path, body.clone()).await.unwrap_err();
+    let none = ops_signed(&ops, &path, body).await.unwrap_err();
     assert_eq!(none.code(), Some("NO_DIFFERENCE"), "{none}");
 
     s.noted(a, 5, &[(a, 1), (b, 9)]).await;
@@ -429,16 +492,18 @@ async fn each_difference_is_decided_as_the_operator_saw_it() {
     let refused = s.decide_on(l, &first, Some((5, a))).await.unwrap_err();
     assert_eq!(refused.code(), Some("DIFFERENCE_CHANGED"), "{refused}");
 
-    let unsigned = Request::new(Method::POST, path.as_str()).json(body.clone());
+    let held = s.open(l).await.unwrap();
+    let real = json!({ "group": s.group, "index": 5, "seen": held.open[0].seen(&s.app, s.group),
+        "right": held.open[0].digest_of(id(l)) });
+    let mut stale = real.clone();
+    stale["seen"] = first.open[0].seen(&s.app, s.group).into();
+    let unsigned = Request::new(Method::POST, path.as_str()).json(stale);
     let changed = ops.transport().json(unsigned).await.unwrap_err();
     assert_eq!(
         changed.code(),
         Some("DIFFERENCE_CHANGED"),
         "before a signature: {changed}"
     );
-    let held = s.open(l).await.unwrap();
-    let real = json!({ "group": s.group, "index": 5, "seen": held.open[0].seen(&s.app, s.group),
-        "right": held.open[0].digest_of(id(l)) });
     let unsigned = Request::new(Method::POST, path.as_str()).json(real.clone());
     let unsigned = ops.transport().json(unsigned).await.unwrap_err();
     assert_eq!(unsigned.code(), Some("OPERATOR_SIGNATURE_REQUIRED"));
@@ -452,6 +517,12 @@ async fn each_difference_is_decided_as_the_operator_saw_it() {
     let decided = s.decide(l, Some((21, l))).await.unwrap();
     assert_eq!(decided["replace"], json!([id(a)]));
     assert!(matches!(s.recorded(l).await, Found::Closed { .. }));
+
+    // Found late at a lower index: root notes from where on.
+    s.noted(l, 3, &[(l, 1), (a, 9)]).await;
+    assert!(s.node(l).sys_caught_up().await);
+    let from = s.node(l).sys(|x| x.apps.differences[&s.group].from);
+    assert_eq!(from, Some(3));
 }
 
 /// A node reports in its own name what it was a voter for, and a replica that hears it checks the
@@ -464,8 +535,9 @@ async fn a_report_is_checked_by_the_replica_that_hears_it() {
         groups: vec![s.group],
         ..DigestsAsk::default()
     };
-    let said = s.node(l).digests_for(id(a), &ask).await;
-    let ours = said.groups[&s.group].digests.clone();
+    let ours = s.node(l).digests_for(id(a), &ask).await.groups[&s.group]
+        .digests
+        .clone();
     let (index, true_digest) = (ours.applied.index, ours.applied.digest.to_string());
     let (other, false_digest) = ("11".repeat(32), "22".repeat(32));
     let send = |from: usize, by: usize, index: u64, of_l: Option<&str>| {
@@ -480,6 +552,9 @@ async fn a_report_is_checked_by_the_replica_that_hears_it() {
             version: calimero_log::DIGEST_VERSION,
             digests,
             more: false,
+            founding: None,
+            agreed: BTreeMap::new(),
+            confirmed: Some(id(by)),
             by: id(by),
             at: 0,
         };
@@ -493,14 +568,14 @@ async fn a_report_is_checked_by_the_replica_that_hears_it() {
     // Past the checks a node that does not lead root says so.
     let heard = |said: &str| {
         said == "taken"
-            || !["own name", "voter", "applied", "another state"]
+            || !["own name", "voter", "another state"]
                 .iter()
                 .any(|w| said.contains(w))
     };
     let said = send(a, b, index, truth).await;
     assert!(said.contains("own name"), "{said}");
     let said = send(a, a, u64::MAX, truth).await;
-    assert!(said.contains("has not applied"), "{said}");
+    assert!(heard(&said), "it may be behind: {said}");
     let said = send(a, a, index, Some(&false_digest)).await;
     assert!(said.contains("another state"), "{said}");
     let said = send(s.off, s.off, index, None).await;
@@ -509,6 +584,8 @@ async fn a_report_is_checked_by_the_replica_that_hears_it() {
     assert!(said.contains("another state"), "{said}");
     let said = send(s.off, s.off, index, truth).await;
     assert!(heard(&said), "{said}");
+    let said = send(s.off, s.off, 5, None).await;
+    assert!(heard(&said), "nobody here knows that index: {said}");
     let said = send(a, a, index, truth).await;
     assert!(heard(&said), "{said}");
 
@@ -522,6 +599,81 @@ async fn a_report_is_checked_by_the_replica_that_hears_it() {
     let said = node.peer_post(&s.c.urls[l], "internal/system", &agreed);
     let said = said.await.unwrap_err().to_string();
     assert!(said.contains("no voter"), "{said}");
+}
+
+/// A report root's leader refuses stays with the node that made it and holds up no other app's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refused_report_holds_up_no_other_apps() {
+    let mut s = Setup::new(|_| {}).await;
+    s.on_roots_leader(true).await;
+    let root = system_leader(&s.c).await;
+    let by = s.reporter().await;
+    let third = s
+        .on()
+        .into_iter()
+        .find(|i| ![root, by].contains(i))
+        .unwrap();
+    let (other, _ctx) = deploy(&s.alice, "other", kv_wasm(), json!({})).await;
+    let next = s.node(by).sys(|s| s.apps.records[&other].group);
+    assert!(next > s.group, "it is reported after the first");
+    let hosts = |i: usize| s.node(i).hosted(&other).is_some();
+    if !s.on().into_iter().all(hosts) {
+        s.move_app(&other, &s.on()).await;
+    }
+    until(EVENTUALLY, "both apps are on the same nodes", || {
+        s.on().into_iter().all(hosts) && !hosts(s.off) && s.c.app_leader(&other).is_some()
+    })
+    .await;
+
+    let of_root = DigestsAsk {
+        groups: vec![s.group],
+        ..DigestsAsk::default()
+    };
+    let ours = s.node(root).digests_for(id(by), &of_root).await.groups[&s.group]
+        .digests
+        .applied;
+    let not_so = digests(&[(by, 1), (root, 9)]);
+    s.node(by).note_difference(s.group, ours.index, &not_so);
+    s.node(by)
+        .note_difference(next, 1, &digests(&[(by, 1), (third, 9)]));
+    assert_eq!(s.stored(by).len(), 2);
+    let _compared = s.node(by).compare_digests().await;
+    let waits: Vec<u64> = s.stored(by).into_keys().collect();
+    assert_eq!(waits, [s.group]);
+
+    // What root's leader can bear out it does, whatever the report says of that itself.
+    let (one, two, three) = ("44".repeat(32), "99".repeat(32), "55".repeat(32));
+    for (index, own, of_root, confirmed) in [
+        (5, &one, &one, false),
+        (ours.index, &two, &ours.digest.to_string(), true),
+        (1_000_000, &one, &three, false),
+    ] {
+        let cmd = SystemCmd::ReportDifference {
+            app_id: s.app.clone(),
+            group: s.group,
+            index,
+            version: calimero_log::DIGEST_VERSION,
+            digests: [
+                (id(by), own.clone()),
+                (id(root), of_root.clone()),
+                (id(third), two.clone()),
+            ]
+            .into(),
+            more: false,
+            founding: None,
+            agreed: BTreeMap::new(),
+            confirmed: Some(id(by)),
+            by: id(by),
+            at: 0,
+        };
+        let node = s.node(by);
+        let sent = node.peer_post(&s.c.urls[root], "internal/system", &cmd);
+        let _taken = sent.await.unwrap();
+        let open = s.open(root).await.unwrap().open;
+        let sighting = open.iter().find(|o| o.index == index).unwrap();
+        let by_root = confirmed.then(|| id(root)).into_iter().collect();
+        assert_eq!(sighting.confirmed, by_root, "at index {index}");
+    }
 }
 
 /// Below the cluster version that records differences the node that found one keeps it and nothing
@@ -567,6 +719,48 @@ async fn a_difference_is_recorded_from_its_cluster_version_on() {
     assert!(s.stored(l).is_empty());
 }
 
+/// Root does not know which groups an app left below the version, and refuses a report on one: the
+/// operator ends it on the node that found it, and every node knows then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_difference_in_a_group_left_before_the_version_is_ended_where_it_was_found() {
+    let old = std::sync::OnceLock::new();
+    let s = Setup::new(|cfg| {
+        let old = old.get_or_init(|| cfg.public_url.clone());
+        if *old == cfg.public_url {
+            testing::advertise_cluster_version(old, Some("1.0.15"));
+        }
+    })
+    .await;
+    let ([a, _], l) = (s.followers, s.leader);
+    s.node(l)
+        .note_difference(s.group, 5, &digests(&[(l, 1), (a, 9)]));
+    s.restored().await;
+    testing::advertise_cluster_version(old.get().unwrap(), None);
+    eventually(EVENTUALLY, "root records differences", || async {
+        let _compared = s.node(l).compare_digests().await;
+        let shown = s.differences(l).await;
+        (shown["recorded"] == true).then_some(()).ok_or(shown)
+    })
+    .await;
+    let _compared = s.node(l).compare_digests().await;
+    let shown = s.differences(l).await;
+    let item = &shown["items"][0];
+    assert_eq!(
+        (&item["current"], &item["logged"]),
+        (&json!(false), &json!(false)),
+        "{shown}"
+    );
+    let held = s.stored(l)[&s.group].clone();
+    let elsewhere = s.decide_on(a, &held, None).await.unwrap_err();
+    assert_eq!(elsewhere.code(), Some("NO_DIFFERENCE"), "{elsewhere}");
+    let _decided = s.decide_on(l, &held, None).await.unwrap();
+    assert!(s.stored(l).is_empty());
+    for i in 0..4 {
+        assert!(matches!(s.recorded(i).await, Found::Closed { .. }));
+        assert_eq!(s.differences(i).await["items"], json!([]));
+    }
+}
+
 /// Nothing is known of an app before its leader compared itself with every voter: the leader names
 /// who is missing. What is recorded is known on any node that caught up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -577,7 +771,8 @@ async fn a_leader_knows_of_no_difference_only_after_comparing_with_every_voter()
     let b = s.followers.into_iter().find(|i| *i != root).unwrap();
     assert_eq!(s.state(l).await, Found::NotKnown, "not compared yet");
     assert_eq!(s.recorded(l).await, Found::Never);
-    testing::freeze(&s.c.urls[b], true);
+    let refuses = s.node(b).config.data_dir.clone();
+    testing::refuse_digests(&refuses, true);
     let _compared = s.node(l).compare_digests().await;
     assert_eq!(s.state(l).await, Found::NotKnown);
     let waiting = s.node(l).apps_not_compared();
@@ -595,16 +790,15 @@ async fn a_leader_knows_of_no_difference_only_after_comparing_with_every_voter()
         "0",
         "not for an hour"
     );
-    testing::freeze(&s.c.urls[b], false);
-    // Another may lead by now: the frozen node missed the leader's heartbeats.
-    eventually(EVENTUALLY, "the leader compared every voter", || async {
+    testing::refuse_digests(&refuses, false);
+    // Another may lead by now.
+    l = eventually(EVENTUALLY, "the leader compared every voter", || async {
         let leader = s.c.app_leader(&s.app).ok_or(None)?;
         let _compared = s.node(leader).compare_digests().await;
         let found = s.state(leader).await;
-        (found == Found::Never).then_some(()).ok_or(Some(found))
+        (found == Found::Never).then_some(leader).ok_or(Some(found))
     })
     .await;
-    l = s.c.app_leader(&s.app).unwrap();
     let a = s.on().into_iter().find(|i| *i != l).unwrap();
     assert!(s.node(l).apps_not_compared().is_empty());
     assert_eq!(
@@ -612,11 +806,15 @@ async fn a_leader_knows_of_no_difference_only_after_comparing_with_every_voter()
         Found::NotKnown,
         "it does not lead the app"
     );
-    assert_eq!(s.recorded(a).await, Found::Never);
 
+    // Root may elect another leader too, and nothing is known until then.
     let node = s.node(s.off);
-    let state = node.recorded_difference(&s.app, s.group, None).await;
-    let index = state.root_index.unwrap();
+    let index = eventually(EVENTUALLY, "root answers", || async {
+        let state = node.recorded_difference(&s.app, s.group, None).await;
+        state.root_index.ok_or(state)
+    })
+    .await;
+    assert_eq!(s.recorded(a).await, Found::Never);
     let again = node.recorded_difference(&s.app, s.group, Some(index)).await;
     assert_eq!((again.found, again.root_index), (Found::Never, Some(index)));
     let ahead = node

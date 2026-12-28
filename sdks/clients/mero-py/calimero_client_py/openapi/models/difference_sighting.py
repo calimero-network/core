@@ -22,19 +22,23 @@ T = TypeVar("T", bound="DifferenceSighting")
 class DifferenceSighting:
     """A log index an app's replicas had different states at: the nodes that agreed with each other there with their state
     digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision
-    on it signs and which changes when a node is added.
+    on it signs and which changes when a node is added. `confirmed`: the nodes whose own digest there is as the reports
+    say, by their own word; the digests of the others are the reporters' word. Empty: only the word of the nodes that
+    reported it, and a decision on it settles no node.
 
         Attributes:
             index (int):
             seen (str):
             sides (list['DifferenceSightingSidesItem']):
             reported (list['DifferenceSightingReportedItem']):
+            confirmed (list[int]):
     """
 
     index: int
     seen: str
     sides: list["DifferenceSightingSidesItem"]
     reported: list["DifferenceSightingReportedItem"]
+    confirmed: list[int]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -57,6 +61,8 @@ class DifferenceSighting:
             reported_item = reported_item_data.to_dict()
             reported.append(reported_item)
 
+        confirmed = self.confirmed
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -65,6 +71,7 @@ class DifferenceSighting:
                 "seen": seen,
                 "sides": sides,
                 "reported": reported,
+                "confirmed": confirmed,
             }
         )
 
@@ -96,11 +103,14 @@ class DifferenceSighting:
 
             reported.append(reported_item)
 
+        confirmed = cast(list[int], d.pop("confirmed"))
+
         difference_sighting = cls(
             index=index,
             seen=seen,
             sides=sides,
             reported=reported,
+            confirmed=confirmed,
         )
 
         difference_sighting.additional_properties = d

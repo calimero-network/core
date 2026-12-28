@@ -1243,6 +1243,7 @@ mod tests {
             index: Some(9),
             seen: String::new(),
             right: None,
+            record: None,
             at: 0,
             proof: Value::Null,
         };
@@ -1253,6 +1254,9 @@ mod tests {
             version: 1,
             digests: Default::default(),
             more: false,
+            founding: None,
+            agreed: Default::default(),
+            confirmed: None,
             by: 1,
             at: 0,
         };

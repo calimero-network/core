@@ -2987,6 +2987,9 @@ fn a_difference_follows_the_apps_mirrored_record() {
             version: 1,
             digests: digests.into(),
             more: false,
+            founding: None,
+            agreed: BTreeMap::new(),
+            confirmed: Some(3),
             by: 1,
             at: 0,
         })
@@ -2999,6 +3002,7 @@ fn a_difference_follows_the_apps_mirrored_record() {
             index: Some(9),
             seen,
             right: Some("aa".repeat(32)),
+            record: None,
             at: 0,
             proof: Value::Null,
         })

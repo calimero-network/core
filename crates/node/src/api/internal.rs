@@ -628,7 +628,7 @@ async fn internal_system(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
-    Json(cmd): Json<SystemCmd>,
+    Json(mut cmd): Json<SystemCmd>,
 ) -> ApiResult<Response> {
     let within = write_within(&headers);
     let deadline = tokio::time::Instant::now() + within;
@@ -636,7 +636,7 @@ async fn internal_system(
     // it applies (`system::authorize` and each command's own checks), but for what a node says of
     // its own comparisons (`Node::judge_report`).
     let caller = request_peer(&node, &headers, key).await?;
-    node.judge_report(caller.caller.node, &cmd)?;
+    node.judge_report(caller.caller.node, &mut cmd)?;
     // Route to the command's shard, as the local propose path does, so a
     // tenant-scoped command forwarded here from another node's propose lands on
     // this node's tenant group, not the root group (which would refuse it as the
@@ -703,10 +703,10 @@ async fn internal_system_write(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
-    Json(cmd): Json<SystemCmd>,
+    Json(mut cmd): Json<SystemCmd>,
 ) -> ApiResult {
     let caller = request_peer(&node, &headers, key).await?;
-    node.judge_report(caller.caller.node, &cmd)?;
+    node.judge_report(caller.caller.node, &mut cmd)?;
     node.sys_write_here(&cmd).await.map(Json)
 }
 
@@ -1487,6 +1487,10 @@ async fn internal_digests(
     Json(ask): Json<crate::node::digests::DigestsAsk>,
 ) -> ApiResult {
     let caller = peer(&node, &headers, key).await?;
+    #[cfg(feature = "testing")]
+    if crate::testing::digests_refused(&node.config.data_dir) {
+        return Err(ApiError::unavailable("the test refuses it"));
+    }
     let most = crate::node::digests::DIGEST_GROUPS_PER_ASK;
     if ask.groups.len().max(ask.after.len()) > most {
         return Err(ApiError::bad_request(

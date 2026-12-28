@@ -86,6 +86,12 @@ pub(crate) const OPS_ANSWERED_HERE: &[(&str, &str, &str)] = &[
         "/ops/apps/{app}/build",
         "it says what was built on this node, which no holder elsewhere knows",
     ),
+    (
+        "post",
+        "/ops/apps/{app}/digest-difference",
+        "root's records are on every node, and a difference root does not take is only on the node \
+         that found it",
+    ),
 ];
 
 /// The path parameters the route layer ([`relay`]) relays on: a route naming either is passed

@@ -732,6 +732,7 @@ async fn ops_differences(
             current: runs_on(&r.app) == Some(group),
             logged,
             full: r.full,
+            full_by: reports(&r.full_by),
             seen: r.seen(group),
             sightings: (r.open.iter())
                 .map(|s| DifferenceSighting::of(&r.app, group, s))
@@ -783,7 +784,8 @@ fn right_side_votes(
 }
 
 /// Record which state was right where an app's replicas differed, or that none was. Any node
-/// answers. It proves no state and changes no replica: the operator then moves the app off the
+/// answers for what root's log has; for a group the app left that root knows nothing of, the node
+/// that found it. It proves no state and changes no replica: the operator then moves the app off the
 /// wrong ones, or restored it already.
 async fn ops_digest_difference(
     State(node): State<Arc<Node>>,
@@ -798,7 +800,13 @@ async fn ops_digest_difference(
         .await?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let app = node.app(&app_id).await?;
+    let current = app.group == b.group;
+    let brought = (b.right.is_none() && !current)
+        .then(|| node.unreported_differences().remove(&b.group))
+        .flatten()
+        .filter(|_| node.sys(|s| !s.apps.differences.contains_key(&b.group)));
     let open = node.open_differences().remove(&b.group);
+    let open = open.or_else(|| brought.clone());
     let Some(open) = open.filter(|r| r.app == app_id) else {
         return Err(ApiError::new(
             409,
@@ -807,13 +815,14 @@ async fn ops_digest_difference(
         ));
     };
     let changed = || crate::node::rejected(&DIFFERENCE_CHANGED);
-    let current = app.group == b.group;
+    let mut unconfirmed = false;
     let mut replace = std::collections::BTreeSet::new();
     if let Some(right) = &b.right {
         let sighting = (open.open.iter())
             .find(|s| Some(s.index) == b.index && s.seen(&app_id, b.group) == b.seen)
             .ok_or_else(changed)?;
         let side = sighting.sides.get(right).ok_or_else(changed)?;
+        unconfirmed = sighting.confirmed.is_empty();
         if current {
             let members = node.app_group_leader(b.group).await?;
             right_side_votes(members.and_then(|(_, m)| settled_voters(&m)).as_ref(), side)?;
@@ -824,7 +833,7 @@ async fn ops_digest_difference(
         if b.index.is_some() || open.seen(b.group) != b.seen {
             return Err(changed());
         }
-        if current {
+        if current && !open.only_full() {
             return Err(crate::node::rejected(&STILL_IN_GROUP));
         }
     }
@@ -843,12 +852,19 @@ async fn ops_digest_difference(
             index: b.index,
             seen: b.seen,
             right: b.right.clone(),
-            at: crate::types::now_ms(),
+            record: brought.clone().map(Box::new),
+            at: super::command_time_ms(&node),
             proof,
         })
         .await?;
+    if let Some(brought) = brought {
+        node.drop_decided(b.group, &brought);
+    }
     let next = if replace.is_empty() {
         "this proves no state; no replica of the app is left to replace"
+    } else if unconfirmed {
+        "this proves no state: replace the replicas named with `meroctl ops move`. No other \
+         replica could confirm this difference, so one that still differs is shown again until then"
     } else {
         "this proves no state: replace the replicas named with `meroctl ops move`"
     };
@@ -2276,7 +2292,10 @@ pub(super) struct OpenDifference {
     logged: bool,
     /// More were found than are shown.
     full: bool,
-    /// What a decision that none was right names.
+    /// Who found more, once root's log has it.
+    #[serde(rename = "fullBy")]
+    full_by: Vec<DifferenceReport>,
+    /// What a decision on all of it names.
     seen: String,
     sightings: Vec<DifferenceSighting>,
 }
@@ -2290,6 +2309,9 @@ pub(super) struct DifferenceSighting {
     /// The largest first.
     sides: Vec<DifferenceSide>,
     reported: Vec<DifferenceReport>,
+    /// The nodes whose own digest there is as the reports say; none: only the word of the nodes in
+    /// `reported`.
+    confirmed: std::collections::BTreeSet<u64>,
 }
 
 /// The nodes that had the same state digest (hex).
@@ -2321,6 +2343,14 @@ pub(super) struct MissingVoter {
     why: crate::node::difference::Missing,
 }
 
+fn reports(of: &std::collections::BTreeMap<u64, u64>) -> Vec<DifferenceReport> {
+    let report = |(node, at): (&u64, &u64)| DifferenceReport {
+        node: *node,
+        at: crate::system::rfc3339(at / 1000),
+    };
+    of.iter().map(report).collect()
+}
+
 impl DifferenceSighting {
     fn of(app: &str, group: u64, of: &crate::system::Sighting) -> Self {
         let side = |(digest, nodes): (&String, &std::collections::BTreeSet<u64>)| DifferenceSide {
@@ -2329,15 +2359,12 @@ impl DifferenceSighting {
         };
         let mut sides: Vec<_> = of.sides.iter().map(side).collect();
         sides.sort_by_key(|s| std::cmp::Reverse(s.nodes.len()));
-        let report = |(node, at): (&u64, &u64)| DifferenceReport {
-            node: *node,
-            at: crate::system::rfc3339(at / 1000),
-        };
         Self {
             index: of.index,
             seen: of.seen(app, group),
             sides,
-            reported: of.reported.iter().map(report).collect(),
+            reported: reports(&of.reported),
+            confirmed: of.confirmed.clone(),
         }
     }
 }

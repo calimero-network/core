@@ -1290,7 +1290,10 @@ meroctl ops differences
    proven by a majority of the voters' digests, not by this decision, and the
    wrong replicas answer from their own state until the next steps are done. They
    are not reported again as a new difference; another replica that differs is, and
-   so is one of them after it left the app or agreed again. Below cluster version
+   so is one of them after it left the app or agreed again. Where no node is named
+   under `confirmed`, only the nodes that reported the difference say that it was
+   there: a decision closes it, and if a replica still differs it is shown again, and
+   so after each decision, until you move the app off that replica (step 3). Below cluster version
    1.0.16 no difference is recorded and this answers `409 FEATURE_NOT_ACTIVE`; the
    steps below work without it.
 3. Move the app off the replica that differs (`ops move`, [Move an app's
@@ -1315,7 +1318,19 @@ state is from before the difference; `ops differences` names the earlier group:
 meroctl ops digest-difference <app> --none-right
 ```
 
-A record marked `full` differed more often than it shows and is closed only that way.
+A record marked `full` differed more often than it shows; `fullBy` names the nodes that said so.
+While the app runs on the group, decide on each difference it shows, move the app off the
+replicas that were wrong, and then sign the rest off with the same command.
+What still differs is reported again.
+
+**An earlier group of the app**, which it left by a move, a restore or an undo, is decided on
+in the same way, with `--right` or `--none-right`, and `--raft` where more than one group has a
+difference. An item with `logged: false` and `current: false` is only on the node it names
+(`node`): root does not know that the app ran on that group. Close it there, with its `group` as `--raft`:
+
+```bash
+meroctl --node https://node-1.example.cloud ops digest-difference <app> --none-right --raft 42
+```
 
 The `calimero_group_diverged` series goes away once a comparison agrees again
 (after the move, the peer is no longer a replica and is no longer compared). The

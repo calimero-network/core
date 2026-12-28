@@ -1230,6 +1230,18 @@ pub fn fail_differences(data_dir: &std::path::Path, on: bool) {
     toggle(&UNWRITTEN_DIFFERENCES, data_dir, on);
 }
 
+/// Data directories of nodes that refuse to tell their digests.
+static UNTOLD_DIGESTS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Have the node at `data_dir` refuse at once each time another asks for its digests, or not.
+pub fn refuse_digests(data_dir: &std::path::Path, on: bool) {
+    toggle(&UNTOLD_DIGESTS, data_dir, on);
+}
+
+pub(crate) fn digests_refused(data_dir: &std::path::Path) -> bool {
+    is_on(&UNTOLD_DIGESTS, data_dir)
+}
+
 /// Data directories of nodes that ask no other replica about a difference they found.
 static UNWIDENED_DIFFERENCES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 

@@ -3050,6 +3050,7 @@ impl SystemState {
             let _note = self.apps.moved_out.remove(app_id);
         }
         self.apps.differences.retain(|_, r| r.app != app_id);
+        let _left = self.apps.earlier_groups.remove(app_id);
         self.forget_app_origins(app_id);
         self.forget_operator_grants(&Grantee::App(app_id.to_owned()));
         // A grant from or to the app goes with it. The accounts and apps that name it are
@@ -7890,7 +7891,7 @@ pub enum SystemCmd {
         proof: Value,
     },
     /// Node `by` reports that replicas of an app had different states at one log index
-    /// ([`differences`]). Taken from a peer only where that is `by`.
+    /// ([`DifferenceRecord`]). Taken from a peer only where that is `by`.
     ReportDifference {
         app_id: AppId,
         /// The app's group they are in, also one it left since.
@@ -7903,11 +7904,21 @@ pub enum SystemCmd {
         /// More differences than these were seen and could not be kept until reported.
         #[serde(default)]
         more: bool,
+        /// [`SystemState::founding_id`] of the logs it was seen in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        founding: Option<String>,
+        /// [`Sighting::agreed`], as far as the reporter knows.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        agreed: BTreeMap<u64, u64>,
+        /// The node that writes it to the log, where its own digest is as the report says: a node
+        /// that takes it from a peer sets it anew.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed: Option<u64>,
         by: u64,
         at: u64,
     },
-    /// Node `by`, which leads `group`, had the same state at `index` as `nodes`, which a decision
-    /// named wrong: a later difference of theirs is a new one.
+    /// Node `by`, which leads `group`, had the same state at `index` as `nodes`: a later difference
+    /// of one that differed before is a new one ([`DifferenceRecord::agree`]).
     NoteAgreement {
         group: u64,
         index: u64,
@@ -7915,7 +7926,7 @@ pub enum SystemCmd {
         by: u64,
     },
     /// The operator decides on what one sighting of a difference shows, or without `right` that no
-    /// replica of a group the app left was right
+    /// replica of a group the app left was right, or signs off that a record was `full`
     /// (`<app> / __digest_difference / { group, index, seen, right }`, [`difference_args`]).
     /// It changes no replica.
     DecideDifference {
@@ -7927,6 +7938,10 @@ pub enum SystemCmd {
         seen: String,
         /// The digest (hex) of the state that was right.
         right: Option<String>,
+        /// The record `seen` is of, where only the node that found it has it: root refuses a report
+        /// on a group it does not know the app ran on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record: Option<Box<DifferenceRecord>>,
         at: u64,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]

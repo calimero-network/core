@@ -782,6 +782,9 @@ async fn differ(w: &World, node: &Node, index: u64, nth: usize) {
         version: calimero_log::DIGEST_VERSION,
         digests: voters.iter().map(digest).collect(),
         more: false,
+        founding: root.node.founding_id(),
+        agreed: [].into(),
+        confirmed: Some(root.node.config.node_id),
         by: root.node.config.node_id,
         at: calimero_node::types::now_ms(),
     };
