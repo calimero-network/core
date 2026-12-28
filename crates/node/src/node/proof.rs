@@ -68,7 +68,7 @@ pub fn prove(
 }
 
 /// [`prove`] of the state a full copy has at `at`: at that index, or, as replicas record a digest
-/// every [`DIGEST_EVERY`] entries alone, on both sides of it, and then the one after it.
+/// every [`DIGEST_EVERY`] entries alone, on both sides of it, and then the latest after it.
 fn prove_copy(
     own: &Heard,
     others: &BTreeMap<NodeId, Heard>,
@@ -150,25 +150,32 @@ fn prove_within(
     Outcome::NotYet
 }
 
-/// The last committed entry: a leader's word, else an applied entry that a majority of the voters
-/// have last in their logs, since any committed later would be in the log of one of them. The voters
-/// are those in the logs that end there: the asker may not know of a later change.
+/// The last committed entry: this node's own word as the leader, else another's or an applied entry,
+/// if a majority of the voters have it in their logs, since any committed later would be in the log
+/// of one of them. The voters are those the asker knows and those in the logs that reach there: the
+/// asker may not know of a later change.
 fn end_of(own: &Heard, others: &BTreeMap<NodeId, Heard>) -> Option<LogId> {
+    if own.committed.is_some() {
+        return own.committed;
+    }
     let heard: BTreeMap<NodeId, &Heard> = (others.iter().map(|(node, h)| (*node, h)))
         .chain([(own.node, own)])
         .collect();
-    if let Some(end) = heard.values().filter_map(|h| h.committed).max() {
+    let majority_has = |reaches: &dyn Fn(LogId) -> bool| {
+        let there = || heard.iter().filter(|(_, h)| h.last.is_some_and(reaches));
+        let nodes = there().map(|(node, _)| *node).collect();
+        majority(&own.voters, &nodes) && there().all(|(_, h)| majority(&h.voters, &nodes))
+    };
+    let claimed = heard.values().filter_map(|h| h.committed);
+    let claimed = claimed.filter(|end| majority_has(&|last| last >= *end));
+    if let Some(end) = claimed.max() {
         return Some(end);
     }
-    let applied = heard.values().filter_map(|h| {
+    let mut applied = heard.values().filter_map(|h| {
         let last = h.last?;
         (h.digests.applied.index == last.index).then_some(last)
     });
-    applied.into_iter().find(|end| {
-        let there = || heard.iter().filter(|(_, h)| h.last == Some(*end));
-        let nodes = there().map(|(node, _)| *node).collect();
-        there().all(|(_, h)| majority(&h.voters, &nodes))
-    })
+    applied.find(|end| majority_has(&|last| last == *end))
 }
 
 /// Which of `wanted` to ask each voter but `me` for, as `own` names them: from any one on, so that a

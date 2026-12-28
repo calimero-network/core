@@ -230,7 +230,7 @@ struct Base {
 
 /// The entries after the mark, or where to go on instead.
 enum Next {
-    New(New),
+    New(Box<New>),
     Base(Base),
     /// The state here is one from before the mark: there is no telling yet what came after it.
     Nothing,
@@ -1183,7 +1183,7 @@ impl Node {
             (None, None)
         } else {
             match self.next_of(&of, &group, chain, digests, &listed)? {
-                Next::New(new) => (Some(new), None),
+                Next::New(new) => (Some(*new), None),
                 Next::Base(base) => (None, Some(base)),
                 Next::Nothing => (None, None),
             }
@@ -1253,7 +1253,7 @@ impl Node {
         let known = chain.parts.clone().unwrap_or_default();
         let hashes = |of: BTreeSet<&SegmentHash>| of.into_iter().map(|h| h.to_bytes()).collect();
         let state_bytes = self.engine.state_bytes(g.id())?.unwrap_or_default();
-        Ok(Next::New(New {
+        Ok(Next::New(Box::new(New {
             gap,
             new_group,
             segments,
@@ -1274,7 +1274,7 @@ impl Node {
             digests: (digests.recorded.into_iter())
                 .filter(|d| Some(d.index) > after && d.index <= applied)
                 .collect(),
-        }))
+        })))
     }
 
     /// Whether `g`, of which this node wrote nothing yet, is a new group and not one it took over:

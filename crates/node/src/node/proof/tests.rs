@@ -296,16 +296,40 @@ fn a_log_ends_where_its_leader_or_a_majority_of_the_voters_say() {
     let end = Some(entry(2, 9));
     let cases = [
         (
-            "a leader a majority answers",
-            quiet(1),
+            "a leader whose entry a majority has",
+            ends(1, 9, entry(2, 12)),
             vec![leads(2, entry(2, 12)), quiet(3)],
             Some(entry(2, 12)),
         ),
         (
+            "one that names an entry no other has",
+            quiet(1),
+            vec![leads(2, entry(2, 12)), quiet(3)],
+            end,
+        ),
+        (
+            "one that is the only voter by its own word",
+            ends(1, 8, entry(2, 9)),
+            vec![of(leads(2, entry(2, 12)), &[&[2]])],
+            None,
+        ),
+        (
             "the later of two leaders",
-            leads(1, entry(2, 12)),
-            vec![leads(2, entry(3, 11))],
+            ends(1, 9, entry(3, 11)),
+            vec![
+                leads(2, entry(2, 12)),
+                Heard {
+                    committed: Some(entry(3, 11)),
+                    ..ends(3, 11, entry(3, 11))
+                },
+            ],
             Some(entry(3, 11)),
+        ),
+        (
+            "this node, which leads, whatever another says",
+            leads(1, entry(2, 12)),
+            vec![leads(2, entry(3, 11)), ends(3, 9, entry(3, 11))],
+            Some(entry(2, 12)),
         ),
         (
             "a majority whose logs end there",
@@ -345,6 +369,12 @@ fn a_log_ends_where_its_leader_or_a_majority_of_the_voters_say() {
             None,
         ),
         ("no voters known", of(quiet(1), &[]), vec![quiet(2)], None),
+        (
+            "one that applied an entry and is the only voter by its own word",
+            ends(1, 8, entry(2, 9)),
+            vec![of(ends(2, 12, entry(2, 12)), &[&[2]])],
+            None,
+        ),
         (
             "voters the asker, which is behind, does not know",
             ends(1, 5, entry(2, 5)),
@@ -496,7 +526,11 @@ fn a_copy_is_proven_at_its_index_or_on_both_sides_of_it() {
         "though a later one could be named"
     );
     assert_eq!(ask(all(1), all(2), 32), Ok(32));
-    assert_eq!(ask(all(1), all(2), 40), Ok(48), "between two");
+    assert_eq!(
+        ask(all(1), all(2), 40),
+        Ok(50),
+        "between two, by the latest"
+    );
     // One that took its state over later may repeat this one's, wherever this one was proven since.
     for (installed, proven) in [(32, Ok(32)), (33, Err(Outcome::NotYet))] {
         let trusted = Heard {
