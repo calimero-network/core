@@ -86,6 +86,10 @@ pub const MAX_ROTATED_PER_SESSION: usize = 8;
 /// one closest to its expiry goes, and that app signs in or is opened again.
 pub const MAX_TOKENS_PER_SESSION: usize = 32;
 
+/// How long an expired live token stays: a day, so that a node whose clock runs up to a day ahead
+/// has no valid one forgotten.
+pub(super) const EXPIRED_TOKEN_KEEP_SECS: u64 = 24 * 60 * 60;
+
 /// The live tokens one command looks at for expired ones ([`Sessions::forget_expired`]).
 const TOKENS_CHECKED: usize = 32;
 
@@ -440,7 +444,9 @@ fn create_refresh(
         return Err(REFRESH_ISSUED);
     }
     super::accounts::note_sign_in(state, &record);
+    let now = record.opened_at;
     state.sessions.insert(hash, record);
+    state.forget_expired_sign_ins(now);
     Ok(Value::Null)
 }
 
@@ -508,6 +514,7 @@ fn open_app_session(
         let _gone = sessions.remove(&oldest);
     }
     sessions.insert(hash, record);
+    state.forget_expired_sign_ins(now);
     Ok(Value::Null)
 }
 
@@ -523,7 +530,9 @@ fn put_session(
         if exchanged {
             state.note_rotated(hash, record);
         } else {
+            let now = record.opened_at;
             state.sessions.insert(hash, record);
+            state.forget_expired_sign_ins(now);
         }
     }
     Ok(Value::Null)
@@ -831,8 +840,8 @@ impl Sessions {
     }
 
     /// Forget the expired live tokens among the next [`TOKENS_CHECKED`]: a sign-in nobody renews
-    /// leaves its token here. Each is kept [`REVOKED_SESSION_KEEP_SECS`] past its expiry, as an
-    /// access token made just before it still finds its session here when the account signs out.
+    /// leaves its token here. Each is kept [`EXPIRED_TOKEN_KEEP_SECS`] past its expiry, so an access
+    /// token made just before it still finds its session here when the account signs out.
     pub(super) fn forget_expired(&mut self, now: u64) {
         let page = self
             .refresh
@@ -841,7 +850,7 @@ impl Sessions {
             .then(|| page.last().map(|(hash, _)| hash.clone()))
             .flatten();
         for (hash, token) in page {
-            if token.expires_at.saturating_add(REVOKED_SESSION_KEEP_SECS) <= now {
+            if token.expires_at.saturating_add(EXPIRED_TOKEN_KEEP_SECS) <= now {
                 let _gone = self.refresh.remove(&hash);
             }
         }

@@ -2077,17 +2077,17 @@ fn brings_expired_sign_ins(m: &mut SystemMachine) {
     *m.state.cluster_version = Some(Feature::ExpiredSignIns.since().into());
 }
 
-/// An expired sign-in stays for the hour an access token made just before may still work: signing
-/// out everywhere ends that one too.
+/// An expired sign-in stays for a day, on a node's clock that far ahead, and so while an access
+/// token made just before may still work: signing out everywhere ends that one too.
 #[test]
-fn an_expired_sign_in_is_kept_while_an_access_token_of_it_may_work() {
-    use crate::system::REVOKED_SESSION_KEEP_SECS;
+fn an_expired_sign_in_is_kept_for_a_day() {
+    const DAY: u64 = 24 * 60 * 60;
     let mut g = SessionGroup(SystemMachine::default());
     brings_expired_sign_ins(&mut g.0);
     g.0.state
         .sessions
         .insert("a".into(), full_record("s1", 100));
-    g.ends("another", 99 + REVOKED_SESSION_KEEP_SECS);
+    g.ends("another", 99 + DAY);
     assert_eq!(g.live(), ["a"]);
     let mut out = SessionGroup(SystemMachine::default());
     out.0.state = SystemState::from_rows(
@@ -2097,7 +2097,7 @@ fn an_expired_sign_in_is_kept_while_an_access_token_of_it_may_work() {
     let _revoked = out.0.state.revoke_account_sessions("alice", 200);
     assert!(out.0.state.sessions.is_revoked("s1"));
 
-    g.ends("another", 100 + REVOKED_SESSION_KEEP_SECS);
+    g.ends("another", 100 + DAY);
     assert!(g.live().is_empty());
 }
 
@@ -2133,6 +2133,63 @@ fn expired_sign_ins_are_forgotten_a_page_at_a_time() {
     assert!(live.into_iter().all(|r| r.expires_at == NOW * 2));
 }
 
+/// Sign-ins alone keep the live tokens bounded, by whichever entry they come: a group nobody
+/// renews in or signs out of forgets the expired ones too.
+#[test]
+fn sign_ins_alone_forget_the_expired_ones() {
+    const HOUR: u64 = 60 * 60;
+    const LIVES: u64 = 30 * 24;
+    for put in [false, true] {
+        let mut g = SessionGroup(SystemMachine::default());
+        brings_expired_sign_ins(&mut g.0);
+        let mut most = 0;
+        for i in 1..=4 * LIVES {
+            let mut record = full_record(&format!("s{i}"), (i + LIVES) * HOUR);
+            record.opened_at = i * HOUR;
+            let hash = format!("h{i}");
+            let cmd = if put {
+                SystemCmd::PutSession {
+                    hash,
+                    record,
+                    exchanged: false,
+                }
+            } else {
+                SystemCmd::CreateRefresh {
+                    hash,
+                    record,
+                    consent: serde_json::Value::Null,
+                    then: Vec::new(),
+                }
+            };
+            let _out = g.0.run_authorized(cmd).unwrap();
+            most = most.max(g.0.state.sessions.refresh.len());
+        }
+        // The valid ones, a day of expired ones and those that expire during one pass over all.
+        let bound = usize::try_from(LIVES + 24 + LIVES / 32 + 2).unwrap();
+        assert!(most <= bound, "{most} live tokens, put: {put}");
+    }
+}
+
+/// ... and so does a session that opens an app.
+#[test]
+fn opening_an_app_forgets_expired_sign_ins() {
+    let mut g = SessionGroup(SystemMachine::default());
+    brings_expired_sign_ins(&mut g.0);
+    let sessions = &mut g.0.state.sessions;
+    sessions.insert("unused".into(), full_record("s2", 100));
+    sessions.insert("a".into(), full_record("s1", 2_000_000));
+    let open = SystemCmd::OpenAppSession {
+        from: "a".into(),
+        hash: "b".into(),
+        record: full_record("s1", 2_000_000),
+        now: 1_000_000,
+        signature: String::new(),
+    };
+    let _out = g.0.run_authorized(open).unwrap();
+    assert_eq!(g.live(), ["a", "b"]);
+    assert!(!g.0.state.sessions.known("unused"));
+}
+
 /// An exchange is judged by its place in the log: before the cluster version it forgets no
 /// expired sign-in, after it the same exchange does, whenever it was written.
 #[test]
@@ -2165,20 +2222,21 @@ fn an_exchange_forgets_expired_sign_ins_only_from_the_cluster_version_on() {
 /// expired token, for as long as root's copy lasts.
 #[test]
 fn a_moved_session_stays_moved_once_its_expired_token_is_forgotten() {
-    use crate::system::REVOKED_SESSION_KEEP_SECS;
+    use crate::system::sessions::EXPIRED_TOKEN_KEEP_SECS;
+    let copies = [("long", 200_000), ("short", 100)];
     let mut g = SessionGroup(SystemMachine::default());
     brings_expired_sign_ins(&mut g.0);
-    assert!(g.moves(&COPIES));
+    assert!(g.moves(&copies));
     g.exchanges("short", "short1", 200);
     g.exchanges("long", "long0", 200);
     for i in 0..super::MAX_ROTATED_PER_SESSION {
         g.exchanges(&format!("long{i}"), &format!("long{}", i + 1), 200);
     }
-    g.ends("another", 200 + REVOKED_SESSION_KEEP_SECS);
+    g.ends("another", 200 + EXPIRED_TOKEN_KEEP_SECS);
     assert!(g.live().is_empty());
     let left = g.0.state.sessions.exchanged_of("s1").len();
     assert_eq!(left, 1, "only the mark of the move");
-    assert!(!g.moves(&COPIES));
+    assert!(!g.moves(&copies));
     assert!(g.live().is_empty(), "root's copies stay out");
 }
 

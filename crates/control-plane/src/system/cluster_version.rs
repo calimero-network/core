@@ -171,7 +171,7 @@ pub enum Feature {
     /// The entry that switches an app's group to other code names the restore point taken for it,
     /// and the group keeps it (`ComponentHead::switched`): an older node would drop it.
     NamedRestorePoints,
-    /// A live refresh token is forgotten an hour after its expiry (`Sessions::forget_expired`). An
+    /// A live refresh token is forgotten a day after its expiry (`Sessions::forget_expired`). An
     /// apply rule, judged by the version the session's own group logged; nothing is refused.
     ExpiredSignIns,
     /// A feature of a later release, for the gate's own tests.
