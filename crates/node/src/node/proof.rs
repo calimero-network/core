@@ -12,7 +12,8 @@ use tokio::time::Instant;
 use tracing::debug;
 
 use super::digests::{
-    DigestsAnswer, DigestsAsk, Heard, DIGEST_GROUPS_PER_ASK, DIGEST_WAIT, READS_AT_ONCE,
+    DigestsAnswer, DigestsAsk, Heard, DIGEST_GROUPS_PER_ASK, DIGEST_WAIT, MAX_ANSWER_BYTES,
+    READS_AT_ONCE,
 };
 use super::Node;
 
@@ -239,7 +240,9 @@ impl Node {
             let addr = self.sys(|s| s.fleet.nodes.get(&peer).map(|n| n.addr.clone()));
             let addr = addr.as_deref();
             let post = |ask: DigestsAsk| async move {
-                match self.peer_post(addr?, "internal/digests", &ask).await {
+                let answer =
+                    self.peer_post_at_most(addr?, "internal/digests", &ask, MAX_ANSWER_BYTES);
+                match answer.await {
                     Ok(answer) => serde_json::from_value(answer).ok(),
                     Err(e) => {
                         debug!(peer, error = %e, "a voter did not answer its digests");

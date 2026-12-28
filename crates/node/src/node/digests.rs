@@ -33,12 +33,12 @@ use crate::app::AppMachine;
 pub const DIGEST_COMPARE_EVERY: Duration = Duration::from_secs(60);
 
 /// The most groups one `POST /internal/digests` names; a leader of more asks
-/// again for the rest. Each group's answer is under 2 KiB, unless the ask names it in
-/// [`DigestsAsk::after`].
+/// again for the rest. [`DigestsAsk::after`] has no more either. Each group's answer is under
+/// 2 KiB, unless the ask names it there.
 pub const DIGEST_GROUPS_PER_ASK: usize = 256;
 
-/// The most bytes of JSON one answer takes.
-const MAX_ANSWER_BYTES: usize = 4 << 20;
+/// The most bytes of JSON one answer takes, and the asker reads.
+pub const MAX_ANSWER_BYTES: usize = 4 << 20;
 
 /// What an answer takes besides its groups' digests: for each group asked for, its id, quoted, with
 /// its separators.
@@ -266,7 +266,7 @@ impl Node {
                 };
                 let answer = match tokio::time::timeout(
                     DIGEST_WAIT,
-                    self.peer_post(&addr, "internal/digests", &ask),
+                    self.peer_post_at_most(&addr, "internal/digests", &ask, MAX_ANSWER_BYTES),
                 )
                 .await
                 {
