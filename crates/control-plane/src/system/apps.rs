@@ -59,7 +59,7 @@ pub struct Apps {
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub differences: TrackedMap<u64, DifferenceRecord>,
     /// Root-owned: the groups an app ran on before a restore or an undo, the latest
-    /// [`MAX_EARLIER_GROUPS`]. Left out when empty, as `differences`.
+    /// `MAX_EARLIER_GROUPS`. Left out when empty, as `differences`.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub earlier_groups: TrackedMap<AppId, BTreeSet<u64>>,
 }

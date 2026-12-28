@@ -5562,7 +5562,7 @@ export interface components {
             seen: string;
             sightings: components["schemas"]["DifferenceSighting"][];
         };
-        /** @description A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. */
+        /** @description A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. `confirmed`: a replica that heard each report had the state there that it says; `false`: only the word of the nodes that reported it. */
         DifferenceSighting: {
             /** Format: int64 */
             index: number;
@@ -5576,6 +5576,7 @@ export interface components {
                 node: number;
                 at: string;
             }[];
+            confirmed: boolean;
         };
         /** @description An app whose leader has not compared its state with each other voter's since it leads, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind). */
         AppNotCompared: {
