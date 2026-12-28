@@ -37,3 +37,8 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
+
+# jemalloc only on x86_64, where TDX nodes run: its build fixes the page size of the machine
+# that compiled it, so an aarch64 Linux build would abort on a 16 or 64 KiB page kernel.
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+tikv-jemallocator.workspace = true
