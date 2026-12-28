@@ -532,7 +532,12 @@ fn out_ty<T: DeserializeOwned + Serialize>() -> OutTy {
 /// constructor that builds it.
 const ERROR_DETAILS: &[(&str, &str)] = &[
     ("APP_ERROR", "AppError"),
+    ("APP_BETWEEN_GROUPS", "BuildRefused"),
+    ("BACKUP_FROM_NEWER_RELEASE", "BuildRefused"),
+    ("BACKUP_GAP", "BuildRefused"),
+    ("BAD_BACKUP", "BuildRefused"),
     ("BAD_BUNDLE", "ServiceRefused"),
+    ("BUILD_IN_PROGRESS", "BuildRefused"),
     ("BYTES_UNAVAILABLE", "RetryAfter"),
     ("COMPILE_TIMEOUT", "ServiceRefused"),
     ("COMPUTE_ABI_MISMATCH", "ServiceRefused"),
@@ -540,6 +545,10 @@ const ERROR_DETAILS: &[(&str, &str)] = &[
     ("CONFIRM_REQUIRED", "ConfirmRequired"),
     ("FEATURE_NOT_ACTIVE", "FeatureNotActive"),
     ("FOLLOW_UP_FAILED", "FollowUpFailed"),
+    ("FOUNDING_NOT_CLEAR", "BuildRefused"),
+    ("MINUTE_NOT_BACKED_UP", "BuildRefused"),
+    ("NOT_PROVEN", "BuildRefused"),
+    ("OTHER_DIGEST_VERSION", "BuildRefused"),
     ("FILES_UNAVAILABLE", "RetryAfter"),
     ("INIT_FAILED", "InitFailed"),
     ("ORIGIN_PROOF_UNAVAILABLE", "RetryAfter"),
@@ -993,6 +1002,18 @@ fn components() -> Vec<Component> {
             "{ scope: #AppScope, governance: #Governance, approvedReleases: string[] | null, clusterReleases: #ClusterRelease[], items: #ReportApp[], next: string | null }",
         )
         .of::<super::AppsReport>(),
+        component(
+            "BuildStatus",
+            "`GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it still looks through the backup files for what it needs (`searching`), the Unix minute asked for, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went).",
+            "{ running: bool, searching?: bool, minute: uint, startedAt: uint, endedAt?: uint, built?: #StateBuilt, error?: { status: uint, error: string, message: string, details?: any } }",
+        )
+        .of::<crate::node::builds::BuildStatus>(),
+        component(
+            "StateBuilt",
+            "`POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore names, on the same node; `sha256` is of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied, as the files say (Unix seconds). `asOf`: up to when the state holds every entry (Unix seconds), at most the end of the minute: where it is before that, later entries of the minute may be missing. `laterIndex`: the last entry the files show to have come before the end of the minute, where the state lacks it. `proven`: a majority of the replicas agreed on this state; not that it is the newest. `notProven`: why it is not: too few replicas confirmed it (`tooFew`), they are known to have had different states (`replicasDiffer`), or no pack at hand names the app's log, so whether they differed is not known (`noPack`). `newestMinute`: the newest Unix minute of a pack at hand that reads, by the clock of the node that wrote it. `namedUntil`: by node, the last Unix minute in which its packs at hand tell of the app; what was found about the app after that is not known here. `holeAfter`: the backups show that the log went on after `index`, and the next entries are missing. `packsFrom`: the nodes whose packs of that minute were at hand; `voters`: the nodes that vote, by the proof the state was judged by (empty: there is none). A voter that is not in `packsFrom` may have known of later entries of that minute. `unread`: the first of the files that may be of the app and were not used, and why; `moreUnread`: how many more there are. `missingSegments`: the first of the segments of the state's files that are neither in this node's store nor in its backup directory, by their names in `segments/`; `moreMissing`: how many more there are. `segmentsUnchecked`: the build's time was over before they were looked for. A restore asks the other nodes for them, and is refused while one is not to be had.",
+            "{ name: string, sha256: string, minute: uint, founding: string, group: uint, term: uint, index: uint, at: uint, asOf: uint, laterIndex?: uint, proven: bool, notProven?: \"tooFew\" | \"replicasDiffer\" | \"noPack\", newestMinute: uint, namedUntil: { [string]: uint }, holeAfter: bool, packsFrom: uint[], voters: uint[], unread: { file: string, why: string }[], moreUnread: uint, missingSegments: string[], moreMissing: uint, segmentsUnchecked?: bool }",
+        )
+        .of::<crate::node::builds::StateBuilt>(),
         component(
             "BackupWritten",
             "What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, holds nothing of them yet, or left them to their leader, which answered while this node's copy was behind (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. `filesWaiting`: how many pieces of files the backups on this node still wait for, which its next passes copy; left out while that is not known.",
@@ -2050,6 +2071,11 @@ fn components() -> Vec<Component> {
             "UploadPosition",
             "`details` of a `409 PART_CONFLICT`, `409 PART_OUT_OF_ORDER` or `409 UPLOAD_INCOMPLETE`: the part the upload expects next.",
             "{ next: uint }",
+        ),
+        component(
+            "BuildRefused",
+            "`details` of a refused `POST /ops/apps/{app}/build`: the `nearest` Unix minutes before and after that can be had (`null`: none found), the `foundings` whose files are at hand (`FOUNDING_NOT_CLEAR`), or the app that is being built (`BUILD_IN_PROGRESS`).",
+            "{ nearest?: { before: uint | null, after: uint | null }, foundings?: string[], building?: string }",
         ),
         component(
             "RetryAfter",
@@ -3521,18 +3547,27 @@ fn operations() -> Vec<Op> {
             .ok("#ReplicasSet")
             .operator()
             .errors(&[(400, "DUPLICATE_REPLICA"), (400, "JOB_NODE"), (400, "TOO_FEW"), (400, "UNKNOWN_NODE"), (409, "APP_ELSEWHERE"), (409, "APP_GROUP_SPLIT"), (409, "MOVE_IN_PROGRESS"), (409, "RUNTIME_TOO_OLD"), (421, "NOT_LEADER")]),
+        post("/ops/apps/{app}/build", "builds::ops_build", Ops, "Build the state an app had at a minute")
+            .about("From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore { built }`.")
+            .json::<super::builds::BuildBody>("{ minute: uint, founding?: string, unproven?: bool }")
+            .ok("#StateBuilt")
+            .errors(&[(400, "BAD_BACKUP"), (403, "FORBIDDEN"), (404, "BACKUP_NOT_FOUND"), (404, "NOT_FOUND"), (409, "APP_BETWEEN_GROUPS"), (409, "BACKUP_FROM_NEWER_RELEASE"), (409, "BACKUP_GAP"), (409, "BUILD_IN_PROGRESS"), (409, "BUILD_TOO_LARGE"), (409, "BUILD_TOO_LONG"), (409, "FOUNDING_NOT_CLEAR"), (409, "MINUTE_NOT_BACKED_UP"), (409, "NO_BACKUP_DIR"), (409, "NOT_PROVEN"), (409, "OTHER_DIGEST_VERSION"), (503, "NODE_STOPPING")]),
+        get("/ops/apps/{app}/build", "builds::ops_build_status", Ops, "How the last build of an app's state went")
+            .about("On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. `404 NOT_FOUND` where none was asked for in the last day.")
+            .ok("#BuildStatus")
+            .errors(&[(404, "NOT_FOUND")]),
         post("/ops/apps/{app}/restore", "restore::ops_restore", Ops, "Restore an app from its sealed backup")
-            .about("Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.")
-            .json::<super::restore::RestoreBody>("{ backup?: string, recovery?: { file: string, key: string }, useBackupSecrets?: bool, operatorProof?: #OperatorProof }")
+            .about("Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. `built` names a state built on the receiving node (`POST /ops/apps/{app}/build`) instead of a backup, which is kept for a day; one that nothing proves (`-unproven` in its name, and so in what is signed) is refused `409 NOT_PROVEN` unless `unproven` is sent. The bytes of the app's files come from beside the backup, `{app}/segments` of `--backup-dir` or a node that serves them; `409 RECOVERY_SEGMENTS_MISSING` names what is nowhere. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.")
+            .json::<super::restore::RestoreBody>("{ backup?: string, recovery?: { file: string, key: string }, useBackupSecrets?: bool, built?: string, unproven?: bool, operatorProof?: #OperatorProof }")
             .ok("#AppRestored")
             .operator()
-            .errors(&[(400, "BAD_BACKUP"), (400, "BAD_RECOVERY_FILE"), (400, "BAD_RECOVERY_KEY"), (400, "BAD_REQUEST"), (400, "NOT_A_REPLICA_NODE"), (400, "UNATTESTED_RECOVERY_FILE"), (403, "FORBIDDEN"), (404, "BACKUP_NOT_FOUND"), (409, "APP_GROUP_CHANGED"), (409, "BACKUP_FROM_NEWER_RELEASE"), (409, "BUNDLE_GONE"), (409, "CONFLICT"), (409, "FEATURE_NOT_ACTIVE"), (409, "MOVE_IN_PROGRESS"), (409, "NO_BACKUP_DIR"), (409, "PRESENT_SECRETS_UNREACHABLE"), (409, "RECOVERY_SEGMENTS_MISSING"), (409, "UNKNOWN_BACKUP_FORMAT"), (409, "UPGRADE_PENDING"), (409, "OUTSIDE_LINEAGE"), (409, "LINEAGE_OLDER_RELEASE")]),
+            .errors(&[(400, "BAD_BACKUP"), (400, "BAD_RECOVERY_FILE"), (400, "BAD_RECOVERY_KEY"), (400, "BAD_REQUEST"), (400, "NOT_A_REPLICA_NODE"), (400, "UNATTESTED_RECOVERY_FILE"), (403, "FORBIDDEN"), (404, "BACKUP_NOT_FOUND"), (409, "APP_GROUP_CHANGED"), (409, "BACKUP_FROM_NEWER_RELEASE"), (409, "BUNDLE_GONE"), (409, "CONFLICT"), (409, "FEATURE_NOT_ACTIVE"), (409, "MOVE_IN_PROGRESS"), (409, "NOT_PROVEN"), (409, "NO_BACKUP_DIR"), (409, "PRESENT_SECRETS_UNREACHABLE"), (409, "NO_DISK_SPACE"), (409, "RECOVERY_SEGMENTS_MISSING"), (409, "UNKNOWN_BACKUP_FORMAT"), (409, "UPGRADE_PENDING"), (409, "OUTSIDE_LINEAGE"), (409, "LINEAGE_OLDER_RELEASE")]),
         post("/recover/holder", "restore::recover_holder", Anyone, "Bring an organization's or account's apps back from its recovery files")
             .about("Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher.")
             .json::<super::restore::RecoverHolderBody>("{ holder: string, slice: { file: string, key: string }, apps?: { file: string, key: string }[], code?: { file: string, key: string }[], operatorProof?: #OperatorProof }")
             .ok("#HolderRecovered")
             .operator()
-            .errors(&[(400, "BAD_RECOVERY_FILE"), (400, "BAD_RECOVERY_KEY"), (400, "BAD_REQUEST"), (400, "NOT_A_REPLICA_NODE"), (400, "TOO_MANY_FILES"), (400, "UNATTESTED_RECOVERY_FILE"), (409, "FEATURE_NOT_ACTIVE"), (409, "NO_BACKUP_DIR"), (409, "RECOVERY_SEGMENTS_MISSING"), (409, "UPGRADE_PENDING"), (409, "OUTSIDE_LINEAGE")]),
+            .errors(&[(400, "BAD_RECOVERY_FILE"), (400, "BAD_RECOVERY_KEY"), (400, "BAD_REQUEST"), (400, "NOT_A_REPLICA_NODE"), (400, "TOO_MANY_FILES"), (400, "UNATTESTED_RECOVERY_FILE"), (409, "FEATURE_NOT_ACTIVE"), (409, "NO_BACKUP_DIR"), (409, "NO_DISK_SPACE"), (409, "RECOVERY_SEGMENTS_MISSING"), (409, "UPGRADE_PENDING"), (409, "OUTSIDE_LINEAGE")]),
         get("/ops/recovery-files", "restore::ops_recovery_files", Ops, "The recovery files a node reads")
             .about("In `--recover-from`, else `--recovery-dir`, of `holder` (`operator`, the default; `org:<id>`; `account:<id>`): each file's name, its header as signed (JSON text) and the node's Ed25519 signature over `calimero.recovery-backup.v1\\0` and those bytes (hex), for the holder's device to check before it opens a key with its own.")
             .query::<super::restore::RecoveryFilesQuery>("{ holder?: string }")
@@ -4360,6 +4395,7 @@ mod tests {
         ("actions::", include_str!("actions.rs")),
         ("crate::consent_page::", include_str!("../consent_page.rs")),
         ("crate::account_page::", include_str!("../account_page.rs")),
+        ("builds::", include_str!("builds.rs")),
         ("restore::", include_str!("restore.rs")),
         ("jobs::", include_str!("jobs.rs")),
         ("job_receipt::", include_str!("job_receipt.rs")),
@@ -5124,7 +5160,9 @@ mod tests {
         for op in operations() {
             let (_, body) = handler(op.handler);
             let listed = op.codes();
-            for (status, code) in literal_codes(&body) {
+            let room = body.contains("logged_restore(");
+            let room = room.then(|| (409, "NO_DISK_SPACE".to_owned()));
+            for (status, code) in literal_codes(&body).into_iter().chain(room) {
                 let known = always.contains(&code.as_str())
                     || listed
                         .get(&status)
@@ -5199,7 +5237,9 @@ mod tests {
             super::super::calls::component_failure(4, status, error, timeout).expect("a failure")
         };
         let bundle = |code: &str| ApiError::bad_request(code, "m");
-        vec![
+        let mut built = crate::node::builds::refusals();
+        built.retain(|e| !e.details.is_null());
+        built.extend([
             confirm(),
             super::super::joint::needed(3, &["a".to_owned()].into(), 7),
             super::super::orgs::with_detail(confirm(), "apps", json!(["app"])),
@@ -5277,7 +5317,8 @@ mod tests {
                 "svc",
                 true,
             ),
-        ]
+        ]);
+        built
     }
 
     /// Each code's `details` is a value of the schema `ERROR_DETAILS` names for it, as the

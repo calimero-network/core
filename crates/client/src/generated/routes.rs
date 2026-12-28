@@ -2443,6 +2443,40 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Build the state an app had at a minute.
+    ///
+    /// `POST /ops/apps/{app}/build` (`ops_build`). Who: the ops token.
+    pub async fn build(
+        self,
+        app: &str,
+        minute: u64,
+        founding: Option<&str>,
+        unproven: Option<bool>,
+    ) -> Result<StateBuilt> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "minute", &minute)?;
+        route::put_some(&mut fields, "founding", founding)?;
+        route::put_some(&mut fields, "unproven", unproven)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("ops/apps/{}/build", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// How the last build of an app's state went.
+    ///
+    /// `GET /ops/apps/{app}/build` (`ops_build_status`). Who: the ops token.
+    pub async fn build_status(self, app: &str) -> Result<BuildStatus> {
+        let req = Request::new(
+            Method::GET,
+            format!("ops/apps/{}/build", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// The cluster's identity.
     ///
     /// `GET /ops/cluster` (`ops_cluster`). Who: the ops token.
@@ -3085,16 +3119,10 @@ impl Ops<'_> {
     pub async fn restore(
         self,
         app: &str,
-        backup: Option<&str>,
-        recovery: Option<OpsRestoreRequestRecovery>,
-        use_backup_secrets: Option<bool>,
+        body: OpsRestoreRequest,
         operator: Option<&OperatorSigner<'_>>,
     ) -> Result<AppRestored> {
-        let mut fields = Map::new();
-        route::put_some(&mut fields, "backup", backup)?;
-        route::put_some(&mut fields, "recovery", recovery)?;
-        route::put_some(&mut fields, "useBackupSecrets", use_backup_secrets)?;
-        let body = Value::Object(fields);
+        let body = route::value(&body)?;
         let req = Request::new(
             Method::POST,
             format!("ops/apps/{}/restore", route::segment(app)),

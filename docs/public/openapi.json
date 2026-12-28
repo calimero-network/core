@@ -58,8 +58,23 @@
     "APP_ERROR": {
       "$ref": "#/components/schemas/AppError"
     },
+    "APP_BETWEEN_GROUPS": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "BACKUP_FROM_NEWER_RELEASE": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "BACKUP_GAP": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "BAD_BACKUP": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
     "BAD_BUNDLE": {
       "$ref": "#/components/schemas/ServiceRefused"
+    },
+    "BUILD_IN_PROGRESS": {
+      "$ref": "#/components/schemas/BuildRefused"
     },
     "BYTES_UNAVAILABLE": {
       "$ref": "#/components/schemas/RetryAfter"
@@ -81,6 +96,18 @@
     },
     "FOLLOW_UP_FAILED": {
       "$ref": "#/components/schemas/FollowUpFailed"
+    },
+    "FOUNDING_NOT_CLEAR": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "MINUTE_NOT_BACKED_UP": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "NOT_PROVEN": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "OTHER_DIGEST_VERSION": {
+      "$ref": "#/components/schemas/BuildRefused"
     },
     "FILES_UNAVAILABLE": {
       "$ref": "#/components/schemas/RetryAfter"
@@ -21088,6 +21115,310 @@
         }
       }
     },
+    "/ops/apps/{app}/build": {
+      "post": {
+        "operationId": "ops_build",
+        "tags": [
+          "Ops"
+        ],
+        "x-calimero-group": "ops",
+        "summary": "Build the state an app had at a minute",
+        "description": "From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore { built }`.\n\n**Who:** the ops token.",
+        "security": [
+          {
+            "opsToken": []
+          }
+        ],
+        "x-calimero-who": "the ops token",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "minute": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "founding": {
+                    "type": "string"
+                  },
+                  "unproven": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "minute"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateBuilt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_BACKUP`; `BAD_REQUEST`: the request is malformed. `details` of `BAD_BACKUP`: a `BuildRefused`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_BACKUP",
+              "BAD_REQUEST"
+            ],
+            "x-calimero-details": {
+              "BAD_BACKUP": {
+                "$ref": "#/components/schemas/BuildRefused"
+              }
+            }
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          },
+          "404": {
+            "description": "`BACKUP_NOT_FOUND`; `NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BACKUP_NOT_FOUND",
+              "NOT_FOUND"
+            ]
+          },
+          "409": {
+            "description": "`APP_BETWEEN_GROUPS`; `BACKUP_FROM_NEWER_RELEASE`; `BACKUP_GAP`; `BUILD_IN_PROGRESS`; `BUILD_TOO_LARGE`; `BUILD_TOO_LONG`; `FOUNDING_NOT_CLEAR`; `MINUTE_NOT_BACKED_UP`; `NOT_PROVEN`; `NO_BACKUP_DIR`; `OTHER_DIGEST_VERSION`. `details` of `APP_BETWEEN_GROUPS`: a `BuildRefused`, `BACKUP_FROM_NEWER_RELEASE`: a `BuildRefused`, `BACKUP_GAP`: a `BuildRefused`, `BUILD_IN_PROGRESS`: a `BuildRefused`, `FOUNDING_NOT_CLEAR`: a `BuildRefused`, `MINUTE_NOT_BACKED_UP`: a `BuildRefused`, `NOT_PROVEN`: a `BuildRefused`, `OTHER_DIGEST_VERSION`: a `BuildRefused`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "APP_BETWEEN_GROUPS",
+              "BACKUP_FROM_NEWER_RELEASE",
+              "BACKUP_GAP",
+              "BUILD_IN_PROGRESS",
+              "BUILD_TOO_LARGE",
+              "BUILD_TOO_LONG",
+              "FOUNDING_NOT_CLEAR",
+              "MINUTE_NOT_BACKED_UP",
+              "NOT_PROVEN",
+              "NO_BACKUP_DIR",
+              "OTHER_DIGEST_VERSION"
+            ],
+            "x-calimero-details": {
+              "APP_BETWEEN_GROUPS": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "BACKUP_FROM_NEWER_RELEASE": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "BACKUP_GAP": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "BUILD_IN_PROGRESS": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "FOUNDING_NOT_CLEAR": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "MINUTE_NOT_BACKED_UP": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "NOT_PROVEN": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "OTHER_DIGEST_VERSION": {
+                "$ref": "#/components/schemas/BuildRefused"
+              }
+            }
+          },
+          "413": {
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "TOO_LARGE"
+            ]
+          },
+          "415": {
+            "description": "`UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNSUPPORTED_MEDIA_TYPE"
+            ]
+          },
+          "503": {
+            "description": "`NODE_STOPPING`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NODE_STOPPING"
+            ]
+          }
+        }
+      },
+      "get": {
+        "operationId": "ops_build_status",
+        "tags": [
+          "Ops"
+        ],
+        "x-calimero-group": "ops",
+        "summary": "How the last build of an app's state went",
+        "description": "On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. `404 NOT_FOUND` where none was asked for in the last day.\n\n**Who:** the ops token.",
+        "security": [
+          {
+            "opsToken": []
+          }
+        ],
+        "x-calimero-who": "the ops token",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          }
+        }
+      }
+    },
     "/ops/apps/{app}/replicas": {
       "post": {
         "operationId": "ops_set_replicas",
@@ -21290,7 +21621,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Restore an app from its sealed backup",
-        "description": "Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "description": "Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. `built` names a state built on the receiving node (`POST /ops/apps/{app}/build`) instead of a backup, which is kept for a day; one that nothing proves (`-unproven` in its name, and so in what is signed) is refused `409 NOT_PROVEN` unless `unproven` is sent. The bytes of the app's files come from beside the backup, `{app}/segments` of `--backup-dir` or a node that serves them; `409 RECOVERY_SEGMENTS_MISSING` names what is nowhere. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
         "security": [
           {
             "opsToken": []
@@ -21337,6 +21668,12 @@
                   "useBackupSecrets": {
                     "type": "boolean"
                   },
+                  "built": {
+                    "type": "string"
+                  },
+                  "unproven": {
+                    "type": "boolean"
+                  },
                   "operatorProof": {
                     "$ref": "#/components/schemas/OperatorProof"
                   }
@@ -21358,7 +21695,7 @@
             }
           },
           "400": {
-            "description": "`BAD_BACKUP`; `BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `NOT_A_REPLICA_NODE`; `UNATTESTED_RECOVERY_FILE`",
+            "description": "`BAD_BACKUP`; `BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `NOT_A_REPLICA_NODE`; `UNATTESTED_RECOVERY_FILE`. `details` of `BAD_BACKUP`: a `BuildRefused`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21373,7 +21710,12 @@
               "BAD_REQUEST",
               "NOT_A_REPLICA_NODE",
               "UNATTESTED_RECOVERY_FILE"
-            ]
+            ],
+            "x-calimero-details": {
+              "BAD_BACKUP": {
+                "$ref": "#/components/schemas/BuildRefused"
+              }
+            }
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -21416,7 +21758,7 @@
             ]
           },
           "409": {
-            "description": "`APP_GROUP_CHANGED`; `BACKUP_FROM_NEWER_RELEASE`; `BUNDLE_GONE`; `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `LINEAGE_OLDER_RELEASE`; `MOVE_IN_PROGRESS`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `PRESENT_SECRETS_UNREACHABLE`; `RECOVERY_SEGMENTS_MISSING`; `UNKNOWN_BACKUP_FORMAT`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
+            "description": "`APP_GROUP_CHANGED`; `BACKUP_FROM_NEWER_RELEASE`; `BUNDLE_GONE`; `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `LINEAGE_OLDER_RELEASE`; `MOVE_IN_PROGRESS`; `NOT_PROVEN`; `NO_BACKUP_DIR`; `NO_DISK_SPACE`; `OUTSIDE_LINEAGE`; `PRESENT_SECRETS_UNREACHABLE`; `RECOVERY_SEGMENTS_MISSING`; `UNKNOWN_BACKUP_FORMAT`; `UPGRADE_PENDING`. `details` of `BACKUP_FROM_NEWER_RELEASE`: a `BuildRefused`, `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `NOT_PROVEN`: a `BuildRefused`, `UPGRADE_PENDING`: a `UpgradePending`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21432,7 +21774,9 @@
               "FEATURE_NOT_ACTIVE",
               "LINEAGE_OLDER_RELEASE",
               "MOVE_IN_PROGRESS",
+              "NOT_PROVEN",
               "NO_BACKUP_DIR",
+              "NO_DISK_SPACE",
               "OUTSIDE_LINEAGE",
               "PRESENT_SECRETS_UNREACHABLE",
               "RECOVERY_SEGMENTS_MISSING",
@@ -21440,8 +21784,14 @@
               "UPGRADE_PENDING"
             ],
             "x-calimero-details": {
+              "BACKUP_FROM_NEWER_RELEASE": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
               "FEATURE_NOT_ACTIVE": {
                 "$ref": "#/components/schemas/FeatureNotActive"
+              },
+              "NOT_PROVEN": {
+                "$ref": "#/components/schemas/BuildRefused"
               },
               "UPGRADE_PENDING": {
                 "$ref": "#/components/schemas/UpgradePending"
@@ -37509,7 +37859,7 @@
             ]
           },
           "409": {
-            "description": "`FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `NO_DISK_SPACE`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37520,6 +37870,7 @@
             "x-calimero-codes": [
               "FEATURE_NOT_ACTIVE",
               "NO_BACKUP_DIR",
+              "NO_DISK_SPACE",
               "OUTSIDE_LINEAGE",
               "RECOVERY_SEGMENTS_MISSING",
               "UPGRADE_PENDING"
@@ -39528,6 +39879,216 @@
           "next"
         ],
         "description": "`GET /orgs/{org}/apps` and `GET /auth/apps`: a page of one approval scope's apps, with the scope's approved releases and the releases the cluster's nodes run."
+      },
+      "BuildStatus": {
+        "type": "object",
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "searching": {
+            "type": "boolean"
+          },
+          "minute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "endedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "built": {
+            "$ref": "#/components/schemas/StateBuilt"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "error": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "details": {
+                "description": "Free-form JSON: its shape is not this API's (see the description around it for whose it is)."
+              }
+            },
+            "required": [
+              "status",
+              "error",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "running",
+          "minute",
+          "startedAt"
+        ],
+        "description": "`GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it still looks through the backup files for what it needs (`searching`), the Unix minute asked for, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went)."
+      },
+      "StateBuilt": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "minute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "founding": {
+            "type": "string"
+          },
+          "group": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "term": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "index": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "asOf": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "laterIndex": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "proven": {
+            "type": "boolean"
+          },
+          "notProven": {
+            "type": "string",
+            "enum": [
+              "tooFew",
+              "replicasDiffer",
+              "noPack"
+            ]
+          },
+          "newestMinute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "namedUntil": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "holeAfter": {
+            "type": "boolean"
+          },
+          "packsFrom": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "voters": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "unread": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "why": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file",
+                "why"
+              ]
+            }
+          },
+          "moreUnread": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "missingSegments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "moreMissing": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "segmentsUnchecked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "sha256",
+          "minute",
+          "founding",
+          "group",
+          "term",
+          "index",
+          "at",
+          "asOf",
+          "proven",
+          "newestMinute",
+          "namedUntil",
+          "holeAfter",
+          "packsFrom",
+          "voters",
+          "unread",
+          "moreUnread",
+          "missingSegments",
+          "moreMissing"
+        ],
+        "description": "`POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore names, on the same node; `sha256` is of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied, as the files say (Unix seconds). `asOf`: up to when the state holds every entry (Unix seconds), at most the end of the minute: where it is before that, later entries of the minute may be missing. `laterIndex`: the last entry the files show to have come before the end of the minute, where the state lacks it. `proven`: a majority of the replicas agreed on this state; not that it is the newest. `notProven`: why it is not: too few replicas confirmed it (`tooFew`), they are known to have had different states (`replicasDiffer`), or no pack at hand names the app's log, so whether they differed is not known (`noPack`). `newestMinute`: the newest Unix minute of a pack at hand that reads, by the clock of the node that wrote it. `namedUntil`: by node, the last Unix minute in which its packs at hand tell of the app; what was found about the app after that is not known here. `holeAfter`: the backups show that the log went on after `index`, and the next entries are missing. `packsFrom`: the nodes whose packs of that minute were at hand; `voters`: the nodes that vote, by the proof the state was judged by (empty: there is none). A voter that is not in `packsFrom` may have known of later entries of that minute. `unread`: the first of the files that may be of the app and were not used, and why; `moreUnread`: how many more there are. `missingSegments`: the first of the segments of the state's files that are neither in this node's store nor in its backup directory, by their names in `segments/`; `moreMissing`: how many more there are. `segmentsUnchecked`: the build's time was over before they were looked for. A restore asks the other nodes for them, and is refused while one is not to be had."
       },
       "BackupWritten": {
         "type": "object",
@@ -45525,6 +46086,46 @@
           "next"
         ],
         "description": "`details` of a `409 PART_CONFLICT`, `409 PART_OUT_OF_ORDER` or `409 UPLOAD_INCOMPLETE`: the part the upload expects next."
+      },
+      "BuildRefused": {
+        "type": "object",
+        "properties": {
+          "nearest": {
+            "type": "object",
+            "properties": {
+              "before": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "after": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "before",
+              "after"
+            ]
+          },
+          "foundings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "building": {
+            "type": "string"
+          }
+        },
+        "description": "`details` of a refused `POST /ops/apps/{app}/build`: the `nearest` Unix minutes before and after that can be had (`null`: none found), the `foundings` whose files are at hand (`FOUNDING_NOT_CLEAR`), or the app that is being built (`BUILD_IN_PROGRESS`)."
       },
       "RetryAfter": {
         "type": "object",

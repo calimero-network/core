@@ -2233,7 +2233,7 @@ async fn written_while_a_restore_adds_the_replicas(taken: bool) {
         f.node(leader).stop_move_at(None, false);
         id
     };
-    let restored = (ops.ops()).restore(&f.app, None, None, None, Some(&common::operator_sign));
+    let restored = (ops.ops()).restore(&f.app, Default::default(), Some(&common::operator_sign));
     let (restored, id) = tokio::join!(restored, written);
     if taken {
         let _restored = restored.unwrap();

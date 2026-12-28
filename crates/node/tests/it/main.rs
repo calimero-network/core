@@ -45,6 +45,7 @@ mod backup_files;
 mod backup_status;
 mod backup_together;
 mod bench;
+mod builds;
 mod byte_caps;
 mod bytes_egress;
 mod cluster;

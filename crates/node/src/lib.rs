@@ -543,7 +543,8 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }
     }));
 
-    // Restore points no upgrade names any more, or past their undo window.
+    // Restore points no upgrade names any more, or past their undo window, and states built
+    // more than a day ago.
     let weak = Arc::downgrade(&node);
     let stop = shutdown.clone();
     drop(tokio::spawn(async move {
@@ -555,6 +556,12 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
             let Some(node) = weak.upgrade() else { return };
             node.sweep_kept_secrets(crate::node::KEPT_SECRETS_FOR).await;
             node.sweep_restore_points().await;
+            let swept = tokio::task::spawn_blocking(move || {
+                node.sweep_built(std::time::SystemTime::now());
+            });
+            if swept.await.is_err() {
+                warn!("the sweep of built states failed");
+            }
         }
     }));
 

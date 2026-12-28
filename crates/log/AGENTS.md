@@ -219,7 +219,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   Regression: `a_node_that_joins_after_a_replace_holds_the_replaced_state`.
 - `Replay` (`machine/replay.rs`) builds a group's state again from its entries in a store of its
   own: the same rows and digest at the same index. `sealed_file.rs` is a file of sealed frames.
-  No product path calls either yet.
+  The node's build of an app's state at a minute (`crates/node/src/backup/build.rs`) uses both.
 - Snapshots: files of sealed frames under `<data-dir>/snapshots`, streamed from a
   RocksDB snapshot (never the whole state in memory). openraft hands the network the
   whole snapshot (`RaftNetworkV2::full_snapshot`, its data `SnapshotData::File`: a lease on the

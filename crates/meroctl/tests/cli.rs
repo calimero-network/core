@@ -1217,6 +1217,26 @@ fn operator_and_deployments(scene: &Scene) {
         "{unknown}"
     );
 
+    // No node writes the files a minute is built from, and nothing was built here.
+    let refused = |args: &[&str]| {
+        let mut all = vec!["--ops-token", "ops-token", "ops"];
+        all.extend_from_slice(args);
+        alice.try_run(&all).unwrap_err()
+    };
+    let none = refused(&["build", &notes, "--minute", "2026-12-24T18:30:00Z"]);
+    assert!(none.contains("BACKUP_NOT_FOUND"), "{none}");
+    assert!(none.contains("nothing to build from"), "{none}");
+    let name = "00000000000000000001.9.x-unproven.snap";
+    let none = refused(&["restore", &notes, "--built", name, "--unproven"]);
+    assert!(
+        none.contains("among the states built on this node"),
+        "{none}"
+    );
+    let both = refused(&["restore", &notes, "--built", name, "--backup", name]);
+    assert!(both.contains("cannot be used with"), "{both}");
+    let no_time = refused(&["build", &notes, "--minute", "yesterday"]);
+    assert!(no_time.contains("RFC 3339"), "{no_time}");
+
     // network, attest.
     assert_eq!(alice.run(&["network", "status"])["ok"], true);
     let proven = alice.run(&["attest", "app", "notes"]);

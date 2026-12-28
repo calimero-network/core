@@ -403,6 +403,37 @@ class UploadedBackups(DeepCase):
         self.check(w, s)
 
 
+class StateOfAMinute(DeepCase):
+    name = "ops-build-minute"
+    area = "Ops"
+    since = "1.0.0-rc.48"
+    seeds = "an app, and a build of its state at a minute no node backed up, asked of each node"
+    verifies = ("each node refuses the build (`POST /ops/apps/{app}/build`), as nothing of that minute is in its "
+                "backup directory, and `GET` on the same path says so, also of a build asked for before the roll")
+
+    def _last(self, w, s, node):
+        last = ops(w, "GET", f"ops/apps/{s['app']}/build", node=node)
+        check(last["running"] is False and last["minute"] == 0, f"node {node}'s last build: {last}")
+        check(last["error"]["error"] in s["codes"], f"node {node}'s last build: {last}")
+
+    def populate(self, w):
+        # The second once nodes write full copies and packs.
+        s = {"app": person(w, "bente").deploy(kv_wasm(w, self.since), "build-minute"),
+             "codes": ["BACKUP_NOT_FOUND", "MINUTE_NOT_BACKED_UP"]}
+        self.exercise(w, s)
+        return s
+
+    def check(self, w, s):
+        for node in w.members():
+            self._last(w, s, node)
+
+    def exercise(self, w, s):
+        for node in w.members():
+            refused(s["codes"], lambda node=node: ops(w, "POST", f"ops/apps/{s['app']}/build", {"minute": 0}, node=node),
+                    f"node {node} builds a minute nobody backed up")
+            self._last(w, s, node)
+
+
 @case
 class ControlGroups(DeepCase):
     name = "ops-control-groups"
@@ -1162,3 +1193,6 @@ not_covered("Operations", "From which entry on a replica's state came from its l
             "nothing a client sees shows it, and a store of an earlier release says it is not known until the next "
             "install. `a_store_an_earlier_release_ran_on_does_not_say_where_its_state_came_from` "
             "(`crates/log/src/machine/installed.rs`) reads such a store on one build")
+not_covered("Ops", "The state of a minute, built and restored (`POST /ops/apps/{app}/build`, `ops restore --built`)",
+            "it needs full copies and packs, which no node writes yet. `tests/it/builds.rs` writes them from a running "
+            "cluster's log, and covers the build, its restore and a node that restarts on one build")

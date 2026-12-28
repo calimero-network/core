@@ -1147,6 +1147,20 @@ export function createRoutes(api: RouteClient) {
       backupKey: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_backup_key']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/ops/backup-key","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_backup_key']['responses'][200]['content']['application/json']>,
       /**
+       * Build the state an app had at a minute.
+       *
+       * `POST /ops/apps/{app}/build` (`ops_build`). **Who:** the ops token.
+       */
+      build: (args: operations['ops_build']['parameters']['path'] & operations['ops_build']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_build']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/ops/apps/{app}/build","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_build']['responses'][200]['content']['application/json']>,
+      /**
+       * How the last build of an app's state went.
+       *
+       * `GET /ops/apps/{app}/build` (`ops_build_status`). **Who:** the ops token.
+       */
+      buildStatus: (args: operations['ops_build_status']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_build_status']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/apps/{app}/build","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_build_status']['responses'][200]['content']['application/json']>,
+      /**
        * The cluster's identity.
        *
        * `GET /ops/cluster` (`ops_cluster`). **Who:** the ops token.
