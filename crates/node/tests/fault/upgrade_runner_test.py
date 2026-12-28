@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import io
+import json
 import sys
 import tarfile
 import tempfile
@@ -368,6 +369,29 @@ class WaitForBuild(unittest.TestCase):
     def test_a_build_that_never_ends_fails_the_run(self):
         with self.assertRaisesRegex(upgrade_path.Failed, "did not end within"):
             upgrade_path.wait_for_build(self.status(), timeout=0.1)
+
+
+class CarriedSession(unittest.TestCase):
+    def test_one_address_holds_the_session_also_after_a_command_that_failed(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "meroctl" / "sessions.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps({"u1": "first"}))
+
+            def cli(node, *args, home):
+                saved = json.loads(path.read_text())
+                self.assertEqual(list(saved), [f"u{node}"])
+                if node == 2:  # refreshed on the way, then refused
+                    path.write_text(json.dumps({"u2": "refreshed"}))
+                    raise rv2.CliError(args, "refused")
+                return saved
+
+            a = upgrade_path.Account.__new__(upgrade_path.Account)
+            a.home, a.c = Path(home), mock.Mock(cli=cli, url=lambda n: f"u{n}")
+            a.cli("whoami", node=1)
+            with self.assertRaises(rv2.CliError):
+                a.cli("whoami", node=2)
+            self.assertEqual(a.cli("whoami", node=3), {"u3": "refreshed"})
 
 
 class ViewRetry(unittest.TestCase):

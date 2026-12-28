@@ -1987,6 +1987,56 @@ async fn the_proxy_serves_the_api_as_plain_http() {
     cluster.stop().await;
 }
 
+/// A command whose session token the node no longer takes refreshes it and saves the new session
+/// at once, whatever the command then answers: the next command goes on with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_refreshed_during_a_command_is_the_next_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut attempt = 0;
+    let cluster = loop {
+        attempt += 1;
+        let origins = vec!["http://localhost:3000".into()];
+        let mut options = calimero_node::local::Options::new(1, free_base_port(), origins, None);
+        // Every refresh exchanges its token, so the one before is spent.
+        options.refresh_rotate_after = Duration::ZERO;
+        let state = dir.path().join(format!("cluster{attempt}"));
+        match calimero_node::local::start_on(&state, "ops-token", options).await {
+            Ok(c) => break c,
+            Err(e) if attempt < 5 && port_taken(&e) => continue,
+            Err(e) => panic!("the local cluster did not start: {e:?}"),
+        }
+    };
+    let url = cluster.urls[0].clone();
+    let root = dir.path().to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let alice = Meroctl {
+            home: root.join("alice"),
+        };
+        let pk = root.join("alice-passkey.json");
+        let _ = alice.run(&["node", "add", "local", &url, "--allow-mock"]);
+        let me = alice.run(&["login", "--dev-passkey", path(&pk), "--name", "alice"]);
+        for (command, answers) in [("auth/me", true), ("apps/none", false)] {
+            refuse_saved_token(&alice);
+            let answered = alice.try_run(&["raw", "get", command]);
+            assert_eq!(answered.is_ok(), answers, "{command}: {answered:?}");
+            assert_eq!(alice.run(&["whoami"])["accountId"], me["accountId"]);
+        }
+    })
+    .await
+    .unwrap();
+    cluster.stop().await;
+}
+
+/// Replace the saved session token with one no node takes; its refresh token stays.
+fn refuse_saved_token(person: &Meroctl) {
+    let file = person.home.join("meroctl/sessions.json");
+    let mut all: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for session in all.as_object_mut().unwrap().values_mut() {
+        session["sessionToken"] = json!("v2.none.none");
+    }
+    std::fs::write(&file, all.to_string()).unwrap();
+}
+
 /// `ops set-quotas` reads its JSON into the node's closed quota body: a key the
 /// body does not list (a typo) is refused here, naming it, before anything is
 /// sent, rather than dropped and the rest applied. No node listens at the URL,
