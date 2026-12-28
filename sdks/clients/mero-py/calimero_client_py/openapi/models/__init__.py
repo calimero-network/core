@@ -735,6 +735,7 @@ from .sign_up_set_body import SignUpSetBody
 from .sign_up_state import SignUpState
 from .signed_job_receipt import SignedJobReceipt
 from .state_built import StateBuilt
+from .state_built_not_proven import StateBuiltNotProven
 from .state_built_unread_item import StateBuiltUnreadItem
 from .system_recovered import SystemRecovered
 from .team import Team
@@ -1535,6 +1536,7 @@ __all__ = (
     "SignUpSetBody",
     "SignUpState",
     "StateBuilt",
+    "StateBuiltNotProven",
     "StateBuiltUnreadItem",
     "SystemRecovered",
     "Team",

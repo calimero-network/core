@@ -9,17 +9,21 @@ use std::ops::RangeInclusive;
 
 use calimero_log::types::LogId;
 use calimero_log::{DigestAt, NodeId, StateDigest};
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::build::PIECES;
 use super::copy::CopyManifest;
-use super::pack::{Doubt, History, Piece, Proof, Row, PACK_SUFFIX};
+use super::pack::{Doubt, History, Piece, Proof, Proving, Row, PACK_SUFFIX};
 use crate::node::proof::majority;
 
 /// How far a copy's proof may stand after it: replicas record a digest every 16 entries.
 const PROOF_WITHIN: u64 = calimero_log::digest::DIGEST_EVERY;
 /// How many minutes on each side are tried for the nearest that can be had: two weeks of them.
 const NEAR_TRIED: usize = 14 * 24 * 60;
+/// How much of the time up to a minute's end may be unaccounted for, in seconds: that of the pack of
+/// the minute itself, and of one before it.
+const MAY_LACK: u64 = 120;
 
 /// A full copy at hand.
 #[derive(Clone, Debug)]
@@ -65,12 +69,18 @@ pub struct Plan {
     pub checks: Vec<DigestAt>,
     /// Whether they prove the state at `end`; if not, the caller accepted that.
     pub proven: bool,
+    /// Why it is not proven, if it is not.
+    pub not_proven: Option<Unproven>,
     /// The entry, up to `end`, at which they prove the copy it starts from.
     pub proven_at: Option<u64>,
     /// What every pack at hand with a piece that ends at `end` says the state is there.
     pub at_end: Vec<(String, StateDigest)>,
-    /// When the entry at `end` was applied, Unix seconds, if a file at hand says it.
-    pub end_at: Option<u64>,
+    /// When the entry at `end` was applied, Unix seconds: the latest a file at hand says.
+    pub end_at: u64,
+    /// Up to when the state holds every entry, Unix seconds: at most the end of the minute.
+    pub as_of: u64,
+    /// The last entry known to have come before the end of the minute, if that is after `end`.
+    pub later: Option<u64>,
     /// The nodes whose packs of the minute are at hand and name the app.
     pub packs_of: BTreeSet<NodeId>,
     /// The voters named by the proof that `end` is judged by, if there is one.
@@ -80,6 +90,18 @@ pub struct Plan {
     /// Whether anything at hand is of the log after `end` and no piece goes on from it: entries
     /// between are missing, and may be of this minute.
     pub hole_after: bool,
+}
+
+/// Why nothing proves a state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "camelCase")]
+pub enum Unproven {
+    #[error("too few replicas confirmed the state of that minute, and none is known to differ")]
+    TooFew,
+    #[error("the replicas are known to have had different states in that minute")]
+    ReplicasDiffer,
+    #[error("no pack at hand names the app's log, so whether its replicas differed is not known")]
+    NoPack,
 }
 
 /// Why an app cannot be brought back to a minute from what is at hand.
@@ -105,8 +127,8 @@ pub enum Refusal {
     BetweenGroups(Near),
     #[error("entries after index {after} are missing; {near}")]
     Gap { after: u64, near: Near },
-    #[error("nothing proves the state of that minute; {0}")]
-    NotProven(Near),
+    #[error("{why}; {near}")]
+    NotProven { why: Unproven, near: Near },
     #[error(
         "the state's digest is taken as version {version}, and this release takes another; {near}"
     )]
@@ -124,7 +146,7 @@ impl Refusal {
             Self::NotNamed(_) | Self::FurtherBefore { .. } => "MINUTE_NOT_BACKED_UP",
             Self::BetweenGroups(_) => "APP_BETWEEN_GROUPS",
             Self::Gap { .. } => "BACKUP_GAP",
-            Self::NotProven(_) => "NOT_PROVEN",
+            Self::NotProven { .. } => "NOT_PROVEN",
             Self::OtherDigestVersion { .. } => "OTHER_DIGEST_VERSION",
             Self::Contradiction { .. } => "BAD_BACKUP",
         }
@@ -137,7 +159,7 @@ impl Refusal {
             Self::None | Self::Foundings(_) => None,
             Self::NotNamed(near)
             | Self::BetweenGroups(near)
-            | Self::NotProven(near)
+            | Self::NotProven { near, .. }
             | Self::FurtherBefore { near, .. }
             | Self::Gap { near, .. }
             | Self::OtherDigestVersion { near, .. }
@@ -188,28 +210,32 @@ pub struct Backups {
 }
 
 impl Backups {
-    /// `known`: what is known of differences beside the rows; the latest word on a log takes away the
-    /// proofs that no longer count. `digest_version`: the one this release takes.
+    /// `known`: what is known of differences beside the rows, `None` for none; the latest word on a
+    /// log takes away the proofs that no longer count, and without any word none does.
+    /// `digest_version`: the one this release takes.
     #[must_use]
     pub fn new(
         mut copies: Vec<CopyAt>,
         mut rows: Vec<RowAt>,
-        known: &[(History, Doubt)],
+        known: &[(History, Option<Doubt>)],
         digest_version: u32,
     ) -> Self {
-        let mut doubts = BTreeMap::<History, Doubt>::new();
-        let said = rows.iter().filter_map(|r| Some((&r.row.of, r.row.doubt?)));
+        let mut doubts = BTreeMap::<History, Option<Doubt>>::new();
+        let said = rows.iter().map(|r| (&r.row.of, r.row.doubt));
         for (of, doubt) in said.chain(known.iter().map(|(of, d)| (of, *d))) {
-            let latest = doubts.entry(of.clone()).or_insert(doubt);
-            *latest = latest.and(doubt);
+            let latest = doubts.entry(of.clone()).or_default();
+            *latest = latest.map_or(doubt, |l| Some(doubt.map_or(l, |d| l.and(d))));
         }
-        let voided =
-            |of: &History, proof: &mut Proof| doubts.get(of).is_some_and(|d| d.voids(proof));
+        let voided = |of: &History, proof: &mut Proof| {
+            (doubts.get(of)).is_none_or(|latest| latest.is_some_and(|d| d.voids(proof)))
+        };
         for c in &mut copies {
             let _voided = c.proof.take_if(|p| voided(&c.manifest.of, p));
         }
         for RowAt { row, .. } in &mut rows {
-            let _voided = row.proof.take_if(|p| voided(&row.of, p));
+            if row.proof.take_if(|p| voided(&row.of, p)).is_some() {
+                row.proving = Proving::Differ;
+            }
         }
         Self {
             copies,
@@ -379,6 +405,9 @@ struct Way<'b, 'a> {
     log: &'b Log<'a>,
     chain: &'b Chain<'a>,
     end: LogId,
+    end_at: u64,
+    as_of: u64,
+    later: Option<u64>,
     pieces: usize,
     proof: Option<u64>,
     from_proven: bool,
@@ -390,6 +419,116 @@ type Reached = (u64, Option<LogId>);
 /// What a file names: its minute, a group, whether that may go on, its last entry, and the file.
 type Named<'a> = (u64, u64, bool, Option<LogId>, &'a str);
 
+/// What the files at hand say of an entry a log, or a piece or copy of it, ended with.
+#[derive(Default)]
+struct Known<'a> {
+    /// When it was applied: the latest any of them says, so that it counts for no minute too early.
+    at: u64,
+    /// The latest time up to which nothing came after it.
+    confirmed: Option<u64>,
+    /// The minutes of those that name it, and of those that call it the end, each with a file.
+    named: BTreeMap<u64, &'a str>,
+    said: BTreeMap<u64, &'a str>,
+}
+
+/// The entries of one log that are known as such an end.
+#[derive(Default)]
+struct Ends<'a> {
+    all: BTreeMap<LogId, Known<'a>>,
+    /// The confirmed ones by the time they were applied, each later than all before it.
+    confirmed: Vec<(u64, LogId)>,
+    /// The index of any of them, in the same way.
+    applied: Vec<(u64, u64)>,
+    /// The index an incomplete row calls committed, by its minute, in the same way.
+    open: Vec<(u64, u64)>,
+    /// The last index a row names whose writer found that the replicas differ.
+    differ: Option<u64>,
+}
+
+impl<'a> Ends<'a> {
+    fn name(&mut self, end: LogId, at: u64, minute: u64, file: &'a str) -> &mut Known<'a> {
+        let known = self.all.entry(end).or_default();
+        known.at = known.at.max(at);
+        let by = known.named.entry(minute).or_insert(file);
+        *by = (*by).max(file);
+        known
+    }
+
+    fn say(&mut self, end: LogId, confirmed: u64, minute: u64, file: &'a str) {
+        let known = self.all.entry(end).or_default();
+        known.confirmed = known.confirmed.max(Some(confirmed));
+        let by = known.said.entry(minute).or_insert(file);
+        *by = (*by).max(file);
+    }
+
+    fn add(&mut self, r: &'a RowAt) {
+        for p in &r.row.pieces {
+            let _known = self.name(p.last, p.end.at, r.minute, &r.pack);
+        }
+        let Some(committed) = r.row.committed else {
+            return;
+        };
+        match (r.row.at, r.row.confirmed_at) {
+            (Some(at), Some(confirmed)) if r.row.complete => {
+                let _known = self.name(committed, at, r.minute, &r.pack);
+                self.say(committed, confirmed, r.minute, &r.pack);
+            }
+            _ => self.open.push((r.minute, committed.index)),
+        }
+        if r.row.proving == Proving::Differ {
+            self.differ = self.differ.max(Some(committed.index));
+        }
+    }
+
+    fn sort(&mut self) {
+        let confirmed = self.all.iter().filter(|(_, k)| k.confirmed.is_some());
+        self.confirmed = rising(confirmed.map(|(end, k)| (k.at, *end)).collect());
+        let applied = self.all.iter().map(|(end, k)| (k.at, end.index));
+        self.applied = rising(applied.collect());
+        self.open = rising(std::mem::take(&mut self.open));
+    }
+
+    /// The index of the last entry known to have come by the end of `minute`, and when the first
+    /// after `end` did at the latest, if there is any after it.
+    fn after(&self, end: u64, minute: u64) -> Option<(u64, u64)> {
+        let of = |all: &[(u64, u64)], to: u64| {
+            let all = &all[..all.partition_point(|(at, _)| *at < to)];
+            let first = all.get(all.partition_point(|(_, index)| *index <= end))?;
+            Some((all.last()?.1, first.0))
+        };
+        let applied = of(&self.applied, end_of_minute(minute));
+        let open = of(&self.open, minute.saturating_add(1));
+        let open = open.map(|(last, minute)| (last, minute.saturating_mul(60)));
+        let both = applied.into_iter().chain(open);
+        both.reduce(|a, b| (a.0.max(b.0), a.1.min(b.1)))
+    }
+}
+
+/// Of `all`, by their first part, those whose second is greater than that of any before.
+fn rising<T: Ord + Copy>(mut all: Vec<(u64, T)>) -> Vec<(u64, T)> {
+    all.sort_unstable();
+    let mut most = None;
+    all.retain(|(_, of)| {
+        let more = most.is_none_or(|most| *of > most);
+        most = most.max(Some(*of));
+        more
+    });
+    all
+}
+
+fn end_of_minute(minute: u64) -> u64 {
+    minute.saturating_add(1).saturating_mul(60)
+}
+
+/// The last entry of a minute that is confirmed as an end, and what is known beside it.
+struct End<'b, 'a> {
+    of: &'a History,
+    ends: &'b Ends<'a>,
+    last: LogId,
+    /// Up to when nothing came after it, at most the end of the minute.
+    as_of: u64,
+}
+
 /// The backups of one founding in the order they are looked for, so that trying a minute costs a
 /// few look-ups: a refusal tries many.
 struct Founded<'a> {
@@ -397,6 +536,7 @@ struct Founded<'a> {
     stopping: &'a CancellationToken,
     logs: BTreeMap<&'a History, Log<'a>>,
     minutes: BTreeMap<u64, Vec<&'a RowAt>>,
+    ends: BTreeMap<&'a History, Ends<'a>>,
     /// The minutes in which a newer group, or a later entry, was named than in any before, and by
     /// which file.
     reached: BTreeMap<u64, (Reached, &'a str)>,
@@ -412,12 +552,14 @@ impl<'a> Founded<'a> {
     fn new(all: &'a Backups, founding: &str, stopping: &'a CancellationToken) -> Self {
         let mut logs = BTreeMap::<&History, Log<'a>>::new();
         let mut minutes = BTreeMap::<u64, Vec<_>>::new();
+        let mut all_ends = BTreeMap::<&History, Ends<'a>>::new();
         let proof = |p: &Proof| {
             (p.digest_version == all.digest_version && majority(&p.voters, &p.agreed))
                 .then_some(p.at)
         };
         for row in all.rows.iter().filter(|r| r.row.of.founding == founding) {
             minutes.entry(row.minute).or_default().push(row);
+            all_ends.entry(&row.row.of).or_default().add(row);
             let log = logs.entry(&row.row.of).or_default();
             log.last = (log.last).max(row.row.committed.map_or(0, |c| c.index));
             let used = !all.aside.contains(&row.pack);
@@ -430,6 +572,14 @@ impl<'a> Founded<'a> {
         for copy in (all.copies.iter()).filter(|c| c.manifest.of.founding == founding) {
             let log = logs.entry(&copy.manifest.of).or_default();
             log.last = log.last.max(copy.manifest.last.index);
+            let (m, ends) = (
+                &copy.manifest,
+                all_ends.entry(&copy.manifest.of).or_default(),
+            );
+            let _known = ends.name(m.last, m.at, m.at / 60, &copy.name);
+            if let Some(at) = m.confirmed_at {
+                ends.say(m.last, at, at / 60, &copy.name);
+            }
             log.proofs.extend(copy.proof.as_ref().and_then(proof));
             log.chains.push(Chain {
                 copy,
@@ -438,6 +588,7 @@ impl<'a> Founded<'a> {
                 other_digest: None,
             });
         }
+        all_ends.values_mut().for_each(Ends::sort);
         for log in logs.values_mut() {
             log.pieces.sort_by_key(|p| p.what.first.index);
             let ends = log.pieces.iter().map(|p| p.what.last.index);
@@ -524,38 +675,93 @@ impl<'a> Founded<'a> {
             stopping,
             logs,
             minutes,
+            ends: all_ends,
             reached,
             ended,
             crossed,
         }
     }
 
+    /// The way to the last confirmed end of `minute`, or to a later entry a file shows to be of it.
+    /// A proven state comes before a later one.
     fn way_to(&self, minute: u64, unproven: bool) -> Result<Way<'_, 'a>, Refusal> {
-        let (of, end) = self.end_of(minute)?;
-        let chains = self.logs.get(of).into_iter().flat_map(|log| &log.chains);
+        let end = self.end_of(minute)?;
+        let until = end_of_minute(minute);
+        let after = end.ends.all.range((Excluded(end.last), Unbounded));
+        // Most minutes have none, and what comes after them is long.
+        let any = end.ends.after(end.last.index, minute).is_some();
+        let after = after.rev().take_while(|_| any);
+        let after = after.filter(|(e, k)| k.at < until && up_to(end.last, **e));
+        let after = after.map(|(e, _)| *e);
+        let after = after.filter(|e| self.in_order(minute, end.of, *e).is_ok());
+        let mut accepted = None;
+        let mut refused = Refusal::None;
+        for last in after.chain([end.last]) {
+            match self.way_at(minute, &end, last) {
+                Ok(way) if way.proven => return Ok(way),
+                Ok(way) => accepted = accepted.or(Some(way)),
+                Err(why) => refused = why,
+            }
+        }
+        let Some(way) = accepted else {
+            return Err(refused);
+        };
+        if unproven {
+            return Ok(way);
+        }
+        let (why, near) = (self.unproven(end.of, end.last), Near::default());
+        Err(Refusal::NotProven { why, near })
+    }
+
+    fn unproven(&self, of: &History, end: LogId) -> Unproven {
+        if self.ends[of].differ >= Some(end.index) {
+            Unproven::ReplicasDiffer
+        } else if self.all.rows.iter().any(|r| r.row.of == *of) {
+            Unproven::TooFew
+        } else {
+            Unproven::NoPack
+        }
+    }
+
+    fn way_at<'b>(
+        &'b self,
+        minute: u64,
+        end: &End<'b, 'a>,
+        last: LogId,
+    ) -> Result<Way<'b, 'a>, Refusal> {
+        let chains = self
+            .logs
+            .get(end.of)
+            .into_iter()
+            .flat_map(|log| &log.chains);
         let mut best: Option<Result<Way<'_, 'a>, Refusal>> = None;
         // The newest copy that gives a proven state; without one, the newest proven copy, whose
         // replay shows which writer is wrong; then the newest that gives any.
         let rank = |way: &Result<Way<'_, 'a>, Refusal>| {
             way.as_ref().map_or(0, |w| 1 + u8::from(w.from_proven))
         };
-        for chain in chains.filter(|c| up_to(c.copy.manifest.last, end)) {
-            let way = self.way_from(of, chain, end);
-            if way.as_ref().is_ok_and(|w| w.proven) {
-                return way;
-            }
-            if best.as_ref().is_none_or(|b| rank(&way) > rank(b)) {
+        for chain in chains.filter(|c| up_to(c.copy.manifest.last, last)) {
+            let way = self.way_from(end.of, chain, last);
+            let proven = way.as_ref().is_ok_and(|w| w.proven);
+            if best.as_ref().is_none_or(|b| proven || rank(&way) > rank(b)) {
                 best = Some(way);
+            }
+            if proven {
+                break;
             }
         }
         let way = best.unwrap_or(Err(Refusal::Gap {
             after: 0,
             near: Near::default(),
         }))?;
-        if !unproven {
-            return Err(Refusal::NotProven(Near::default()));
-        }
-        Ok(way)
+        // Nothing is said to be whole past an entry that came after the confirmed end.
+        let (_, came) = end.ends.after(end.last.index, minute).unzip();
+        Ok(Way {
+            end_at: end.ends.all.get(&last).map_or(0, |k| k.at),
+            as_of: came.map_or(end.as_of, |at| end.as_of.min(at)),
+            later: end.ends.after(last.index, minute).map(|(last, _)| last),
+            ..way
+        })
     }
 
     fn way_from<'b>(
@@ -598,6 +804,9 @@ impl<'a> Founded<'a> {
             log,
             chain,
             end,
+            end_at: 0,
+            as_of: 0,
+            later: None,
             pieces,
             proof,
             from_proven,
@@ -613,8 +822,6 @@ impl<'a> Founded<'a> {
         let checks: Vec<_> = checks.copied().collect();
         let ends_there = || log.pieces.iter().filter(|p| p.what.last == end);
         let same = |p: &&PieceAt<'_>| p.what.end.digest_version == self.all.digest_version;
-        let copies = log.chains.iter().map(|c| &c.copy.manifest);
-        let copied_at = copies.filter(|m| m.last == end).map(|m| m.at);
         let of = &copy.manifest.of;
         let packs = self.minutes.get(&minute).into_iter().flatten();
         let rows = self.minutes.values().flatten().filter(|r| r.row.of == *of);
@@ -639,51 +846,62 @@ impl<'a> Founded<'a> {
             voters: voters.flat_map(|p| &p.voters).flatten().copied().collect(),
             checks,
             proven: way.proven,
+            not_proven: (!way.proven).then(|| self.unproven(of, end)),
             proven_at: way.chain.proven_at.filter(|_| way.from_proven),
             at_end: ends_there()
                 .filter(same)
                 .map(|p| (p.row.pack.clone(), p.what.end.digest))
                 .collect(),
-            end_at: ends_there().map(|p| p.what.end.at).chain(copied_at).min(),
+            end_at: way.end_at,
+            as_of: way.as_of,
+            later: way.later,
             newest: self.minutes.keys().next_back().copied().unwrap_or(minute),
             hole_after: log.last > end.index && log.next(end).is_none(),
         }
     }
 
-    /// Where the app's log ended in `minute`, and which log that was: of an app that moved to
-    /// another group, the newer one's.
-    fn end_of(&self, minute: u64) -> Result<(&'a History, LogId), Refusal> {
+    /// The last entry of `minute` that is confirmed as an end, by the time it was applied and not by
+    /// the minute a file is named for. Of an app that moved to another group, the newer one's.
+    fn end_of(&self, minute: u64) -> Result<End<'_, 'a>, Refusal> {
+        let not_named = || Refusal::NotNamed(Near::default());
         let rows = self.minutes.get(&minute).map_or(&[][..], Vec::as_slice);
-        let mut found: Option<(&History, LogId, &str)> = None;
-        for r in rows.iter().filter(|r| r.row.complete) {
-            let Some(committed) = r.row.committed else {
-                return Err(contradiction("a complete log without an end"));
-            };
-            if r.row.pieces.last().is_some_and(|p| p.last != committed) {
-                return Err(contradiction("a complete log whose piece ends elsewhere"));
-            }
-            found = match found {
-                Some((of, ..)) if of.group > r.row.of.group => found,
-                Some((of, end, pack)) if of.group == r.row.of.group => {
-                    if !up_to(end, committed) && !up_to(committed, end) {
-                        return Err(contradiction("two ends of one log"));
-                    }
-                    let (end, pack) = (end, pack).max((committed, &r.pack));
-                    Some((of, end, pack))
-                }
-                _ => Some((&r.row.of, committed, &r.pack)),
-            };
+        one_end(rows)?;
+        let until = end_of_minute(minute);
+        let ends = self.ends.iter().filter_map(|(of, ends)| {
+            let before = ends.confirmed.partition_point(|(at, _)| *at < until);
+            let (_, last) = ends.confirmed.get(before.checked_sub(1)?)?;
+            Some((*of, ends, *last))
+        });
+        let (of, ends, last) = ends.max_by_key(|(of, ..)| of.group).ok_or_else(not_named)?;
+        // Another node saw the app in a newer group by then, and not where that one ended.
+        if (rows.iter()).any(|r| !r.row.complete && r.row.of.group > of.group) {
+            return Err(not_named());
         }
-        let (of, end, pack) = found.ok_or(Refusal::NotNamed(Near::default()))?;
-        // Another node saw the app go on in that minute, and not where to.
-        let goes_on = |r: &&RowAt| {
-            let past = r.row.committed.is_some_and(|c| !up_to(c, end));
-            r.row.of.group > of.group || (r.row.of.group == of.group && past)
+        self.in_order(minute, of, last)?;
+        let confirmed = ends.all.get(&last).and_then(|k| k.confirmed);
+        let as_of = confirmed.ok_or_else(not_named)?.min(until);
+        if as_of < until.saturating_sub(MAY_LACK) {
+            return Err(not_named());
+        }
+        Ok(End {
+            of,
+            ends,
+            last,
+            as_of,
+        })
+    }
+
+    /// Refuses `end` for `minute` where the minutes of two files and what they name are not in one
+    /// order: the clock of one of them was wrong.
+    fn in_order(&self, minute: u64, of: &'a History, end: LogId) -> Result<(), Refusal> {
+        let known = self.ends.get(of).and_then(|ends| ends.all.get(&end));
+        let last = |by: Option<&BTreeMap<u64, &'a str>>| {
+            let by = by.and_then(|by| by.range(..=minute).next_back().or(by.first_key_value()));
+            by.map_or((minute, ""), |(at, file)| (minute.min(*at), *file))
         };
-        if rows.iter().copied().any(|r| !r.row.complete && goes_on(&r)) {
-            return Err(Refusal::NotNamed(Near::default()));
-        }
-        let before = self.reached.range(..minute).next_back();
+        let (said, pack) = last(known.map(|k| &k.said));
+        let (named, by) = last(known.map(|k| &k.named));
+        let before = self.reached.range(..said).next_back();
         let own = (of.group, Some(end));
         let before = before.filter(|(_, (at, _))| *at > own);
         // In the minute itself only a newer group counts: a copy may be of after the packs' end.
@@ -691,25 +909,26 @@ impl<'a> Founded<'a> {
         let after = self.ended.get(&of.group);
         let mut after = after
             .into_iter()
-            .flat_map(|ends| ends.range((Excluded(minute), Unbounded)));
+            .flat_map(|ends| ends.range((Excluded(named), Unbounded)));
         let after = after.next().filter(|(_, (at, _))| *at < end);
         let mut crossed = self.crossed.iter();
         let crossed = crossed.find(|(minutes, ..)| minutes.contains(&minute));
         let further = before.map(|(_, by)| by).or(within);
         let further = further.map(|(_, file)| (*file, pack));
-        let further = further.or(after.map(|(_, (_, file))| (pack, *file)));
-        if let Some((file, than)) = further.or(crossed.map(|(_, new, old)| (*new, *old))) {
-            let place = |name: &str| {
-                let is_pack = name.ends_with(PACK_SUFFIX);
-                format!("{}/{name}", if is_pack { PIECES } else { &of.app }).into()
-            };
-            return Err(Refusal::FurtherBefore {
-                file: place(file),
-                than: place(than),
-                near: Near::default(),
-            });
-        }
-        Ok((of, end))
+        let further = further.or(after.map(|(_, (_, file))| (by, *file)));
+        let further = further.or(crossed.map(|(_, new, old)| (*new, *old)));
+        let Some((file, than)) = further else {
+            return Ok(());
+        };
+        let place = |name: &str| {
+            let is_pack = name.ends_with(PACK_SUFFIX);
+            format!("{}/{name}", if is_pack { PIECES } else { &of.app }).into()
+        };
+        Err(Refusal::FurtherBefore {
+            file: place(file),
+            than: place(than),
+            near: Near::default(),
+        })
     }
 
     /// `why`, with the nearest minutes that can be had instead.
@@ -733,18 +952,37 @@ impl<'a> Founded<'a> {
                 Refusal::OtherDigestVersion { version, near }
             }
             Refusal::Contradiction { what, .. } => Refusal::Contradiction { what, near },
-            Refusal::NotProven(_) => Refusal::NotProven(near),
+            Refusal::NotProven { why, .. } => Refusal::NotProven { why, near },
             Refusal::None | Refusal::Foundings(_) | Refusal::BetweenGroups(_) => why,
         }
     }
 
     /// Whether the app ran in another log before and after.
     fn moved(&self, near: Near) -> bool {
-        let group = |m: Option<u64>| Some(self.end_of(m?).ok()?.0.group);
+        let group = |m: Option<u64>| Some(self.end_of(m?).ok()?.of.group);
         group(near.before)
             .zip(group(near.after))
             .is_some_and(|(b, a)| b != a)
     }
+}
+
+/// Refuses rows of one minute that contradict themselves or each other about where a log ended.
+fn one_end(rows: &[&RowAt]) -> Result<(), Refusal> {
+    let mut found = BTreeMap::<&History, LogId>::new();
+    for r in rows.iter().filter(|r| r.row.complete) {
+        let Some(committed) = r.row.committed else {
+            return Err(contradiction("a complete log without an end"));
+        };
+        if r.row.pieces.last().is_some_and(|p| p.last != committed) {
+            return Err(contradiction("a complete log whose piece ends elsewhere"));
+        }
+        let end = found.entry(&r.row.of).or_insert(committed);
+        if !up_to(*end, committed) && !up_to(committed, *end) {
+            return Err(contradiction("two ends of one log"));
+        }
+        *end = committed.max(*end);
+    }
+    Ok(())
 }
 
 fn contradiction(what: &'static str) -> Refusal {

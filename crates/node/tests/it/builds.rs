@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Error, Request};
 use calimero_log::machine::replay::REPLAY_MEMORY;
-use calimero_log::types::Entry;
+use calimero_log::types::{Entry, LogId};
 use calimero_log::{DigestAt, NodeId, Replay, StateDigest, DIGEST_VERSION};
 use calimero_node::app::AppMachine;
 use calimero_node::backup::build::PIECES;
@@ -26,11 +26,11 @@ use crate::harness::{self, kv_wasm};
 
 const FOUNDING: &str = "f0";
 /// Replicas record the digest of their state every so many entries.
-const EVERY: u64 = calimero_log::digest::DIGEST_EVERY;
+pub(crate) const EVERY: u64 = calimero_log::digest::DIGEST_EVERY;
 
 const KEYS: [&str; 5] = ["k0", "k1", "k2", "k3", "k4"];
 
-type Rows = Vec<(Vec<u8>, Vec<u8>)>;
+pub(crate) type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 
 async fn deploy(cl: &Client, name: &str) -> String {
     let bundle = cl.packages().bundle_put(kv_wasm()).await.unwrap().hash;
@@ -183,80 +183,201 @@ impl Log {
     /// Writes the full copy at `index` into `dir`, proven at the next entry with a digest, if the
     /// log goes that far.
     fn copy(&self, dir: &Path, index: u64) -> String {
-        let rows = &self.rows[Self::n(index)];
-        let manifest = CopyManifest {
-            format: 2,
-            merod: calimero_node::RELEASE_VERSION.into(),
-            release: "test".into(),
-            node: 1,
-            of: self.of.clone(),
-            last: self.entries[Self::n(index)].log_id,
-            digest: self.digests[Self::n(index)],
-            digest_version: DIGEST_VERSION,
-            state_bytes: 0,
-            state_rows: 0,
-            at: 1,
-            confirmed_at: None,
-            file_bytes: 0,
-            sha256: String::new(),
-            needed_to_read: Vec::new(),
+        let state = At {
+            id: self.entries[Self::n(index)].log_id,
+            rows: self.rows[Self::n(index)].clone(),
         };
-        let name = copy::write(dir, &self.key, manifest, |out| {
-            rows.iter().try_for_each(|(k, v)| out.row(k, v))
-        })
-        .unwrap();
-        let own = calimero_node::RELEASE_VERSION;
-        let copy = Copy::find(dir, &self.key, &self.of.app, &name, own).unwrap();
         let proven_at = index.next_multiple_of(EVERY);
-        if Self::n(proven_at) < self.entries.len() {
-            copy.put_proof(&self.key, &self.proof(proven_at)).unwrap();
-        }
-        name
+        let proof = (Self::n(proven_at) < self.entries.len()).then(|| self.proof(proven_at));
+        write_copy(dir, &self.key, &self.of, &state, 1, proof)
     }
 
     /// Writes the pack of `minute` into `dir`: the entries `from` to `to`, which was the last.
     fn pack(&self, dir: &Path, minute: u64, (from, to): (u64, u64), says: Says) {
-        let id = |index: u64| self.entries[Self::n(index)].log_id;
-        let digest = |index: u64| self.digests[Self::n(index)];
-        let name = format!("{minute}.1.0000000000000000.pack");
-        let merod = says.merod.unwrap_or(calimero_node::RELEASE_VERSION);
-        let mut out = PackWriter::new(Vec::new(), &self.key, &name, minute, 1, merod).unwrap();
-        let entries = self.entries[Self::n(from)..=Self::n(to)].iter().cloned();
-        let piece = PieceOf {
-            before: Some(id(from - 1)),
-            last: id(to),
-            entries: Box::new(entries.map(Ok)),
-            added: &[],
-            removed: &[],
-            digests: &[],
-            end: End {
-                digest_before: Some(digest(from - 1)),
-                digest: digest(to),
-                digest_version: says.version.unwrap_or(DIGEST_VERSION),
-                state_bytes: 1_000,
-                state_rows: 1,
-                at: minute * 60 + 59,
-            },
-        };
-        out.app(RowOf {
-            of: self.of.clone(),
-            committed: Some(id(to)),
-            complete: true,
-            at: Some(minute * 60 + 59),
-            confirmed_at: Some(minute * 60 + 59),
-            proving: if says.unproven {
-                Proving::NotYet
-            } else {
-                Proving::Proven
-            },
-            proof: (!says.unproven).then(|| self.proof(to)),
-            piece: (!says.without).then_some(piece),
-            doubt: None,
-        })
-        .unwrap();
-        std::fs::create_dir_all(dir.join(PIECES)).unwrap();
-        std::fs::write(dir.join(PIECES).join(&name), out.finish().unwrap()).unwrap();
+        let entries = &self.entries[Self::n(from - 1)..=Self::n(to)];
+        let digests = [from - 1, to].map(|index| self.digests[Self::n(index)]);
+        let proof = self.proof(to);
+        write_pack(
+            dir,
+            (&self.key, &self.of),
+            minute,
+            entries,
+            digests,
+            proof,
+            says,
+        );
     }
+}
+
+/// Writes a full copy of `state` made at `at`. Answers its name.
+fn write_copy(
+    dir: &Path,
+    key: &[u8; 32],
+    of: &History,
+    state: &At,
+    at: u64,
+    proof: Option<Proof>,
+) -> String {
+    let manifest = CopyManifest {
+        format: 2,
+        merod: calimero_node::RELEASE_VERSION.into(),
+        release: "test".into(),
+        node: 1,
+        of: of.clone(),
+        last: state.id,
+        digest: digest_of(&state.rows),
+        digest_version: DIGEST_VERSION,
+        state_bytes: 0,
+        state_rows: 0,
+        at,
+        confirmed_at: None,
+        file_bytes: 0,
+        sha256: String::new(),
+        needed_to_read: Vec::new(),
+    };
+    let name = copy::write(dir, key, manifest, |out| {
+        (state.rows.iter()).try_for_each(|(k, v)| out.row(k, v))
+    })
+    .unwrap();
+    let copy = Copy::find(dir, key, &of.app, &name, calimero_node::RELEASE_VERSION).unwrap();
+    if let Some(proof) = proof {
+        copy.put_proof(key, &proof).unwrap();
+    }
+    name
+}
+
+/// Writes the pack of `minute`, of all `entries` but the first, which it goes on from, with the
+/// digests after that one and after the last.
+fn write_pack(
+    dir: &Path,
+    (key, of): (&[u8; 32], &History),
+    minute: u64,
+    entries: &[Entry],
+    [digest_before, digest]: [StateDigest; 2],
+    proof: Proof,
+    says: Says,
+) {
+    let last = entries[entries.len() - 1].log_id;
+    let name = format!("{minute}.1.0000000000000000.pack");
+    let merod = says.merod.unwrap_or(calimero_node::RELEASE_VERSION);
+    let mut out = PackWriter::new(Vec::new(), key, &name, minute, 1, merod).unwrap();
+    let piece = PieceOf {
+        before: Some(entries[0].log_id),
+        last,
+        entries: Box::new(entries[1..].iter().cloned().map(Ok)),
+        added: &[],
+        removed: &[],
+        digests: &[],
+        end: End {
+            digest_before: Some(digest_before),
+            digest,
+            digest_version: says.version.unwrap_or(DIGEST_VERSION),
+            state_bytes: 1_000,
+            state_rows: 1,
+            at: minute * 60 + 59,
+        },
+    };
+    out.app(RowOf {
+        of: of.clone(),
+        committed: Some(last),
+        complete: true,
+        at: Some(minute * 60 + 59),
+        confirmed_at: Some(minute * 60 + 59),
+        proving: if says.unproven {
+            Proving::NotYet
+        } else {
+            Proving::Proven
+        },
+        proof: (!says.unproven).then_some(proof),
+        doubt: None,
+        piece: (!says.without).then_some(piece),
+    })
+    .unwrap();
+    std::fs::create_dir_all(dir.join(PIECES)).unwrap();
+    std::fs::write(dir.join(PIECES).join(&name), out.finish().unwrap()).unwrap();
+}
+
+fn digest_of(rows: &Rows) -> StateDigest {
+    let of = |d: StateDigest, (k, v): &(Vec<u8>, Vec<u8>)| d.plus(StateDigest::of_row(k, v));
+    rows.iter().fold(StateDigest::default(), of)
+}
+
+/// The rows an app had, and the last entry they hold.
+pub(crate) struct At {
+    pub(crate) id: LogId,
+    pub(crate) rows: Rows,
+}
+
+/// The rows of `app` on node `i` now.
+pub(crate) async fn now(c: &Cluster, i: usize, app: &str) -> At {
+    let node = &c.nodes[i].as_ref().unwrap().node;
+    eventually(EVENTUALLY, "the app stands still", || async {
+        let g = node.hosted(app).ok_or("no replica")?;
+        let applied = g.status().applied;
+        let state = node.engine.group_state(g.id());
+        let mut rows = Vec::new();
+        let each = |k: &[u8], v: &[u8]| {
+            rows.push((k.to_vec(), v.to_vec()));
+            Ok(true)
+        };
+        state.scan(&[], each).unwrap();
+        let log = calimero_log::testing::log_entries(&state).await.unwrap();
+        let last = log.last().filter(|e| e.log_id.index == applied);
+        let id = last.ok_or("its last entry is not applied")?.log_id;
+        let still = g.status().applied == applied;
+        still.then_some(At { id, rows }).ok_or("it goes on")
+    })
+    .await
+}
+
+/// Backs up what node `i` holds of the app's log from `began` to `end`, as minute `minute`: a full
+/// copy in the minute before it, and a pack. Both are entries whose digests the replicas record.
+pub(crate) async fn back_up(c: &Cluster, i: usize, app: &str, minute: u64, [began, end]: [&At; 2]) {
+    let node = &c.nodes[i].as_ref().unwrap().node;
+    let of = History {
+        app: app.to_owned(),
+        group: node.hosted(app).unwrap().id(),
+        founding: FOUNDING.into(),
+    };
+    let digests = [began, end].map(|at| digest_of(&at.rows));
+    let mut voters = BTreeSet::new();
+    let [of_copy, proof] = [0, 1].map(|n| Proof {
+        at: DigestAt {
+            index: [began, end][n].id.index,
+            digest: digests[n],
+        },
+        digest_version: DIGEST_VERSION,
+        agreed: BTreeSet::new(),
+        voters: Vec::new(),
+        decided_at: None,
+    });
+    for r in c.nodes.iter().flatten() {
+        let g = r.node.hosted(app).unwrap();
+        assert!(g.wait_applied(end.id.index, EVENTUALLY).await);
+        let recorded = g.digests().unwrap().recorded;
+        assert!(recorded.contains(&of_copy.at) && recorded.contains(&proof.at));
+        let _new = voters.insert(r.node.config.node_id);
+    }
+    let [of_copy, proof] = [of_copy, proof].map(|p| Proof {
+        agreed: voters.clone(),
+        voters: vec![voters.clone()],
+        ..p
+    });
+    let state = node.engine.group_state(of.group);
+    let mut log = calimero_log::testing::log_entries(&state).await.unwrap();
+    log.retain(|e| (began.id.index..=end.id.index).contains(&e.log_id.index));
+    let (dir, key) = (backups(c, i), node.cluster_key());
+    let copied = (minute - 1) * 60;
+    let _name = write_copy(&dir, key, &of, began, copied, Some(of_copy));
+    write_pack(
+        &dir,
+        (key, &of),
+        minute,
+        &log,
+        digests,
+        proof,
+        Says::default(),
+    );
 }
 
 fn data_dir(c: &Cluster, i: usize) -> &Path {
@@ -267,13 +388,13 @@ fn backups(c: &Cluster, i: usize) -> PathBuf {
     c.configs[i].backup_dir.clone().unwrap()
 }
 
-async fn ops_at(c: &Cluster, i: usize) -> Client {
+pub(crate) async fn ops_at(c: &Cluster, i: usize) -> Client {
     let cl = c.client(i);
     cl.use_api_key("ops-secret").await;
     cl
 }
 
-async fn build(ops: &Client, app: &str, body: Value) -> Result<Value, Box<Error>> {
+pub(crate) async fn build(ops: &Client, app: &str, body: Value) -> Result<Value, Box<Error>> {
     let request = Request::new(Method::POST, format!("ops/apps/{app}/build")).json(body);
     ops.transport().json(request).await.map_err(Box::new)
 }
@@ -292,7 +413,7 @@ fn said(e: &Error) -> (u16, &str) {
 }
 
 /// The rows of the state that was built, read from its file.
-fn built_rows(c: &Cluster, i: usize, app: &str, built: &Value) -> Rows {
+pub(crate) fn built_rows(c: &Cluster, i: usize, app: &str, built: &Value) -> Rows {
     let key = c.nodes[i].as_ref().unwrap().node.cluster_key();
     let dir = data_dir(c, i).join(calimero_node::node::BUILT_DIR);
     let name = built["name"].as_str().unwrap();
@@ -401,9 +522,10 @@ async fn a_minute_is_built_with_the_rows_the_app_had() {
         let expected = json!({
             "name": built["name"], "sha256": built["sha256"],
             "minute": minute, "founding": FOUNDING, "group": w.log.of.group,
-            "term": term, "index": w.ends[n], "at": minute * 60 + 59,
+            "term": term, "index": w.ends[n], "at": minute * 60 + 59, "asOf": minute * 60 + 59,
             "proven": true, "newestMinute": SECOND, "holeAfter": false,
             "packsFrom": [1], "voters": [1, 2, 3], "unread": [], "moreUnread": 0,
+            "missingSegments": [], "moreMissing": 0,
         });
         assert_eq!(built, expected);
         let last = status(&ops, &w.app).await.unwrap();
@@ -444,8 +566,9 @@ async fn a_minute_that_is_not_to_be_had_is_refused_with_the_nearest() {
     let minute = |m: u64| json!({ "minute": m });
     refused(minute(FIRST), 404, "BACKUP_NOT_FOUND", json!(null)).await;
     w.back_up(0);
+    // The packs say what the app had up to a second before the third minute.
     let both = near(Some(SECOND), None);
-    refused(minute(SECOND + 1), 409, "MINUTE_NOT_BACKED_UP", both).await;
+    refused(minute(SECOND + 2), 409, "MINUTE_NOT_BACKED_UP", both).await;
     let named = json!({ "minute": FIRST, "founding": "f9" });
     let foundings = json!({ "foundings": [FOUNDING] });
     refused(named, 409, "FOUNDING_NOT_CLEAR", foundings).await;
@@ -462,9 +585,13 @@ async fn a_minute_that_is_not_to_be_had_is_refused_with_the_nearest() {
     w.second(&dir, without(|s| s.version = Some(DIGEST_VERSION + 1)));
     refused(minute(SECOND), 409, "OTHER_DIGEST_VERSION", only()).await;
     w.second(&dir, without(|s| s.merod = Some("99.0.0")));
-    refused(minute(SECOND), 409, "BACKUP_FROM_NEWER_RELEASE", only()).await;
+    // What the first minute's pack says is not too old for the second, and is for the third.
+    let built = build(&ops, &w.app, minute(SECOND)).await.unwrap();
+    assert_eq!(built["asOf"], json!(FIRST * 60 + 59), "{built}");
+    let third = minute(SECOND + 1);
+    refused(third.clone(), 409, "BACKUP_FROM_NEWER_RELEASE", only()).await;
     std::fs::write(dir.join(PIECES).join("11.1.0000000000000000.pack"), "x").unwrap();
-    let e = build(&ops, &w.app, minute(SECOND)).await.unwrap_err();
+    let e = build(&ops, &w.app, third).await.unwrap_err();
     assert!(
         e.to_string()
             .contains("pieces/11.1.0000000000000000.pack: "),
@@ -749,7 +876,12 @@ async fn a_built_state_is_removed_after_a_day() {
     );
 }
 
-async fn restore(c: &Cluster, i: usize, app: &str, body: Value) -> Result<Value, Box<Error>> {
+pub(crate) async fn restore(
+    c: &Cluster,
+    i: usize,
+    app: &str,
+    body: Value,
+) -> Result<Value, Box<Error>> {
     let request = Request::new(Method::POST, format!("ops/apps/{app}/restore")).json(body);
     let ops = ops_at(c, i).await;
     let transport = ops.transport();
@@ -761,7 +893,7 @@ async fn restore(c: &Cluster, i: usize, app: &str, body: Value) -> Result<Value,
 
 /// The kind and value of each row a restore gives back as it was: events (`e`) stay behind, the head
 /// (`h`) counts them anew, and each group names its rows its own way.
-fn given_back(rows: &Rows) -> Vec<(u8, &[u8])> {
+pub(crate) fn given_back(rows: &Rows) -> Vec<(u8, &[u8])> {
     let kinds = rows.iter().map(|(k, v)| (k[0], v.as_slice()));
     let mut given: Vec<_> = kinds.filter(|(k, _)| !b"eh".contains(k)).collect();
     given.sort_unstable();
@@ -822,6 +954,25 @@ async fn an_unproven_state_is_restored_when_the_request_says_so() {
     body["unproven"] = json!(true);
     let restored = restore(&w.c, 0, &w.app, body).await.unwrap();
     assert_eq!(restored["backup"]["name"], built["name"]);
+}
+
+/// The seed has no room for the state: nothing is signed, logged or changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_onto_a_full_disk_is_refused_before_it_begins() {
+    let w = backed_up(1).await;
+    let ops = ops_at(&w.c, 0).await;
+    let built = build(&ops, &w.app, json!({ "minute": FIRST }))
+        .await
+        .unwrap();
+    let now = read(&w.alice, &w.app).await;
+    let body = json!({ "built": built["name"] });
+    testing::low_disk(data_dir(&w.c, 0), true);
+    let e = restore(&w.c, 0, &w.app, body.clone()).await.unwrap_err();
+    assert_eq!(said(&e), (409, "NO_DISK_SPACE"), "{e}");
+    assert_eq!(read(&w.alice, &w.app).await, now);
+    testing::low_disk(data_dir(&w.c, 0), false);
+    let _restored = restore(&w.c, 0, &w.app, body).await.unwrap();
+    assert_eq!(read(&w.alice, &w.app).await, w.read_at_first);
 }
 
 /// What was built elsewhere, or is gone, is not found; and a restore names one source.
@@ -900,7 +1051,8 @@ async fn the_files_of_a_built_state_come_from_the_backup_directory() {
     log.pack(&dir, FIRST, (last, last), says);
     let ops = ops_at(&w.c, at).await;
     let asked = json!({ "minute": FIRST, "unproven": true });
-    let built = build(&ops, &w.app, asked).await.unwrap();
+    let built = build(&ops, &w.app, asked.clone()).await.unwrap();
+    assert_eq!(built["missingSegments"], json!([]));
 
     let segments = dir.join(&w.app).join("segments");
     let away = segments.with_file_name("away");
@@ -909,6 +1061,9 @@ async fn the_files_of_a_built_state_come_from_the_backup_directory() {
     for r in w.c.nodes.iter().flatten() {
         r.node.engine.delete_segment(&hash).unwrap();
     }
+    let built = build(&ops, &w.app, asked).await.unwrap();
+    let said_last = status(&ops, &w.app).await.unwrap();
+    assert_eq!(said_last["built"], built);
     let group = node.hosted(&w.app).unwrap().id();
     // Other backups to take lie where it was built from: one of them does not read.
     let unread = format!("{:020}.{}.x.snap", last + 1, log.of.group);
@@ -923,6 +1078,11 @@ async fn the_files_of_a_built_state_come_from_the_backup_directory() {
     let missing = details["missingSegments"].clone();
     let missing: Vec<String> = serde_json::from_value(missing).unwrap();
     assert_eq!(missing.len(), 1, "{e}");
+    assert_eq!(
+        built["missingSegments"],
+        json!(missing),
+        "known since the build"
+    );
     assert!(
         away.join(&missing[0]).exists() && e.to_string().contains(&missing[0]),
         "{e}"

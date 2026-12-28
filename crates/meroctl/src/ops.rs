@@ -342,7 +342,10 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             unproven,
         } => {
             let built = build(client, &context, minute, founding.as_deref(), unproven).await?;
-            if let Some(note) = without_packs(&built) {
+            for note in [not_whole(&built), without_packs(&built)]
+                .into_iter()
+                .flatten()
+            {
                 eprintln!("{note}");
             }
             built
@@ -629,7 +632,10 @@ fn minute_of(time: &str) -> Result<u64, String> {
 
 /// `minute` as `--minute` takes it.
 fn time_of(minute: u64) -> String {
-    let seconds = minute.saturating_mul(60);
+    second_of(minute.saturating_mul(60))
+}
+
+fn second_of(seconds: u64) -> String {
     let at = i64::try_from(seconds).ok();
     at.and_then(|at| OffsetDateTime::from_unix_timestamp(at).ok())
         .and_then(|at| at.format(&Rfc3339).ok())
@@ -721,6 +727,22 @@ where
         }
         tokio::time::sleep(every).await;
     }
+}
+
+/// What a state that was `built` may lack of its minute, if anything.
+fn not_whole(built: &Value) -> Option<String> {
+    let as_of = built["asOf"].as_u64()?;
+    let whole = as_of / 60 > built["minute"].as_u64()?;
+    let later = built["laterIndex"].as_u64();
+    let later = later.map(|last| format!("; the app had entry {last} by then, and it lacks that"));
+    (!whole || later.is_some()).then(|| {
+        format!(
+            "note: the state holds everything up to {}, and may lack what came after that in the \
+             minute{}",
+            second_of(as_of),
+            later.unwrap_or_default()
+        )
+    })
 }
 
 /// Which voters' packs of the minute were not at hand, if any, for a state that was `built`.
@@ -833,6 +855,23 @@ mod tests {
     }
 
     #[test]
+    fn a_state_that_may_lack_the_end_of_its_minute_says_so() {
+        let note = |as_of: u64, later: Option<u64>| {
+            not_whole(&json!({ "minute": 29_968_950, "asOf": as_of, "laterIndex": later }))
+        };
+        let end = 29_968_951 * 60;
+        assert_eq!(note(end, None), None);
+        let short = note(end - 1, None).unwrap();
+        assert!(
+            short.contains("up to 2026-12-24T18:30:59Z, and may lack"),
+            "{short}"
+        );
+        assert!(note(end - 9, Some(20))
+            .unwrap()
+            .contains("had entry 20 by then"));
+    }
+
+    #[test]
     fn the_voters_without_a_pack_at_hand_are_named() {
         let note = |packs: &[u64], voters: &[u64]| {
             without_packs(&json!({ "packsFrom": packs, "voters": voters }))
@@ -853,8 +892,9 @@ mod tests {
         };
         let state = json!({
             "name": "n", "sha256": "s", "minute": 1, "founding": "f", "group": 5, "term": 1,
-            "index": 9, "at": null, "proven": true, "newestMinute": 2, "holeAfter": false,
+            "index": 9, "at": 70, "asOf": 100, "proven": true, "newestMinute": 2, "holeAfter": false,
             "packsFrom": [1], "voters": [1, 2, 3], "unread": [], "moreUnread": 0,
+            "missingSegments": [], "moreMissing": 0,
         });
         let error = json!({
             "status": 409, "error": "BACKUP_GAP", "message": "why",
