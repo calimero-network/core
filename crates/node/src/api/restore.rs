@@ -461,24 +461,7 @@ async fn ops_restore_recovery(
         ));
     }
     refuse_off_lineage(&node, &app, &bundle, compute_bundle.as_deref())?;
-    let mut replicas = vec![me];
-    replicas.extend(node.sys(|s| {
-        app.replicas
-            .iter()
-            .copied()
-            .filter(|id| *id != me && s.replica_node(id).is_some())
-            .collect::<Vec<_>>()
-    }));
-    replicas.truncate(app.replicas.len().max(1));
-    for id in &replicas {
-        let release = node.release_of_node(*id).await;
-        if !node.sys(|s| s.release_may_hold(&app, release.as_deref())) {
-            return Err(ApiError::forbidden(&format!(
-                "node {id} runs release {}, which is not approved for this app",
-                release.as_deref().unwrap_or("(not attested yet)")
-            )));
-        }
-    }
+    let replicas = restored_replicas(&node, &app, me).await?;
     node.require_current_release("restoring an app").await?;
     let source = RestoreSource {
         name: r.file.clone(),
@@ -558,6 +541,35 @@ fn refused(e: &BackupError) -> ApiError {
         BackupError::UnknownFormat { .. } | BackupError::NewerRelease { .. } => 409,
     };
     ApiError::new(status, e.code(), &e.to_string())
+}
+
+/// The replicas of `app` restored from what node `seed` holds: it first, then the app's other
+/// replicas that are still registered, as many as it had. The restored state reaches only nodes on
+/// a release the app's owner approved, as a move's does.
+pub(super) async fn restored_replicas(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    seed: u64,
+) -> Result<Vec<u64>, ApiError> {
+    let mut replicas = vec![seed];
+    replicas.extend(node.sys(|s| {
+        app.replicas
+            .iter()
+            .copied()
+            .filter(|id| *id != seed && s.replica_node(id).is_some())
+            .collect::<Vec<_>>()
+    }));
+    replicas.truncate(app.replicas.len().max(1));
+    for id in &replicas {
+        let release = node.release_of_node(*id).await;
+        if !node.sys(|s| s.release_may_hold(app, release.as_deref())) {
+            return Err(ApiError::forbidden(&format!(
+                "node {id} runs release {}, which is not approved for this app",
+                release.as_deref().unwrap_or("(not attested yet)")
+            )));
+        }
+    }
+    Ok(replicas)
 }
 
 /// A pinned instance is restored only from a backup a release of its lineage ships, never one
@@ -690,28 +702,7 @@ pub(super) async fn ops_restore(
         ));
     }
     refuse_off_lineage(&node, &app, &bundle, compute_bundle.as_deref())?;
-    // The seed first, then the app's other replicas that are still registered,
-    // as many as it had.
-    let mut replicas = vec![me];
-    replicas.extend(node.sys(|s| {
-        app.replicas
-            .iter()
-            .copied()
-            .filter(|id| *id != me && s.replica_node(id).is_some())
-            .collect::<Vec<_>>()
-    }));
-    replicas.truncate(app.replicas.len().max(1));
-    // The restored state reaches only nodes on a release its owner approved,
-    // as a move's does.
-    for id in &replicas {
-        let release = node.release_of_node(*id).await;
-        if !node.sys(|s| s.release_may_hold(&app, release.as_deref())) {
-            return Err(ApiError::forbidden(&format!(
-                "node {id} runs release {}, which is not approved for this app",
-                release.as_deref().unwrap_or("(not attested yet)")
-            )));
-        }
-    }
+    let replicas = restored_replicas(&node, &app, me).await?;
     // Nodes of an earlier release would not know the restore's entries.
     node.require_current_release("restoring an app").await?;
     let source = RestoreSource {

@@ -707,7 +707,10 @@ def kv_wasm(w, since: str | None = None) -> Path:
     if not out.exists():
         with tarfile.open(w.fixtures["kv_next"]) as tar:
             member = next(m for m in tar.getmembers() if m.name.lstrip("./") == "app.wasm")
-            out.write_bytes(tar.extractfile(member).read())
+            # Cases ask at once: written aside and renamed, so none reads it half written.
+            aside = out.with_name(f"{out.name}.{uuid.uuid4().hex}")
+            aside.write_bytes(tar.extractfile(member).read())
+            aside.replace(out)
     return out
 
 
