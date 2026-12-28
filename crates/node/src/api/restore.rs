@@ -39,6 +39,12 @@ pub(super) struct RestoreBody {
     /// Restore with the backup's secret values, not the app's present ones.
     #[serde(default)]
     use_backup_secrets: bool,
+    /// The name of a state built on this node instead (`POST /ops/apps/{app}/build`).
+    #[serde(default)]
+    built: Option<String>,
+    /// Takes a state that nothing proves.
+    #[serde(default)]
+    unproven: bool,
     #[serde(default)]
     operator_proof: Option<OperatorProofBody>,
 }
@@ -606,19 +612,25 @@ pub(super) async fn ops_restore(
     if b.use_backup_secrets {
         node.require_features(&[Feature::PresentSecrets]).await?;
     }
+    let named = [b.backup.is_some(), b.built.is_some(), b.recovery.is_some()];
+    if named.into_iter().filter(|n| *n).count() > 1 {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "name one of a backup, a built state and a recovery file",
+        ));
+    }
     if let Some(r) = b.recovery {
-        if b.backup.is_some() {
-            return Err(ApiError::bad_request(
-                "BAD_REQUEST",
-                "name a backup or a recovery file, not both",
-            ));
-        }
         let signed = (b.use_backup_secrets, b.operator_proof);
         return ops_restore_recovery(node, app_id, r, signed).await;
     }
     let app = node.app(&app_id).await?;
     let mut dirs = node.backup_dirs(&app);
     let kept = (b.backup.as_deref()).and_then(|name| node.kept_state(&app_id, name));
+    let built = (b.built.as_deref()).map(|name| node.built_state(&app_id, name));
+    let kept = match built {
+        Some(built) => Some(built.map_err(|e| refused(&e))?),
+        None => kept,
+    };
     let filling = app.restore.as_ref().filter(|r| !r.awaits_backup());
     // Not named, it is the one the restore under way logged, whatever was backed up since; else of
     // the app's present group, while the app is in one that no restore fills.
@@ -681,6 +693,13 @@ pub(super) async fn ops_restore(
         return Err(ApiError::bad_request(
             "BAD_BACKUP",
             "a backup of the group a restore is filling is not a source; one from before the cluster was founded again may carry that group's number: send the restore once more, then name it",
+        ));
+    }
+    if found.is_unproven() && !b.unproven {
+        return Err(ApiError::new(
+            409,
+            "NOT_PROVEN",
+            "nothing proves that this is the state the app had; send unproven to restore it all the same",
         ));
     }
     found

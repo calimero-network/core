@@ -392,3 +392,16 @@ pub async fn all_committed<M: crate::Machine>(group: &crate::Group<M>) -> crate:
         entries: vec![],
     })
 }
+
+/// Every entry the log of the group `state` is of holds on this node.
+///
+/// # Errors
+/// The log does not read.
+pub async fn log_entries(
+    state: &crate::store::GroupState,
+) -> eyre::Result<Vec<crate::types::Entry>> {
+    use openraft::RaftLogReader as _;
+
+    let mut log = crate::store::LogStore::open(state)?;
+    Ok(log.try_get_log_entries(..).await?)
+}

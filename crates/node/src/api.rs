@@ -98,6 +98,7 @@ pub(crate) mod app_export;
 pub(crate) use app_export::{clear_leftovers, export_app_as};
 pub(crate) use joint::{accept_joint_as, approve_joint_as, joint_accounts_of};
 mod backup_keys;
+mod builds;
 mod bytes_egress;
 mod call_body;
 pub(crate) use bytes_egress::{may_set_bytes_egress, named, set_bytes_egress, EGRESS_UNCONFIRMED};
@@ -3724,6 +3725,10 @@ pub fn router(node: Arc<Node>) -> Router {
         )
         .route("/ops/served-origins", get(origins::ops_served))
         .route("/ops/nodes/{id}/receipt-key", get(account_proof::ops_receipt_key))
+        .route(
+            "/ops/apps/{app}/build",
+            get(builds::ops_build_status).post(builds::ops_build),
+        )
         .route("/ops/apps/{app}/restore", post(restore::ops_restore))
         .route("/ops/recover", post(restore::ops_recover))
         .route("/recover/holder", post(restore::recover_holder))
