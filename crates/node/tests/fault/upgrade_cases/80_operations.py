@@ -343,6 +343,8 @@ class BackupFiles(BackupStatus):
 @case
 class UploadedBackups(DeepCase):
     name = "ops-uploaded-backups"
+    # `ops-backup-pieces` writes the one state file of the uploader too.
+    group = "backup-uploads"
     area = "Ops"
     since = "1.0.0-rc.48"
     seeds = ("an app backed up twice on every node, then an uploader's state file (`MEROD_BACKUP_UPLOAD_STATE`) that "
@@ -387,7 +389,8 @@ class UploadedBackups(DeepCase):
         try:
             until("the uploaded backups are deleted", gone, 60, 1)
         finally:
-            path.unlink(missing_ok=True)
+            # Still answering, for the case of the pieces.
+            path.write_text(json.dumps({**state, "url": "https://manager.test", "answeredAt": int(time.time()), "done": {}}))
 
     def populate(self, w):
         s = {"app": person(w, "ulrike").deploy(kv_wasm(w, self.since), "uploaded-backups"), "n": 0}
@@ -403,6 +406,7 @@ class UploadedBackups(DeepCase):
         self.check(w, s)
 
 
+@case
 class StateOfAMinute(DeepCase):
     name = "ops-build-minute"
     area = "Ops"
@@ -434,8 +438,10 @@ class StateOfAMinute(DeepCase):
             self._last(w, s, node)
 
 
+@case
 class BackupPieces(DeepCase):
     name = "ops-backup-pieces"
+    group = "backup-uploads"
     area = "Ops"
     since = "1.0.0-rc.48"
     seeds = "an app with a row, then the state file of a program that copies the backups away"

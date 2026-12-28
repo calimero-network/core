@@ -233,6 +233,16 @@ class CaseNames(unittest.TestCase):
         shared = {n: sorted(c) for n, c in literal_names_by_case().items() if len(c) > 1}
         self.assertEqual(shared, {}, "cases run at once: give each its own account names")
 
+    def test_every_case_is_registered(self):
+        left_out = []
+        for path in sorted((upgrade_path.HERE / "upgrade_cases").rglob("[0-9]*.py")):
+            classes = [c for c in ast.parse(path.read_text()).body if isinstance(c, ast.ClassDef)]
+            for c in classes:
+                named = any(ast.unparse(a).startswith("name = ") for a in c.body)
+                if named and "case" not in {ast.unparse(d) for d in c.decorator_list}:
+                    left_out.append(f"{path.name}: {c.name}")
+        self.assertEqual(left_out, [], "a case without `@case` never runs")
+
 
 class FakeFleet:
     """`placement` and `operate("move")` of a `Fleet`, over apps on nodes 1-3 and new nodes 4-6."""
