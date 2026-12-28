@@ -195,7 +195,13 @@ fn free_percent(at: &Path) -> Option<u64> {
 #[allow(clippy::useless_conversion, reason = "u32 on macOS")]
 pub(super) fn bytes_until_low(at: &Path) -> Option<u64> {
     let found = disk_of(at)?;
-    let blocks = until_low(u64::from(found.f_bavail), u64::from(found.f_blocks));
+    let (free, all) = (u64::from(found.f_bavail), u64::from(found.f_blocks));
+    // As for `disk_is_low`: a test does not depend on how full its machine is.
+    let blocks = if cfg!(feature = "testing") {
+        free
+    } else {
+        until_low(free, all)
+    };
     blocks.checked_mul(u64::from(found.f_frsize))
 }
 
