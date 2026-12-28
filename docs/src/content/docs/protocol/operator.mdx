@@ -45,7 +45,7 @@ app's upgrade, replica move or restore), `org:<id>` (an organization's run) or
 `__register_node` (`{ id, addr, zone }`), `__remove_node` (`{ id }`),
 `__set_quotas` (`{ quotas }`, every limit after the change),
 `__set_org_quotas` (`{ payer, quotas }`), `__set_pools`, `__set_price_table`,
-`__set_joint_accounts` (`{ allowed }`),
+`__set_joint_accounts` (`{ allowed }`), `__app_names` (`{ names }`, every name),
 `__set_replicas` (`{ replicas }`, the target set sorted; one signature covers
 both writes of the move), `__restore_app` (`{ backup, sha256 }`, with `bundle` and
 `computeBundle` for a pinned instance),

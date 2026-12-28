@@ -911,7 +911,8 @@ async fn an_update_the_new_leader_begins_again_applies_once() {
 /// with its restore point all the same, and the other apps do not wait for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_large_app_updates_on_its_own_without_holding_the_others_up() {
-    let c = Cluster::start(3).await;
+    // One node is enough: each replica more loads every release too, most of the test's time.
+    let c = Cluster::start(1).await;
     short_waits(&c);
     for r in c.nodes.iter().flatten() {
         calimero_node::testing::auto_update_turn(&r.node.config.data_dir, SHORT_WAIT);
@@ -925,23 +926,24 @@ async fn a_large_app_updates_on_its_own_without_holding_the_others_up() {
     hold_builds(&c, group, true);
     shift_clock(&c, DAY + 600);
     let began = tokio::time::Instant::now();
-    let _applied = pass(&c).await;
-    let _small = get_until(&alice, &format!("apps/{small}"), 60, updated).await;
+    let first = tokio::time::timeout(Duration::from_secs(10), pass(&c)).await;
+    let _applied = first.expect("the pass waits for the large app");
+    let _small = get_until(&alice, &format!("apps/{small}"), 10, updated).await;
     assert_eq!(running(&alice, &large).await, "1.0.0");
     // A later pass finds the large one still at it, and goes past it.
     let later = json!({ "name": "notes 3", "package": PACKAGE, "version": "1.0.0", "org": org });
     let later = alice.apps().create(typed(later)).await.map(wire).unwrap();
     let later = later["appId"].as_str().unwrap().to_owned();
     let _applied = pass(&c).await;
-    let _later = get_until(&alice, &format!("apps/{later}"), 30, updated).await;
+    let _later = get_until(&alice, &format!("apps/{later}"), 10, updated).await;
     let mut nodes = c.nodes.iter().flatten();
     let counted = nodes.any(|r| r.node.auto_updates_running().contains(&large));
     assert!(counted, "the large one still counts as running");
-    // Past what a person's would wait, on the app's node and then on the others.
-    tokio::time::sleep_until(began + SHORT_WAIT * 3).await;
+    // Past what a person's would wait.
+    tokio::time::sleep_until(began + SHORT_WAIT * 2).await;
     assert_eq!(running(&alice, &large).await, "1.0.0");
     hold_builds(&c, group, false);
-    let moved = get_until(&alice, &format!("apps/{large}"), 20, updated).await;
+    let moved = get_until(&alice, &format!("apps/{large}"), 10, updated).await;
     assert_eq!(moved["lastUpgrade"]["auto"], true, "{moved}");
     assert!(moved["restorePoint"]["file"].is_object(), "{moved}");
 }

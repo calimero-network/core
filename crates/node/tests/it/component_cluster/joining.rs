@@ -637,10 +637,14 @@ async fn a_view_no_replica_answers_ends_at_the_deadline() {
     let caller = account(&clients[0]).await;
     let view = ViewRequest::new(app, "get".into(), json!({ "key": "k" }), caller);
     let _read = node(&c, outside).view(&view).await.unwrap();
-    let mut silent = Vec::new();
-    for i in (0..4).filter(|i| *i != outside) {
-        silent.push(silenced(&mut c, i).await);
+    // All stopped before any is silent: a node that stops waits out what it still asks a silent one.
+    let replicas: Vec<usize> = (0..4).filter(|i| *i != outside).collect();
+    for i in &replicas {
+        c.stop(*i).await;
     }
+    let _silent: Vec<_> = (replicas.iter())
+        .map(|i| std::net::TcpListener::bind(c.configs[*i].listen).unwrap())
+        .collect();
     let asked = node(&c, outside);
     asked.set_request_wait(SHORT_WAIT);
     let sent = Instant::now();
@@ -827,6 +831,9 @@ async fn a_body_goes_past_a_replica_that_does_not_answer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_request_does_not_wait_for_an_install_to_end() {
     let m = Moving::start(4, one_exchanged).await;
+    // The node's first request opens its channels, which takes seconds on a loaded machine; the
+    // bound below is for the request an install holds, so that one is not the first.
+    set(&m.clients[m.new[0]], &m.app, "before").await.unwrap();
     let g = m.node(m.new[0]).hosted_even_empty(&m.app).unwrap();
     let _installing = g.hold_state();
     let written = set(&m.clients[m.new[0]], &m.app, "v");

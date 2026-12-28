@@ -396,8 +396,15 @@ async fn a_node_behind_on_a_registration_answers_the_new_node_once_it_has_it() {
     };
     let (status, v) = ask(id).await;
     let relayed = relay().await;
+    let (take, request) = ("internal/account/take", json!({ "id": "none" }));
+    let (taking, taken) = peer_send(&c, &channel, behind, false, take, &request, id).await;
     assert!(!running(&c, behind).node.is_peer(id), "still behind");
     assert_eq!((status, &v["error"]), (503, &json!("UNAVAILABLE")), "{v}");
+    assert_eq!(
+        (taking, &taken["error"]),
+        (503, &json!("UNAVAILABLE")),
+        "{taken}"
+    );
     assert!(asks_again(&relayed), "{relayed:?}");
 
     calimero_node::testing::hold_raft(&url, SYSTEM_GROUP, false);
@@ -1064,7 +1071,12 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
     // The leader's tokens open nothing; alice's own still refreshes, her
     // passkey still signs in, and the victim's sign-up goes through.
     for token in [theirs, also_theirs] {
-        let e = c.client(0).auth().refresh(token, None).await.unwrap_err();
+        let e = c
+            .client(0)
+            .auth()
+            .refresh(token, None, None)
+            .await
+            .unwrap_err();
         assert_eq!(e.code(), Some("UNAUTHENTICATED"), "{e}");
     }
     let _s = alice_client.refresh().await.unwrap();
@@ -1426,7 +1438,7 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
     // the same ceremony then finishes on an approved node.
     let begin = on3
         .auth()
-        .login_begin(None, None, None)
+        .login_begin(None, None, None, None)
         .await
         .map(wire)
         .unwrap();

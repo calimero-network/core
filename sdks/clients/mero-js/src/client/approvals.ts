@@ -248,7 +248,7 @@ export async function confirmationCode(requestId: string): Promise<string> {
 /**
  * What an approval made, by kind (`outcome` on {@link ConsentResult}, once
  * approved): `createOrg`, `createInvite`, `acceptInvite`, `renameOrg`,
- * `deleteOrg` and `install` make something; the other kinds nothing. An invite's `token` is
+ * `deleteOrg`, `addApps` and `install` make something; the other kinds nothing. An invite's `token` is
  * a credential: keep it out of logs.
  */
 export interface ConsentOutcomes {
@@ -269,6 +269,8 @@ export interface ConsentOutcomes {
   renameOrg: Required<Pick<GeneratedOutcome, 'orgId' | 'name'>>;
   /** The apps deleted with the organization. */
   deleteOrg: Required<Pick<GeneratedOutcome, 'apps'>>;
+  /** The app team of each package added. */
+  addApps: Required<Pick<GeneratedOutcome, 'mode' | 'teams'>>;
   setCapabilities: never;
   setAllApps: never;
   /** The instance the install sheet created, and the apps it created with it by name. */

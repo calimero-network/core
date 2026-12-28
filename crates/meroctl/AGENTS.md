@@ -54,7 +54,7 @@ device), `peers` (no gossip), `tee fleet-join` (`ops add-node`).
   or app names the nodes that hold it, and the next requests about it go there
   ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
 - Sessions are kept per node URL in `{home}/meroctl/sessions.json` (0600) and
-  refreshed when they expire. An instance argument is an alias of the account or
+  refreshed when they expire or a node refuses them; each refreshed session is saved before it is used (`Home::save_refreshes`). An instance argument is an alias of the account or
   an id (`Env::app`).
 - What an owner approves (`instance update`, `instance transfer`, `org delete`, approvals,
   update policies (`org|instance upgrade-policy` with a flag), `instance approve-update`,

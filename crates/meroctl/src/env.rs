@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use calimero_client::transport::Transport;
 use calimero_client::{Client, Measurements, Passkey, Policy, Request, Session};
 use calimero_identity::testing::SoftAuthenticator;
 use eyre::WrapErr;
@@ -66,6 +67,7 @@ pub struct Nodes {
     pub nodes: std::collections::BTreeMap<String, SavedNode>,
 }
 
+#[derive(Clone)]
 pub struct Home {
     pub dir: PathBuf,
     /// `--profile`: whose endpoints, and whose saved state.
@@ -133,6 +135,16 @@ impl Home {
             &self.file("sessions.json"),
             &serde_json::to_string_pretty(&all)?,
         )
+    }
+
+    /// Save each session `transport` refreshes as the one for `url`.
+    pub fn save_refreshes(&self, url: &str, transport: &Transport) {
+        let (home, url) = (self.clone(), url.to_owned());
+        transport.on_refresh(move |session| {
+            if let Err(e) = home.save_session(&url, Some(session)) {
+                eprintln!("warning: the refreshed session could not be saved: {e:#}");
+            }
+        });
     }
 
     fn registry_keys(&self) -> serde_json::Map<String, Value> {
@@ -225,6 +237,7 @@ impl Env {
         ops_token: Option<String>,
     ) -> eyre::Result<Self> {
         let client = Client::connect(&url, trust.policy())?;
+        home.save_refreshes(&url, client.transport());
         Ok(Self {
             home,
             url,
@@ -247,8 +260,7 @@ impl Env {
         if let Some(s) = self.home.session(&self.url) {
             self.client.use_session(s.clone()).await;
             if s.expires_at <= now() + 30 {
-                let fresh = self.client.refresh().await?;
-                self.home.save_session(&self.url, Some(&fresh))?;
+                let _fresh = self.client.refresh().await?;
             }
         }
         Ok(())

@@ -48,16 +48,22 @@
 //!   another host, header, format or body field, or to a path its earlier binding did not
 //!   cover ([`crate::BundleSecret`]): a credential someone supplied would be sent somewhere,
 //!   or in a way, they did not agree to. A binding narrowed to fewer paths stays green.
+//! - **`embedAdded`**: a release marks a page of its frontend as one other websites may
+//!   frame (`frontend.embed`) that no pattern of the release before covers: the sites its
+//!   instance's owner named may then frame a page they could not
+//!   ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+//!   A pattern under one before (`widget/a.html` after `widget/*`) stays green.
 //!
 //! Otherwise it is **green**: the same signers, egress the same or smaller, the same state
-//! versions, the same credential bindings or fewer, and no new way to act as the person. New and removed methods are reported
+//! versions, the same credential bindings or fewer, the same framed pages or fewer, and no
+//! new way to act as the person. New and removed methods are reported
 //! (`newMethods`, `removedMethods`) but never make an update red on their own.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{is_outbound_url, path_covers, BundleManifest, BundleSecret, Lineage};
+use crate::{embed_matches, is_outbound_url, path_covers, BundleManifest, BundleSecret, Lineage};
 
 /// What the classifier reads of one release: its identity, where its runs may send
 /// requests, how it acts as the person, and its ABI's state version and methods.
@@ -74,6 +80,9 @@ pub struct Release {
     /// The origins its served page may connect to (`frontend.connect`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub connect: BTreeSet<String>,
+    /// The pages of its frontend other websites may frame (`frontend.embed`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub embed: BTreeSet<String>,
     /// Each declared secret's binding, by secret name.
     #[serde(default)]
     pub secrets: BTreeMap<String, BundleSecret>,
@@ -121,6 +130,11 @@ impl Release {
                 .frontend
                 .iter()
                 .flat_map(|f| f.connect.iter().cloned())
+                .collect(),
+            embed: manifest
+                .frontend
+                .iter()
+                .flat_map(|f| f.embed.iter().cloned())
                 .collect(),
             secrets: manifest.secrets.clone().unwrap_or_default(),
             delegated,
@@ -243,6 +257,12 @@ pub fn covers(prefix: &str, url: &str) -> bool {
     path_covers(&p.path, &u.path)
 }
 
+/// Whether every page the `embed` pattern `inner` names, `outer` names too: the same
+/// pattern, or `outer` is `dir/*` (or `*`) and `inner` lies under `dir/`.
+fn embed_covers(outer: &str, inner: &str) -> bool {
+    outer == inner || (outer.ends_with('*') && embed_matches(outer, inner))
+}
+
 /// Green: the update may apply under a policy that allows it; red: only a person's
 /// approval applies it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,6 +349,14 @@ pub enum Reason {
         member: Option<String>,
         package: String,
     },
+    /// It marks pages of its frontend other websites may frame (`frontend.embed`) that no
+    /// pattern of the release before covers: `patterns`, as the manifest lists them.
+    #[serde(rename_all = "camelCase")]
+    EmbedAdded {
+        member: Option<String>,
+        package: String,
+        patterns: Vec<String>,
+    },
     /// Not classified: `package`@`version`, which the app (or the member) runs or moves to,
     /// is no longer installed, so what it declared cannot be read. Taken as red. The node
     /// says it (a release uninstalled while another ships its WASM); [`classify`] never
@@ -399,6 +427,22 @@ pub fn classify(before: &Unit, after: &Unit) -> Classification {
             reasons.push(Reason::BytesEgress {
                 member: at.clone(),
                 package: to.package.clone(),
+            });
+        }
+        let framed: Vec<String> = to
+            .embed
+            .iter()
+            .filter(|p| {
+                !was.get(path)
+                    .is_some_and(|f| f.embed.iter().any(|q| embed_covers(q, p)))
+            })
+            .cloned()
+            .collect();
+        if !framed.is_empty() {
+            reasons.push(Reason::EmbedAdded {
+                member: at.clone(),
+                package: to.package.clone(),
+                patterns: framed,
             });
         }
         if let Some(from) = was

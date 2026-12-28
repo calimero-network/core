@@ -2550,14 +2550,21 @@ impl Founded {
         self.c.session_groups_led().await;
     }
 
-    /// Puts `copy` in the session's group, as a refresh that read it a moment ago does.
-    async fn moves(&self, (hash, record): (String, calimero_node::types::RefreshRecord)) {
-        let put = calimero_node::system::SystemCmd::PutSession {
-            hash,
-            record,
-            exchanged: false,
-        };
-        let _put = self.node().sys_write(&put).await.unwrap();
+    /// Moves `copy` into the session's group, as a refresh that read it a moment ago does.
+    async fn moves(&self, copy: (String, calimero_node::types::RefreshRecord)) {
+        let _moved = self.moves_all(vec![copy]).await;
+    }
+
+    /// ... or all of `tokens`: whether they moved.
+    async fn moves_all(&self, tokens: Vec<(String, calimero_node::types::RefreshRecord)>) -> bool {
+        let session = self.session.clone();
+        let cmd = calimero_node::system::SystemCmd::MoveSession { session, tokens };
+        self.node().sys_write(&cmd).await.unwrap()["moved"] == serde_json::json!(true)
+    }
+
+    /// Root's copies of the session's tokens, every app's.
+    fn copies(&self) -> Vec<(String, calimero_node::types::RefreshRecord)> {
+        self.node().sys(|s| s.sessions.live_of(&self.session))
     }
 
     /// [`Self::moves`] on three nodes, one of which takes nothing of the group once it holds
@@ -2622,6 +2629,304 @@ async fn a_session_signed_out_after_a_founding_stays_signed_out() {
     let kept = f.alice.session().await.unwrap();
     let _out = f.alice.auth().logout().await.unwrap();
     f.stays_over(&kept).await;
+}
+
+/// The app [`founded_with_an_opened_app`] opened.
+const OPENED: &str = "com.example.opened";
+
+/// How long the opened app's token lasts: far less than the first one's.
+const OPENED_SECS: u64 = 600;
+
+/// [`founded_with_alice_on`], her session holding a second live token, of an app it opened.
+async fn founded_with_an_opened_app(
+    n: u64,
+    rotate_after: Duration,
+) -> (Founded, calimero_client::Session) {
+    use calimero_node::system::shard::{refresh_prefix, session_shard};
+
+    let mut old = Cluster::start(1).await;
+    let (alice, pk) = signed_up(&old, 0, "alice").await;
+    let first = alice.session().await.unwrap();
+    let node = Arc::clone(&old.nodes[0].as_ref().unwrap().node);
+    let hash = token_hash(&first.refresh_token);
+    let record = node
+        .refresh_sys(&first.refresh_token, |s| s.sessions.refresh.get(&hash))
+        .unwrap();
+    let (session, expires_at) = (record.session.clone(), record.expires_at);
+    let token = format!("{}opened", refresh_prefix(session_shard(&session)));
+    let put = calimero_node::system::SystemCmd::PutSession {
+        hash: token_hash(&token),
+        record: calimero_node::types::RefreshRecord {
+            key: calimero_node::proof::refresh_key(&token),
+            app: Some(OPENED.to_owned()),
+            expires_at: calimero_node::types::now_secs() + OPENED_SECS,
+            ..record
+        },
+        exchanged: false,
+    };
+    let _put = node.sys_write(&put).await.unwrap();
+    drop(node);
+    let (name, store) = backed_up_and_stopped(&mut old).await;
+    let c = founded(&name, store.path(), n, rotate_after).await;
+    let opened = calimero_client::Session {
+        refresh_token: token,
+        ..first.clone()
+    };
+    let alice = c.client(0);
+    alice.use_session(first).await;
+    let founded = Founded {
+        c,
+        alice,
+        pk,
+        session,
+        expires_at,
+        exchanged: Vec::new(),
+    };
+    (founded, opened)
+}
+
+fn token_hash(token: &str) -> String {
+    calimero_identity::b64url(&calimero_identity::sha256(token.as_bytes()))
+}
+
+/// A session that opened another app holds a token for each: both go on after a founding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_app_a_session_opened_goes_on_after_a_founding() {
+    let (f, opened) = founded_with_an_opened_app(1, KEEP).await;
+    assert!(f.refreshes(&opened).await, "the opened app");
+    assert!(refresh_caught_up(&f.alice).await.is_ok(), "the first app");
+}
+
+/// ... also when the two come first at once, or one while the other's move is under way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn two_apps_of_a_session_come_first_at_once_after_a_founding() {
+    for rotate_after in [KEEP, Duration::ZERO] {
+        let (f, opened) = founded_with_an_opened_app(3, rotate_after).await;
+        let first = f.alice.session().await.unwrap();
+        let both = tokio::join!(f.refreshes_on(0, &first), f.refreshes_on(1, &opened));
+        assert_eq!(both, (true, true), "{rotate_after:?}");
+    }
+    let (f, opened) = founded_with_an_opened_app(1, KEEP).await;
+    let copies = f.copies();
+    assert!(refresh_caught_up(&f.alice).await.is_ok(), "the first app");
+    assert!(!f.moves_all(copies).await, "it moved whole");
+    assert!(f.refreshes(&opened).await, "the opened app");
+}
+
+/// A move that arrives late brings no exchanged token back: its second use ends the session for
+/// both apps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_after_an_exchange_changes_nothing() {
+    let (f, opened) = founded_with_an_opened_app(1, Duration::ZERO).await;
+    let first = f.alice.session().await.unwrap();
+    let copies = f.copies();
+    let _next = refresh_caught_up(&f.alice).await.unwrap();
+    assert!(!f.moves_all(copies).await);
+    let on = f.c.client(0);
+    on.use_session(opened).await;
+    let _next = refresh_caught_up(&on).await.unwrap();
+    assert!(!f.refreshes(&first).await, "an exchanged token");
+    for cl in [&on, &f.alice] {
+        let e = refresh_caught_up(cl).await.unwrap_err().to_string();
+        assert!(e.starts_with("401"), "the session is over: {e}");
+    }
+}
+
+/// ... nor a session that ended, for any of its apps, whether signed out by itself or with all
+/// the others, and whether it had moved by then or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_after_a_sign_out_changes_nothing() {
+    for (everywhere, moved_before) in [(false, true), (true, true), (true, false)] {
+        let (mut f, opened) = founded_with_an_opened_app(1, KEEP).await;
+        let copies = f.copies();
+        let other = f.c.client(0);
+        let _new = other.sign_in(&mut f.pk).await.unwrap();
+        if moved_before {
+            assert!(f.moves_all(copies.clone()).await);
+        }
+        if everywhere {
+            let _out = other.auth().logout_all().await.unwrap();
+        } else {
+            let _out = f.alice.auth().logout().await.unwrap();
+        }
+        assert!(!f.moves_all(copies).await, "{everywhere} {moved_before}");
+        f.stays_over(&opened).await;
+    }
+}
+
+/// A session ended from the list before it moved stays over for each of its apps, also when a move
+/// was under way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_opened_app_of_a_session_ended_before_it_moved_stays_signed_out() {
+    let (mut f, opened) = founded_with_an_opened_app(1, KEEP).await;
+    let copies = f.copies();
+    let other = f.c.client(0);
+    let _new = other.sign_in(&mut f.pk).await.unwrap();
+    let _ended = other.auth().session_revoke(&f.session).await.unwrap();
+    assert!(!f.moves_all(copies).await);
+    f.stays_over(&opened).await;
+}
+
+/// A move the log did not take leaves nothing behind and is made again whole: the other app goes
+/// on however long it stays away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_move_that_failed_is_made_again_whole() {
+    use calimero_node::error::ApiError;
+    use calimero_node::system::shard::session_shard;
+    use calimero_node::system::{SystemCmd, MAX_ROTATED_PER_SESSION};
+
+    let (f, opened) = founded_with_an_opened_app(3, Duration::ZERO).await;
+    f.settles().await;
+    let k = session_shard(&f.session);
+    let mut each = f.c.nodes.iter().flatten().map(|r| r.node.session_status(k));
+    let leader = each.position(|s| s.is_some_and(|s| s.is_leader)).unwrap();
+    let first = f.c.client((leader + 1) % 3);
+    first.use_session(f.alice.session().await.unwrap()).await;
+    let refused: testing::WriteFilter = |cmd| {
+        let moves = matches!(cmd, SystemCmd::MoveSession { .. });
+        moves.then(|| ApiError::new(409, "REJECTED", "a test refuses this write"))
+    };
+    testing::refuse_writes(&f.c.urls[leader], Some(refused));
+    let _refused = first.refresh().await.unwrap_err();
+    testing::refuse_writes(&f.c.urls[leader], None);
+    let node = &f.c.nodes[leader].as_ref().unwrap().node;
+    assert!(!node.refresh_sys(&opened.refresh_token, |s| s.sessions.holds(&f.session)));
+    for _ in 0..=MAX_ROTATED_PER_SESSION {
+        let _next = refresh_caught_up(&first).await.unwrap();
+    }
+    assert!(f.refreshes(&opened).await);
+}
+
+/// A node whose move came second and that has not seen the first one yet calls no token unknown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_behind_on_the_move_before_its_own_calls_no_token_unknown() {
+    use calimero_node::error::ApiError;
+    use calimero_node::system::shard::{session_group, session_shard};
+    use calimero_node::system::SystemCmd;
+
+    let (f, opened) = founded_with_an_opened_app(3, KEEP).await;
+    f.settles().await;
+    let k = session_shard(&f.session);
+    let node = |i: usize| &f.c.nodes[i].as_ref().unwrap().node;
+    let leads = |i: &usize| node(*i).session_status(k).is_some_and(|s| s.is_leader);
+    let leader = (0..3).find(leads).unwrap();
+    let late = (leader + 1) % 3;
+    let (url, dir) = (&f.c.urls[leader], &node(late).config.data_dir);
+    testing::limit_refresh_writes(&f.c.urls[late], Duration::from_secs(5));
+    // Its move waits here, once the node judged that the group holds nothing.
+    let refused: testing::WriteFilter =
+        |cmd| matches!(cmd, SystemCmd::MoveSession { .. }).then(|| ApiError::unavailable("a test"));
+    testing::refuse_writes(url, Some(refused));
+    let on = f.c.client(late);
+    on.use_session(opened.clone()).await;
+    let first = async {
+        crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "it asks", || {
+            !testing::refused_writes(url).is_empty()
+        })
+        .await;
+        calimero_log::testing::hold_apply(dir, session_group(k));
+        let moves = SystemCmd::MoveSession {
+            session: f.session.clone(),
+            tokens: f.copies(),
+        };
+        let _moved = node(leader).sys_write(&moves).await.unwrap();
+        testing::refuse_writes(url, None);
+    };
+    let (second, ()) = tokio::join!(on.refresh(), first);
+    calimero_log::testing::release_apply(dir, session_group(k));
+    let e = second.unwrap_err().to_string();
+    assert!(e.starts_with("503"), "{e}");
+    assert!(f.refreshes_on(late, &opened).await);
+}
+
+/// Founded from an older release's backups, the first refresh raises the cluster version a move
+/// needs by itself. While one node is on that release, or does not answer, a refresh is to be
+/// tried again, and the session is as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_session_moves_once_every_node_can_apply_a_move() {
+    use calimero_node::system::cluster_version::Feature;
+
+    const OLDER: &str = "1.0.2";
+    let older = |config: &calimero_node::Config| {
+        testing::advertise_cluster_version(&config.public_url, Some(OLDER));
+    };
+    let mut old = Cluster::start_with(1, |config| older(config)).await;
+    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let session = alice.session().await.unwrap();
+    let (name, store) = backed_up_and_stopped(&mut old).await;
+    for held_back in [false, true] {
+        let mut c = Cluster::start_with(3, |config| {
+            restored(config, &name, store.path());
+            if held_back && config.node_id == 3 {
+                older(config);
+            }
+        })
+        .await;
+        let alice = c.client(0);
+        alice.use_session(session.clone()).await;
+        if held_back {
+            let e = alice.refresh().await.unwrap_err().to_string();
+            assert!(e.starts_with("503"), "{e}");
+            testing::advertise_cluster_version(&c.urls[2], None);
+            c.stop(2).await;
+            let e = alice.refresh().await.unwrap_err().to_string();
+            assert!(e.starts_with("503"), "{e}");
+            c.restart(2).await;
+        }
+        let _next = refresh_caught_up(&alice).await.unwrap();
+        let node = &c.nodes[0].as_ref().unwrap().node;
+        assert!(node.sys(|s| s.cluster_brings(Feature::SessionMoves)));
+    }
+}
+
+/// A replica that applies a move and what followed it later holds what the others hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replica_that_catches_up_on_a_move_holds_the_same() {
+    use calimero_node::system::shard::{session_group, session_shard};
+
+    let (f, opened) = founded_with_an_opened_app(3, Duration::ZERO).await;
+    f.settles().await;
+    let k = session_shard(&f.session);
+    let node = |i: usize| &f.c.nodes[i].as_ref().unwrap().node;
+    let leads = |i: &usize| node(*i).session_status(k).is_some_and(|s| s.is_leader);
+    let leader = (0..3).find(leads).unwrap();
+    let late = (leader + 1) % 3;
+    let copies = f.copies();
+    calimero_log::testing::hold_apply(&node(late).config.data_dir, session_group(k));
+    let on = f.c.client(leader);
+    on.use_session(opened.clone()).await;
+    let _next = refresh_caught_up(&on).await.unwrap();
+    let again = calimero_node::system::SystemCmd::MoveSession {
+        session: f.session.clone(),
+        tokens: copies,
+    };
+    let _same = node(leader).sys_write(&again).await.unwrap();
+    let rows = |i: usize| node(i).refresh_sys(&opened.refresh_token, |s| s.to_rows().unwrap());
+    assert_ne!(rows(late), rows(leader));
+    calimero_log::testing::release_apply(&node(late).config.data_dir, session_group(k));
+    crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "it caught up", || {
+        rows(late) == rows(leader)
+    })
+    .await;
+}
+
+/// ... and one the group has forgotten since stays refused, however few exchanged tokens of the
+/// session the group still keeps: those of another app that expired made room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_token_the_group_forgot_is_refused_once_another_apps_expired() {
+    let (f, opened) = founded_with_an_opened_app(1, Duration::ZERO).await;
+    let first = f.alice.session().await.unwrap();
+    let _next = refresh_caught_up(&f.alice).await.unwrap();
+    let on = f.c.client(0);
+    on.use_session(opened).await;
+    let _next = refresh_caught_up(&on).await.unwrap();
+    for _ in 1..calimero_node::system::MAX_ROTATED_PER_SESSION {
+        let _next = f.alice.refresh().await.unwrap();
+    }
+    f.forgets_by(calimero_node::types::now_secs() + OPENED_SECS + 1)
+        .await;
+    assert!(!f.refreshes(&first).await, "its successors go on");
+    assert!(f.alice.refresh().await.is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2964,7 +3269,7 @@ async fn a_sign_out_takes_no_longer_than_one_write() {
     use calimero_node::system::SystemCmd;
 
     static NOTES: AtomicU32 = AtomicU32::new(0);
-    let f = founded_with_alice_on(3, KEEP).await;
+    let mut f = founded_with_alice_on(3, KEEP).await;
     f.settles().await;
     let k = calimero_node::system::shard::session_shard(&f.session);
     let leads = |i: &usize| {
@@ -2972,14 +3277,13 @@ async fn a_sign_out_takes_no_longer_than_one_write() {
         node.session_status(k).is_some_and(|s| s.is_leader)
     };
     let leader = (0..3).find(leads).unwrap();
-    let owner = f.c.client((leader + 1) % 3);
-    owner.use_session(f.alice.session().await.unwrap()).await;
+    let other = f.c.client((leader + 1) % 3);
+    let _new = other.sign_in(&mut f.pk).await.unwrap();
     // The first tries of the note are lost, and every one of the end.
     calimero_node::testing::refuse_writes(
         &f.c.urls[leader],
         Some(|cmd| {
             let lost = match cmd {
-                // Not the move of the session its client's refresh makes first.
                 SystemCmd::PutSession { hash, .. } if hash.starts_with("moved:") => {
                     NOTES.fetch_add(1, Ordering::Relaxed) < 5
                 }
@@ -2989,7 +3293,8 @@ async fn a_sign_out_takes_no_longer_than_one_write() {
             lost.then(|| ApiError::unavailable("a test refuses this write"))
         }),
     );
-    let e = owner.auth().logout().await.unwrap_err().to_string();
+    let ended = other.auth().session_revoke(&f.session).await;
+    let e = ended.unwrap_err().to_string();
     assert!(e.starts_with("503"), "{e}");
     assert_eq!(NOTES.load(Ordering::Relaxed), 6);
     let given = calimero_node::testing::refused_writes(&f.c.urls[leader]);

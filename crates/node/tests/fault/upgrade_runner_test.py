@@ -8,12 +8,16 @@ from __future__ import annotations
 import ast
 import contextlib
 import io
+import json
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -321,6 +325,33 @@ class ThisTree(unittest.TestCase):
         upgrade_path.World(None, None, {}, upgrade_path.say).this_tree()
 
 
+class KvOfThisTree(unittest.TestCase):
+    def test_a_case_reads_the_component_whole_while_another_unpacks_it(self):
+        wasm = b"component"
+        with tempfile.TemporaryDirectory() as d:
+            mpk = Path(d) / "kv.mpk"
+            with tarfile.open(mpk, "w") as tar:
+                info = tarfile.TarInfo("app.wasm")
+                info.size = len(wasm)
+                tar.addfile(info, io.BytesIO(wasm))
+            w = SimpleNamespace(fleet=SimpleNamespace(workdir=d), fixtures={"from_version": "1.0.0", "kv_next": mpk})
+            opened = threading.Event()
+
+            def slowly(path, data):
+                with open(path, "wb") as f:
+                    opened.set()
+                    time.sleep(0.3)
+                    f.write(data)
+
+            def read():
+                return upgrade_deep.kv_wasm(w, "1.0.1").read_bytes()
+
+            with mock.patch.object(Path, "write_bytes", slowly), ThreadPoolExecutor(1) as pool:
+                first = pool.submit(read)
+                self.assertTrue(opened.wait(5))
+                self.assertEqual([read(), first.result()], [wasm, wasm])
+
+
 class WaitForBuild(unittest.TestCase):
     def status(self, text=None):
         path = Path(tempfile.mkdtemp()) / "build.status"
@@ -338,6 +369,29 @@ class WaitForBuild(unittest.TestCase):
     def test_a_build_that_never_ends_fails_the_run(self):
         with self.assertRaisesRegex(upgrade_path.Failed, "did not end within"):
             upgrade_path.wait_for_build(self.status(), timeout=0.1)
+
+
+class CarriedSession(unittest.TestCase):
+    def test_one_address_holds_the_session_also_after_a_command_that_failed(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "meroctl" / "sessions.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps({"u1": "first"}))
+
+            def cli(node, *args, home):
+                saved = json.loads(path.read_text())
+                self.assertEqual(list(saved), [f"u{node}"])
+                if node == 2:  # refreshed on the way, then refused
+                    path.write_text(json.dumps({"u2": "refreshed"}))
+                    raise rv2.CliError(args, "refused")
+                return saved
+
+            a = upgrade_path.Account.__new__(upgrade_path.Account)
+            a.home, a.c = Path(home), mock.Mock(cli=cli, url=lambda n: f"u{n}")
+            a.cli("whoami", node=1)
+            with self.assertRaises(rv2.CliError):
+                a.cli("whoami", node=2)
+            self.assertEqual(a.cli("whoami", node=3), {"u3": "refreshed"})
 
 
 class ViewRetry(unittest.TestCase):

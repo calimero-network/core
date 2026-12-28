@@ -345,6 +345,7 @@ fn local_options(
         apps_domain: args.apps_domain.clone(),
         registry: args.registry_url.clone(),
         raft: node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes),
+        refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
         operator_seed,
         job_nodes: args.job_nodes,
     }

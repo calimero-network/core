@@ -27,6 +27,7 @@ import java.io.IOException
 import okhttp3.Call
 import okhttp3.HttpUrl
 
+import com.calimero.mero.api.models.AppNames
 import com.calimero.mero.api.models.AppRestored
 import com.calimero.mero.api.models.ApprovedReleases
 import com.calimero.mero.api.models.BackupKeyAnswer
@@ -51,6 +52,7 @@ import com.calimero.mero.api.models.OperatorSecretGrants
 import com.calimero.mero.api.models.OperatorSecretList
 import com.calimero.mero.api.models.OperatorSecretUsage
 import com.calimero.mero.api.models.OperatorSecretView
+import com.calimero.mero.api.models.OpsAppNamesSetRequest
 import com.calimero.mero.api.models.OpsApps
 import com.calimero.mero.api.models.OpsClusterOwnerRequest
 import com.calimero.mero.api.models.OpsDeployment
@@ -124,6 +126,150 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
         val defaultBasePath: String by lazy {
             System.getProperties().getProperty(ApiClient.BASE_URL_KEY, "https://localhost:2428")
         }
+    }
+
+    /**
+     * GET /ops/app-names
+     * The names packages are served at
+     * On fresh state. At most 64, so not paged.  **Who:** the ops token.
+     * @return AppNames
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsAppNamesGet() : AppNames = withContext(Dispatchers.IO) {
+        val localVarResponse = opsAppNamesGetWithHttpInfo()
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as AppNames
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/app-names
+     * The names packages are served at
+     * On fresh state. At most 64, so not paged.  **Who:** the ops token.
+     * @return ApiResponse<AppNames?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsAppNamesGetWithHttpInfo() : ApiResponse<AppNames?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsAppNamesGetRequestConfig()
+
+        return@withContext request<Unit, AppNames>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsAppNamesGet
+     *
+     * @return RequestConfig
+     */
+    fun opsAppNamesGetRequestConfig() : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/app-names",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * PUT /ops/app-names
+     * Set the names packages are served at
+     * Every name at once: &#x60;{name}.{apps domain}&#x60; serves its package&#39;s frontend, and a name left out is gone. A name is lowercase letters, digits and inner hyphens, at most 63 characters and not 52; the package need not be installed yet (its name answers &#x60;404&#x60; until it is). Signed over &#x60;cluster / __app_names / { names }&#x60;; &#x60;400 REJECTED&#x60; for a name that is none of these or past 64 names; &#x60;400 NOT_SERVING&#x60; on a cluster that serves no frontends; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.3.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param opsAppNamesSetRequest 
+     * @return AppNames
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsAppNamesSet(opsAppNamesSetRequest: OpsAppNamesSetRequest) : AppNames = withContext(Dispatchers.IO) {
+        val localVarResponse = opsAppNamesSetWithHttpInfo(opsAppNamesSetRequest = opsAppNamesSetRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as AppNames
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /ops/app-names
+     * Set the names packages are served at
+     * Every name at once: &#x60;{name}.{apps domain}&#x60; serves its package&#39;s frontend, and a name left out is gone. A name is lowercase letters, digits and inner hyphens, at most 63 characters and not 52; the package need not be installed yet (its name answers &#x60;404&#x60; until it is). Signed over &#x60;cluster / __app_names / { names }&#x60;; &#x60;400 REJECTED&#x60; for a name that is none of these or past 64 names; &#x60;400 NOT_SERVING&#x60; on a cluster that serves no frontends; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.3.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param opsAppNamesSetRequest 
+     * @return ApiResponse<AppNames?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsAppNamesSetWithHttpInfo(opsAppNamesSetRequest: OpsAppNamesSetRequest) : ApiResponse<AppNames?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsAppNamesSetRequestConfig(opsAppNamesSetRequest = opsAppNamesSetRequest)
+
+        return@withContext request<OpsAppNamesSetRequest, AppNames>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsAppNamesSet
+     *
+     * @param opsAppNamesSetRequest 
+     * @return RequestConfig
+     */
+    fun opsAppNamesSetRequestConfig(opsAppNamesSetRequest: OpsAppNamesSetRequest) : RequestConfig<OpsAppNamesSetRequest> {
+        val localVariableBody = opsAppNamesSetRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/ops/app-names",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
     }
 
     /**

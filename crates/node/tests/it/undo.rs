@@ -15,7 +15,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_log::testing::BuildPoint;
 use calimero_node::node::{Node, PeerBlobs, SEGMENT_GRACE, SYSTEM_GROUP};
 use calimero_node::system::cluster_version::Feature;
-use calimero_node::testing::{hold_undos, undo_waits, UndoStep};
+use calimero_node::testing::{hold_mirror, hold_undos, undo_waits, UndoStep};
 use calimero_node::types::RestorePointFile;
 use serde_json::{json, Value};
 
@@ -1929,6 +1929,39 @@ fn kept_states(dirs: &[std::path::PathBuf], app: &str) -> Vec<std::path::PathBuf
     files
 }
 
+/// An undo overtaken by another before it copied the app's state is told so, though root's mirror
+/// does not show the other one yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_undo_overtaken_by_one_root_does_not_show_is_told_so() {
+    let mut w = upgradable().await;
+    let (dave, mut dave_pk) = second_admin(&mut w, 1).await;
+    let on = alice_on(&w, 0).await;
+    let _up = upgrade(&mut w, &on).await.unwrap();
+    let _point = restore_point(&w).await;
+    let (app, org, before) = (w.app.clone(), w.org.clone(), group_of(&w, 0));
+    let at = Arc::clone(node(&w, 0));
+    let first = async {
+        hold_mirror(&org, true);
+        // Answered once root names the group it made, which the end of this test lets it.
+        let undo = tokio::spawn({
+            let app = app.clone();
+            async move { dave.apps().undo(&app, None, None, Some(&mut dave_pk)).await }
+        });
+        poll::until(poll::EVENTUALLY, "the first undo is logged", || {
+            at.sys_org(&org, |s| s.apps.records[&app].group) != before
+        })
+        .await;
+        undo.abort_handle()
+    };
+    let (second, group, first) = undo_held(&mut w, (0, &on), UndoStep::Keep, first).await;
+    hold_mirror(&org, false);
+    first.abort();
+    assert_eq!(group, before, "root's mirror is held");
+    let e = second.unwrap_err();
+    assert!(e.is_unavailable(), "{e}");
+    assert!(e.to_string().contains("to a new group"), "{e}");
+}
+
 /// Of two undos at once the later one keeps nothing of the group the first one made.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_undo_overtaken_by_another_keeps_no_state() {
@@ -2027,6 +2060,97 @@ async fn an_undo_by_one_who_may_no_longer_is_refused() {
     );
     let app = node(&w, 0).sys(|s| s.apps.records[&w.app].clone());
     assert!(app.restore.is_none() && app.group == group, "{app:?}");
+}
+
+/// The organization's group holds an upgrade before root's mirror of it does: a second node offers
+/// its undo and does it meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_root_does_not_show_yet_is_undone_on_another_node() {
+    let mut w = upgradable().await;
+    let was = runs_code(&w);
+    let (first, second) = (alice_on(&w, 0).await, alice_on(&w, 1).await);
+    let org = w.org.clone();
+    hold_mirror(&org, true);
+    let _up = upgrade(&mut w, &first).await.unwrap();
+    let root = node(&w, 1).sys(|s| s.apps.records[&w.app].restore_point.clone());
+    assert_eq!(root, None, "root's mirror is held");
+    let view = second.apps().undo_view(&w.app).await.map(wire).unwrap();
+    assert_eq!(view["available"], true, "{view}");
+    // The undone app is hosted once root names its new group.
+    let mirrored = async { hold_mirror(&org, false) };
+    let (undone, _group, ()) = undo_held(&mut w, (1, &second), UndoStep::Write, mirrored).await;
+    assert_eq!(undone.unwrap()["restored"], true);
+    poll::until(poll::EVENTUALLY, "the app runs its old code", || {
+        runs_code(&w) == was
+    })
+    .await;
+}
+
+/// The undo of an app that moved is that of the last upgrade its new organization holds, never of
+/// the one before that root's mirror still names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_undo_is_offered_for_the_last_upgrade_of_the_organization_the_app_moved_to() {
+    let mut w = upgradable().await;
+    release(&w, "1.2.0").await;
+    let (first, second) = (alice_on(&w, 0).await, alice_on(&w, 1).await);
+    let _up = upgrade(&mut w, &first).await.unwrap();
+    let acme = acme(&w).await;
+    let moved = first
+        .apps()
+        .app_move(&w.app, &acme, None, Some(&mut w.alice_pk));
+    let _moved = moved.await.unwrap();
+    let versions = |view: &Value| {
+        let part = &view["apps"][0];
+        (
+            part["from"]["version"].clone(),
+            part["to"]["version"].clone(),
+        )
+    };
+    let view = second.apps().undo_view(&w.app).await.map(wire).unwrap();
+    assert_eq!(versions(&view), (json!("1.1.0"), json!("1.0.0")), "{view}");
+    hold_mirror(&acme, true);
+    let _up = upgrade_as(&mut w, &first, json!({ "version": "1.2.0" }))
+        .await
+        .unwrap();
+    let view = second.apps().undo_view(&w.app).await.map(wire).unwrap();
+    hold_mirror(&acme, false);
+    assert_eq!(versions(&view), (json!("1.2.0"), json!("1.1.0")), "{view}");
+}
+
+/// An undo puts the app only on nodes whose release its organization approves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_undo_is_refused_while_a_replica_runs_a_release_no_longer_approved() {
+    let c = common::Cluster::start_with(3, |cfg| {
+        cfg.tee_release = Some(if cfg.node_id == 3 { "1.1.0" } else { "1.0.0" }.into());
+    })
+    .await;
+    let mut w = upgradable_in(c).await;
+    let on = alice_on(&w, 0).await;
+    for release in ["1.0.0", "1.1.0"] {
+        approve(&mut w, &on, release, true).await;
+    }
+    let ops = w.c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let path = format!("ops/apps/{}/replicas", w.app);
+    let moved = common::ops_signed(&ops, &path, json!({ "replicas": [1, 2, 3] }));
+    let _moved = moved.await.unwrap();
+    let _up = upgrade(&mut w, &on).await.unwrap();
+    let _point = restore_point(&w).await;
+    let org = w.org.clone();
+    hold_mirror(&org, true);
+    approve(&mut w, &on, "1.1.0", false).await;
+    let undo = on.apps().undo(&w.app, None, None, Some(&mut w.alice_pk));
+    let undone = undo.await;
+    hold_mirror(&org, false);
+    let e = undone.unwrap_err().to_string();
+    assert!(e.contains("node 3 runs release 1.1.0"), "{e}");
+}
+
+/// Whether the app's organization approves `release` from now on.
+async fn approve(w: &mut egress::World, on: &Client, release: &str, yes: bool) {
+    let pk = Some(&mut w.alice_pk as _);
+    let approved = on.orgs().release_approval(&w.org, release, Some(yes), pk);
+    let _approved = approved.await.unwrap();
 }
 
 /// An undo sent again because its answer was lost ends what the first one began.
@@ -2753,6 +2877,42 @@ async fn an_undo_ends_in_the_organization_its_app_moved_to_before_its_seed() {
     })
     .await;
     assert_eq!(egress::stream(&w, &w.alice).await.unwrap(), bytes);
+}
+
+/// An undo that read its app just before the app moved to another organization is judged and done
+/// in that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_undo_follows_its_app_to_the_organization_it_just_moved_to() {
+    let mut w = upgradable().await;
+    let was = runs_code(&w);
+    let (dave, mut dave_pk) = second_admin(&mut w, 1).await;
+    let on = alice_on(&w, 0).await;
+    let _up = upgrade(&mut w, &on).await.unwrap();
+    let _point = restore_point(&w).await;
+    let acme = acme(&w).await;
+    egress::join(&w.alice, &mut w.alice_pk, &acme, "admin", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let (app, nodes, data) = (w.app.clone(), egress::nodes_of(&w.c), data_dir(&w, 1));
+    hold_undos(&data, Some(UndoStep::Judge));
+    let undo = dave.apps().undo(&app, None, None, Some(&mut dave_pk));
+    let moved = async {
+        poll::until(poll::EVENTUALLY, "the undo waits", || undo_waits(&data)).await;
+        let moved = on.apps().app_move(&app, &acme, None, Some(&mut w.alice_pk));
+        let _moved = moved.await.unwrap();
+        poll::until(poll::EVENTUALLY, "the app is Acme's", || {
+            let theirs = |n: &Arc<Node>| n.sys(|s| s.apps.records[&app].org == acme);
+            nodes.iter().all(theirs)
+        })
+        .await;
+        hold_undos(&data, None);
+    };
+    let (undone, ()) = tokio::join!(undo, moved);
+    let undone = undone.unwrap();
+    assert!(undone.restored, "{undone:?}");
+    poll::until(poll::EVENTUALLY, "the app runs its old code", || {
+        runs_code(&w) == was
+    })
+    .await;
 }
 
 /// An undo beside a move to another organization that has read the app's record: the move is refused

@@ -1822,6 +1822,26 @@ fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
         .unwrap();
 }
 
+/// An upgrade that names its group and frames more pages needs what each brings: an older node
+/// can decode neither.
+#[test]
+fn an_upgrade_that_names_its_group_and_frames_pages_needs_both_features() {
+    let framed = crate::types::UpgradeClass {
+        class: calimero_bundle::update::Class::Red,
+        reasons: vec![calimero_bundle::update::Reason::EmbedAdded {
+            member: None,
+            package: "p".into(),
+            patterns: vec!["widget/*".into()],
+        }],
+    };
+    let mut cmd = classified_upgrade("cora", "1.0.1", Some(framed), 50);
+    if let SystemCmd::UpgradeApp { group, .. } = &mut cmd {
+        *group = Some(1);
+    }
+    let needs = cmd.features();
+    assert_eq!(needs, vec![Feature::EmbedPages, Feature::WholeUndos]);
+}
+
 /// An upgrade's record that names a group, its own or its restore point's, is refused where that is
 /// not the app's, or a restore still fills it, and changes nothing. One who may not upgrade the app
 /// learns only that. It needs `WholeUndos`; one that names none is as it was.
