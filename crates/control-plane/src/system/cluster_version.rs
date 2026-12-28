@@ -168,6 +168,9 @@ pub enum Feature {
     /// `MoveSession`: a session only root holds after a founding from backups moves into its
     /// session group whole, once. Below it the refresh that would move it answers `503`.
     SessionMoves,
+    /// The entry that switches an app's group to other code names the restore point taken for it,
+    /// and the group keeps it (`ComponentHead::switched`): an older node would drop it.
+    NamedRestorePoints,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -210,6 +213,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::PresentSecrets,
     Feature::EmbedPages,
     Feature::SessionMoves,
+    Feature::NamedRestorePoints,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -258,6 +262,7 @@ impl Feature {
             Self::PresentSecrets => "presentSecrets",
             Self::EmbedPages => "embedPages",
             Self::SessionMoves => "sessionMoves",
+            Self::NamedRestorePoints => "namedRestorePoints",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -315,6 +320,8 @@ impl Feature {
             Self::EmbedPages => "1.0.13",
             // Above 1.0.13, which builds without `SessionMoves` advertise.
             Self::SessionMoves => "1.0.14",
+            // Above 1.0.14, which builds without `NamedRestorePoints` advertise.
+            Self::NamedRestorePoints => "1.0.15",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

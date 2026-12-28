@@ -479,6 +479,9 @@ pub const APPROVAL_PENDING: Rejection =
 /// Who an update that applied on its own names as its actor (`UpgradeApp::auto`): its
 /// app's update policy, never an account (no account id has this shape).
 pub const AUTO_UPDATE: &str = "policy:auto-update";
+/// The `code` of a failure noted for an update on its own whose app runs the release already, with
+/// no undo left to record it with; its `group` is the app's then.
+pub const NO_UNDO_LEFT: &str = "NO_UNDO_LEFT";
 /// The apply error for an update proposed to apply on its own that the app's policy does
 /// not let through: no `noDestinations` policy, a class other than green, a unit with a
 /// destination before or after, an older release, a unit's member alone, or another

@@ -19,7 +19,9 @@ use std::time::Duration;
 
 use calimero_client::types::{OrgRole, ViewsRequestConsistency};
 use calimero_client::Request;
+use calimero_identity::testing::SoftAuthenticator;
 use calimero_log::testing::BuildPoint;
+use calimero_node::types::RestorePointFile;
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -1767,4 +1769,325 @@ async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_send
             "a held update created its member: {held}"
         );
     }
+}
+
+/// The nodes of `c` wait only briefly for the record of an upgrade another one may be writing.
+fn short_record_waits(c: &Cluster) {
+    for r in c.nodes.iter().flatten() {
+        calimero_node::testing::record_wait(&r.node.config.data_dir, SHORT_WAIT);
+    }
+}
+
+async fn set(alice: &calimero_client::Client, app: &str, value: &str) {
+    let entry = json!({ "key": "k", "value": value });
+    let set = (alice.apps()).call(app, "set", Some(entry), None, None, None);
+    let _set = set.await.unwrap();
+}
+
+/// The restore point the last switch of `app`'s group names.
+fn switched_with(node: &calimero_node::Node, app: &str) -> Option<Value> {
+    let head = (node.hosted(app)?).read_local(|m, _| m.state.component.head.switched.clone());
+    head.map(|s| json!(s.restore_point))
+}
+
+/// The leader never hears that the app's group took the new code: the next try records the update
+/// with the restore point taken before the switch, and the undo goes back to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_whose_answer_was_lost_is_recorded_with_its_restore_point() {
+    let c = Cluster::start(1).await;
+    short_record_waits(&c);
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[66; 32]);
+    let app = auto_app(&alice, &mut alice_pk, &publisher).await;
+    green_update(&alice, &publisher, &app).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    node.lose_next_switch_answer();
+    shift_clock(&c, DAY + 600);
+    assert_eq!(pass(&c).await, 0, "its answer was lost");
+    assert_eq!(running(&alice, &app).await, "1.0.0");
+    let point = switched_with(node, &app).expect("the switch names its restore point");
+    set(&alice, &app, "after").await;
+
+    shift_clock(&c, DAY + 600 + 120); // past the first backoff
+    let _applied = pass(&c).await;
+    let moved = get_until(&alice, &format!("apps/{app}"), 20, updated).await;
+    assert_eq!(moved["lastUpgrade"]["auto"], true, "{moved}");
+    assert_eq!(moved["restorePoint"]["file"], point, "{moved}");
+    let plan = get(&alice, &format!("apps/{app}/undo")).await.unwrap();
+    assert_eq!(plan["apps"][0]["lostWrites"]["any"], true, "{plan}");
+    let undone = (alice.apps()).undo(&app, None, None, Some(&mut alice_pk));
+    assert_eq!(undone.await.map(wire).unwrap()["restored"], true);
+    assert_eq!(read(&alice, &app, "k").await, json!("before"));
+}
+
+/// A cluster whose app switched to 1.1.0 unrecorded, and whose node `at` that holds the restore
+/// point `point` is down.
+struct HolderDown {
+    c: Cluster,
+    alice: calimero_client::Client,
+    app: String,
+    point: Value,
+    at: usize,
+    config: calimero_node::Config,
+}
+
+impl HolderDown {
+    fn left(&self) -> &calimero_node::Node {
+        &self.c.nodes[(self.at + 1) % 3].as_ref().unwrap().node
+    }
+
+    fn record(&self) -> Value {
+        self.left().sys(|s| json!(s.apps.records[&self.app]))
+    }
+
+    /// Several tries from `later` on, as one may end before it asks for the restore point: the
+    /// time of the last.
+    async fn tries(&self, mut later: u64) -> u64 {
+        for _ in 0..3 {
+            later += 2 * calimero_node::node::AUTO_UPDATE_RETRY_MAX_SECS;
+            shift_clock(&self.c, later);
+            assert_eq!(pass(&self.c).await, 0);
+            tries_ended(&self.c).await;
+        }
+        later
+    }
+}
+
+async fn tries_ended(c: &Cluster) {
+    let idle = || (c.nodes.iter().flatten()).all(|r| r.node.auto_updates_running().is_empty());
+    harness::poll::until(harness::poll::EVENTUALLY, "the try ended", idle).await;
+}
+
+async fn holder_down() -> HolderDown {
+    let mut c = Cluster::start(3).await;
+    short_record_waits(&c);
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[67; 32]);
+    let app = auto_app(&alice, &mut alice_pk, &publisher).await;
+    green_update(&alice, &publisher, &app).await;
+    let session = alice.session().await.unwrap();
+    for r in c.nodes.iter().flatten() {
+        r.node.lose_next_switch_answer();
+    }
+    shift_clock(&c, DAY + 600);
+    let nodes: Vec<_> = (c.nodes.iter().flatten())
+        .map(|r| std::sync::Arc::clone(&r.node))
+        .collect();
+    let find = || nodes.iter().find_map(|n| switched_with(n, &app));
+    let point = harness::poll::found(harness::poll::EVENTUALLY, "the group switched", find).await;
+    drop(nodes);
+
+    let at = usize::try_from(point["node"].as_u64().unwrap()).unwrap() - 1;
+    let mut config = c.nodes[at].as_ref().unwrap().node.config.clone();
+    config.bootstrap = false;
+    c.stop(at).await;
+    let other = (at + 1) % 3;
+    let alice = c.client(other);
+    alice.use_session(session).await;
+    let left = &c.nodes[other].as_ref().unwrap().node;
+    let led = || {
+        left.system
+            .status()
+            .leader
+            .is_some_and(|l| l != point["node"])
+    };
+    harness::poll::until(harness::poll::EVENTUALLY, "another node leads", led).await;
+    let led = || c.app_leader(&app).is_some();
+    harness::poll::until(harness::poll::EVENTUALLY, "the app has a leader", led).await;
+    HolderDown {
+        c,
+        alice,
+        app,
+        point,
+        at,
+        config,
+    }
+}
+
+/// While the node with the restore point is down the new leader records no update, and notes no
+/// failure; once that node is back, the update is recorded with the point.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_waits_for_the_node_that_holds_its_restore_point() {
+    let down = holder_down().await;
+    let later = down.tries(DAY + 600).await;
+    let record = down.record();
+    assert_eq!(record["release"]["version"], "1.0.0", "{record}");
+    assert!(record["lastUpgrade"].is_null(), "{record}");
+
+    let HolderDown {
+        mut c,
+        alice,
+        app,
+        point,
+        at,
+        config,
+    } = down;
+    let back = harness::poll::eventually(harness::poll::EVENTUALLY, "it is back", || {
+        calimero_node::run(config.clone())
+    });
+    let back = back.await;
+    back.node
+        .advance_clock(i64::try_from(later).unwrap() * 1000);
+    c.nodes[at] = Some(back);
+    shift_clock(
+        &c,
+        later + 2 * calimero_node::node::AUTO_UPDATE_RETRY_MAX_SECS,
+    );
+    let _applied = pass(&c).await;
+    let moved = get_until(&alice, &format!("apps/{app}"), 15, updated).await;
+    assert_eq!(moved["lastUpgrade"]["auto"], true, "{moved}");
+    assert_eq!(moved["restorePoint"]["file"], point, "{moved}");
+}
+
+/// ... and where it never comes back, a person is asked to repair the record once that node would
+/// have dropped the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_whose_restore_points_node_stays_down_waits_for_a_person_in_the_end() {
+    let down = holder_down().await;
+    let _later = down.tries(8 * DAY).await;
+    let record = down.record();
+    assert!(record["lastUpgrade"].is_null(), "too early: {record}");
+    let _later = down.tries(9 * DAY + 1200).await;
+    let noted = || !down.record()["lastUpgrade"].is_null();
+    harness::poll::until(harness::poll::EVENTUALLY, "it is noted", noted).await;
+    let record = down.record();
+    let code = &record["lastUpgrade"]["error"]["code"];
+    assert_eq!(code, "NO_UNDO_LEFT", "{record}");
+    assert_eq!(record["release"]["version"], "1.0.0", "{record}");
+}
+
+/// A restore point that does not read once is asked for again, and the update recorded with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_waits_for_a_restore_point_that_does_not_read() {
+    let (c, alice, _pk, app) = before_its_update().await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    node.lose_next_switch_answer();
+    shift_clock(&c, DAY + 600);
+    assert_eq!(pass(&c).await, 0);
+    let named = || switched_with(node, &app);
+    let point = harness::poll::found(harness::poll::EVENTUALLY, "it switched", named).await;
+    let name = point["source"]["name"].as_str().unwrap();
+    let manifest = (node.config.data_dir)
+        .join(calimero_node::node::RESTORE_POINTS_DIR)
+        .join(&app)
+        .join(format!("{name}{}", calimero_node::backup::MANIFEST_SUFFIX));
+    let aside = manifest.with_extension("aside");
+    std::fs::rename(&manifest, &aside).unwrap();
+    std::fs::create_dir(&manifest).unwrap(); // reads as an error
+    shift_clock(&c, DAY + 600 + 120); // past the first backoff
+    assert_eq!(pass(&c).await, 0);
+    tries_ended(&c).await;
+    std::fs::remove_dir(&manifest).unwrap();
+    std::fs::rename(&aside, &manifest).unwrap();
+    let record = node.sys(|s| json!(s.apps.records[&app]));
+    assert!(record["lastUpgrade"].is_null(), "{record}");
+
+    shift_clock(&c, 2 * DAY);
+    let _applied = pass(&c).await;
+    let moved = get_until(&alice, &format!("apps/{app}"), 15, updated).await;
+    assert_eq!(moved["restorePoint"]["file"], point, "{moved}");
+}
+
+/// An app that runs 1.1.0 while its record names 1.0.0, with no restore point left: the update is
+/// noted as failed once and tried no more, also with a newer release there, until a person's
+/// upgrade repaired the record.
+async fn waits_for_a_person(c: &Cluster, w: (calimero_client::Client, SoftAuthenticator, String)) {
+    let (alice, mut alice_pk, app) = w;
+    let path = format!("apps/{app}");
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[68; 32]);
+    let _tried = pass(c).await;
+    let noted = get_until(&alice, &path, 15, |a| !a["lastUpgrade"].is_null()).await;
+    let last = &noted["lastUpgrade"];
+    assert_eq!(last["ok"], false, "{noted}");
+    assert_eq!(last["error"]["code"], "NO_UNDO_LEFT", "{noted}");
+    let why =
+        "the app runs com.test.auto@1.1.0, its record names com.test.auto@1.0.0, and no undo \
+               is left; an upgrade to com.test.auto@1.1.0 by hand repairs the record, for an \
+               instance of a deployment only while that offers com.test.auto@1.1.0";
+    assert_eq!(last["error"]["message"], why);
+    assert_eq!(noted["release"]["version"], "1.0.0", "{noted}");
+
+    let next = release("1.2.0", &variant(&kv_wasm(), "v12"), &publisher);
+    let _ok = alice.packages().upload(next, None).await.unwrap();
+    shift_clock(c, 4 * DAY);
+    for _ in 0..3 {
+        assert_eq!(pass(c).await, 0);
+    }
+    let still = get(&alice, &path).await.unwrap();
+    assert_eq!(still["lastUpgrade"], *last, "noted once");
+
+    let by_hand = typed(json!({ "version": "1.1.0" }));
+    let by_hand = (alice.apps()).upgrade(&app, by_hand, Some(&mut alice_pk));
+    let _up = by_hand.await.unwrap();
+    let repaired = get_until(&alice, &path, 15, |a| a["release"]["version"] != "1.0.0").await;
+    let newest = || async { running(&alice, &app).await == "1.2.0" };
+    passes_until(c, newest, "updates apply on their own again").await;
+    let moved = get(&alice, &path).await.unwrap();
+    assert!(moved["restorePoint"]["file"].is_object(), "{moved}");
+    let from = &moved["lastUpgrade"]["fromRelease"]["version"];
+    assert_eq!(from, "1.1.0", "{repaired}, then {moved}");
+}
+
+/// A cluster of one node and alice's app on it, which 1.1.0 would update once the clock moves on.
+async fn before_its_update() -> (Cluster, calimero_client::Client, SoftAuthenticator, String) {
+    let c = Cluster::start(1).await;
+    short_record_waits(&c);
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[68; 32]);
+    let app = auto_app(&alice, &mut alice_pk, &publisher).await;
+    green_update(&alice, &publisher, &app).await;
+    (c, alice, alice_pk, app)
+}
+
+/// ... as where the restore point's file is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_whose_restore_point_is_gone_waits_for_a_person() {
+    let (c, alice, pk, app) = before_its_update().await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    node.lose_next_switch_answer();
+    shift_clock(&c, DAY + 600);
+    assert_eq!(pass(&c).await, 0);
+    let named = || switched_with(node, &app);
+    let _point = harness::poll::found(harness::poll::EVENTUALLY, "it switched", named).await;
+    let dir = (node.config.data_dir).join(calimero_node::node::RESTORE_POINTS_DIR);
+    std::fs::remove_dir_all(dir.join(&app)).unwrap();
+    shift_clock(&c, DAY + 600 + 120); // past the first backoff
+    waits_for_a_person(&c, (alice, pk, app)).await;
+}
+
+/// ... where a leader of an earlier release switched the app, whose entry names none ...
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_switched_by_an_earlier_release_waits_for_a_person() {
+    switched_by_another(|_| None).await;
+}
+
+/// ... and where the node that took it is no node of the cluster any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_whose_restore_points_node_left_waits_for_a_person() {
+    let source = json!({ "name": "p", "sha256": "", "index": 1 });
+    let left = |group| json!({ "node": 9, "group": group, "source": source });
+    switched_by_another(|group| Some(typed(left(group)))).await;
+}
+
+/// The app's group switches to 1.1.0 by an entry with the restore point `named` of that group.
+async fn switched_by_another(named: impl Fn(u64) -> Option<RestorePointFile>) {
+    use calimero_node::component::{encode_entry, ComponentCmd};
+    let (c, alice, pk, app) = before_its_update().await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let bundle =
+        node.sys(|s| s.packages.records[PACKAGE].versions["1.1.0"].app_parts()[""].clone());
+    let group = node.hosted(&app).unwrap();
+    let switch = |m: &calimero_node::app::AppMachine, _: u64| {
+        calimero_log::Proposal::Append(encode_entry(&ComponentCmd::Upgrade {
+            bundle: bundle.clone(),
+            compute_bundle: None,
+            job_delivery: None,
+            base_index: m.state.last_index,
+            restore_point: named(group.id()),
+            ts_ms: 1,
+        }))
+    };
+    let _p = (group.propose(switch, calimero_log::testing::soon()).await).unwrap();
+    shift_clock(&c, DAY + 600);
+    waits_for_a_person(&c, (alice, pk, app)).await;
 }
