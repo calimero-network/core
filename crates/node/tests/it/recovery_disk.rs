@@ -276,6 +276,7 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     let op = ops(&peers[&1]).await;
     let e = founder.node.backup().await.unwrap_err();
     assert!(e.to_string().contains("holds no cluster yet"), "{e:#}");
+    assert_eq!(founder.node.founding_id(), None);
 
     let system = newest(&disk_at, "system.");
     let code: Vec<Value> = disk::files_of(&disk_at, "code-")
