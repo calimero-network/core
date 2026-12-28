@@ -392,6 +392,8 @@ fn a_run_starts_on_the_bundle_that_ran_it_whatever_is_installed_later() {
         compute_bundle: None,
         job_delivery: None,
         base_index: w.last,
+        restore_point: None,
+        ts_ms: 0,
     };
     let _a = w.push(&upgrade);
     w.start("r2");
@@ -412,6 +414,8 @@ fn a_run_pins_the_compute_component_the_groups_bundle_shipped_with() {
         compute_bundle: compute.map(str::to_owned),
         job_delivery: None,
         base_index: w.last,
+        restore_point: None,
+        ts_ms: 0,
     };
     w.start("r1");
     let a = w.push(&upgrade(&w, "b2", Some("c2")));

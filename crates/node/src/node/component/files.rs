@@ -218,6 +218,9 @@ pub(crate) struct Probes {
     pub seeds_held: std::sync::atomic::AtomicBool,
     /// The next `UpgradeApp` this node writes answers `503` once it committed.
     pub upgrade_answer_lost: std::sync::atomic::AtomicBool,
+    /// Whether the next upgrade loses the answer of its app's group, which switched.
+    #[cfg(feature = "testing")]
+    pub switch_answer_lost: std::sync::atomic::AtomicBool,
     /// The writes `Node::write_routed` brought to their group.
     pub routed_writes: std::sync::atomic::AtomicU64,
     /// The next `UpgradeApp` this node writes is sent again once it committed.
@@ -353,6 +356,8 @@ impl Default for Probes {
             run_passes: std::sync::atomic::AtomicU64::new(0),
             seeds_held: std::sync::atomic::AtomicBool::new(false),
             upgrade_answer_lost: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            switch_answer_lost: std::sync::atomic::AtomicBool::new(false),
             routed_writes: std::sync::atomic::AtomicU64::new(0),
             upgrade_sent_twice: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),

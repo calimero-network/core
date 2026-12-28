@@ -844,6 +844,39 @@ fn an_upgrade_recorded_twice_keeps_its_first_restore_point() {
     }
 }
 
+/// From the cluster version that names restore points in the switch, an upgrade to the code the app's
+/// record names already keeps no file, which holds the state of the code before that.
+#[test]
+fn a_restore_point_beside_code_the_record_names_already_keeps_no_file() {
+    let up = |version: &str| {
+        let mut cmd = classified_upgrade("cora", version, Some(green()), 50);
+        if let SystemCmd::UpgradeApp {
+            bundle,
+            restore_point,
+            ..
+        } = &mut cmd
+        {
+            *bundle = "b3".into();
+            *restore_point = Some(taken_on(1, 3));
+        }
+        cmd
+    };
+    for (cluster, kept) in [
+        (WHOLE_UNDOS, true),
+        (Feature::NamedRestorePoints.since(), false),
+    ] {
+        let mut m = auto_fixture();
+        *m.state.cluster_version = Some(cluster.into());
+        let _ok = m.run_unproven(up("1.0.1")).unwrap();
+        let point = |m: &SystemMachine| m.state.apps.records["inst"].restore_point.clone();
+        assert!(point(&m).unwrap().file.is_some(), "{cluster}: other code");
+        let _ok = m.run_unproven(up("1.0.2")).unwrap();
+        let point = point(&m).unwrap();
+        assert_eq!(point.from_release.unwrap().version, "1.0.1", "{cluster}");
+        assert_eq!(point.file.is_some(), kept, "{cluster}");
+    }
+}
+
 /// An undo goes back only to a release that is still installed: a developer who
 /// uninstalls a release it no longer offers takes it from the customers' undo too, even
 /// where another release ships the same WASM and the bundle stays.
@@ -2187,4 +2220,34 @@ fn an_undone_pre_release_leaves_out_what_is_at_or_below_it() {
     assert!(on_its_own(&m).is_empty());
     undone(&mut m, "q", "9.0.0");
     assert_eq!(on_its_own(&m).len(), 6, "another package's release");
+}
+
+/// An app that runs a release its record cannot name is no candidate for any, until a person's
+/// upgrade or another group ends that.
+#[test]
+fn an_app_with_no_undo_left_waits_for_a_person() {
+    let hold_over = 1000 + 24 * 3600;
+    let mut m = auto_fixture();
+    automatic(&mut m, 24);
+    let candidates = |m: &SystemMachine| m.state.auto_update_candidates(hold_over).len();
+    assert_eq!(candidates(&m), 1);
+    let group = m.state.apps.records["inst"].group;
+    let noted = |version: &str, code: &str| SystemCmd::UpgradeFailed {
+        app_id: "inst".into(),
+        bundle: "b9".into(),
+        by: crate::system::AUTO_UPDATE.into(),
+        at: hold_over,
+        error: json!({ "code": code, "group": group }),
+        run: None,
+        release: Some(
+            serde_json::from_value(json!({ "package": "p", "version": version })).unwrap(),
+        ),
+        from_release: None,
+    };
+    let _ok = m.run_unproven(noted("1.0.1", "UPGRADE_FAILED")).unwrap();
+    assert_eq!(candidates(&m), 1, "another release may still apply");
+    let _ok = (m.run_unproven(noted("1.0.1", crate::system::NO_UNDO_LEFT))).unwrap();
+    assert_eq!(candidates(&m), 0);
+    m.state.apps.records.get_mut("inst").unwrap().group += 1;
+    assert_eq!(candidates(&m), 1, "a restore gave it another group");
 }

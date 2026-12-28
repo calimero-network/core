@@ -203,6 +203,68 @@ async fn a_live_view_is_judged_again_before_it_is_sent() {
     ended(&mut stream, &sub).await;
 }
 
+/// What ends Bob's right to a live view that waits to run.
+#[derive(Clone, Copy, PartialEq)]
+enum Lost {
+    SignedOut,
+    SignedOutEverywhere,
+    Removed,
+    Moved,
+}
+
+/// A live view's new answer is not sent once its reader's right to it ended through another node,
+/// though the node that ran the view has not applied that yet.
+async fn a_new_answer_is_not_sent_once(lost: Lost, lease_ms: u64) {
+    let mut p = Placed::start(lease_ms, "fixture-kv", Reach::Org, "member").await;
+    let session = session_led_elsewhere(&mut p).await;
+    let target = org_of(&p.alice).await;
+    let (mut stream, sub) = watching(&p).await;
+    set(&p.alice, &p.app, "before").await;
+    assert_eq!(next(&mut stream).await.unwrap().2["answer"], "before");
+
+    let node = Arc::clone(p.node(p.entry));
+    let runs = held_runs(&node).await;
+    set(&p.alice, &p.app, "after").await;
+    silent(&mut stream).await;
+    let elsewhere = p.c.client(p.behind);
+    elsewhere.use_session(p.bob.session().await.unwrap()).await;
+    let held = [
+        Held::new(&node, SYSTEM_GROUP),
+        Held::new(&node, session),
+        p.hold_org(p.entry),
+    ];
+    match lost {
+        Lost::SignedOut => drop(elsewhere.auth().logout().await.unwrap()),
+        Lost::SignedOutEverywhere => drop(elsewhere.auth().logout_all().await.unwrap()),
+        Lost::Removed => p.remove().await,
+        Lost::Moved => p.move_to(&target).await,
+    }
+    drop(runs);
+    silent(&mut stream).await;
+    drop(held);
+    ended(&mut stream, &sub).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_answer_is_not_sent_once_signed_out() {
+    a_new_answer_is_not_sent_once(Lost::SignedOut, LONG_LEASE).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_answer_is_not_sent_once_signed_out_everywhere() {
+    a_new_answer_is_not_sent_once(Lost::SignedOutEverywhere, LONG_LEASE).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_answer_is_not_sent_once_removed() {
+    a_new_answer_is_not_sent_once(Lost::Removed, LONG_LEASE).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_answer_is_not_sent_once_the_app_moved() {
+    a_new_answer_is_not_sent_once(Lost::Moved, LONG_LEASE).await;
+}
+
 /// Bob's watch stream with a watch on each of the first `n` keys `fill` writes, and their ids.
 async fn watching_filled(p: &Placed, n: usize) -> (Frames, Vec<String>) {
     let stream = p.bob.watch_stream(&p.app, None).await.unwrap();
@@ -490,6 +552,11 @@ async fn a_stream_ends_while_its_node_cannot_see_where_its_app_moved() {
     let early = tokio::time::timeout(HELD, stream.next()).await;
     assert!(early.is_err(), "the session is waited for: {early:?}");
     let moving = p.lagging(&target, Lag::LetGo).await;
+    // `lagging` waits for the leader only.
+    until(EVENTUALLY, "the node applied that the app left", || {
+        node.sys_org(&p.org, |s| s.apps.in_use(&p.app).is_none())
+    })
+    .await;
     drop(session);
     assert_eq!(next(&mut stream).await, None);
     assert!(!node.sys(|s| s.apps.records[&p.app].access.0.is_empty()));

@@ -294,6 +294,8 @@ describe('Calimero 1.0 cluster', () => {
     const laptop = client(1);
     await laptop.signIn(pk);
     await alice.signOutEverywhere();
+    // Another node may serve it for the access lease (50 ms).
+    await new Promise((r) => setTimeout(r, 300));
     await expect(laptop.auth.me()).rejects.toMatchObject({ status: 401 });
   });
 
@@ -392,6 +394,8 @@ describe('Calimero 1.0 cluster', () => {
 
     // The laptop ends the phone's session: the phone must sign in again.
     await laptop.auth.sessionRevoke({ session: other?.session as string });
+    // Another node may serve it for the access lease (50 ms).
+    await new Promise((r) => setTimeout(r, 300));
     await expect(phone.auth.me()).rejects.toBeInstanceOf(LoginRequired);
     expect((await (await laptop.auth.sessionsList()).items).map((s) => s.session)).toEqual([own?.session]);
     await expect(laptop.auth.sessionRevoke({ session: other?.session as string })).rejects.toBeInstanceOf(NotFound);

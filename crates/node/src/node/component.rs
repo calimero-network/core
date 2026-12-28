@@ -78,7 +78,7 @@ use crate::error::ApiError;
 use crate::metrics::CallPhase;
 use crate::system::cluster_version::Feature;
 use crate::system::Declaration;
-use crate::types::{now_ms, AppRecord, Caller, Executor};
+use crate::types::{now_ms, AppRecord, Caller, Executor, RestorePointFile};
 use crate::usage::{Kind as RunKind, Meter};
 
 /// App time: this host's clock plus a shared offset. It stamps a
@@ -4870,7 +4870,8 @@ impl Node {
     /// app group's leader. A named migration is refused (`MigrationsNotSupported`):
     /// a migration rebuilds the state, and this node runs code-only upgrades. Who may
     /// upgrade was judged by the API, on the group running `judged_on`: if it has moved
-    /// since (another upgrade got there first), it is refused (`BundleMoved`).
+    /// since (another upgrade got there first), it is refused (`BundleMoved`). The entry names
+    /// `restore_point`, the one taken for it.
     pub(super) async fn upgrade_component(
         &self,
         g: &Group<AppMachine>,
@@ -4878,6 +4879,7 @@ impl Node {
         compute_bundle: Option<&str>,
         migrate: Option<&str>,
         judged_on: Option<&JudgedOn>,
+        restore_point: Option<RestorePointFile>,
     ) -> Result<crate::app::Applied, WriteError> {
         let refuse = |code: &str, message: &str| crate::app::Applied {
             index: g.applied(),
@@ -4898,6 +4900,8 @@ impl Node {
             Err(e) if e.code == BAD_BUNDLE => return Ok(refuse(BAD_BUNDLE, &e.message)),
             Err(e) => return Err(WriteError::Unavailable(e.message)),
         };
+        let restore_point =
+            restore_point.filter(|_| self.feature_logged(Feature::NamedRestorePoints));
         let p = g
             .propose_led(|m, _, _| {
                 // `base_index` holds this to the state read here, so a race retries into it.
@@ -4908,7 +4912,8 @@ impl Node {
                 if runs == Some(bundle) && runs_compute == compute_bundle {
                     let mut done = crate::component::host_answer(m.state.last_index, true, "");
                     if judged_on.is_some_and(|j| !j.is(Some(bundle), compute_bundle)) {
-                        done.result = json!({ "caughtUp": true });
+                        let switched = &m.state.component.head.switched;
+                        done.result = json!({ "caughtUp": true, "switched": switched });
                     }
                     return Proposal::Reply(crate::app::applied_bytes(done.index, &done));
                 }
@@ -4950,6 +4955,8 @@ impl Node {
                     compute_bundle: compute_bundle.map(str::to_owned),
                     job_delivery: target.abi.job_delivery_method().map(str::to_owned),
                     base_index: m.state.last_index,
+                    restore_point: restore_point.clone(),
+                    ts_ms: restore_point.as_ref().map_or(0, |_| self.stamp(m)),
                 };
                 let (entry, _replaced) = entry_bytes(&mut cmd);
                 Proposal::Append(entry)

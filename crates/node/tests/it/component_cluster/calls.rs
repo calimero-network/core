@@ -1107,6 +1107,8 @@ async fn a_confirm_method_a_stale_front_missed_still_asks_for_a_passkey() {
                         compute_bundle: None,
                         job_delivery: None,
                         base_index: m.state.last_index,
+                        restore_point: None,
+                        ts_ms: 0,
                     },
                 ))
             },

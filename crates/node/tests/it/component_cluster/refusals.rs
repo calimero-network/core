@@ -264,6 +264,8 @@ async fn the_abi_gate_reads_the_bundle_the_app_runs() {
                         compute_bundle: None,
                         job_delivery: None,
                         base_index: m.state.last_index,
+                        restore_point: None,
+                        ts_ms: 0,
                     },
                 ))
             },
