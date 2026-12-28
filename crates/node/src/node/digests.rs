@@ -198,6 +198,7 @@ impl Node {
                 _ => {}
             }
         }
+        self.tend_differences(&compared).await;
         compared
     }
 }

@@ -749,6 +749,7 @@ pub fn apply_mirror(
                 }
                 put(&mut s.apps.records, id.clone(), record.map(|a| *a));
                 let _known = s.apps.moved_in.remove(&id);
+                s.follow_replicas(&id);
                 if handed_on {
                     s.forget_app_origins(&id);
                     s.forget_operator_grants(&Grantee::App(id.clone()));

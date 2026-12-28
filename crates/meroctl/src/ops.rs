@@ -79,6 +79,16 @@ pub enum OpsCmd {
         #[arg(long, value_delimiter = ',')]
         replicas: Vec<u64>,
     },
+    /// Name the replica that is right where an instance's replicas differ (`ops status`,
+    /// `difference`). It proves nothing and replaces nothing: move the instance off the
+    /// others with `ops move`.
+    DigestDifference {
+        #[arg(value_name = "INSTANCE")]
+        context: String,
+        /// The node id of a replica that is right.
+        #[arg(long)]
+        right: u64,
+    },
     /// Write encrypted snapshots of the instances this node leads, and of the
     /// system group when it leads it.
     Backup {
@@ -302,6 +312,20 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
                         let at = env.at(&leader)?;
                         at.use_api_key(token).await;
                         decided(at.ops().set_replicas(&context, replicas, operator).await)?
+                    }
+                    None => decided::<()>(Err(e))?,
+                },
+                Ok(v) => to_json(&v)?,
+            }
+        }
+        OpsCmd::DigestDifference { context, right } => {
+            match ops.digest_difference(&context, right, operator).await {
+                // A node that knows of no difference names the instance's leader.
+                Err(e) => match leader_of(&e) {
+                    Some(leader) => {
+                        let at = env.at(&leader)?;
+                        at.use_api_key(token).await;
+                        decided(at.ops().digest_difference(&context, right, operator).await)?
                     }
                     None => decided::<()>(Err(e))?,
                 },

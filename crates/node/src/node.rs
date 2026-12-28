@@ -38,6 +38,7 @@ mod backup_files;
 pub(crate) mod blob_guards;
 mod cluster_version;
 mod component;
+pub mod difference;
 pub mod digests;
 pub(crate) mod disk;
 mod engines;
@@ -1085,6 +1086,8 @@ pub struct Node {
     /// Segments the apps hosted here list that this node did not hold at its last completed repair
     /// pass (`calimero_segments_missing`).
     pub segments_missing: std::sync::atomic::AtomicU64,
+    /// The differences between apps' replicas stored here ([`Node::note_difference`]).
+    differences: difference::Differences,
     /// Per-app usage of the runs this node made, for `/metrics` ([`crate::usage`]).
     pub usage: Usage,
     /// The outbound requests this node's runs made, per instance, for the
@@ -2032,6 +2035,7 @@ impl Node {
         let secret_ceilings = Arc::new(crate::secret_use::Ceilings::new(Arc::new(
             crate::secret_use::SystemLedger(Arc::clone(&system)),
         )));
+        let differences = difference::Differences::load(&engine)?;
         let node = Arc::new(Self {
             cluster_secret: cluster_secret(&cluster_key, &config.cluster),
             cluster_identity: crate::backup::cluster_identity_key(&cluster_key)
@@ -2152,6 +2156,7 @@ impl Node {
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
             segments_missing: std::sync::atomic::AtomicU64::new(0),
+            differences,
             usage: Usage::default(),
             outbound_audit: Arc::default(),
             secret_ceilings,
