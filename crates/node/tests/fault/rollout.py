@@ -91,7 +91,6 @@ class Fleet(Cluster):
                            *(["--deployers", deployers] if deployers != "operator" else [])]
         self.release = {i: release for i in self.ids}
         self.joined: list[int] = []  # replica nodes started after the founders, in order
-        self.jobs: set[int] = set()
         self.removed: set[int] = set()
         self.identity = ""
         #: What a case says an uploader has of the backup directory; without it, nothing.
