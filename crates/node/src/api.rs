@@ -3917,9 +3917,7 @@ async fn known_caller(
         operator(&node, req.headers())
     } else if path.starts_with("/internal/") && path != CLUSTER_KEY_ROUTE {
         let key = req.extensions().get::<calimero_sealed::PeerKey>().copied();
-        peer(&node, req.headers(), key.map(Extension))
-            .await
-            .map(drop)
+        internal::known_peer(&node, path, req.headers(), key.map(Extension)).await
     } else {
         Ok(())
     };

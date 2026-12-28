@@ -132,6 +132,35 @@ pub(crate) async fn request_peer(
         .map_err(|e| not_identified(node, claimed, e))
 }
 
+/// The routes [`known_peer`] holds to [`peer`], as their handlers do.
+const PEER_ROUTES: [&str; 9] = [
+    "/internal/app-members",
+    "/internal/blob/delete",
+    "/internal/clock",
+    "/internal/digests",
+    "/internal/read-index",
+    "/internal/runtime",
+    "/internal/session/index",
+    "/internal/system/index",
+    "/internal/tenant/index",
+];
+
+/// The caller check the handler of `path` makes, made before its body is read.
+pub(super) async fn known_peer(
+    node: &Node,
+    path: &str,
+    headers: &HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+) -> Result<(), ApiError> {
+    if matches!(path, "/internal/raft" | "/internal/raft-batch") {
+        raft_sender(node, headers, key).await.map(drop)
+    } else if PEER_ROUTES.contains(&path) {
+        peer(node, headers, key).await.map(drop)
+    } else {
+        request_peer(node, headers, key).await.map(drop)
+    }
+}
+
 fn not_identified(node: &Node, claimed: calimero_log::NodeId, e: Unidentified) -> ApiError {
     match e {
         Unidentified::Refused => refuse_caller(
