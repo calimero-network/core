@@ -591,6 +591,17 @@ not_covered("Packages", "Origins a release's page may connect to (`frontend.conn
             "stored nowhere else; `app_host`'s `a_page_connects_to_what_its_release_declares_and_nothing_else` covers the "
             "header and `calimero-bundle`'s frontend tests the manifest rules")
 
+not_covered("Packages", "Pages a release's frontend marks as ones other websites may frame (`frontend.embed`, "
+            "`PackageVersion::frontend_embed`)",
+            "the suite's packages carry no frontend, so no release of it marks a page; the instance's websites and the "
+            "organization's `allowEmbedding`, which need no frontend, are the `embed-sites` case; "
+            "`tests/it/cluster/frontends.rs`'s "
+            "`a_marked_page_is_framed_on_its_instance_route_by_the_owners_sites_while_its_org_allows` serves a "
+            "marked page, `app_host`'s `only_a_marked_page_on_an_instance_route_is_framed_by_its_owners_sites` "
+            "covers the header, `calimero-bundle`'s frontend and update tests the manifest rules and `embedAdded`, "
+            "and `framed_pages_need_embed_pages` and `an_import_carrying_framed_pages_needs_embed_pages` the gate on "
+            "the install and the import")
+
 not_covered("Packages", "One compile running or waiting per account at install and raw bundle upload (`429 TOO_MANY_COMPILES`)",
             "a node-local admission limit that stores nothing and logs nothing, so a roll carries no data of it to read "
             "back; `tests/it/slow_compile.rs`'s `one_account_filling_the_compile_queue_leaves_room_for_another` covers it")

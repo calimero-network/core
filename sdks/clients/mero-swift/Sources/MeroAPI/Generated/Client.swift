@@ -54,7 +54,7 @@ public struct Client: APIProtocol {
     }
     /// Send a person to the account page
     ///
-    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `opens` names the packages the session may open, as on `login/begin`. The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
     ///
     /// **Who:** anyone.
     ///
@@ -104,6 +104,81 @@ public struct Client: APIProtocol {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
                             Components.Schemas.AccountRequestMade.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Open an app from a session that may
+    ///
+    /// Signs the person in to the app of a `signIn` account request with no page and no passkey, for a session whose passkey approved it (`login/begin { opens }`): `refreshToken` is that session's, with its `holderProof` as on `/auth/refresh`, and it is not spent (a superseded one is `401`: refresh first). Answers `redirect`, the request's `returnTo` with the app's session sealed to the app's `sealKey` in its fragment, as the account page answers, so whoever made the request reads that. The app's session is bound to its package and its own holder key and belongs to the same browser session: signing out, or removing the passkey, ends both. `403 APP_NOT_APPROVED`: the passkey did not approve the package, another publisher signs it, or the passkey was made for another site; the app then signs in itself. Any node takes it. The request is used up unless this refuses the session first, or it names no sign-in request.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests/{request}/open`.
+    /// - Remark: Generated from `#/paths//account/requests/{request}/open/post(account_page_open_app)`.
+    public func accountPageOpenApp(_ input: Operations.AccountPageOpenApp.Input) async throws -> Operations.AccountPageOpenApp.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.AccountPageOpenApp.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/account/requests/{}/open",
+                    parameters: [
+                        input.path.request
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.AccountPageOpenApp.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.AccountRequestOpened.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -1267,6 +1342,147 @@ public struct Client: APIProtocol {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
                             Components.Schemas.BytesEgressLog.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// The websites that may frame an instance's pages
+    ///
+    /// For whoever manages the instance (its owner or an admin of its organization): the websites they named (`sites`, in the order given) and whether its organization allows embedding (`allowEmbedding`). A page is framed by one of them only where the release the instance runs marks it (`frontend.embed`) and only on the instance's route, `/app/{app}/{path}` of the package's frontend host.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/embed-sites`.
+    /// - Remark: Generated from `#/paths//apps/{app}/embed-sites/get(embed_sites_get)`.
+    public func embedSitesGet(_ input: Operations.EmbedSitesGet.Input) async throws -> Operations.EmbedSitesGet.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.EmbedSitesGet.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/apps/{}/embed-sites",
+                    parameters: [
+                        input.path.app
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.EmbedSitesGet.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.EmbedSites.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Name the websites that may frame an instance's pages
+    ///
+    /// The whole list, replacing the one before; empty: no website frames the instance. Each is an origin as `frontend.connect` writes one: `https://` and a lowercase DNS name of two labels or more, its leftmost label optionally `*` (every subdomain), with no port or path; at most 16 (a wildcard counts as one), none twice (`400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`, before the step-up). The pages the instance's release marks (`frontend.embed`) are then served on its route, `/app/{app}/{path}` of the package's frontend host, with `frame-ancestors 'self'` and these websites, while its organization allows embedding (`allowEmbedding`). Whoever manages the instance (its owner or an admin of its organization); needs a cluster version that brings `embedSites`. `412` first.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/embed-sites`.
+    /// - Remark: Generated from `#/paths//apps/{app}/embed-sites/put(embed_sites_set)`.
+    public func embedSitesSet(_ input: Operations.EmbedSitesSet.Input) async throws -> Operations.EmbedSitesSet.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.EmbedSitesSet.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/apps/{}/embed-sites",
+                    parameters: [
+                        input.path.app
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .put
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.EmbedSitesSet.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.EmbedSites.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -6116,7 +6332,7 @@ public struct Client: APIProtocol {
     }
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `opens` (with `holderKey` only, at most 32) names the packages that session may open in the same browser without the passkey again (`POST /account/requests/{request}/open`): the challenge states them. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -7139,7 +7355,7 @@ public struct Client: APIProtocol {
     }
     /// Refresh a session
     ///
-    /// A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing.
+    /// A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing. `opens` keeps only the packages it names of those the session may open (`login/begin { opens }`), for good; absent, all of them.
     ///
     /// **Who:** anyone.
     ///
@@ -7493,7 +7709,7 @@ public struct Client: APIProtocol {
     }
     /// Ask the account's owner to approve
     ///
-    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, apps added to it (`addApps`, an admin's, of any packages the person may use, for an organization that has app teams: one approval gives each package its app team), defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -7566,7 +7782,7 @@ public struct Client: APIProtocol {
     }
     /// What became of a consent request
     ///
-    /// `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`; absent for the other kinds.
+    /// `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`, `{ mode, teams }` (what `POST /orgs/{org}/app-teams` answers) for `addApps`; absent for the other kinds.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -12059,7 +12275,7 @@ public struct Client: APIProtocol {
     }
     /// Change the organization's settings
     ///
-    /// `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first.
+    /// `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. `allowEmbedding` (default on): whether other websites may frame its instances' pages, where the instance's release marks them and its owner named the websites (`PUT /apps/{app}/embed-sites`); off, every page is served with `frame-ancestors 'self'` from the next request; it needs a cluster version that brings `embedSites` (`409 FEATURE_NOT_ACTIVE`, before the step-up). A setting left out is kept; none is `400`. The owner or an admin; `412` first.
     ///
     /// **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///

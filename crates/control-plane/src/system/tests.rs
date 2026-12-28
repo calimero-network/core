@@ -338,6 +338,7 @@ fn refresh_token(
         key: crate::proof::refresh_key(&token),
         opened_at: 0,
         holder: None,
+        opens: Default::default(),
     };
     (token, hash, record)
 }

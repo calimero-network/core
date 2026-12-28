@@ -629,6 +629,7 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::SetBackupKey { .. }
         | SystemCmd::CreateRefresh { .. }
         | SystemCmd::UseRefresh { .. }
+        | SystemCmd::OpenAppSession { .. }
         | SystemCmd::RevokeSession { .. }
         | SystemCmd::SetQuotas { .. }
         | SystemCmd::SetOrgQuotas { .. }
@@ -638,6 +639,7 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::SetPools { .. }
         | SystemCmd::SetPriceTable { .. }
         | SystemCmd::SetJointAccounts { .. }
+        | SystemCmd::SetAppNames { .. }
         | SystemCmd::RenameOrg { .. }
         | SystemCmd::Genesis { .. }
         | SystemCmd::SetClusterVersion { .. }
@@ -688,6 +690,7 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::UnbindInvite { .. }
         | SystemCmd::SetDelegation { .. }
         | SystemCmd::LinkApp { .. }
+        | SystemCmd::SetEmbedSites { .. }
         | SystemCmd::UpgradeFailed { .. }
         | SystemCmd::StartUpgradeRun { .. }
         | SystemCmd::FinishUpgradeRun { .. }

@@ -25,6 +25,7 @@ from ...models.consent_page_create_body_type_21 import ConsentPageCreateBodyType
 from ...models.consent_page_create_body_type_22 import ConsentPageCreateBodyType22
 from ...models.consent_page_create_body_type_23 import ConsentPageCreateBodyType23
 from ...models.consent_page_create_body_type_24 import ConsentPageCreateBodyType24
+from ...models.consent_page_create_body_type_25 import ConsentPageCreateBodyType25
 from ...models.consent_page_create_body_type_3 import ConsentPageCreateBodyType3
 from ...models.consent_page_create_body_type_4 import ConsentPageCreateBodyType4
 from ...models.consent_page_create_body_type_5 import ConsentPageCreateBodyType5
@@ -59,6 +60,7 @@ def _get_kwargs(
         "ConsentPageCreateBodyType22",
         "ConsentPageCreateBodyType23",
         "ConsentPageCreateBodyType24",
+        "ConsentPageCreateBodyType25",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -123,6 +125,8 @@ def _get_kwargs(
     elif isinstance(body, ConsentPageCreateBodyType22):
         _kwargs["json"] = body.to_dict()
     elif isinstance(body, ConsentPageCreateBodyType23):
+        _kwargs["json"] = body.to_dict()
+    elif isinstance(body, ConsentPageCreateBodyType24):
         _kwargs["json"] = body.to_dict()
     else:
         _kwargs["json"] = body.to_dict()
@@ -215,6 +219,7 @@ def sync_detailed(
         "ConsentPageCreateBodyType22",
         "ConsentPageCreateBodyType23",
         "ConsentPageCreateBodyType24",
+        "ConsentPageCreateBodyType25",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -233,12 +238,14 @@ def sync_detailed(
     with their passkey, then it lists the updates waiting across the apps they approve and their
     organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new
     organization, a new invite or joining with one, leaving an organization, a member's removal, role,
-    teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or
-    all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the
-    approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a
-    deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates
-    page reads root's mirror of each organization on every node, one that holds a copy included, so it
-    can trail a membership change by the mirror's lag.
+    teams or capabilities, an invite's revocation, an organization's name, its deletion, apps added to
+    it (`addApps`, an admin's, of any packages the person may use, for an organization that has app
+    teams: one approval gives each package its app team), defaults or all-apps grants, approved on the
+    node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an
+    invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in
+    `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror
+    of each organization on every node, one that holds a copy included, so it can trail a membership
+    change by the mirror's lag.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -252,9 +259,9 @@ def sync_detailed(
             'ConsentPageCreateBodyType2', 'ConsentPageCreateBodyType20',
             'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType22',
             'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType24',
-            'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4', 'ConsentPageCreateBodyType5',
-            'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7', 'ConsentPageCreateBodyType8',
-            'ConsentPageCreateBodyType9']):
+            'ConsentPageCreateBodyType25', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
+            'ConsentPageCreateBodyType5', 'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7',
+            'ConsentPageCreateBodyType8', 'ConsentPageCreateBodyType9']):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -297,6 +304,7 @@ def sync(
         "ConsentPageCreateBodyType22",
         "ConsentPageCreateBodyType23",
         "ConsentPageCreateBodyType24",
+        "ConsentPageCreateBodyType25",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -315,12 +323,14 @@ def sync(
     with their passkey, then it lists the updates waiting across the apps they approve and their
     organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new
     organization, a new invite or joining with one, leaving an organization, a member's removal, role,
-    teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or
-    all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the
-    approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a
-    deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates
-    page reads root's mirror of each organization on every node, one that holds a copy included, so it
-    can trail a membership change by the mirror's lag.
+    teams or capabilities, an invite's revocation, an organization's name, its deletion, apps added to
+    it (`addApps`, an admin's, of any packages the person may use, for an organization that has app
+    teams: one approval gives each package its app team), defaults or all-apps grants, approved on the
+    node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an
+    invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in
+    `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror
+    of each organization on every node, one that holds a copy included, so it can trail a membership
+    change by the mirror's lag.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -334,9 +344,9 @@ def sync(
             'ConsentPageCreateBodyType2', 'ConsentPageCreateBodyType20',
             'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType22',
             'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType24',
-            'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4', 'ConsentPageCreateBodyType5',
-            'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7', 'ConsentPageCreateBodyType8',
-            'ConsentPageCreateBodyType9']):
+            'ConsentPageCreateBodyType25', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
+            'ConsentPageCreateBodyType5', 'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7',
+            'ConsentPageCreateBodyType8', 'ConsentPageCreateBodyType9']):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -374,6 +384,7 @@ async def asyncio_detailed(
         "ConsentPageCreateBodyType22",
         "ConsentPageCreateBodyType23",
         "ConsentPageCreateBodyType24",
+        "ConsentPageCreateBodyType25",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -392,12 +403,14 @@ async def asyncio_detailed(
     with their passkey, then it lists the updates waiting across the apps they approve and their
     organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new
     organization, a new invite or joining with one, leaving an organization, a member's removal, role,
-    teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or
-    all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the
-    approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a
-    deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates
-    page reads root's mirror of each organization on every node, one that holds a copy included, so it
-    can trail a membership change by the mirror's lag.
+    teams or capabilities, an invite's revocation, an organization's name, its deletion, apps added to
+    it (`addApps`, an admin's, of any packages the person may use, for an organization that has app
+    teams: one approval gives each package its app team), defaults or all-apps grants, approved on the
+    node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an
+    invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in
+    `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror
+    of each organization on every node, one that holds a copy included, so it can trail a membership
+    change by the mirror's lag.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -411,9 +424,9 @@ async def asyncio_detailed(
             'ConsentPageCreateBodyType2', 'ConsentPageCreateBodyType20',
             'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType22',
             'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType24',
-            'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4', 'ConsentPageCreateBodyType5',
-            'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7', 'ConsentPageCreateBodyType8',
-            'ConsentPageCreateBodyType9']):
+            'ConsentPageCreateBodyType25', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
+            'ConsentPageCreateBodyType5', 'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7',
+            'ConsentPageCreateBodyType8', 'ConsentPageCreateBodyType9']):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -454,6 +467,7 @@ async def asyncio(
         "ConsentPageCreateBodyType22",
         "ConsentPageCreateBodyType23",
         "ConsentPageCreateBodyType24",
+        "ConsentPageCreateBodyType25",
         "ConsentPageCreateBodyType3",
         "ConsentPageCreateBodyType4",
         "ConsentPageCreateBodyType5",
@@ -472,12 +486,14 @@ async def asyncio(
     with their passkey, then it lists the updates waiting across the apps they approve and their
     organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new
     organization, a new invite or joining with one, leaving an organization, a member's removal, role,
-    teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or
-    all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the
-    approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a
-    deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates
-    page reads root's mirror of each organization on every node, one that holds a copy included, so it
-    can trail a membership change by the mirror's lag.
+    teams or capabilities, an invite's revocation, an organization's name, its deletion, apps added to
+    it (`addApps`, an admin's, of any packages the person may use, for an organization that has app
+    teams: one approval gives each package its app team), defaults or all-apps grants, approved on the
+    node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an
+    invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in
+    `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror
+    of each organization on every node, one that holds a copy included, so it can trail a membership
+    change by the mirror's lag.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -491,9 +507,9 @@ async def asyncio(
             'ConsentPageCreateBodyType2', 'ConsentPageCreateBodyType20',
             'ConsentPageCreateBodyType21', 'ConsentPageCreateBodyType22',
             'ConsentPageCreateBodyType23', 'ConsentPageCreateBodyType24',
-            'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4', 'ConsentPageCreateBodyType5',
-            'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7', 'ConsentPageCreateBodyType8',
-            'ConsentPageCreateBodyType9']):
+            'ConsentPageCreateBodyType25', 'ConsentPageCreateBodyType3', 'ConsentPageCreateBodyType4',
+            'ConsentPageCreateBodyType5', 'ConsentPageCreateBodyType6', 'ConsentPageCreateBodyType7',
+            'ConsentPageCreateBodyType8', 'ConsentPageCreateBodyType9']):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

@@ -9,7 +9,14 @@ const MAX_PROMPT_DELAY_MS = 1000; // later than this after its click, a browser 
 // Chromium's Local Network Access check would stop a `<label>.localhost` page from calling the node.
 const FLAGS =
   '--disable-features=LocalNetworkAccessChecks,PrivateNetworkAccessForNavigations,BlockInsecurePrivateNetworkRequests';
-export const launch = () => chromium.launch({ headless: true, args: [FLAGS] });
+// `CONSENT_CHROMIUM` names a Chromium of its own, for a machine whose browser is not the one
+// this Playwright release downloads.
+export const launch = () =>
+  chromium.launch({
+    headless: true,
+    args: [FLAGS],
+    ...(process.env.CONSENT_CHROMIUM ? { executablePath: process.env.CONSENT_CHROMIUM } : {}),
+  });
 
 const scripts = () =>
   fs.readFileSync(path.join(runDir(), 'mero.iife.js'), 'utf8') +
@@ -215,6 +222,16 @@ export async function guardPrompts(p, { refuse = 0 } = {}) {
   await p.ctx.exposeFunction('__passkeyCall', (c) => calls.push(c));
   await p.ctx.addInitScript(recordPrompts, refuse);
   return calls;
+}
+
+/** `page` with an extension in `navigator.credentials` that answers every prompt as LastPass does: one is pending. */
+export async function extensionInTheWay(page) {
+  await page.addInitScript(() => {
+    const pending = async () => {
+      throw new DOMException('A request is already pending.', 'OperationError');
+    };
+    Object.assign(navigator.credentials, { get: pending, create: pending });
+  });
 }
 
 /** Every prompt in `calls` was asked on its click: soon enough, and with no request in between. */

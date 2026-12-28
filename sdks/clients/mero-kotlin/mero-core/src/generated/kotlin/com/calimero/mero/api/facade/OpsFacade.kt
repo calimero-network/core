@@ -18,6 +18,39 @@ class OpsFacade internal constructor(
     private val api: (PasskeyProvider?, DeviceSigner?, Set<String>) -> MeroApi,
 ) {
     /**
+     * The names packages are served at
+     *
+     * On fresh state. At most 64, so not paged.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/app-names` (`ops_app_names_get`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun appNamesGet(): AppNames =
+        api(null, null, emptySet()).ops.opsAppNamesGet()
+
+    /**
+     * Set the names packages are served at
+     *
+     * Every name at once: `{name}.{apps domain}` serves its package's frontend, and a name left out is gone. A name is lowercase letters, digits and inner hyphens, at most 63 characters and not 52; the package need not be installed yet (its name answers `404` until it is). Signed over `cluster / __app_names / { names }`; `400 REJECTED` for a name that is none of these or past 64 names; `400 NOT_SERVING` on a cluster that serves no frontends; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `PUT /ops/app-names` (`ops_app_names_set`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun appNamesSet(
+        names: kotlin.collections.Map<kotlin.String, kotlin.String>,
+        operator: DeviceSigner? = null,
+    ): AppNames =
+        api(null, operator, emptySet()).ops.opsAppNamesSet(opsAppNamesSetRequest = OpsAppNamesSetRequest(names = names))
+
+    /**
      * What each app runs
      *
      * Each app's bundle, package, publisher, who holds its upgrades and release approvals, its last upgrade, approved releases, replicas' releases and `lastWriteAt`.

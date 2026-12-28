@@ -335,6 +335,7 @@ an update **red** when any of these holds, and **green** otherwise:
 | A member with egress joins or leaves the unit (`memberAdded`, `memberRemoved`) | A joining member brings its own destinations; one that leaves is no longer upgraded under this consent |
 | A release newly calls a method of another app as the person (`delegatedMethodsAdded`) | A new way to act as the user |
 | The app or a member, not pinned yet, moves into a release declaring `lineage: pinned` (`pinsLineage`) | From then on it moves only to newer releases of that package by the same publisher ([Pinned instances](#pinned-instances)) |
+| The app or a member moves into a release marking a page of its frontend for framing (`frontend.embed`) that no pattern of the release it runs covers (`embedAdded`) | The websites its owner allows may frame a page they could not ([Pages other websites may frame](/build/guides/frontends/#pages-other-websites-may-frame)) |
 | The app or a member moves into a release declaring `bytes.egress` from one that does not (`bytesEgress`) | Its views may stream bytes to callers outside the instance once the owner turns it on, which a new install and an upgrade leave off ([Bytes egress](/protocol/blobs/#bytes-egress)) |
 
 New and removed methods are reported (`newMethods`, `removedMethods`) but do not
@@ -851,6 +852,9 @@ the cluster's system log; the other nodes go on.
 | `changeWaits` | removing a passkey and replacing or removing the recovery code wait 24 hours (`CancelAccountChange`, `FinishAccountChange`; below it those are refused and the changes apply at once); with it a newly added passkey cancels nothing and an older one outranks it, and each account keeps a feed of changes to its security | 1.0.2 |
 | `deploymentSignUp` | sign-up through a deployment: the cluster's `deployments` sign-up policy (`SetSignUp`), a deployment's sign-up setting (`SetDeploymentSignUp`) and the deployment a new account came through (`CreateAccount`'s `account.deployment`), judged where it applies against the deployment's policy, allowance and total; each is refused below it | 1.0.2 |
 | `jointAccounts` | joint accounts: `CreateJointAccount`, `AcceptJointAccount`, `ApproveJointAction`, `WithdrawJointApproval` and `SpendJointExport`, and the approvals such an account acts with (`types::JointConsent`); below it the commands are refused, so no such account exists ([Joint accounts](/protocol/identities/#joint-accounts)) | 1.0.3 |
+| `appNames` | `SetAppNames`, the names the operator gives packages under the apps domain ([Named hosts](/protocol/packages/#named-hosts)) | 1.0.3 |
+| `openApps` | the packages a session may open without the passkey (`RefreshRecord::opens`) and `OpenAppSession`; below it a sign-in naming any is refused ([Sessions that open other apps](/protocol/identities/#sessions-that-open-other-apps)) | 1.0.3 |
+| `secretLimitsPerOrg` | an operator secret's ceiling for each organization it reaches (`limits.perOrg`); below it a set with one is refused ([The operator's ceiling](/protocol/secrets/#the-operators-ceiling)) | 1.0.3 |
 
 The system leader raises the logged version in the background, every 10 seconds, to what every
 registered node advertises; one node that never upgrades, or does not answer, keeps the version

@@ -183,7 +183,7 @@ async fn a_link_visitor_still_needs_the_declaration_and_the_switch() {
 
 async fn allow_guests(w: &mut World, allow: bool) {
     let _ok = (w.alice.orgs())
-        .settings(&w.org, Some(allow), None, Some(&mut w.alice_pk))
+        .settings(&w.org, Some(allow), None, None, Some(&mut w.alice_pk))
         .await
         .unwrap();
 }

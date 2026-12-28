@@ -138,6 +138,7 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
     match cmd {
         C::CreateRefresh { .. }
         | C::UseRefresh { .. }
+        | C::OpenAppSession { .. }
         | C::SetSignCount { .. }
         | C::SetPasskeyLabel { .. }
         | C::AcquireRun { .. }
@@ -154,6 +155,9 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::CreatePublicLink { .. }
         // What a link's visitors may send: read by the body route alone, never a view.
         | C::SetPublicLinkBodies { .. }
+        // The websites that may frame an instance's pages: read by the frontend host alone,
+        // never a view.
+        | C::SetEmbedSites { .. }
         | C::SetAccountRecoveryKey { .. }
         | C::RemoveAccountRecoveryKey { .. }
         | C::StartAccountRecovery { .. }
@@ -169,6 +173,8 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::PutSession { .. }
         | C::NoteSignIn { .. }
         | C::SetJointAccounts { .. }
+        // Where a frontend is served, which no app reads.
+        | C::SetAppNames { .. }
         // Routing and group topology: where records live, not what they say.
         | C::BindInvite { .. }
         | C::UnbindInvite { .. }

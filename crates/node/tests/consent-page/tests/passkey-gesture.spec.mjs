@@ -5,6 +5,7 @@ import {
   approve,
   askConsent,
   expectPromptsOnClick,
+  extensionInTheWay,
   guardPrompts,
   launch,
   openSheet,
@@ -34,12 +35,13 @@ const challenges = (page) => {
 };
 
 /** An install sheet for `name`, open in a guarded browser and done loading, as a person finds it. */
-async function sheet(browser, name, { refuse = 0, clock = false } = {}) {
+async function sheet(browser, name, { refuse = 0, clock = false, extension = false } = {}) {
   const me = await person(browser, owner);
   const calls = await guardPrompts(me, { refuse });
   const app = await appPage(me, { label: label(pkg) });
   const made = await askConsent(app, { kind: 'install', subject: { package: pkg, version: '1.0.0', name } });
   if (clock) await me.page.clock.install();
+  if (extension) await extensionInTheWay(me.page);
   const seen = challenges(me.page);
   await openSheet(me, made);
   await me.page.waitForLoadState('networkidle');
@@ -67,6 +69,17 @@ test('a prompt the browser refuses unseen is asked again by one more click', asy
     await expect(me.page.locator('#status')).toContainText('one more tap');
     expect(await approve(me)).toContain('result=approved');
     expectPromptsOnClick(calls, 2);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('an extension that says a prompt is pending does not stop the approval', async () => {
+  const browser = await launch();
+  try {
+    const { me, calls } = await sheet(browser, 'extension', { extension: true });
+    expect(await approve(me)).toContain('result=approved');
+    expectPromptsOnClick(calls, 1);
   } finally {
     await browser.close();
   }

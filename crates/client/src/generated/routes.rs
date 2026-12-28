@@ -270,6 +270,39 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// The websites that may frame an instance's pages.
+    ///
+    /// `GET /apps/{app}/embed-sites` (`embed_sites_get`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn embed_sites_get(self, app: &str) -> Result<EmbedSites> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/embed-sites", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Name the websites that may frame an instance's pages.
+    ///
+    /// `PUT /apps/{app}/embed-sites` (`embed_sites_set`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn embed_sites_set(
+        self,
+        app: &str,
+        sites: Vec<String>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<EmbedSites> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "sites", &sites)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::PUT,
+            format!("apps/{}/embed-sites", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// Export the whole app.
     ///
     /// `POST /apps/{app}/export` (`export_app`). Who: an account holder (a passkey session not bound to an app's frontend).
@@ -1565,11 +1598,13 @@ impl Auth<'_> {
         self,
         origin: Option<&str>,
         holder_key: Option<&str>,
+        opens: Option<Vec<String>>,
         then: Option<Vec<LoginBeginRequestThenItem>>,
     ) -> Result<PasskeyChallenge> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "origin", origin)?;
         route::put_some(&mut fields, "holderKey", holder_key)?;
+        route::put_some(&mut fields, "opens", opens)?;
         route::put_some(&mut fields, "then", then)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/passkey/login/begin").json(body);
@@ -1702,10 +1737,12 @@ impl Auth<'_> {
         self,
         refresh_token: &str,
         holder_proof: Option<RefreshRequestHolderProof>,
+        opens: Option<Vec<String>>,
     ) -> Result<Session> {
         let mut fields = Map::new();
         route::put(&mut fields, "refreshToken", &refresh_token)?;
         route::put_some(&mut fields, "holderProof", holder_proof)?;
+        route::put_some(&mut fields, "opens", opens)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/refresh").json(body);
         route::json(self.client.transport(), req, None, None, false).await
@@ -1854,6 +1891,27 @@ impl Deployments<'_> {
     ) -> Result<AccountRequestMade> {
         let body = route::value(&body)?;
         let req = Request::new(Method::POST, "account/requests").json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Open an app from a session that may.
+    ///
+    /// `POST /account/requests/{request}/open` (`account_page_open_app`). Who: anyone.
+    pub async fn account_page_open_app(
+        self,
+        request: &str,
+        refresh_token: &str,
+        holder_proof: Option<AccountPageOpenAppRequestHolderProof>,
+    ) -> Result<AccountRequestOpened> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "refreshToken", &refresh_token)?;
+        route::put_some(&mut fields, "holderProof", holder_proof)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("account/requests/{}/open", route::segment(request)),
+        )
+        .json(body);
         route::json(self.client.transport(), req, None, None, false).await
     }
 
@@ -2316,6 +2374,31 @@ impl Client {
 }
 
 impl Ops<'_> {
+    /// The names packages are served at.
+    ///
+    /// `GET /ops/app-names` (`ops_app_names_get`). Who: the ops token.
+    pub async fn app_names_get(self) -> Result<AppNames> {
+        let req = Request::new(Method::GET, "ops/app-names");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Set the names packages are served at.
+    ///
+    /// `PUT /ops/app-names` (`ops_app_names_set`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn app_names_set(
+        self,
+        names: BTreeMap<String, String>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<AppNames> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "names", &names)?;
+        let body = Value::Object(fields);
+        let req = Request::new(Method::PUT, "ops/app-names").json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
     /// What each app runs.
     ///
     /// `GET /ops/apps` (`ops_apps`). Who: the ops token.
@@ -4065,11 +4148,13 @@ impl Orgs<'_> {
         org: &str,
         allow_guests: Option<bool>,
         allow_public_links: Option<bool>,
+        allow_embedding: Option<bool>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<OrgSettingsSet> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "allowGuests", allow_guests)?;
         route::put_some(&mut fields, "allowPublicLinks", allow_public_links)?;
+        route::put_some(&mut fields, "allowEmbedding", allow_embedding)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

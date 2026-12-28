@@ -86,7 +86,7 @@ pub(crate) use auth::{
     account_name_fits, account_page_add_passkey_begin, account_page_add_passkey_finish,
     account_page_login_begin, account_page_login_finish, account_page_manage_begin,
     account_page_manage_finish, account_page_register_begin, account_page_register_finish,
-    refuse_sign_up, remove_passkey, PageBinding,
+    open_app_session, opener_session, opens_for, refuse_sign_up, remove_passkey, PageBinding,
 };
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 pub(crate) mod app_export;
@@ -101,6 +101,7 @@ mod deployments;
 mod deprecation;
 #[cfg(test)]
 mod e7_oracles;
+mod embed_sites;
 mod exports;
 mod files;
 #[cfg(test)]
@@ -147,8 +148,8 @@ pub(crate) use internal::peer;
 pub(crate) use limits::ApiLimits;
 pub(crate) use orgs::{
     create_invite, create_org, delete_org, redeem_invite, remove_member, remove_member_teams,
-    rename_org, revoke_invite, set_all_apps, set_capabilities, set_member_role, set_member_teams,
-    CapabilitiesBody, InviteBody,
+    rename_org, revoke_invite, scope_apps, set_all_apps, set_capabilities, set_member_role,
+    set_member_teams, CapabilitiesBody, InviteBody,
 };
 pub(crate) use public_links::VisitorLimits;
 pub(crate) use sign_up::SignUpLimit;
@@ -178,8 +179,8 @@ use {
     },
     joint::{JointAccountBody, JointApproveBody, JointWithdrawBody},
     ops::{
-        BackupQuery, JointSettingBody, NodeBody, OperatorSecretBody, OperatorSecretChange,
-        PoolsBody, PricesBody, ReplicaBody,
+        AppNamesBody, BackupQuery, JointSettingBody, NodeBody, OperatorSecretBody,
+        OperatorSecretChange, PoolsBody, PricesBody, ReplicaBody,
     },
     orgs::{
         AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgSettingsBody, RenameOrgBody,
@@ -209,6 +210,7 @@ pub(crate) const AREA_SOURCES: &[(&str, &str)] = &[
     ("auth", include_str!("api/auth.rs")),
     ("calls", include_str!("api/calls.rs")),
     ("deployments", include_str!("api/deployments.rs")),
+    ("embed_sites", include_str!("api/embed_sites.rs")),
     ("internal", include_str!("api/internal.rs")),
     ("joint", include_str!("api/joint.rs")),
     ("ops", include_str!("api/ops.rs")),
@@ -636,6 +638,37 @@ fn admit_pending(
     Ok(())
 }
 
+/// What the node that holds `id` (`<node>.<random>`: a ceremony, a consent or an account request)
+/// answers to `ask` on its internal route `path`; `None` when this node holds it. An id that names
+/// no replica is `unknown`.
+pub(crate) async fn ask_holder(
+    node: &Node,
+    id: &str,
+    path: &str,
+    ask: &Value,
+    unknown: fn() -> ApiError,
+) -> Result<Option<Value>, ApiError> {
+    let holder = id
+        .split_once('.')
+        .and_then(|(n, _)| n.parse::<u64>().ok())
+        .ok_or_else(unknown)?;
+    if holder == node.config.node_id {
+        return Ok(None);
+    }
+    let addr = node
+        .sys(|s| s.replica_node(&holder).map(|n| n.addr.clone()))
+        .ok_or_else(unknown)?;
+    node.peer_post(&addr, path, ask)
+        .await
+        .map(Some)
+        .map_err(|e| match e.downcast::<ApiError>() {
+            Ok(api) => api,
+            Err(e) => {
+                ApiError::unavailable(&format!("the node that holds this did not answer: {e}"))
+            }
+        })
+}
+
 fn unknown_challenge() -> ApiError {
     ApiError::bad_request(
         "UNKNOWN_CHALLENGE",
@@ -645,26 +678,10 @@ fn unknown_challenge() -> ApiError {
 
 /// The ceremony `id` names, taken from this node or the node that began it.
 async fn take_pending(node: &Node, id: &str) -> Result<Pending, ApiError> {
-    let holder = id
-        .split_once('.')
-        .and_then(|(n, _)| n.parse::<u64>().ok())
-        .ok_or_else(unknown_challenge)?;
-    let p = if holder == node.config.node_id {
-        take_local(node, id)?
-    } else {
-        let addr = node
-            .sys(|s| s.replica_node(&holder).map(|n| n.addr.clone()))
-            .ok_or_else(unknown_challenge)?;
-        let v = node
-            .peer_post(&addr, "internal/challenge/take", &json!({ "id": id }))
-            .await
-            .map_err(|e| match e.downcast::<ApiError>() {
-                Ok(api) => api,
-                Err(e) => ApiError::unavailable(&format!(
-                    "the node that began this ceremony did not answer: {e}"
-                )),
-            })?;
-        serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?
+    let ask = json!({ "id": id });
+    let p = match ask_holder(node, id, "internal/challenge/take", &ask, unknown_challenge).await? {
+        None => take_local(node, id)?,
+        Some(v) => serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?,
     };
     if p.expires() <= now_secs() {
         return Err(ApiError::bad_request(
@@ -1545,6 +1562,9 @@ pub struct NewSession {
     /// ([`RefreshRecord::holder`]). Absent when the client asked for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     holder: Option<String>,
+    /// The packages the session may open ([`RefreshRecord::opens`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    opens: BTreeSet<String>,
 }
 
 /// A new refresh token for session `session`: it names the session's group
@@ -1559,13 +1579,23 @@ impl NewSession {
     /// A session bound to `holder` when one is given ([`RefreshRecord::holder`]), whose
     /// refresh token then lives [`crate::types::HOLDER_REFRESH_TTL_SECS`].
     fn new(holder: Option<String>) -> Self {
-        let session = b64url(&random::<16>());
+        Self::within(b64url(&random::<16>()), holder)
+    }
+
+    /// Another token in session `session`, bound to `holder`: an app the session opens.
+    fn within(session: String, holder: Option<String>) -> Self {
         Self {
             refresh: refresh_token_for(&session),
             session,
             expires_at: now_secs() + crate::types::refresh_ttl(holder.is_some()),
             holder,
+            opens: BTreeSet::new(),
         }
+    }
+
+    /// The session, one that may open `opens` too.
+    fn opening(self, opens: BTreeSet<String>) -> Self {
+        Self { opens, ..self }
     }
 
     fn hash(&self) -> String {
@@ -1593,6 +1623,7 @@ impl NewSession {
             // (`CreateRefresh`'s record, `CreateAccount::at`).
             opened_at: 0,
             holder: self.holder.clone(),
+            opens: self.opens.clone(),
         }
     }
 
@@ -3454,6 +3485,10 @@ pub fn router(node: Arc<Node>) -> Router {
             get(origins::list).post(origins::add).delete(origins::remove),
         )
         .route("/account/requests", post(crate::account_page::create))
+        .route(
+            "/account/requests/{request}/open",
+            post(crate::account_page::open_app),
+        )
         .route("/consent/requests", post(crate::consent_page::create))
         .route("/consent/{request}/result", get(crate::consent_page::result))
         .route(
@@ -3468,6 +3503,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .route("/ops/recovery-files", get(restore::ops_recovery_files))
         .merge(auth::routes())
         .merge(public_links::routes())
+        .merge(embed_sites::routes())
         .merge(recovery::routes())
         .merge(backup_keys::routes())
         .merge(joint::routes())
@@ -3487,8 +3523,14 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(internal::routes())
         .merge(watches::routes())
         .merge(ops::routes())
+        // Inside the relay, which settles whether a relaying node vouched for the operator.
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            known_caller,
+        ))
         // A route naming an organization this node holds no copy of goes whole to one that
-        // holds it (`relay.rs`); innermost, so it is metered and counted as any answer is.
+        // holds it (`relay.rs`); inside the layers below, so it is metered and counted as any
+        // answer is.
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(&node),
             relay::relay,
@@ -3569,21 +3611,105 @@ async fn json_rejections(req: axum::extract::Request, next: axum::middleware::Ne
 }
 
 /// The largest JSON body a client route reads. Bundles, files and byte bodies are not JSON and
-/// keep the sealed envelope's limit; the cluster's own routes (`/internal/*`, `/job/*`) and the
-/// operator's (`/ops/*`, whose recovery imports list thousands of files) are not capped here.
-/// A handler parses its body before it knows the caller, and a JSON tree of small values holds
-/// tens of bytes per byte sent, so an uncapped body let anyone with a sealed session make a
-/// node hold gigabytes; the call and view routes also read `args` unparsed until the caller
-/// passed `gate` (`calls::Args`).
+/// keep the sealed envelope's limit; the cluster's own routes (`/internal/*`) and the
+/// operator's (`/ops/*`, whose recovery imports list thousands of files) are not capped here:
+/// `known_caller` checks who calls them.
 pub const MAX_JSON_BODY_BYTES: usize = 4 * 1024 * 1024;
 
-/// Refuse a client's JSON body past [`MAX_JSON_BODY_BYTES`] with `413 TOO_LARGE`, before any
-/// extractor parses it.
+/// The most values a client's JSON body holds, counted by `too_many_values` before it is parsed:
+/// a parsed body's size follows its values as well as its bytes.
+pub const MAX_JSON_VALUES: usize = 16_384;
+
+/// Client routes whose bodies may hold more than [`MAX_JSON_VALUES`] values: a call's and a
+/// view's `args` are read as raw JSON and have a limit of their own (`calls::Args`), and a
+/// holder's recovery lists its files in a type of its own.
+const MANY_VALUES_ROUTES: [&str; 4] = [
+    "/apps/{app}/intents",
+    "/apps/{app}/views",
+    "/apps/{app}/methods/{method}",
+    "/recover/holder",
+];
+
+/// Whether the JSON text `body` holds more than [`MAX_JSON_VALUES`] values: its `,`, `:`, `[`
+/// and `{` outside strings, at least one for each value but the first.
+fn too_many_values(body: &[u8]) -> bool {
+    let (mut values, mut in_string, mut escaped) = (0_usize, false, false);
+    for b in body {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            b',' | b':' | b'[' | b'{' if !in_string => values += 1,
+            _ => {}
+        }
+        if values > MAX_JSON_VALUES {
+            return true;
+        }
+    }
+    false
+}
+
+/// Refuses a JSON body past [`MAX_JSON_BODY_BYTES`] or [`MAX_JSON_VALUES`]: what a handler that
+/// reads its body's bytes itself, whatever their content type, asks before it parses them.
+fn json_fits(body: &[u8]) -> Result<(), ApiError> {
+    if body.len() > MAX_JSON_BODY_BYTES {
+        return Err(json_too_large());
+    }
+    if too_many_values(body) {
+        return Err(ApiError::new(
+            413,
+            "TOO_LARGE",
+            &format!("a JSON body holds at most {MAX_JSON_VALUES} values"),
+        ));
+    }
+    Ok(())
+}
+
+fn json_too_large() -> ApiError {
+    ApiError::new(
+        413,
+        "TOO_LARGE",
+        &format!("a JSON body is at most {MAX_JSON_BODY_BYTES} bytes"),
+    )
+}
+
+/// The route a new node asks for the cluster key on, before it is anyone's peer.
+const CLUSTER_KEY_ROUTE: &str = "/internal/cluster-key";
+
+/// The caller check of the cluster's own routes (a peer) and the operator's, ahead of the
+/// extractors. The handlers judge the caller again, for what each may ask.
+async fn known_caller(
+    State(node): State<Arc<Node>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path();
+    let known = if path.starts_with("/ops/") {
+        operator(&node, req.headers())
+    } else if path.starts_with("/internal/") && path != CLUSTER_KEY_ROUTE {
+        let key = req.extensions().get::<calimero_sealed::PeerKey>().copied();
+        peer(&node, req.headers(), key.map(Extension))
+            .await
+            .map(drop)
+    } else {
+        Ok(())
+    };
+    match known {
+        Ok(()) => next.run(req).await,
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// Refuse a client's JSON body past [`MAX_JSON_BODY_BYTES`] or [`MAX_JSON_VALUES`] with
+/// `413 TOO_LARGE`, before any extractor parses it.
 async fn cap_json_body(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let path = req.uri().path();
-    let exempt = ["/internal/", "/job/", "/ops/"]
-        .iter()
-        .any(|p| path.starts_with(p));
+    let exempt =
+        path != CLUSTER_KEY_ROUTE && ["/internal/", "/ops/"].iter().any(|p| path.starts_with(p));
+    let many_values = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .is_some_and(|m| MANY_VALUES_ROUTES.contains(&m.as_str()));
     let json = req
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
@@ -3595,32 +3721,29 @@ async fn cap_json_body(req: axum::extract::Request, next: axum::middleware::Next
     if exempt || !json {
         return next.run(req).await;
     }
-    let too_large = || {
-        ApiError::new(
-            413,
-            "TOO_LARGE",
-            &format!("a JSON body is at most {MAX_JSON_BODY_BYTES} bytes"),
-        )
-        .into_response()
-    };
     if req
         .headers()
         .get(axum::http::header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
         .is_some_and(|n| n > MAX_JSON_BODY_BYTES)
     {
-        return too_large();
+        return json_too_large().into_response();
     }
     let (parts, body) = req.into_parts();
     match axum::body::to_bytes(body, MAX_JSON_BODY_BYTES).await {
         Ok(bytes) => {
+            if !many_values {
+                if let Err(refusal) = json_fits(&bytes) {
+                    return refusal.into_response();
+                }
+            }
             next.run(axum::extract::Request::from_parts(
                 parts,
                 axum::body::Body::from(bytes),
             ))
             .await
         }
-        Err(_) => too_large(),
+        Err(_) => json_too_large().into_response(),
     }
 }
 

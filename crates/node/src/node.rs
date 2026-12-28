@@ -1324,6 +1324,13 @@ pub(crate) fn file_too_large() -> ApiError {
     )
 }
 
+/// `401 UNAUTHENTICATED` for a visitor whose public link no longer admits visitors (revoked,
+/// expired or turned off), judged on fresh state after its credential was taken
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+pub(crate) fn link_no_longer_admits() -> ApiError {
+    ApiError::unauthenticated("this public link no longer admits visitors")
+}
+
 pub(crate) fn part_too_large() -> ApiError {
     ApiError::new(
         413,
@@ -5667,9 +5674,13 @@ impl Node {
                                 // names reached the run (a kind of grant the meter does not
                                 // know): the secret's total still counts it.
                                 let meter = (!o.limits.is_empty()).then(|| {
-                                    let grantees = s.operator_grantees(name, app_id);
+                                    let reach = crate::secret_use::Reach {
+                                        grantees: s.operator_grantees(name, app_id),
+                                        org: (s.apps.records.get(app_id))
+                                            .map(|a| crate::system::Grantee::Org(a.org.clone())),
+                                    };
                                     calimero_outbound::SecretMeterRef(Arc::new(
-                                        spend.meter(name, grantees),
+                                        spend.meter(name, reach),
                                     ))
                                 });
                                 let secret = calimero_outbound::Secret {

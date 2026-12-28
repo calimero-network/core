@@ -74,6 +74,7 @@ export type {
   Deployer,
   FrontendManifest,
   PackageOrigin,
+  OpeningSignInOptions,
   SignInOptions,
   AccountRecovery,
   SignUpOptions,
