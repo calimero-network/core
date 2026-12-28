@@ -25,6 +25,7 @@ use tracing::{debug, error, warn};
 
 use super::digests::{Compared, DIGEST_GROUPS_PER_ASK};
 use super::Node;
+use crate::backup::pack::Doubt;
 use crate::error::ApiError;
 use crate::system::cluster_version::Feature;
 use crate::system::{DifferenceRecord, Sighting, SystemCmd};
@@ -280,6 +281,22 @@ impl Node {
             }
         });
         DifferenceState { found, root_index }
+    }
+
+    /// What stands against the proofs of `group`'s states: root's record as this node has it, and
+    /// what this node found that root's log does not have yet.
+    #[must_use]
+    pub fn doubt_of(&self, group: GroupId) -> Option<Doubt> {
+        // Read before root's record, which has what leaves this node's row.
+        let own = self.unreported_differences().remove(&group);
+        let root = self.sys(|s| s.apps.differences.get(&group).cloned());
+        let from = [&own, &root].into_iter().flatten();
+        let from = from.map(|r| r.from.unwrap_or(0)).min()?;
+        Some(Doubt {
+            from,
+            decided_at: root.as_ref().and_then(|r| r.decided_at),
+            open: own.is_some() || root.is_some_and(|r| r.is_open()),
+        })
     }
 
     /// [`Self::recorded_difference`], and for the group `app` runs on [`Found::NotKnown`] unless

@@ -33,7 +33,7 @@ use crate::app::AppMachine;
 use crate::backup::build::PIECES;
 use crate::backup::copy::{self, Copy, CopyManifest};
 use crate::backup::pack::{
-    self, End, History, Pack, PackWriter, PartHash, PieceOf, Proving, RowOf,
+    self, Doubt, End, History, Pack, PackWriter, PartHash, PieceOf, Proving, RowOf,
 };
 use crate::backup::uploads::{uploader, Uploader};
 use crate::backup::{
@@ -169,9 +169,9 @@ struct Chain {
     segments: Option<Arc<[SegmentHash]>>,
     /// The newest state of it that is proven.
     proof: Option<Proof>,
-    /// What was recorded of a difference between the replicas when `proof` was given.
-    under: Option<Found>,
-    /// Since when that cannot be told, Unix seconds.
+    /// What the packs say of differences between its replicas.
+    doubt: Option<Doubt>,
+    /// Since when root does not tell of them, Unix seconds.
     not_known_since: Option<u64>,
     /// Why a full copy was asked for since the last.
     asked: Option<CopyReason>,
@@ -197,8 +197,8 @@ struct Copied {
     name: String,
     /// How large its file is.
     file_bytes: u64,
-    /// Whether its proof lies beside it.
-    proven: bool,
+    /// The proof beside it, while nothing stands against it.
+    proof: Option<Proof>,
     /// Whether its rows were seen to sum to the digest the node kept: only then does a proof on both
     /// sides of it, which is of kept digests, hold for it. Not known since the start.
     as_kept: bool,
@@ -231,6 +231,7 @@ struct Ready {
     confirmed_at: Option<u64>,
     proof: Option<Proof>,
     proving: Proving,
+    doubt: Option<Doubt>,
     new: Option<New>,
     /// Where the next piece goes on from, when the log did not reach the mark.
     base: Option<Base>,
@@ -483,14 +484,14 @@ impl Copied {
             name,
             manifest: m,
         };
-        let proven = matches!(copy.proof(key), Ok(Some(_)));
+        let proof = copy.proof(key).ok().flatten();
         let Copy {
             name, manifest: m, ..
         } = copy;
         Ok(Self {
             name,
             file_bytes,
-            proven,
+            proof,
             as_kept: false,
             last: m.last,
             applied_at: m.at,
@@ -525,6 +526,7 @@ impl Chain {
         if row.proof.is_some() {
             self.proof.clone_from(&row.proof);
         }
+        self.doubt = both(self.doubt, row.doubt);
         if let Some(piece) = row.pieces.last().filter(|p| Some(p.last) > self.mark) {
             let copied = self.copy.as_ref().map(|c| c.last);
             if Some(piece.last) > copied {
@@ -554,6 +556,7 @@ impl Chain {
         let proven = self.proven_at();
         self.told = Some((ready.committed, ready.complete));
         self.applied_at = Some(ready.at);
+        self.doubt = ready.doubt;
         if ready.proof.is_some() {
             self.proof = ready.proof;
         }
@@ -597,19 +600,23 @@ impl Chain {
         }
     }
 
-    /// Takes in what is recorded of a difference between the replicas at `now`. A proof given before
-    /// the operator's last decision does not say that the replicas are right since.
-    fn settle(&mut self, found: Found, now: u64) {
+    /// Takes in at `now` what is recorded of a difference between the replicas, and drops the proofs
+    /// that `doubt` voids.
+    fn settle(&mut self, found: Found, doubt: Option<Doubt>, now: u64) {
         if found == Found::NotKnown {
             let _since = self.not_known_since.get_or_insert(now);
-            return;
+        } else {
+            self.not_known_since = None;
         }
-        self.not_known_since = None;
-        // A pack does not say what its proof was given under: only without any difference is it known.
-        let under = *self.under.get_or_insert(Found::Never);
-        if is_settled(found) && found != under {
-            (self.proof, self.under) = (None, Some(found));
+        let Some(doubt) = doubt else {
+            return;
+        };
+        let voided = |proof: &mut Proof| doubt.voids(proof);
+        if self.proof.take_if(voided).is_some() {
             let _since = self.unproven_since.get_or_insert(now);
+        }
+        if let Some(copy) = &mut self.copy {
+            let _voided = copy.proof.take_if(voided);
         }
     }
 
@@ -684,7 +691,7 @@ impl Chain {
     /// back a few minutes.
     fn never_proven(&self, now: u64) -> bool {
         self.copy.as_ref().is_some_and(|c| {
-            !c.proven
+            c.proof.is_none()
                 && self.proven_at() > Some(c.last.index + DIGEST_EVERY)
                 && is_old(c.at, COPY_AGAIN_AFTER, now)
         })
@@ -723,6 +730,11 @@ impl Chain {
             _ => bytes.div_ceil(ROW_BYTES),
         }
     }
+}
+
+/// What two packs say of differences between an app's replicas.
+fn both(a: Option<Doubt>, b: Option<Doubt>) -> Option<Doubt> {
+    a.into_iter().chain(b).reduce(Doubt::and)
 }
 
 /// Whether a state may be proven while that is recorded of a difference between the replicas.
@@ -1193,10 +1205,15 @@ impl Node {
             differ,
         } = self.proven(&of, self.prove_groups(&asks)).await;
         let now = self.backup_clock();
+        let mut doubts = BTreeMap::new();
         for of in of {
+            // After the voters answered: a proof from before it does not name its decision.
+            let mut doubt = self.doubt_of(of.group);
             if let Some(chain) = self.pieces.state().chains.get_mut(of) {
-                chain.settle(found[&of.group], now);
+                doubt = both(doubt, chain.doubt);
+                chain.settle(found[&of.group], doubt, now);
             }
+            let _group = doubts.insert(of.group, doubt);
         }
         let is_new = |chain: &Chain, proof: &Option<Proof>| {
             proof.as_ref().map(|p| p.at.index) > chain.proven_at()
@@ -1207,22 +1224,24 @@ impl Node {
             // One that was given before too: whichever pack is lost, a later one has it.
             let answer = proofs.remove(&of.group);
             let answered = answer.is_some();
+            let doubt = doubts[&of.group];
+            let open = doubt.is_some_and(|d| d.open);
             let proof = answer
                 .filter(|p| Some(p.at.index) > chain.proven_at())
                 .or_else(|| chain.proof.clone())
                 .filter(|_| is_settled(found[&of.group]));
             let quiet = chain.told.is_some_and(|(_, complete)| complete)
                 && chain.mark.is_some_and(|m| m.index >= g.applied());
-            if all || !quiet || is_new(&chain, &proof) {
+            if all || !quiet || is_new(&chain, &proof) || doubt != chain.doubt {
                 let covers = |p: &Proof| answered || p.at.index >= g.applied();
-                let proving = if differ.contains(&of.group) {
+                let proving = if open || differ.contains(&of.group) {
                     Proving::Differ
                 } else if proof.as_ref().is_some_and(covers) {
                     Proving::Proven
                 } else {
                     Proving::NotYet
                 };
-                due.push((of, g, chain, (proof, proving)));
+                due.push((of, g, chain, (proof, proving, doubt)));
             }
         }
         let groups: Vec<_> = due.iter().map(|(_, g, ..)| g.id()).collect();
@@ -1235,11 +1254,11 @@ impl Node {
             let end = ends.get(&g.id()).copied().flatten();
             let end = (end, asked_at);
             let app = of.app.clone();
-            let new_proof = is_new(&chain, &proof.0);
+            let news = is_new(&chain, &proof.0) || proof.2 != chain.doubt;
             match off_workers(|| self.row_of(of, g, &chain, end, proof)) {
                 Ok(r)
                     if all
-                        || new_proof
+                        || news
                         || r.new.is_some()
                         || r.base.is_some()
                         || chain.told != Some((r.committed, r.complete)) =>
@@ -1260,7 +1279,7 @@ impl Node {
         group: Arc<AppGroup>,
         chain: &Chain,
         (end, asked_at): (Option<LogId>, u64),
-        (proof, proving): (Option<Proof>, Proving),
+        (proof, proving, doubt): (Option<Proof>, Proving, Option<Doubt>),
     ) -> eyre::Result<Ready> {
         // Before the state that is written: a file dropped meanwhile is one of its files.
         let listed = segments_of(&group)?;
@@ -1289,6 +1308,7 @@ impl Node {
         Ok(Ready {
             proof,
             proving,
+            doubt,
             group,
             of,
             committed: end.map_or(last, |end| end.max(last)),
@@ -1503,6 +1523,7 @@ impl Node {
                 confirmed_at: r.confirmed_at,
                 proof: r.proof.clone(),
                 proving: r.proving,
+                doubt: r.doubt,
                 piece,
             };
             match pack.app(named) {
@@ -1553,7 +1574,8 @@ impl Node {
                 .chains
                 .iter()
                 .filter_map(|(of, c)| Some((of, c.copy.as_ref()?)));
-            let waiting = copies.filter(|(_, c)| !c.proven && c.digest_version == DIGEST_VERSION);
+            let waiting =
+                copies.filter(|(_, c)| c.proof.is_none() && c.digest_version == DIGEST_VERSION);
             let waiting = waiting.map(|(of, c)| (of.clone(), c.clone()));
             waiting.collect()
         };
@@ -1589,7 +1611,7 @@ impl Node {
         let mut state = self.pieces.state();
         let copy = state.chains.get_mut(of).and_then(|c| c.copy.as_mut());
         if let Some(copy) = copy.filter(|c| c.name == copied.name) {
-            copy.proven = true;
+            copy.proof = Some(proof.clone());
         }
         Ok(())
     }
@@ -1624,9 +1646,19 @@ impl Node {
                 *now = Found::NotKnown;
             }
         }
-        let proofs = outcomes.into_iter().filter_map(|(group, o)| match o {
-            Outcome::Proven(proof) if is_settled(found[&group]) => Some((group, proof)),
-            _ => None,
+        let proofs = outcomes.into_iter().filter_map(|(group, o)| {
+            let decided_at = match found[&group] {
+                Found::Never => None,
+                Found::Closed { decided_at_ms } => Some(decided_at_ms),
+                Found::Open | Found::NotKnown => return None,
+            };
+            match o {
+                Outcome::Proven(mut proof) => {
+                    proof.decided_at = decided_at;
+                    Some((group, proof))
+                }
+                _ => None,
+            }
         });
         let proofs = proofs.collect();
         let open = found.iter().filter(|(_, f)| **f == Found::Open);

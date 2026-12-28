@@ -95,6 +95,7 @@ impl Ran {
             digest_version: DIGEST_VERSION,
             agreed: [1, 2].into(),
             voters: vec![[1, 2, 3].into()],
+            decided_at: None,
         }
     }
 
@@ -189,6 +190,7 @@ impl Ran {
             proving: Proving::Proven,
             proof: Some(proof),
             piece,
+            doubt: None,
         })
         .unwrap();
         // Another app in the same pack is none of this one's business.
@@ -205,6 +207,7 @@ impl Ran {
             proving: Proving::NotYet,
             proof: None,
             piece: None,
+            doubt: None,
         })
         .unwrap();
         std::fs::write(dir.join(PIECES).join(&name), out.finish().unwrap()).unwrap();

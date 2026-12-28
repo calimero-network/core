@@ -499,7 +499,12 @@ at its own index, or at one before and one after it, each at most 16 entries awa
 replicas differed gets none until the operator decides which was right, and its pieces go on.
 The node reads what root's log has of a difference before it asks the voters and again after they answered (`Node::recorded_difference`), and takes a proof only where both say the same: none was ever reported, or the same last decision.
 While it cannot catch up with root it takes none.
-A proof from before the last decision goes into no later pack.
+A difference may reach root's log after a state was proven.
+So each row also says what stands against the app's proofs, its `doubt`: the lowest entry a difference was reported at (`from`), the operator's last decision (`decidedAt`) and whether one is open.
+A proof names the last decision its node knew of.
+A proof of an entry before `from` stays good; one of a later entry counts only while no difference is open and when it names the last decision.
+Decisions are compared as root's log orders them, never by a node's clock.
+A doubt that changed gives the app a row in the next pack, also when it wrote nothing.
 
 A row says that the log was complete only when a majority of the voters confirmed where it ends. A
 leader cut off from them goes on writing, and none of those minutes can be built from its packs.

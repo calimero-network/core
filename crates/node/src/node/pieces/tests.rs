@@ -67,6 +67,7 @@ fn pack(dir: &Path, name: &str, rows: &[Said]) {
             proof: None,
             proving: Proving::NotYet,
             piece,
+            doubt: None,
         };
         w.app(row).unwrap();
     }
@@ -215,7 +216,7 @@ fn since(bytes: u64, work: u64) -> Chain {
         copy: Some(Copied {
             name: "a.copy".to_owned(),
             file_bytes: 1,
-            proven: true,
+            proof: Some(proof_of(10, digest(10))),
             as_kept: true,
             last: id(10),
             applied_at: 900,
@@ -275,9 +276,9 @@ fn a_full_copy_is_due_by_time_size_and_work() {
 /// The copy of [`since`] is at entry 10 and was made at 900.
 #[test]
 fn a_copy_never_proven_is_followed_by_another_a_day_later() {
-    let with = |proven, at| {
+    let with = |proven: bool, at| {
         let mut chain = since(1, 1);
-        chain.copy.as_mut().unwrap().proven = proven;
+        chain.copy.as_mut().unwrap().proof = proven.then(|| proof_of(10, digest(10)));
         chain.proof = Some(proof_of(at, digest(at)));
         chain
     };
@@ -320,14 +321,14 @@ fn a_date_to_come_blocks_no_copy() {
     chain.since[0].at = 400;
     assert!(!chain.copy_due(1, 500));
     let copy = chain.copy.as_mut().unwrap();
-    copy.proven = false;
+    copy.proof = None;
     let later = 10 + DIGEST_EVERY + 1;
     chain.proof = Some(proof_of(later, digest(later)));
     assert!(chain.copy_due(1, 500), "it was never proven");
     // What the next copy leaves is dated now, so no other follows at once.
     chain.since[0].at = 1_000;
     let copy = Copied {
-        proven: true,
+        proof: Some(proof_of(15, digest(15))),
         last: id(15),
         at: 450,
         ..chain.copy.clone().unwrap()
@@ -446,6 +447,7 @@ fn a_state_is_unproven_from_its_piece_to_its_proof() {
         digest_version: DIGEST_VERSION,
         agreed: [1].into(),
         voters: vec![[1].into()],
+        decided_at: None,
     };
     chain.proof = Some(proof(4));
     chain.judge_proof(None, 12 * 60);
@@ -458,31 +460,56 @@ fn a_state_is_unproven_from_its_piece_to_its_proof() {
 }
 
 #[test]
-fn a_proof_goes_with_the_decision_after_it_and_not_with_a_root_that_does_not_answer() {
-    let given = || Chain {
-        proof: Some(proof_of(4, digest(4))),
+fn a_proof_goes_with_a_difference_until_another_names_its_decision() {
+    let doubt = |decided_at, open| {
+        Some(Doubt {
+            from: 4,
+            decided_at,
+            open,
+        })
+    };
+    let proof = |decided_at| Proof {
+        decided_at,
+        ..proof_of(4, digest(4))
+    };
+    let mut copy = since(1, 1).copy.unwrap();
+    copy.proof = Some(proof(None));
+    let mut chain = Chain {
+        proof: Some(proof(None)),
+        copy: Some(copy),
         ..Chain::default()
     };
-    let decided = |at| Found::Closed { decided_at_ms: at };
-    let mut chain = given();
-    for found in [Found::Never, Found::Open, Found::NotKnown, Found::Never] {
-        chain.settle(found, 60);
-        assert_eq!(chain.proven_at(), Some(4), "{found:?}");
-    }
-    assert_eq!(chain.unproven_since, None);
-    chain.settle(decided(1), 120);
-    assert_eq!((chain.proven_at(), chain.unproven_since), (None, Some(120)));
-    chain.proof = given().proof;
-    chain.settle(Found::NotKnown, 180);
-    chain.settle(Found::NotKnown, 240);
+    let proven = |c: &Chain| (c.proven_at(), c.copy.as_ref().unwrap().proof.is_some());
+    chain.settle(Found::Never, None, 60);
+    let later = Some(Doubt {
+        from: 5,
+        ..doubt(None, true).unwrap()
+    });
+    chain.settle(Found::Open, later, 60);
+    assert_eq!(
+        (proven(&chain), chain.unproven_since),
+        ((Some(4), true), None)
+    );
+    chain.settle(Found::Open, doubt(None, true), 120);
+    assert_eq!(
+        (proven(&chain), chain.unproven_since),
+        ((None, false), Some(120))
+    );
+    // It is known from the packs also while root does not answer.
+    chain.proof = Some(proof(None));
+    chain.settle(Found::NotKnown, doubt(Some(1), false), 180);
+    assert_eq!(
+        (chain.proven_at(), chain.not_known_since),
+        (None, Some(180))
+    );
+    chain.settle(Found::NotKnown, None, 240);
     assert_eq!(chain.not_known_since, Some(180));
-    chain.settle(decided(1), 300);
+    chain.proof = Some(proof(Some(1)));
+    let decided = Found::Closed { decided_at_ms: 1 };
+    chain.settle(decided, doubt(Some(1), false), 300);
     assert_eq!((chain.proven_at(), chain.not_known_since), (Some(4), None));
-    chain.settle(decided(2), 360);
+    chain.settle(decided, doubt(Some(2), false), 360);
     assert_eq!(chain.proven_at(), None, "decided once more");
-    let mut after_a_start = given();
-    after_a_start.settle(decided(2), 360);
-    assert_eq!(after_a_start.proven_at(), None);
 }
 
 fn proof_of(index: u64, digest: StateDigest) -> Proof {
@@ -491,6 +518,7 @@ fn proof_of(index: u64, digest: StateDigest) -> Proof {
         digest_version: DIGEST_VERSION,
         agreed: [1].into(),
         voters: vec![[1].into()],
+        decided_at: None,
     }
 }
 
@@ -503,7 +531,7 @@ fn a_full_copy_takes_no_proof_of_another_state() {
     let mine = place(dir.path(), 1);
     let copied = own_copy(&mine, &of).unwrap();
     assert_eq!(
-        (&copied.name, copied.proven, copied.rows),
+        (&copied.name, copied.proof.is_some(), copied.rows),
         (&name, false, 1)
     );
     assert_eq!(own_copy(&place(dir.path(), 2), &of), None);
@@ -512,9 +540,9 @@ fn a_full_copy_takes_no_proof_of_another_state() {
     let other = StateDigest::of_row(b"k", b"w");
     let e = put(proof_of(4, other)).unwrap_err();
     assert!(e.to_string().contains("not the state"), "{e}");
-    assert!(!own_copy(&mine, &of).unwrap().proven);
+    assert!(!own_copy(&mine, &of).unwrap().proof.is_some());
     put(proof_of(4, digest)).unwrap();
-    assert!(own_copy(&mine, &of).unwrap().proven);
+    assert!(own_copy(&mine, &of).unwrap().proof.is_some());
 }
 
 #[test]

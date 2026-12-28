@@ -35,6 +35,7 @@ fn proof(index: u64) -> Proof {
         digest_version: DIGEST_VERSION,
         agreed: [1, 2].into(),
         voters: vec![[1, 2, 3].into()],
+        decided_at: None,
     }
 }
 
@@ -124,6 +125,7 @@ fn row(s: Says) -> RowAt {
             .map_or(Proving::NotYet, |_| Proving::Proven),
         proof: s.proof,
         piece,
+        doubt: None,
     })
     .unwrap();
     let bytes = w.finish().unwrap();

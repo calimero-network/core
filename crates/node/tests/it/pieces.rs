@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::Client;
+use calimero_log::StateDigest;
 use calimero_node::backup::build::{Asked, Build, BuildError, Builds, Built, Room};
 use calimero_node::backup::chain::Want;
 use calimero_node::backup::copy::{self, Copy, CopyManifest};
@@ -720,11 +721,10 @@ async fn nothing_of_an_app_that_differs_is_proven_until_the_operator_decides() {
     w.write(1).await;
     applied_everywhere(&w).await;
     pass_and_copies(&node, START).await;
-    assert_eq!(
-        proving(&node, &w.app),
-        Proving::Differ,
-        "root knows none yet"
-    );
+    let row = rows_of(&node, &w.app).pop().unwrap().1;
+    let known = (row.proving, row.doubt.map(|d| (d.open, d.decided_at)));
+    let expected = (Proving::Differ, Some((true, None)));
+    assert_eq!(known, expected, "root knows none yet");
     pass_and_copies(&node, START + 1).await;
     let group = node.hosted(&w.app).unwrap().id();
     assert!(node.differs(group));
@@ -802,17 +802,34 @@ async fn a_proof_is_of_the_time_after_the_last_decision() {
     pass_and_copies(&node, START).await;
     assert_eq!(last(START), applied(), "none was ever found");
 
+    // An idle app's packs say so within a minute, and which decisions there were since.
+    let doubt = |minute| {
+        let (of, row) = rows_of(&node, &w.app).pop().unwrap();
+        assert_eq!(of, minute, "no row of that minute");
+        let doubt = row.doubt.unwrap();
+        (doubt.from, doubt.open, doubt.decided_at)
+    };
     differ(&w, &node, 1, 0).await;
-    decide(&w, &node).await;
     pass(&node, START + 1).await.unwrap();
+    assert_eq!((last(START + 1), doubt(START + 1)), (None, (1, true, None)));
+    assert_eq!(proving(&node, &w.app), Proving::Differ);
+    decide(&w, &node).await;
     pass(&node, START + 2).await.unwrap();
     assert_eq!(last(START + 2), applied(), "an idle app is proven anew");
+    let (from, open, first) = doubt(START + 2);
+    assert_eq!((from, open), (1, false));
+    let proof = rows_of(&node, &w.app).pop().unwrap().1.proof.unwrap();
+    assert!(first.is_some() && proof.decided_at == first);
+    let rows = rows_of(&node, &w.app).len();
+    pass(&node, START + 3).await.unwrap();
+    assert_eq!(rows_of(&node, &w.app).len(), rows, "nothing new");
 
     w.write(2).await;
     applied_everywhere(&w).await;
     differ(&w, &node, applied().unwrap(), 1).await;
-    pass(&node, START + 3).await.unwrap();
-    assert_eq!(last(START + 3), None, "one is open");
+    pass(&node, START + 4).await.unwrap();
+    assert_eq!(last(START + 4), None, "one is open");
+    assert_eq!(doubt(START + 4), (1, true, first));
     assert_eq!(status(&w, &node).await.reason.as_deref(), Some("differs"));
 
     w.write(3).await;
@@ -821,7 +838,7 @@ async fn a_proof_is_of_the_time_after_the_last_decision() {
     testing::hold_proofs(dir, true);
     let passes = tokio::spawn({
         let node = Arc::clone(&node);
-        async move { pass(&node, START + 4).await }
+        async move { pass(&node, START + 5).await }
     });
     until(EVENTUALLY, "it is about to ask", || {
         testing::holds_proofs(dir)
@@ -830,11 +847,13 @@ async fn a_proof_is_of_the_time_after_the_last_decision() {
     decide(&w, &node).await;
     testing::hold_proofs(dir, false);
     passes.await.unwrap().unwrap();
-    assert_eq!(last(START + 4), None, "it was decided meanwhile");
-    pass(&node, START + 5).await.unwrap();
-    assert_eq!(last(START + 5), applied());
+    assert_eq!(last(START + 5), None, "it was decided meanwhile");
+    pass(&node, START + 6).await.unwrap();
+    let proven = applied();
+    assert_eq!(last(START + 6), proven);
+    assert!(doubt(START + 6).2 > first);
 
-    // After a start a pack does not say which decision its proof was given after.
+    // After a start the packs say which decision it was given after.
     node.forget_pieces();
     let others = others(&w, &node);
     others
@@ -842,8 +861,8 @@ async fn a_proof_is_of_the_time_after_the_last_decision() {
         .for_each(|url| testing::hide_digests(url, true));
     w.write(4).await;
     applied_everywhere(&w).await;
-    pass(&node, START + 6).await.unwrap();
-    assert_eq!(last(START + 6), None);
+    pass(&node, START + 7).await.unwrap();
+    assert_eq!(last(START + 7), proven);
 }
 
 /// A node that root's leader does not answer does not know whether the replicas differ.
@@ -883,6 +902,25 @@ async fn without_an_answer_of_root_nothing_is_proven() {
         Some((START + 13, Some(applied)))
     );
     assert_eq!(good().await, (true, None));
+
+    // Of a difference it knows of it still tells, and of one root's log does not have yet.
+    differ(&w, &node, applied, 0).await;
+    let group = node.hosted(&w.app).unwrap().id();
+    pass(&node, START + 14).await.unwrap();
+    let digests = [
+        (1, StateDigest::default()),
+        (2, StateDigest::of_row(b"k", b"v")),
+    ];
+    node.note_difference(group, 1, &digests.into());
+    assert_eq!(
+        node.doubt_of(group).map(|d| (d.from, d.open)),
+        Some((1, true))
+    );
+    w.write(3).await;
+    applied_everywhere(&w).await;
+    cut_off(START + 15).await;
+    let (minute, row) = rows_of(&node, &w.app).pop().unwrap();
+    assert_eq!((minute, row.proving), (START + 15, Proving::Differ));
 }
 
 /// A row and a copy say when the app's last entry was applied, not when they were written.
