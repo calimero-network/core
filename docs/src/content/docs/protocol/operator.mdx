@@ -526,7 +526,8 @@ Each frame is then padded to a multiple of 1 KiB by a random length, and its tru
 A reader refuses a frame of more than 4 MiB, before and after it is decompressed.
 
 Whoever can list the bucket sees the names, times and sizes of these files.
-They show roughly how much an app changed and how many apps were active, not what was written.
+They show roughly how much an app changed and how many apps were active.
+Compressed sizes can also give hints about content.
 
 - **It runs on without its caller.** The request answers once the state is built. `GET` on the same
   path says how the last build of the app on that node went: `running`, what it `built`, or the

@@ -226,6 +226,14 @@ mod tests {
         assert_eq!(steps(|| whole(&more)), [4, 5, 6].into());
     }
 
+    /// One draw over the same range would give a short length eight times as often.
+    #[test]
+    fn a_random_length_is_the_sum_of_two_draws() {
+        let short = (0..20_000).filter(|_| random_length().unwrap() < STEP / 8);
+        let short = short.count();
+        assert!((50..500).contains(&short), "{short}"); // 157 expected
+    }
+
     #[test]
     fn the_most_a_frame_may_hold_fits_with_the_longest_padding() {
         for room in [3 * STEP, 4 * STEP + 1, 6 * STEP - 1] {
