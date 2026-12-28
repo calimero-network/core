@@ -70,7 +70,7 @@ pub struct CopyManifest {
     pub digest_version: u32,
     pub state_bytes: u64,
     pub state_rows: u64,
-    /// When the state was this one, not when the copy was done: Unix seconds.
+    /// Just after the state was this one, not when the copy was done: Unix seconds.
     pub at: u64,
     pub sha256: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

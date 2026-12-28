@@ -870,13 +870,14 @@ async fn while_uploads_fail_an_app_with_a_copy_gets_no_other() {
     w.write(1).await;
     pass(&node, START).await.unwrap();
     let week = 7 * DAY;
-    // The uploads fail from here on; the packs go on.
-    pass_and_copies(&node, START + week + 1).await;
+    // No answer for more than an hour: uploads fail from here on; the packs go on.
+    pass_and_copies(&node, START + 61).await;
     assert_eq!(copies(&node, &w.app).len(), 1, "the first");
     w.write(2).await;
-    pass_and_copies(&node, START + week + 2).await;
+    pass_and_copies(&node, START + 62).await;
     pass_and_copies(&node, START + 3 * week).await;
     assert_eq!(copies(&node, &w.app).len(), 1);
+    assert_eq!(fault(&w, &node).await, json!("uploaderSilent"));
     assert!(!node.ask_for_copy(&w.app, CopyReason::DiskLow));
     assert_whole(&node, &w.app);
     answered(&node, (START + 3 * week) * 60);
@@ -884,6 +885,37 @@ async fn while_uploads_fail_an_app_with_a_copy_gets_no_other() {
     assert!(node.ask_for_copy(&w.app, CopyReason::DiskLow));
     assert_eq!(node.write_due_copies().await.len(), 0);
     assert_eq!(copies(&node, &w.app).len(), 2);
+}
+
+/// Written while the app is: at an entry the replicas keep a digest of, so it is proven at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_copy_of_a_busy_app_is_proven_at_its_own_entry() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(0).await;
+    pass(&node, START).await.unwrap();
+    let done = CancellationToken::new();
+    let writes = async {
+        let mut value = 1;
+        while !done.is_cancelled() {
+            w.write(value).await;
+            value += 1;
+        }
+    };
+    let copy = async {
+        let failed = node.write_due_copies().await;
+        done.cancel();
+        failed
+    };
+    let ((), failed) = tokio::join!(writes, copy);
+    assert!(failed.is_empty(), "{failed:?}");
+    let made = copies(&node, &w.app).remove(0);
+    assert_eq!(made.last.index % calimero_log::digest::DIGEST_EVERY, 0);
+    let dir = node.config.backup_dir.as_ref().unwrap();
+    let name = made.name(node.cluster_key()).unwrap();
+    let found = Copy::find(dir, node.cluster_key(), &w.app, &name, "99.0.0").unwrap();
+    let proof = found.proof(node.cluster_key()).unwrap().unwrap();
+    assert_eq!(proof.at.index, made.last.index);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

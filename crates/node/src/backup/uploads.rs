@@ -58,11 +58,17 @@ struct Answered {
     answered_at: Option<u64>,
 }
 
+/// How long ago the bucket may have answered last for uploads not to count as failing: then no full
+/// copy is begun, and nothing is deleted.
+pub(crate) const UPLOADS_FAIL_AFTER_SECS: u64 = 60 * 60;
+
 /// What the state file says of the uploader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Uploader {
-    /// Its bucket answered at most [`STATE_MAX_AGE_SECS`] ago.
+    /// Its bucket answered at most [`UPLOADS_FAIL_AFTER_SECS`] ago.
     Works,
+    /// Longer ago, and at most [`STATE_MAX_AGE_SECS`].
+    Late,
     /// It did not, or the file does not read.
     Silent,
     /// The file names another address than this node is set to.
@@ -81,10 +87,10 @@ pub(crate) fn uploader(path: &Path, url: &str, now: u64) -> Uploader {
         return Uploader::OtherUrl;
     }
     let ago = state.answered_at.and_then(|at| now.checked_sub(at));
-    if ago.is_some_and(|ago| ago <= STATE_MAX_AGE_SECS) {
-        Uploader::Works
-    } else {
-        Uploader::Silent
+    match ago {
+        Some(ago) if ago <= UPLOADS_FAIL_AFTER_SECS => Uploader::Works,
+        Some(ago) if ago <= STATE_MAX_AGE_SECS => Uploader::Late,
+        _ => Uploader::Silent,
     }
 }
 
@@ -371,8 +377,8 @@ mod tests {
     }
 
     #[test]
-    fn an_uploader_works_for_seven_days_after_an_answer() {
-        use Uploader::{OtherUrl, Silent, Works};
+    fn an_uploader_works_for_an_hour_after_an_answer_and_is_late_for_seven_days() {
+        use Uploader::{Late, OtherUrl, Silent, Works};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
         let lately = |state: serde_json::Value, now| {
@@ -382,10 +388,11 @@ mod tests {
         let of = |format, url, at: Option<u64>| serde_json::json!({ "format": format, "url": url, "answeredAt": at, "done": {} });
         let (at, week) = (1_000_000, 7 * 86_400);
         let said = || of(1, "https://manager.test", Some(at));
-        let days = [at - 1, at, at + week, at + week + 1];
+        let hour = at + 3_600;
+        let days = [at - 1, at, hour, hour + 1, at + week, at + week + 1];
         assert_eq!(
             days.map(|now| lately(said(), now)),
-            [Silent, Works, Works, Silent]
+            [Silent, Works, Works, Late, Late, Silent]
         );
         assert_eq!(lately(of(1, "https://manager.test", None), at), Silent);
         assert_eq!(lately(of(2, "https://manager.test", Some(at)), at), Silent);

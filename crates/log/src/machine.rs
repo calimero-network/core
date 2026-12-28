@@ -683,6 +683,8 @@ pub struct StateMachine<M: Machine> {
     shared: Shared<M>,
     applied_tx: Arc<watch::Sender<u64>>,
     snapshots_built: u64,
+    /// Until when a file waits for the state to be as of an entry replicas keep a digest of.
+    digest_by: Option<Instant>,
 }
 
 impl<M: Machine> Clone for StateMachine<M> {
@@ -696,6 +698,7 @@ impl<M: Machine> Clone for StateMachine<M> {
             shared: Arc::clone(&self.shared),
             applied_tx: Arc::clone(&self.applied_tx),
             snapshots_built: self.snapshots_built,
+            digest_by: self.digest_by,
         }
     }
 }
@@ -755,6 +758,7 @@ impl<M: Machine> StateMachine<M> {
             shared,
             applied_tx,
             snapshots_built: 0,
+            digest_by: None,
         }
     }
 
@@ -909,6 +913,26 @@ impl<M: Machine> StateMachine<M> {
         self.serve_built(record, file)
     }
 
+    /// Has files wait until `by` for a state as of an entry replicas keep a digest of.
+    pub(crate) const fn at_digest(mut self, by: Option<Instant>) -> Self {
+        self.digest_by = by;
+        self
+    }
+
+    /// The applied state as a file is to hold it ([`Self::at_digest`]).
+    fn read_to_seal(&self) -> eyre::Result<std::sync::RwLockReadGuard<'_, Applied<M>>> {
+        loop {
+            let st = self.shared.read().map_err(|e| eyre::eyre!("{e}"))?;
+            let at = st.last_applied.map_or(0, |l| l.index);
+            let waits = self.digest_by.is_some_and(|by| Instant::now() < by);
+            if !waits || at.is_multiple_of(DIGEST_EVERY) {
+                return Ok(st);
+            }
+            drop(st);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// Write a snapshot file of the applied state: its record, the file, and the state
     /// generation it holds the rows of.
     fn write_snapshot(&mut self) -> eyre::Result<(SnapshotRecord, SnapshotLease, u32)> {
@@ -922,7 +946,7 @@ impl<M: Machine> StateMachine<M> {
         // The scan's view is pinned when it opens, before the guard drops, so
         // the lock is not held while the file is written, and an install that
         // then drops this generation's rows does not take them from the view.
-        let st = self.shared.read().map_err(|e| eyre::eyre!("{e}"))?;
+        let st = self.read_to_seal()?;
         // Removed meanwhile: its rows and files are gone, and nothing (an
         // in-memory machine's checkpoint below, a file) is written again.
         // Under the read lock, so the removal cannot happen between this and
@@ -1468,6 +1492,7 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
                 shared: Arc::clone(&self.shared),
                 applied_tx: Arc::clone(&self.applied_tx),
                 snapshots_built: self.snapshots_built + 1,
+                digest_by: None,
             },
         }
     }

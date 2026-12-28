@@ -175,7 +175,7 @@ the same way. Compute runs on job nodes have their own caps
 | [Pieces](/protocol/operator/#pieces) of the apps' logs | one pack a minute for all of a node's apps, a row of every app every 10 minutes, the log read 4 MiB at a time; a group that goes waits 30 s for its last | `ALL_APPS_EVERY`, `READ_BYTES`, `LAST_PIECE_WITHIN` |
 | Full copies beside them | 7 days after the first piece since the last; sooner past ten times the state of pieces (at least 256 MiB, at most 10 GiB) or past 10 million units of replay (an entry counts 1, each row it writes a quarter); 10 minutes after a node begins to write for an app; one asked for early, or after one never proven, at most once a day | `COPY_EVERY`, `COPY_FROM_BYTES`, `COPY_AT_MOST_BYTES`, `COPY_WORK`, `COPY_AFTER_WRITING_FOR`, `COPY_AGAIN_AFTER` |
 | Free disk the backups leave | packs stop below 15 %; a full copy or a whole state is begun only where 5 % stay free after it | `LOW_DISK_PERCENT`, `COPY_LEAVES_PERCENT` |
-| The uploader's state file | 64 MiB; its bucket answered in the last 7 days | `MAX_STATE_BYTES`, `STATE_MAX_AGE_SECS` |
+| The uploader's state file | 64 MiB; its bucket answered in the last 7 days, and in the last hour for another full copy | `MAX_STATE_BYTES`, `STATE_MAX_AGE_SECS`, `UPLOADS_FAIL_AFTER_SECS` |
 | Files in the backup directory | the uploader reports an error at 100 000 and holds new backups back at 200 000, so pieces are switched on only together with the clean-up of uploaded packs | |
 | Rollback checkpoint | every 1 s | `CHECKPOINT_EVERY` |
 | Compute runs, files and job nodes | See [Compute actions](/protocol/compute-actions/#limits) | `MAX_COMPUTE_WALL_SECS`, `MAX_COMPUTE_MEMORY_MIB`, `MAX_COMPUTE_FUEL` |

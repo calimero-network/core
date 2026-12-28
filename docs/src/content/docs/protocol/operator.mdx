@@ -461,7 +461,8 @@ and only once the cluster version brings `backupPieces`
 ([The cluster version](/protocol/upgrades/#the-cluster-version)). Without such a program it makes
 whole states. `--backup-upload-url` is the address the program gets its upload links from, as its state
 file names it, not the bucket's. A node whose directory holds packs of its own goes on with them when the
-program stops, and writes no full copy meanwhile, except for an app without one its packs go on from.
+program stops. Once the bucket has not answered for an hour it begins no full copy, except for an app without
+one its packs go on from.
 Below 15 % free on the directory's disk it writes no pack, with or without the program, and says so.
 Once there is room it goes on from the last entry its packs hold. A minute of the pause in which the
 app wrote is not one to build. The feature is switched on only together with the clean-up of uploaded packs, since the
@@ -485,6 +486,9 @@ for a new group and where the digest's version changed; and a day after one that
 once a later state is. It is begun only where 5 % of the disk stay free after it, as whole states are. A node that begins to write for
 an app waits 10 minutes with the first. An app that wrote nothing gets none, unless its last copy is gone from the directory or of
 another digest version. A copy of a state that has a good one already is not written again.
+
+A copy is of an entry whose number is a multiple of 16, as every replica keeps the digest of those, or of
+the app's last one when none follows for 10 seconds.
 
 **A proof** says that a majority of the voters had the same digest of the state at one entry. It
 stands in the app's row of the next pack, or beside a full copy that waits for one: the copy is proven

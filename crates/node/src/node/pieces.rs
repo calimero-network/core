@@ -55,6 +55,8 @@ const COPY_AGAIN_AFTER: u64 = DAY;
 /// How long a node that began to write for an app waits before its first full copy, in seconds: it
 /// may not keep the app.
 const COPY_AFTER_WRITING_FOR: u64 = 10 * 60;
+/// How long an app has no new entry before its copy is of its last one, whatever that is.
+const COPY_QUIET: Duration = Duration::from_secs(10);
 /// A copy is due once the pieces since the last are larger than ten times the state, or than the first
 /// of these where that is more, or than the second where it is less.
 const COPY_FROM_BYTES: u64 = 256 << 20;
@@ -95,6 +97,8 @@ struct State {
     /// `None` before the first pass.
     mode: Option<Mode>,
     fault: Option<Fault>,
+    /// Whether the bucket answered the uploader within the last hour.
+    uploads: bool,
     /// The apps the last pass failed for.
     failed: BTreeSet<String>,
 }
@@ -797,17 +801,18 @@ impl Node {
 
     /// What the backups of apps in `dir` are now: pieces once a program takes them away, and from then
     /// on for as long as the disk has room. And what is wrong with that program, if anything.
-    fn mode_in(&self, dir: &Path) -> (Mode, Option<Fault>) {
+    fn mode_in(&self, dir: &Path) -> (Mode, Option<Fault>, bool) {
         if !self.feature_logged(Feature::BackupPieces) {
-            return (Mode::States, Some(Fault::ClusterVersion));
+            return (Mode::States, Some(Fault::ClusterVersion), false);
         }
         let state = self.config.backup_upload_state.as_deref();
         let upload = state.zip(self.config.backup_upload_url.as_deref());
-        let fault = match upload.map(|(at, url)| uploader(at, url, self.backup_clock())) {
+        let said = upload.map(|(at, url)| uploader(at, url, self.backup_clock()));
+        let fault = match said {
             None => Some(Fault::NoUploader),
             Some(Uploader::OtherUrl) => Some(Fault::OtherUrl),
             Some(Uploader::Silent) => Some(Fault::UploaderSilent),
-            Some(Uploader::Works) => None,
+            Some(Uploader::Works | Uploader::Late) => None,
         };
         let own = |name: &String| {
             parse_pack_name(name).is_some_and(|(_, node)| node == self.config.node_id)
@@ -824,16 +829,16 @@ impl Node {
         } else {
             Mode::Pieces
         };
-        (mode, fault)
+        (mode, fault, said == Some(Uploader::Works))
     }
 
     /// Notes what the backups of apps are from this pass on, and logs what is wrong with that once.
     fn begin_mode(&self, dir: &Path) -> Mode {
-        let (mode, fault) = off_workers(|| self.mode_in(dir));
+        let (mode, fault, uploads) = off_workers(|| self.mode_in(dir));
         let before = {
             let mut state = self.pieces.state();
             let before = (state.mode, state.fault);
-            (state.mode, state.fault) = (Some(mode), fault);
+            (state.mode, state.fault, state.uploads) = (Some(mode), fault, uploads);
             before
         };
         if before == (Some(mode), fault) {
@@ -1010,6 +1015,16 @@ impl Node {
             }),
         };
         CheckedGroup::of_pieces(g.id(), found, segments, last)
+    }
+
+    /// How long an app has no new entry before a full copy waits for none.
+    #[allow(clippy::unused_self, reason = "a test's clock stands still")]
+    fn quiet_after(&self) -> Duration {
+        #[cfg(feature = "testing")]
+        if crate::testing::backup_clock_of(&self.config.data_dir).is_some() {
+            return Duration::from_millis(100);
+        }
+        COPY_QUIET
     }
 
     /// The backups' clock, Unix seconds.
@@ -1438,22 +1453,32 @@ impl Node {
             let Some(Outcome::Proven(proof)) = proofs.remove(&of.group) else {
                 continue;
             };
-            let holds = copied.as_kept || proof.at.index == copied.last.index;
-            if !holds || self.differs(of.group) {
-                continue;
-            }
-            match off_workers(|| put_proof(dir, &self.cluster_key, &of, &copied, &proof)) {
-                Ok(()) => {
-                    let mut state = self.pieces.state();
-                    let copy = state.chains.get_mut(&of).and_then(|c| c.copy.as_mut());
-                    if let Some(copy) = copy.filter(|c| c.name == copied.name) {
-                        copy.proven = true;
-                    }
-                }
-                Err(e) => failed.push((of.app, e)),
+            if let Err(e) = self.keep_proof(dir, &of, &copied, &proof) {
+                failed.push((of.app, e));
             }
         }
         failed
+    }
+
+    /// Puts `proof` beside a full copy, if it is one of it.
+    fn keep_proof(
+        &self,
+        dir: &Path,
+        of: &History,
+        copied: &Copied,
+        proof: &Proof,
+    ) -> eyre::Result<()> {
+        let holds = copied.as_kept || proof.at.index == copied.last.index;
+        if !holds || self.differs(of.group) {
+            return Ok(());
+        }
+        off_workers(|| put_proof(dir, &self.cluster_key, of, copied, proof))?;
+        let mut state = self.pieces.state();
+        let copy = state.chains.get_mut(of).and_then(|c| c.copy.as_mut());
+        if let Some(copy) = copy.filter(|c| c.name == copied.name) {
+            copy.proven = true;
+        }
+        Ok(())
     }
 
     /// Keeps what `outcomes` say of replicas with different states until the operator decides.
@@ -1474,8 +1499,7 @@ impl Node {
         };
         let (of, now) = (self.history(app, &g), self.backup_clock());
         let mut state = self.pieces.state();
-        let uploads = state.fault.is_none();
-        uploads && state.chains.get_mut(&of).is_some_and(|c| c.ask(why, now))
+        state.uploads && state.chains.get_mut(&of).is_some_and(|c| c.ask(why, now))
     }
 
     /// Told when a full copy may be due ([`Self::write_due_copies`]).
@@ -1495,7 +1519,7 @@ impl Node {
         for item in self.backup_groups(false) {
             let Listed::App(app, g) = &item else { continue };
             let of = self.history(app, g);
-            let uploads = self.pieces.state().fault.is_none();
+            let uploads = self.pieces.state().uploads;
             let due = |c: &Chain| {
                 let state = self.engine.state_bytes(g.id()).ok().flatten();
                 (uploads || c.lacks_copy())
@@ -1518,7 +1542,6 @@ impl Node {
 
     /// Writes a full copy of what this node has applied of `g`.
     async fn write_copy(&self, dir: &Path, of: &History, g: &AppGroup) -> eyre::Result<()> {
-        let at = self.backup_clock();
         let due = {
             let mut state = self.pieces.state();
             let chain = state.chains.get_mut(of);
@@ -1527,8 +1550,10 @@ impl Node {
                 (std::mem::take(&mut c.gap), std::mem::take(&mut c.new_group))
             })
         };
-        let wrote = self.copy_of(dir, of, g, at).await;
-        let written = wrote.is_ok();
+        let (wrote, proof) = match self.copy_of(dir, of, g).await {
+            Ok((copy, proof)) => (Ok(copy), proof),
+            Err(e) => (Err(e), None),
+        };
         if let Some(chain) = self.pieces.state().chains.get_mut(of) {
             match &wrote {
                 Ok(copy) => chain.copied(copy.clone(), self.backup_clock()),
@@ -1543,7 +1568,13 @@ impl Node {
                 }
             }
         }
-        if written {
+        if let Ok(copy) = &wrote {
+            if let Some(proof) = &proof {
+                if let Err(e) = self.keep_proof(dir, of, copy, proof) {
+                    let error_kind = crate::log_safe::kind(e.as_ref());
+                    warn!(app = %of.app, %error_kind, "a full copy's proof was not written");
+                }
+            }
             // Now, while the replicas still know the digests they had then.
             for (app, e) in self.prove_copies(dir).await {
                 let error_kind = crate::log_safe::kind(e.as_ref());
@@ -1558,13 +1589,23 @@ impl Node {
         dir: &Path,
         of: &History,
         g: &AppGroup,
-        at: u64,
-    ) -> eyre::Result<Copied> {
+    ) -> eyre::Result<(Copied, Option<Proof>)> {
         off_workers(|| self.room_for_copy(dir, g.id()))?;
-        let (index, id, file) = self.fresh_snapshot(g).await?;
+        let wait = super::seal_wait(self.engine.state_bytes(g.id())?);
+        let quiet = self.quiet_after();
+        let (index, id, file) = g.sealed_snapshot_at_digest(wait, quiet).await?;
+        // Never before the state was this one: a build would take the log for further than it was.
+        let at = self.backup_clock();
+        // Before the copy is written: the replicas know a digest for a few minutes only.
+        let mut asked = self.prove_copies_at(&[(g.id(), index, None)]).await;
+        self.note_differences(&asked);
+        let proof = match asked.remove(&g.id()) {
+            Some(Outcome::Proven(proof)) if proof.at.index == index => Some(proof),
+            _ => None,
+        };
         let last = self.id_at(g, index);
         let last = last.ok_or_else(|| eyre::eyre!("the state's last entry is not in the log"))?;
-        off_workers(|| {
+        let copied = off_workers(|| {
             let key = &self.cluster_key;
             // Twice through one sealed file: a copy is named by the digest of its rows.
             let rows = |each: &mut EachRow<'_>| {
@@ -1603,7 +1644,8 @@ impl Node {
                 as_kept: kept.is_some(),
                 ..Copied::of(dir, key, name, wrote)?
             })
-        })
+        });
+        Ok((copied?, proof))
     }
 
     /// Forgets what this node knows of its packs, as a start does.

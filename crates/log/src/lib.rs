@@ -325,6 +325,10 @@ pub const SNAPSHOT_CHUNK_BYTES: u64 = 1024 * 1024;
 /// How long a leader waits, before its first proposal in a term, until it has
 /// applied its own log ([`Group::propose_led`]).
 pub const CATCH_UP: Duration = Duration::from_secs(2);
+/// How long a file of the state waits for the last entry applied to be one replicas keep a digest of,
+/// and then for its own look at the state, which a busy group's applies run past.
+const DIGEST_ENTRY_WAIT: Duration = Duration::from_secs(120);
+const DIGEST_STATE_WAIT: Duration = Duration::from_secs(2);
 
 /// How long a strong read on a voter waits for the voters to elect a leader when it knows none
 /// of them leads ([`Group::read_strong`]): past the default election timeout
@@ -2679,13 +2683,49 @@ impl<M: Machine> Group<M> {
         &self,
         timeout: Duration,
     ) -> eyre::Result<(u64, String, SnapshotLease)> {
+        self.seal(timeout, None).await
+    }
+
+    /// [`Self::sealed_snapshot`] as of an entry whose digest every replica keeps, if one is the last
+    /// applied within two minutes: other replicas can then say whether they had the same state. Of a
+    /// group with no new entry for `quiet`, as of its last, whose digest they know too.
+    pub async fn sealed_snapshot_at_digest(
+        &self,
+        timeout: Duration,
+        quiet: Duration,
+    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+        let mut applied = self.reopen.applied_tx.subscribe();
+        let kept = async {
+            loop {
+                let at = self.read_local(|_, applied| applied);
+                if at.is_multiple_of(digest::DIGEST_EVERY) {
+                    return true;
+                }
+                match tokio::time::timeout(quiet, applied.changed()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) | Err(_) => return false,
+                }
+            }
+        };
+        let kept = tokio::time::timeout(DIGEST_ENTRY_WAIT, kept).await;
+        // More may be applied before the file reads the state.
+        let by = (kept != Ok(false)).then(|| std::time::Instant::now() + DIGEST_STATE_WAIT);
+        self.seal(timeout + DIGEST_STATE_WAIT, by).await
+    }
+
+    async fn seal(
+        &self,
+        timeout: Duration,
+        digest_by: Option<std::time::Instant>,
+    ) -> eyre::Result<(u64, String, SnapshotLease)> {
         let sm = machine::StateMachine::reopened(
             self.id,
             Arc::clone(&self.reopen.db),
             self.state.clone(),
             Arc::clone(&self.shared),
             Arc::clone(&self.reopen.applied_tx),
-        );
+        )
+        .at_digest(digest_by);
         // The state itself: [`Self::applied`] follows an install only once its file is kept.
         let through = self.read_local(|_, applied| applied);
         let sealed = tokio::time::timeout(timeout, sm.file_through(through))

@@ -358,7 +358,9 @@ packs. One that still writes whole states takes far more storage.
 
 A node that has begun with packs goes on with them whatever `piecesFault` says, and warns once too (`the
 packs of the apps' entries are not known to be taken away`).
-Until the program works again it writes no full copy, except for an app that has none its packs go on from.
+
+Once the state file's `answeredAt` is more than an hour old, or `piecesFault` names the program, the node
+begins no full copy until the program is answered again, except for an app that has none its packs go on from.
 Packs are written down to 15 % of free disk, so nothing is lost before that, but a restore replays more.
 
 The node looks every minute whether each app's newest full copy is there in its full size, and writes
