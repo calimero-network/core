@@ -11,9 +11,9 @@ use calimero_log::types::LogId;
 use calimero_log::{DigestAt, NodeId, StateDigest};
 use tokio_util::sync::CancellationToken;
 
-use super::build::{PACK_SUFFIX, PIECES};
+use super::build::PIECES;
 use super::copy::CopyManifest;
-use super::pack::{History, Piece, Proof, Row};
+use super::pack::{History, Piece, Proof, Row, PACK_SUFFIX};
 use crate::node::proof::majority;
 
 /// How far a copy's proof may stand after it: replicas record a digest every 16 entries.

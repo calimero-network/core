@@ -469,7 +469,9 @@ Once there is room it goes on from the last entry its packs hold. A minute of th
 app wrote is not one to build. The feature is switched on only together with the clean-up of uploaded packs, since the
 program stops at too many files ([Limits](/protocol/limits/)).
 
-**A pack** is `pieces/{unix-minute}.{node}.{random}.pack` (`backup::pack`). The node writes it under a
+**A pack** is `pieces/{unix-minute}.{node}.{random}.pack` (`backup::pack`), with 16 random hex digits, and opens under
+that name alone. No name is ever used again, so a node may write several packs for one minute, as after a
+restart, and a build takes them all. The node writes it under a
 name that begins with a dot, syncs it, renames it, and reads every piece back. Only then does an
 app's mark move, the last entry of the app that the node's own packs hold; after a start the marks
 are read from the directory. A pack that fails is removed, and its entries go into the next one. An
@@ -555,6 +557,11 @@ last entry of a minute (a Unix minute: seconds since the epoch, divided by 60), 
 (backup format 2, in `{dir}/{app}/`) and the packs of log entries after them (`{dir}/pieces/`) in its
 own `--backup-dir`: it loads the newest copy before the minute and replays the entries. The app runs
 on meanwhile, and nothing of it changes.
+
+For each app a pack says when the node applied the app's last entry, up to when it knows that nothing came after
+it, and whether the state is proven, not yet proven, or differs between the replicas.
+The times are by the clock of the node that wrote the pack.
+A node whose clock is behind can so put an entry into too early a minute.
 
 **It needs these files.** On a cluster whose nodes do not write
 [full copies and packs](#pieces), every build answers `404 BACKUP_NOT_FOUND`: there is nothing to build from.

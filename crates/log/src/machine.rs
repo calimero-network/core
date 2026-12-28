@@ -192,6 +192,8 @@ pub trait Machine: Send + Sync + 'static {
 pub struct Applied<M> {
     pub machine: M,
     pub last_applied: Option<LogId>,
+    /// When this node applied it, unless it did so before it started or took it from a snapshot.
+    pub(crate) applied_at: Option<Instant>,
     pub membership: StoredMembership,
     /// The digest of a disk machine's state rows at `last_applied`
     /// ([`crate::digest`]); the empty digest for an in-memory machine.
@@ -613,6 +615,7 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
         st.machine.restore(&[])?;
     }
     st.last_applied = applied.last_applied;
+    st.applied_at = None;
     st.membership = applied.membership;
     // What was recorded in memory may be of batches that never committed.
     st.recorded.clear();
@@ -734,6 +737,7 @@ impl<M: Machine> StateMachine<M> {
         let mut applied = Applied {
             machine,
             last_applied: None,
+            applied_at: None,
             membership: StoredMembership::default(),
             digest: StateDigest::default(),
             size: Tally::default(),
@@ -1257,6 +1261,7 @@ impl<M: Machine> StateMachine<M> {
             st.machine.restore(&[])?;
         }
         st.last_applied = meta.last_log_id;
+        st.applied_at = None;
         st.membership = meta.last_membership.clone();
         Ok(())
     }
@@ -1474,13 +1479,15 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
             let mut st = sm.shared.write().map_err(io)?;
             // openraft does not wait for an apply when its core shuts down.
             sm.refuse_if_removed().map_err(io)?;
-            sm.apply_batch(&mut st, batch).inspect_err(|e| {
+            let applied = sm.apply_batch(&mut st, batch).inspect_err(|e| {
                 // The core stops on this error ([`crate::Group`] restarts
                 // it); until then nothing may read what never committed.
                 tracing::error!(group = sm.group, error = %e,
                     "a batch did not apply: this group's Raft core stops, and restarts from the disk");
                 sm.read_back(&mut st);
-            })
+            })?;
+            st.applied_at = Some(Instant::now());
+            Ok(applied)
         })
         .await?;
         if last > 0 {
