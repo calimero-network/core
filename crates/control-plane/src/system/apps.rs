@@ -53,6 +53,15 @@ pub struct Apps {
     /// `app_file_bytes` summed per payer, kept in step by `set_app_file_bytes`.
     #[serde(default)]
     pub payer_file_bytes: TrackedMap<String, u64>,
+    /// Root-owned: the differences between apps' replicas, by app group
+    /// (`system/differences.rs`). Left out when empty, so a state from before reads and writes as
+    /// it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub differences: TrackedMap<u64, DifferenceRecord>,
+    /// Root-owned: the groups an app ran on before a restore or an undo, the latest
+    /// `MAX_EARLIER_GROUPS`. Left out when empty, as `differences`.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub earlier_groups: TrackedMap<AppId, BTreeSet<u64>>,
 }
 
 impl Apps {
@@ -73,6 +82,8 @@ impl Apps {
         self.app_invites = TrackedMap::load(store, "app_invites");
         self.app_file_bytes = TrackedMap::load(store, "app_file_bytes");
         self.payer_file_bytes = TrackedMap::load(store, "payer_file_bytes");
+        self.differences = TrackedMap::load(store, "differences");
+        self.earlier_groups = TrackedMap::load(store, "earlier_groups");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -86,6 +97,8 @@ impl Apps {
         self.app_invites.flush("app_invites", store);
         self.app_file_bytes.flush("app_file_bytes", store);
         self.payer_file_bytes.flush("payer_file_bytes", store);
+        self.differences.flush("differences", store);
+        self.earlier_groups.flush("earlier_groups", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -99,6 +112,8 @@ impl Apps {
         self.app_invites.write_all("app_invites", out);
         self.app_file_bytes.write_all("app_file_bytes", out);
         self.payer_file_bytes.write_all("payer_file_bytes", out);
+        self.differences.write_all("differences", out);
+        self.earlier_groups.write_all("earlier_groups", out);
     }
 
     /// The highest group an app holds in the block of the tenant served by group `tenant_group`,
@@ -570,6 +585,20 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             step,
             proof,
         } => authorize_replicas(proofs, app_id, replicas, step.as_ref(), proof),
+        SystemCmd::DecideDifference {
+            app_id,
+            group,
+            index,
+            seen,
+            right,
+            proof,
+            ..
+        } => {
+            let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+            let args = differences::difference_args(*group, *index, seen, right.as_deref());
+            proofs.states(&statement, app_id, "__digest_difference", &|a| *a == args)?;
+            Ok(Some(used))
+        }
         SystemCmd::RestoreApp {
             app_id,
             source,
@@ -1070,6 +1099,45 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             step,
             proof,
         } => set_replicas(state, app_id, replicas, step, &proof),
+        SystemCmd::ReportDifference {
+            app_id,
+            group,
+            index,
+            version,
+            digests,
+            more,
+            founding,
+            agreed,
+            confirmed,
+            by,
+            at,
+        } => {
+            let of = (app_id, group, founding.as_deref());
+            let said = (by, at, confirmed);
+            differences::report(state, of, (index, version), &digests, agreed, said, more)
+        }
+        SystemCmd::NoteAgreement {
+            group,
+            index,
+            mut nodes,
+            by,
+        } => {
+            let _new = nodes.insert(by);
+            differences::note_agreement(state, group, index, &nodes)
+        }
+        SystemCmd::DecideDifference {
+            app_id,
+            group,
+            index,
+            seen,
+            right,
+            record,
+            at,
+            ..
+        } => {
+            let (right, record) = (right.as_deref(), record.map(|r| *r));
+            differences::decide(state, (&app_id, group), index, &seen, right, record, at)
+        }
         SystemCmd::RestoreApp {
             app_id,
             replicas,

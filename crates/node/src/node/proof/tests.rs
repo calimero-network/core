@@ -297,16 +297,40 @@ fn a_log_ends_where_its_leader_or_a_majority_of_the_voters_say() {
     let end = Some(entry(2, 9));
     let cases = [
         (
-            "a leader a majority answers",
-            quiet(1),
+            "a leader whose entry a majority has",
+            ends(1, 9, entry(2, 12)),
             vec![leads(2, entry(2, 12)), quiet(3)],
             Some(entry(2, 12)),
         ),
         (
+            "one that names an entry no other has",
+            quiet(1),
+            vec![leads(2, entry(2, 12)), quiet(3)],
+            end,
+        ),
+        (
+            "one that is the only voter by its own word",
+            ends(1, 8, entry(2, 9)),
+            vec![of(leads(2, entry(2, 12)), &[&[2]])],
+            None,
+        ),
+        (
             "the later of two leaders",
-            leads(1, entry(2, 12)),
-            vec![leads(2, entry(3, 11))],
+            ends(1, 9, entry(3, 11)),
+            vec![
+                leads(2, entry(2, 12)),
+                Heard {
+                    committed: Some(entry(3, 11)),
+                    ..ends(3, 11, entry(3, 11))
+                },
+            ],
             Some(entry(3, 11)),
+        ),
+        (
+            "this node, which leads, whatever another says",
+            leads(1, entry(2, 12)),
+            vec![leads(2, entry(3, 11)), ends(3, 9, entry(3, 11))],
+            Some(entry(2, 12)),
         ),
         (
             "a majority whose logs end there",
@@ -346,6 +370,12 @@ fn a_log_ends_where_its_leader_or_a_majority_of_the_voters_say() {
             None,
         ),
         ("no voters known", of(quiet(1), &[]), vec![quiet(2)], None),
+        (
+            "one that applied an entry and is the only voter by its own word",
+            ends(1, 8, entry(2, 9)),
+            vec![of(ends(2, 12, entry(2, 12)), &[&[2]])],
+            None,
+        ),
         (
             "voters the asker, which is behind, does not know",
             ends(1, 5, entry(2, 5)),
@@ -480,4 +510,71 @@ async fn a_voter_is_waited_for_once_however_many_asks_it_takes() {
     assert_eq!(heard, [0, 1], "what it said in time counts");
     assert_eq!(asks.len(), 3);
     assert!(began.elapsed() < DIGEST_WAIT + Duration::from_millis(10));
+}
+
+#[test]
+fn a_copy_is_proven_at_its_index_or_on_both_sides_of_it() {
+    let voters = sets(&[&[1, 2, 3]]);
+    let all = |node| says(node, &[(16, "s"), (32, "s"), (48, "s"), (50, "s")]);
+    let ask =
+        |own: Heard, other: Heard, at| match prove_copy(&own, &[(2, other)].into(), &voters, at) {
+            Outcome::Proven(p) => Ok(p.at.index),
+            other => Err(other),
+        };
+    assert_eq!(
+        ask(all(1), all(2), 50),
+        Ok(50),
+        "though a later one could be named"
+    );
+    assert_eq!(ask(all(1), all(2), 32), Ok(32));
+    assert_eq!(
+        ask(all(1), all(2), 40),
+        Ok(50),
+        "between two, by the latest"
+    );
+    // One that took its state over later may repeat this one's, wherever this one was proven since.
+    for (installed, proven) in [(32, Ok(32)), (33, Err(Outcome::NotYet))] {
+        let trusted = Heard {
+            proven: Some(50),
+            ..all(1)
+        };
+        let other = from_snapshot(all(2), Some(installed));
+        assert_eq!(ask(trusted, other, 32), proven, "from {installed}");
+    }
+    // Only one side of it.
+    let before = says(2, &[(16, "s"), (32, "s")]);
+    assert_eq!(ask(all(1), before, 40), Err(Outcome::NotYet));
+    let after = says(2, &[(48, "s"), (50, "s")]);
+    assert_eq!(ask(all(1), after.clone(), 40), Err(Outcome::NotYet));
+    // The next one is too far after it.
+    let far = |node| says(node, &[(16, "s"), (64, "s")]);
+    assert_eq!(ask(far(1), far(2), 20), Err(Outcome::NotYet));
+    // Every replica began with nothing.
+    assert_eq!(ask(all(1), all(2), 5), Ok(16));
+    // A difference counts wherever it is.
+    let wrong = says(2, &[(32, "s"), (48, "other")]);
+    let differs = ask(all(1), wrong, 32);
+    assert!(matches!(differs, Err(Outcome::Differ { index: 48, .. })));
+}
+
+/// A voter's answer may be large, and there are many groups.
+#[tokio::test(start_paused = true)]
+async fn a_group_said_to_have_more_digests_than_a_node_keeps_is_left_out() {
+    let until = Instant::now() + DIGEST_WAIT;
+    let most = DIGEST_KEPT_MOST as u64;
+    let heard = ask_all(vec![(1, 0), (2, 0)], until, |ask| async move {
+        let of = |group: &GroupId| {
+            let mut one = says(2, &[(16, "s")]);
+            let d = one.digests.applied;
+            let recorded = 0..most + group - 1;
+            one.digests.recorded = recorded.map(|index| DigestAt { index, ..d }).collect();
+            (*group, one)
+        };
+        Some(DigestsAnswer {
+            groups: ask.groups.iter().map(of).collect(),
+            ..DigestsAnswer::default()
+        })
+    })
+    .await;
+    assert_eq!(heard.into_keys().collect::<Vec<_>>(), [1]);
 }

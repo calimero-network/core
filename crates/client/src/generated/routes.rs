@@ -2586,6 +2586,42 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
+    /// The differences between apps' replicas.
+    ///
+    /// `GET /ops/differences` (`ops_differences`). Who: the ops token.
+    pub async fn differences(self) -> Result<OpsDifferences> {
+        let req = Request::new(Method::GET, "ops/differences");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Decide which state was right where an app's replicas differed.
+    ///
+    /// `POST /ops/apps/{app}/digest-difference` (`ops_digest_difference`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn digest_difference(
+        self,
+        app: &str,
+        group: u64,
+        seen: &str,
+        index: Option<u64>,
+        right: Option<&str>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<DifferenceDecided> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "group", &group)?;
+        route::put(&mut fields, "seen", &seen)?;
+        route::put_some(&mut fields, "index", index)?;
+        route::put_some(&mut fields, "right", right)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("ops/apps/{}/digest-difference", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
     /// The control-plane groups on this node.
     ///
     /// `GET /ops/groups` (`ops_groups`). Who: the ops token.

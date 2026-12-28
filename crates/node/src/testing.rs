@@ -1167,6 +1167,7 @@ pub(crate) fn empty_copies_answer_as_earlier(data_dir: &std::path::Path) -> bool
 
 /// Data directories whose node keeps the app groups it is no longer meant to hold.
 static KEPT_APP_GROUPS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+static HELD_COPIES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Make the node whose data directory is `data_dir` keep every app group it holds when it
 /// is no longer meant to (`Node::reconcile` drops none), as it does until its next reconcile
@@ -1192,6 +1193,15 @@ pub(crate) fn unconfirmed(data_dir: &std::path::Path) -> bool {
     is_on(&UNCONFIRMED, data_dir)
 }
 
+/// Have the node whose data directory is `data_dir` write full copies only when the test asks.
+pub fn hold_copies(data_dir: &std::path::Path, on: bool) {
+    toggle(&HELD_COPIES, data_dir, on);
+}
+
+pub(crate) fn copies_held(data_dir: &std::path::Path) -> bool {
+    is_on(&HELD_COPIES, data_dir)
+}
+
 /// Make the node whose data directory is `data_dir` leave queued xcalls undelivered.
 pub fn pause_xcalls(data_dir: &std::path::Path, on: bool) {
     toggle(&PAUSED_XCALLS, data_dir, on);
@@ -1211,6 +1221,43 @@ pub(crate) fn files_hidden(data_dir: &std::path::Path) -> bool {
     is_on(&HIDDEN_FILES, data_dir)
 }
 
+/// Data directories whose node cannot write its row of differences between replicas.
+static UNWRITTEN_DIFFERENCES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Have each write of the differences between replicas fail on the node whose data directory is
+/// `data_dir`, or not.
+pub fn fail_differences(data_dir: &std::path::Path, on: bool) {
+    toggle(&UNWRITTEN_DIFFERENCES, data_dir, on);
+}
+
+/// Data directories of nodes that refuse to tell their digests.
+static UNTOLD_DIGESTS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Have the node at `data_dir` refuse at once each time another asks for its digests, or not.
+pub fn refuse_digests(data_dir: &std::path::Path, on: bool) {
+    toggle(&UNTOLD_DIGESTS, data_dir, on);
+}
+
+pub(crate) fn digests_refused(data_dir: &std::path::Path) -> bool {
+    is_on(&UNTOLD_DIGESTS, data_dir)
+}
+
+/// Data directories of nodes that ask no other replica about a difference they found.
+static UNWIDENED_DIFFERENCES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Have the node at `data_dir` get no answer when it asks the other replicas about a difference.
+pub fn answer_no_difference(data_dir: &std::path::Path, on: bool) {
+    toggle(&UNWIDENED_DIFFERENCES, data_dir, on);
+}
+
+pub(crate) fn differences_unanswered(data_dir: &std::path::Path) -> bool {
+    is_on(&UNWIDENED_DIFFERENCES, data_dir)
+}
+
+pub(crate) fn differences_fail(data_dir: &std::path::Path) -> bool {
+    is_on(&UNWRITTEN_DIFFERENCES, data_dir)
+}
+
 /// Backup directories where a backup's rename is not made durable.
 static UNSYNCED_BACKUPS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
@@ -1221,6 +1268,181 @@ pub fn fail_backup_sync(dir: &std::path::Path, on: bool) {
 
 pub(crate) fn backup_renamed(dir: &std::path::Path) -> std::io::Result<()> {
     if is_on(&UNSYNCED_BACKUPS, dir) {
+        return Err(std::io::ErrorKind::Other.into());
+    }
+    Ok(())
+}
+
+/// Nodes that tell no other the digests of their state, and those that tell another's, by public
+/// URL.
+static HIDDEN_DIGESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static OTHER_DIGESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn list_url(list: &Mutex<Vec<String>>, url: &str, on: bool) {
+    if let Ok(mut l) = list.lock() {
+        l.retain(|u| u != url);
+        l.extend(on.then(|| url.to_owned()));
+    }
+}
+
+/// Nodes that wait before they ask for a proof, and whether one does, by data directory.
+static HELD_PROOFS: PerNode<(bool, bool)> = PerNode::new();
+
+/// Have the node whose data directory is `data_dir` wait before it asks the voters for a proof, once
+/// it read what is recorded of a difference between them, or go on.
+pub fn hold_proofs(data_dir: &std::path::Path, on: bool) {
+    HELD_PROOFS.set(data_dir, (on, false));
+}
+
+/// Whether that node waits there.
+#[must_use]
+pub fn holds_proofs(data_dir: &std::path::Path) -> bool {
+    HELD_PROOFS.get(data_dir) == Some((true, true))
+}
+
+pub(crate) async fn wait_to_prove(data_dir: &std::path::Path) {
+    let held = |h: &mut (bool, bool)| {
+        h.1 = h.0;
+        h.0
+    };
+    while HELD_PROOFS.update(data_dir, held) == Some(true) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Where a node waits that asks where logs end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndsAsked {
+    Before,
+    Answered,
+}
+
+/// Nodes that wait there, and whether one does, by data directory.
+static HELD_ENDS: PerNode<(Option<EndsAsked>, bool)> = PerNode::new();
+
+/// Have the node whose data directory is `data_dir` wait `at` that point, or go on.
+pub fn hold_ends(data_dir: &std::path::Path, at: Option<EndsAsked>) {
+    HELD_ENDS.set(data_dir, (at, false));
+}
+
+/// Whether that node waits there.
+#[must_use]
+pub fn holds_ends(data_dir: &std::path::Path) -> bool {
+    HELD_ENDS.get(data_dir).is_some_and(|(_, waits)| waits)
+}
+
+pub(crate) async fn wait_at_ends(data_dir: &std::path::Path, here: EndsAsked) {
+    let held = |h: &mut (Option<EndsAsked>, bool)| {
+        h.1 = h.0 == Some(here);
+        h.1
+    };
+    while HELD_ENDS.update(data_dir, held) == Some(true) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Have the node at `public_url` tell no other node its digests, or tell them again.
+pub fn hide_digests(public_url: &str, on: bool) {
+    list_url(&HIDDEN_DIGESTS, public_url, on);
+}
+
+/// Have the node at `public_url` tell the digests of another state than it has, or its own again.
+pub fn tell_other_digests(public_url: &str, on: bool) {
+    list_url(&OTHER_DIGESTS, public_url, on);
+}
+
+/// What the node at `public_url` tells of a group it has `heard` of here.
+pub(crate) fn told_digests(
+    public_url: &str,
+    mut heard: crate::node::digests::Heard,
+) -> Option<crate::node::digests::Heard> {
+    let listed = |l: &Mutex<Vec<String>>| l.lock().is_ok_and(|l| l.iter().any(|u| u == public_url));
+    if listed(&HIDDEN_DIGESTS) {
+        return None;
+    }
+    if listed(&OTHER_DIGESTS) {
+        let other = calimero_log::StateDigest::of_row(b"another", b"state");
+        let digests = &mut heard.digests;
+        for d in digests.recorded.iter_mut().chain([&mut digests.applied]) {
+            d.digest = d.digest.plus(other);
+        }
+    }
+    Some(heard)
+}
+
+/// The time each node's backups go by, Unix seconds, by data directory.
+static BACKUP_CLOCKS: Mutex<Vec<(std::path::PathBuf, u64)>> = Mutex::new(Vec::new());
+
+/// Have the backups of the node of `data_dir` go by the time `at`, not by the clock.
+pub fn backup_clock(data_dir: &std::path::Path, at: u64) {
+    if let Ok(mut c) = BACKUP_CLOCKS.lock() {
+        c.retain(|(d, _)| d != data_dir);
+        c.push((data_dir.to_owned(), at));
+    }
+}
+
+pub(crate) fn backup_clock_of(data_dir: &std::path::Path) -> Option<u64> {
+    let clocks = BACKUP_CLOCKS.lock().ok()?;
+    clocks
+        .iter()
+        .find(|(d, _)| d == data_dir)
+        .map(|(_, at)| *at)
+}
+
+/// Directories of packs whose writer stops after a step, as a crash there would stop it.
+static STOPPED_PIECES: Mutex<Vec<(std::path::PathBuf, crate::node::pieces::Step)>> =
+    Mutex::new(Vec::new());
+
+/// Have the writer of the packs in `dir` stop after `step`, or not (`None`).
+pub fn stop_pieces(dir: &std::path::Path, step: Option<crate::node::pieces::Step>) {
+    if let Ok(mut s) = STOPPED_PIECES.lock() {
+        s.retain(|(d, _)| d != dir);
+        s.extend(step.map(|step| (dir.to_owned(), step)));
+    }
+}
+
+pub(crate) fn pieces_stop(dir: &std::path::Path, step: crate::node::pieces::Step) -> bool {
+    let stopped = STOPPED_PIECES.lock();
+    stopped.is_ok_and(|s| s.iter().any(|(d, at)| d == dir && *at == step))
+}
+
+/// Directories of packs that are damaged as they get their name.
+static DAMAGED_PACKS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Have each pack written into `dir` be another file than was written, or not.
+pub fn damage_packs(dir: &std::path::Path, on: bool) {
+    toggle(&DAMAGED_PACKS, dir, on);
+}
+
+pub(crate) fn damage_pack(dir: &std::path::Path, name: &str) -> std::io::Result<()> {
+    if !is_on(&DAMAGED_PACKS, dir) {
+        return Ok(());
+    }
+    let path = dir.join(name);
+    let mut bytes = std::fs::read(&path)?;
+    // The first piece: the table, by which alone it opens, stays whole.
+    if let Some(byte) = bytes.get_mut(60) {
+        *byte ^= 1;
+    }
+    std::fs::write(path, bytes)
+}
+
+/// The apps whose log does not read for a pack.
+static UNREAD_PIECES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Have the log of `app` not read while a pack is written, or read again.
+pub fn fail_piece(app: &str, on: bool) {
+    if let Ok(mut u) = UNREAD_PIECES.lock() {
+        u.retain(|a| a != app);
+        u.extend(on.then(|| app.to_owned()));
+    }
+}
+
+pub(crate) fn read_piece(app: &str) -> std::io::Result<()> {
+    if UNREAD_PIECES
+        .lock()
+        .is_ok_and(|u| u.iter().any(|a| a == app))
+    {
         return Err(std::io::ErrorKind::Other.into());
     }
     Ok(())
@@ -1243,25 +1465,29 @@ pub fn slow_backup_files(dir: &std::path::Path, delay: Duration) {
     }
 }
 
-/// Data directories a test says are on a disk that is low, or is not.
-static LOW_DISKS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+/// How much of the disk is free, in percent, by a directory on it.
+static FREE_DISKS: Mutex<Vec<(std::path::PathBuf, u64)>> = Mutex::new(Vec::new());
 
 /// Has the node of `data_dir` find its disk low, or not; not, unless a test said so.
 pub fn low_disk(data_dir: &std::path::Path, low: bool) {
-    if let Ok(mut s) = LOW_DISKS.lock() {
-        s.retain(|d| d != data_dir);
-        if low {
-            s.push(data_dir.to_owned());
-        }
+    disk_free(data_dir, if low { 10 } else { 100 });
+}
+
+/// Has the disk `dir` is on be one of 100 GiB of which `percent` are free.
+pub fn disk_free(dir: &std::path::Path, percent: u64) {
+    if let Ok(mut s) = FREE_DISKS.lock() {
+        s.retain(|(d, _)| d != dir);
+        s.push((dir.to_owned(), percent));
     }
 }
 
-/// What [`low_disk`] said of `data_dir`, never how full the machine that runs the tests is.
-pub(crate) fn disk_low(data_dir: &std::path::Path) -> Option<bool> {
-    LOW_DISKS
-        .lock()
-        .ok()
-        .map(|s| s.iter().any(|d| d == data_dir))
+/// The free and all bytes [`disk_free`] said, never how full the machine that runs the tests is:
+/// `Some(None)` where no test said it.
+#[allow(clippy::option_option, reason = "outside, that no disk is asked")]
+pub(crate) fn disk_free_of(dir: &std::path::Path) -> Option<Option<(u64, u64)>> {
+    let disks = FREE_DISKS.lock().ok()?;
+    let percent = disks.iter().find(|(d, _)| d == dir).map(|(_, p)| *p);
+    Some(percent.map(|p| (p << 30, 100 << 30)))
 }
 
 /// Let backup files into `dir` be written at the disk's speed again, a write

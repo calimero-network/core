@@ -267,7 +267,7 @@ impl Node {
             to: &to,
             stopping: &self.stopping,
             until: Instant::now() + MAX_BUILD_TIME,
-            known: &[], // what root's own record says of differences, once it keeps one
+            known: &self.doubts_of(app),
         };
         let built = build.run(&turn, room(&to));
         if let Err(BuildError::Other(e)) = &built {

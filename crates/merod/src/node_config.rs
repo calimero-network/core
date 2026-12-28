@@ -271,6 +271,17 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_BACKUP_UPLOAD_STATE")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup_upload_state: Option<PathBuf>,
+    /// The address that program gets its upload links from (on Calimero Cloud mdma's), exactly
+    /// as `url` in its state file; not the bucket's. While the file names it and says that the
+    /// bucket answered in the last 7 days, the node writes each app's log entries every minute
+    /// instead of its whole state.
+    #[arg(
+        long,
+        env = "MEROD_BACKUP_UPLOAD_URL",
+        requires = "backup_upload_state"
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_upload_url: Option<String>,
     /// The recovery disk: backups sealed to the public key of whoever
     /// upgrades each app (the operator, or the app's owner), which open with
     /// that key alone, so they outlive every mero-kms. A mounted plain
@@ -533,6 +544,7 @@ impl NodeArgs {
             replicas: self.replicas.or(base.replicas),
             backup_dir: self.backup_dir.or(base.backup_dir),
             backup_upload_state: self.backup_upload_state.or(base.backup_upload_state),
+            backup_upload_url: self.backup_upload_url.or(base.backup_upload_url),
             recovery_dir: self.recovery_dir.or(base.recovery_dir),
             tls_extra_roots: self.tls_extra_roots.or(base.tls_extra_roots),
             recover_from: self.recover_from.or(base.recover_from),

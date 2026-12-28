@@ -192,6 +192,8 @@ pub trait Machine: Send + Sync + 'static {
 pub struct Applied<M> {
     pub machine: M,
     pub last_applied: Option<LogId>,
+    /// When this node applied it, unless it did so before it started or took it from a snapshot.
+    pub(crate) applied_at: Option<Instant>,
     pub membership: StoredMembership,
     /// The digest of a disk machine's state rows at `last_applied`
     /// ([`crate::digest`]); the empty digest for an in-memory machine.
@@ -264,6 +266,10 @@ struct SnapshotRecord {
     /// which in turn reads past the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bytes: Option<u64>,
+    /// The digest the node kept of that state as it applied, which the rows of the file should sum
+    /// to. `None` where it kept none, and in a record of a release without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest: Option<StateDigest>,
 }
 
 /// The group meta row the state digest at the applied index lives in
@@ -275,19 +281,25 @@ pub(crate) const REPLACED_META: &str = "replaced";
 
 /// Where the state `generation` came from, as recorded. One that a release without the row left
 /// came from here on: it lies at or after any snapshot that release installed, and after a state that
-/// it put in place. One nothing was applied to yet is built from the group's first entry.
+/// it put in place. One nothing was applied to yet is built from the group's first entry, unless it
+/// was put in place. With `changed` its rows may not be the ones that were proven.
 fn load_installed(
     db: &Db,
     group: GroupId,
     generation: u32,
     applied: Option<LogId>,
+    changed: bool,
 ) -> eyre::Result<Installed> {
     let row = db.get_meta::<Installed>(group, INSTALLED_META)?;
-    if let Some(from) = row.filter(|from| from.generation == generation) {
-        return Ok(from);
-    }
-    let applied = applied.map_or(0, |at| at.index.max(1));
-    let from = Installed::new(applied + u64::from(row.is_some()), generation);
+    let from = match row.filter(|from| from.generation == generation) {
+        Some(from) if changed && from.proven.is_some() => Installed::new(from.index, generation),
+        Some(from) => return Ok(from),
+        None => {
+            let applied = applied.map_or(0, |at| at.index.max(1));
+            let index = applied + u64::from(row.is_some());
+            Installed::new(index.max(u64::from(generation > 0)), generation)
+        }
+    };
     let mut tx = Transaction::default();
     db.stage_meta(&mut tx, group, INSTALLED_META, &from)?;
     db.commit(&tx, false)?;
@@ -603,6 +615,7 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
         st.machine.restore(&[])?;
     }
     st.last_applied = applied.last_applied;
+    st.applied_at = None;
     st.membership = applied.membership;
     // What was recorded in memory may be of batches that never committed.
     st.recorded.clear();
@@ -617,9 +630,11 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
             bytes = Some(totals_of_rows(db, group, generation)?.1);
         }
     } else {
-        match db.get_meta::<DigestAt>(group, DIGEST_META)? {
-            Some(d) if d.index == index => st.digest = d.digest,
-            stored => {
+        let stored = db.get_meta::<DigestAt>(group, DIGEST_META)?;
+        let current = stored.filter(|d| d.index == index);
+        match current {
+            Some(d) => st.digest = d.digest,
+            None => {
                 // Rows changed outside the log (`StateTx::commit`), or kept by a
                 // release before the digest: taken from the rows once.
                 let (digest, counted) = totals_of_rows(db, group, generation)?;
@@ -632,7 +647,8 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
                 );
             }
         }
-        st.installed = Some(load_installed(db, group, generation, applied.last_applied)?);
+        let (applied, changed) = (applied.last_applied, current.is_none());
+        st.installed = Some(load_installed(db, group, generation, applied, changed)?);
     }
     // Not known, the state may be large: counted once the group runs.
     st.size = bytes.map_or_else(|| st.size.forget(), |b| st.size.reset(b));
@@ -683,6 +699,8 @@ pub struct StateMachine<M: Machine> {
     shared: Shared<M>,
     applied_tx: Arc<watch::Sender<u64>>,
     snapshots_built: u64,
+    /// Until when a file waits for the state to be as of an entry replicas keep a digest of.
+    digest_by: Option<Instant>,
 }
 
 impl<M: Machine> Clone for StateMachine<M> {
@@ -696,6 +714,7 @@ impl<M: Machine> Clone for StateMachine<M> {
             shared: Arc::clone(&self.shared),
             applied_tx: Arc::clone(&self.applied_tx),
             snapshots_built: self.snapshots_built,
+            digest_by: self.digest_by,
         }
     }
 }
@@ -718,6 +737,7 @@ impl<M: Machine> StateMachine<M> {
         let mut applied = Applied {
             machine,
             last_applied: None,
+            applied_at: None,
             membership: StoredMembership::default(),
             digest: StateDigest::default(),
             size: Tally::default(),
@@ -755,6 +775,7 @@ impl<M: Machine> StateMachine<M> {
             shared,
             applied_tx,
             snapshots_built: 0,
+            digest_by: None,
         }
     }
 
@@ -909,6 +930,26 @@ impl<M: Machine> StateMachine<M> {
         self.serve_built(record, file)
     }
 
+    /// Has files wait until `by` for a state as of an entry replicas keep a digest of.
+    pub(crate) const fn at_digest(mut self, by: Option<Instant>) -> Self {
+        self.digest_by = by;
+        self
+    }
+
+    /// The applied state as a file is to hold it ([`Self::at_digest`]).
+    fn read_to_seal(&self) -> eyre::Result<std::sync::RwLockReadGuard<'_, Applied<M>>> {
+        loop {
+            let st = self.shared.read().map_err(|e| eyre::eyre!("{e}"))?;
+            let at = st.last_applied.map_or(0, |l| l.index);
+            let waits = self.digest_by.is_some_and(|by| Instant::now() < by);
+            if !waits || at.is_multiple_of(DIGEST_EVERY) {
+                return Ok(st);
+            }
+            drop(st);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// Write a snapshot file of the applied state: its record, the file, and the state
     /// generation it holds the rows of.
     fn write_snapshot(&mut self) -> eyre::Result<(SnapshotRecord, SnapshotLease, u32)> {
@@ -922,7 +963,7 @@ impl<M: Machine> StateMachine<M> {
         // The scan's view is pinned when it opens, before the guard drops, so
         // the lock is not held while the file is written, and an install that
         // then drops this generation's rows does not take them from the view.
-        let st = self.shared.read().map_err(|e| eyre::eyre!("{e}"))?;
+        let st = self.read_to_seal()?;
         // Removed meanwhile: its rows and files are gone, and nothing (an
         // in-memory machine's checkpoint below, a file) is written again.
         // Under the read lock, so the removal cannot happen between this and
@@ -1022,6 +1063,7 @@ impl<M: Machine> StateMachine<M> {
             file: format!("g{}-{id}.snap", self.group),
             id,
             bytes: self.db.state_bytes(self.group)?,
+            digest: (!M::IN_MEMORY).then_some(st.digest),
         })
     }
 
@@ -1219,6 +1261,7 @@ impl<M: Machine> StateMachine<M> {
             st.machine.restore(&[])?;
         }
         st.last_applied = meta.last_log_id;
+        st.applied_at = None;
         st.membership = meta.last_membership.clone();
         Ok(())
     }
@@ -1275,6 +1318,7 @@ impl<M: Machine> StateMachine<M> {
             id,
             file: name,
             bytes: Some(bytes),
+            digest: None,
         };
         let _served = self.keep_snapshot(record, Some(path))?;
         self.state
@@ -1435,13 +1479,15 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
             let mut st = sm.shared.write().map_err(io)?;
             // openraft does not wait for an apply when its core shuts down.
             sm.refuse_if_removed().map_err(io)?;
-            sm.apply_batch(&mut st, batch).inspect_err(|e| {
+            let applied = sm.apply_batch(&mut st, batch).inspect_err(|e| {
                 // The core stops on this error ([`crate::Group`] restarts
                 // it); until then nothing may read what never committed.
                 tracing::error!(group = sm.group, error = %e,
                     "a batch did not apply: this group's Raft core stops, and restarts from the disk");
                 sm.read_back(&mut st);
-            })
+            })?;
+            st.applied_at = Some(Instant::now());
+            Ok(applied)
         })
         .await?;
         if last > 0 {
@@ -1464,6 +1510,7 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
                 shared: Arc::clone(&self.shared),
                 applied_tx: Arc::clone(&self.applied_tx),
                 snapshots_built: self.snapshots_built + 1,
+                digest_by: None,
             },
         }
     }
@@ -1701,6 +1748,12 @@ pub(crate) fn current_snapshot_file(
 ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
     Ok(served(db, group)?
         .and_then(|(r, file)| Some((r.meta.last_log_id.map_or(0, |l| l.index), r.id, file?))))
+}
+
+/// The digest the node kept of the state in snapshot `id`, while the group serves that one.
+pub(crate) fn kept_digest(db: &Db, group: GroupId, id: &str) -> eyre::Result<Option<StateDigest>> {
+    let record: Option<SnapshotRecord> = db.get_meta(group, "snapshot")?;
+    Ok(record.filter(|r| r.id == id).and_then(|r| r.digest))
 }
 
 /// The index of the snapshot a group recorded, its file there or not, and the state size its next

@@ -83,6 +83,7 @@ mod package_origins;
 mod paging;
 mod paging_ops;
 mod peer_tls;
+mod pieces;
 mod public_links;
 mod public_views;
 mod read_indexes;

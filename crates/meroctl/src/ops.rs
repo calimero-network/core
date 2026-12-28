@@ -8,13 +8,15 @@ use calimero_client::pages::all_pages;
 use calimero_client::recovery::Header;
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use calimero_client::types::{
-    BuildStatus, OpsOrgUpgradeRequest, OpsPoolsSetRequestPoolsValue, OpsPricesSetRequestTable,
-    OpsQuotasSetRequest, OpsRecoverRequestCodeItem, OpsRecoverRequestSystem,
-    OpsRegisterNodeRequestRole, OpsRestoreRequest, OpsRestoreRequestRecovery, OpsUpgradeRequest,
+    AppNotCompared, BuildStatus, DifferenceSighting, OpenDifference, OpsOrgUpgradeRequest,
+    OpsPoolsSetRequestPoolsValue, OpsPricesSetRequestTable, OpsQuotasSetRequest,
+    OpsRecoverRequestCodeItem, OpsRecoverRequestSystem, OpsRegisterNodeRequestRole,
+    OpsRestoreRequest, OpsRestoreRequestRecovery, OpsUpgradeRequest,
 };
 use calimero_client::{Client, OperatorSigner};
 use clap::{Subcommand, ValueEnum};
@@ -82,6 +84,33 @@ pub enum OpsCmd {
         context: String,
         #[arg(long, value_delimiter = ',')]
         replicas: Vec<u64>,
+    },
+    /// The differences between instances' replicas that wait for the operator's decision, also
+    /// where the replicas agree again. `notCompared` names the instances whose leader could not
+    /// compare all replicas yet, since when, why and which node is missing. Asks each node.
+    Differences,
+    /// Decide which state was right where an instance's replicas differed (`ops differences`).
+    /// Shows the index and which nodes agreed there, and asks before it signs. It proves nothing
+    /// and replaces nothing: move the instance off the others with `ops move`.
+    DigestDifference {
+        #[arg(value_name = "INSTANCE")]
+        context: String,
+        /// The node id of a replica that was right.
+        #[arg(long, required_unless_present = "none_right")]
+        right: Option<u64>,
+        /// No replica was right: taken once the instance was restored from a backup. Or, once each
+        /// difference shown is decided, sign off that there were more than shown (`full`).
+        #[arg(long, conflicts_with_all = ["right", "index"])]
+        none_right: bool,
+        /// The Raft group, where more than one of the instance's has a difference.
+        #[arg(long = "raft", value_name = "ID")]
+        group: Option<u64>,
+        /// The log index, where the node differed at more than one.
+        #[arg(long)]
+        index: Option<u64>,
+        /// Sign without asking: what a script needs.
+        #[arg(long)]
+        yes: bool,
     },
     /// Write encrypted snapshots of the instances this node leads, and of the
     /// system group when it leads it.
@@ -333,6 +362,30 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
                 },
                 Ok(v) => to_json(&v)?,
             }
+        }
+        OpsCmd::Differences => differences(env, client, token).await?,
+        OpsCmd::DigestDifference {
+            context,
+            right,
+            none_right: _,
+            group,
+            index,
+            yes,
+        } => {
+            let app = env.app(&context).await?;
+            let known = ops.differences().await?;
+            let of = Decision::pick(&known.items, &app, group, index, right)?;
+            let stdin = std::io::stdin();
+            of.confirm(yes, stdin.is_terminal(), &mut stdin.lock())?;
+            let decided_on = ops.digest_difference(
+                &app,
+                of.item.group,
+                of.seen(),
+                of.side.map(|(s, _)| s.index),
+                of.side.map(|(_, digest)| digest),
+                operator,
+            );
+            decided(decided_on.await)?
         }
         OpsCmd::Backup { all } => to_json(&ops.backup(all.then_some(true)).await?)?,
         OpsCmd::Build {
@@ -821,6 +874,191 @@ fn not_built(why: &str, details: Option<&Value>) -> eyre::Report {
     }
 }
 
+/// `GET /ops/differences` of every replica node in one answer: the open differences, those only one
+/// node has, and the instances each leader has not compared. `unanswered`: the nodes that did not
+/// say, whose leaders' instances are missing from `notCompared`.
+async fn differences(env: &Env, client: &Client, token: &str) -> eyre::Result<Value> {
+    let ops = client.ops();
+    let whole = ops.differences().await?;
+    let mut items = shown_by(whole.node, &whole.items, false)?;
+    let nodes = ops.status(None, Some(1)).await?.nodes;
+    let mut unanswered = Vec::new();
+    let mut not_compared = led_by(whole.node, &whole.not_compared)?;
+    for node in nodes {
+        if node.id == whole.node || !matches!(node.role, calimero_client::types::NodeRole::Replica)
+        {
+            continue;
+        }
+        let asked = async {
+            let at = env.at(&node.addr)?;
+            at.use_api_key(token).await;
+            eyre::Ok(at.ops().differences().await?)
+        };
+        match asked.await {
+            Ok(there) => {
+                items.extend(shown_by(there.node, &there.items, true)?);
+                not_compared.extend(led_by(there.node, &there.not_compared)?);
+            }
+            Err(e) => unanswered.push(json!({ "node": node.id, "error": e.to_string() })),
+        }
+    }
+    Ok(json!({
+        "fresh": whole.fresh, "recorded": whole.recorded, "items": items,
+        "notCompared": not_compared, "unanswered": unanswered,
+    }))
+}
+
+/// `items` as `node` answers them, those only it has with its id: the node to decide at once the
+/// app left that group. `only`: leave out what every node shows.
+fn shown_by(node: u64, items: &[OpenDifference], only: bool) -> eyre::Result<Vec<Value>> {
+    let shown = |item: &OpenDifference| {
+        let mut shown = to_json(item)?;
+        if !item.logged {
+            shown["node"] = json!(node);
+        }
+        Ok(shown)
+    };
+    let items = items.iter().filter(|i| !(only && i.logged));
+    items.map(shown).collect()
+}
+
+/// Each of `apps` with the node that leads it.
+fn led_by(leader: u64, apps: &[AppNotCompared]) -> eyre::Result<Vec<Value>> {
+    let with = |app| {
+        let mut app = to_json(app)?;
+        app["leader"] = json!(leader);
+        Ok(app)
+    };
+    apps.iter().map(with).collect()
+}
+
+/// What `ops digest-difference` is about to sign.
+#[derive(Debug)]
+struct Decision<'a> {
+    item: &'a OpenDifference,
+    /// The sighting decided on and the digest that was right; none: no replica was right.
+    side: Option<(&'a DifferenceSighting, &'a str)>,
+}
+
+impl<'a> Decision<'a> {
+    /// The one difference of `app` that the arguments name; more than one is refused, not guessed.
+    fn pick(
+        items: &'a [OpenDifference],
+        app: &str,
+        group: Option<u64>,
+        index: Option<u64>,
+        right: Option<u64>,
+    ) -> eyre::Result<Self> {
+        // One only the asked node has is decided there, whole, once the app left its group.
+        let can = |i: &&OpenDifference| i.logged || right.is_none() && !i.current;
+        let of_app = items.iter().filter(|i| i.app == app).filter(can);
+        let mut found: Vec<Self> = Vec::new();
+        for item in of_app.filter(|i| group.is_none_or(|g| g == i.group)) {
+            let Some(right) = right else {
+                found.push(Self { item, side: None });
+                continue;
+            };
+            for s in item
+                .sightings
+                .iter()
+                .filter(|s| index.is_none_or(|i| i == s.index))
+            {
+                let side = s.sides.iter().find(|side| side.nodes.contains(&right));
+                let side = side.map(|side| (s, side.digest.as_str()));
+                found.extend(side.map(|side| Self {
+                    item,
+                    side: Some(side),
+                }));
+            }
+        }
+        let one = found.pop().ok_or_else(|| {
+            eyre::eyre!("no such difference of {app} waits for a decision: see `ops differences`")
+        })?;
+        if found.is_empty() {
+            return Ok(one);
+        }
+        found.push(one);
+        let each: Vec<String> = found.iter().map(ToString::to_string).collect();
+        eyre::bail!(
+            "more than one difference of {app}: name one with --raft or --index, and look again \
+             after each decision\n{}",
+            each.join("\n")
+        )
+    }
+
+    fn seen(&self) -> &str {
+        self.side.map_or(&self.item.seen, |(s, _)| &s.seen)
+    }
+
+    /// Show it, and go on only with `yes` or a yes typed at the `terminal`.
+    fn confirm(
+        &self,
+        yes: bool,
+        terminal: bool,
+        input: &mut impl std::io::BufRead,
+    ) -> eyre::Result<()> {
+        eprintln!("{self}");
+        if yes {
+            return Ok(());
+        }
+        eyre::ensure!(
+            terminal,
+            "nothing signed: pass --yes to decide without being asked"
+        );
+        eprint!("Sign this decision? [y/N] ");
+        std::io::stderr().flush()?;
+        let mut said = String::new();
+        let _n = input.read_line(&mut said)?;
+        eyre::ensure!(matches!(said.trim(), "y" | "Y" | "yes"), "nothing signed");
+        Ok(())
+    }
+}
+
+impl std::fmt::Display for Decision<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let item = self.item;
+        write!(f, "instance {} Raft group {}", item.app, item.group)?;
+        if self.side.is_none() && !item.sightings.is_empty() {
+            write!(f, ": no replica was right")?;
+        }
+        if self.side.is_none() && item.full {
+            let by: Vec<u64> = item.full_by.iter().map(|r| r.node).collect();
+            write!(
+                f,
+                "\n  signed off: it differed more often than shown, by nodes {by:?}"
+            )?;
+        }
+        let decided = |s: &&DifferenceSighting| self.side.is_none_or(|(d, _)| d.seen == s.seen);
+        for s in item.sightings.iter().filter(decided) {
+            write!(f, "\n  index {}", s.index)?;
+            for side in &s.sides {
+                let right = self.side.is_some_and(|(_, digest)| digest == side.digest);
+                let says = if right { "right" } else { "wrong" };
+                write!(
+                    f,
+                    "\n    {says}: nodes {:?} digest {}",
+                    side.nodes, side.digest
+                )?;
+            }
+            let by: Vec<u64> = s.reported.iter().map(|r| r.node).collect();
+            if s.confirmed.is_empty() {
+                write!(
+                    f,
+                    "\n    only the word of nodes {by:?}: this settles no node, and one that still \
+                     differs is shown again"
+                )?;
+            } else {
+                let own = &s.confirmed;
+                write!(
+                    f,
+                    "\n    reported by nodes {by:?}, nodes {own:?} confirmed their own"
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// An operator decision's answer; asked for the operator's signature without
 /// a key to give it, says how to give one.
 fn decided<T: Serialize>(out: Result<T, calimero_client::Error>) -> eyre::Result<Value> {
@@ -848,6 +1086,121 @@ fn leader_of(e: &calimero_client::Error) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two open differences of `a` in group 5 and one of its earlier group 2, one of `b`, and one
+    /// of `a` that only one node has.
+    fn open() -> Vec<OpenDifference> {
+        let sighting = |index: u64, seen: &str, right: &[u64], wrong: &[u64]| {
+            json!({ "index": index, "seen": seen, "reported": [{ "node": 1, "at": "" }],
+                "confirmed": if index == 30 { vec![] } else { vec![2] }, "sides": [
+                { "digest": "aa", "nodes": right }, { "digest": "bb", "nodes": wrong } ] })
+        };
+        let item = |app: &str, group: u64, logged: bool, sightings: Vec<Value>| {
+            json!({ "app": app, "group": group, "current": group == 5, "logged": logged,
+                "full": false, "fullBy": [], "seen": format!("all-{group}"), "sightings": sightings })
+        };
+        let items = json!([
+            item(
+                "a",
+                5,
+                true,
+                vec![
+                    sighting(9, "s9", &[1, 2], &[3]),
+                    sighting(30, "s30", &[1], &[2])
+                ]
+            ),
+            item("a", 2, true, vec![sighting(7, "s7", &[4], &[5])]),
+            item("b", 8, true, vec![sighting(9, "b9", &[3], &[1])]),
+            item("a", 6, false, vec![sighting(4, "s4", &[6], &[7])]),
+        ]);
+        serde_json::from_value(items).unwrap()
+    }
+
+    /// A decision is on the one difference its arguments name: the side the node was on there, or
+    /// a whole group's. None and several are refused.
+    #[test]
+    fn a_decision_names_exactly_one_difference() {
+        let items = open();
+        let pick = |group, index, right| {
+            Decision::pick(&items, "a", group, index, right)
+                .map(|d| {
+                    (
+                        d.item.group,
+                        d.seen().to_owned(),
+                        d.side.map(|(_, g)| g.to_owned()),
+                    )
+                })
+                .map_err(|e| e.to_string())
+        };
+        let right =
+            |group, seen: &str, digest: &str| Ok((group, seen.to_owned(), Some(digest.to_owned())));
+        assert_eq!(pick(None, None, Some(3)), right(5, "s9", "bb"));
+        assert_eq!(pick(None, Some(30), Some(1)), right(5, "s30", "aa"));
+        assert_eq!(pick(None, None, Some(5)), right(2, "s7", "bb"));
+        assert_eq!(pick(Some(2), None, None), Ok((2, "all-2".to_owned(), None)));
+        for several in [pick(None, None, Some(1)), pick(None, None, None)] {
+            assert!(several.unwrap_err().contains("more than one difference"));
+        }
+        assert_eq!(pick(Some(6), None, None), Ok((6, "all-6".to_owned(), None)));
+        for none in [pick(None, None, Some(6)), pick(Some(5), Some(9), Some(4))] {
+            assert!(none.unwrap_err().contains("no such difference"));
+        }
+    }
+
+    /// What is asked for shows the index and every side with its nodes, and without a terminal
+    /// nothing is signed unless `--yes` says so.
+    #[test]
+    fn a_decision_is_shown_and_needs_a_yes() {
+        let items = open();
+        let one = Decision::pick(&items, "a", None, Some(9), Some(1)).unwrap();
+        let shown = "instance a Raft group 5\n  index 9\n    right: nodes [1, 2] digest aa\n    \
+                     wrong: nodes [3] digest bb\n    reported by nodes [1], nodes [2] confirmed their \
+                     own";
+        assert_eq!(one.to_string(), shown);
+        let whole = Decision::pick(&items, "a", Some(5), None, None).unwrap();
+        let shown = whole.to_string();
+        assert!(shown.contains("no replica was right"), "{shown}");
+        assert!(
+            shown.contains("index 9") && shown.contains("index 30"),
+            "{shown}"
+        );
+        assert!(!shown.contains("right: nodes"), "{shown}");
+        assert_eq!(shown.matches("only the word").count(), 1, "{shown}");
+        let confirm = |yes, terminal, mut said: &[u8]| {
+            let signs = one.confirm(yes, terminal, &mut said);
+            signs.map_err(|e| e.to_string())
+        };
+        assert_eq!(confirm(true, false, b""), Ok(()));
+        let refused = confirm(false, false, b"y\n").unwrap_err();
+        assert!(refused.contains("pass --yes"), "{refused}");
+        assert_eq!(confirm(false, true, b"y\n"), Ok(()));
+        for no in [&b"n\n"[..], b"\n", b""] {
+            assert_eq!(confirm(false, true, no), Err("nothing signed".to_owned()));
+        }
+        let mut full = items[2].clone();
+        full.sightings.clear();
+        full.full = true;
+        full.full_by = serde_json::from_value(json!([{ "node": 4, "at": "" }])).unwrap();
+        let full = [full];
+        let off = Decision::pick(&full, "b", None, None, None).unwrap();
+        let shown = "instance b Raft group 8\n  signed off: it differed more often than shown, by \
+                     nodes [4]";
+        assert_eq!(off.to_string(), shown);
+    }
+
+    /// Those only one node has name it, and from another node's answer only those are taken.
+    #[test]
+    fn a_difference_only_one_node_has_names_it() {
+        let nodes = |only| -> Vec<Value> {
+            let shown = shown_by(4, &open(), only).unwrap();
+            shown.iter().map(|i| i["node"].clone()).collect()
+        };
+        assert_eq!(nodes(true), [json!(4)]);
+        assert_eq!(
+            nodes(false),
+            [Value::Null, Value::Null, Value::Null, json!(4)]
+        );
+    }
 
     /// A listed recovery file of `app`, by what `ops restore` picks one by.
     fn listed(app: &str, group: u64, index: u64, written_at: u64) -> (String, Header) {

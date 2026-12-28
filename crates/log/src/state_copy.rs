@@ -38,20 +38,32 @@ pub struct CopyWriter<W> {
     context: Vec<u8>,
     list: ListFrames,
     rows: Rows,
+    secret: fn(&[u8]) -> bool,
 }
 
 impl<W: Write> CopyWriter<W> {
-    pub fn new(out: W, storage_key: &[u8; 32], context: &[u8]) -> eyre::Result<Self> {
+    /// `secret` tells by a row's key whether it holds a secret value, which gets a frame of its own.
+    pub fn new(
+        out: W,
+        storage_key: &[u8; 32],
+        context: &[u8],
+        secret: fn(&[u8]) -> bool,
+    ) -> eyre::Result<Self> {
         Ok(Self {
             out: FrameSink::new(out, storage_key, (COPY_FORMAT, COPY), MAX_FRAME_BYTES)?,
             context: context.to_vec(),
             list: ListFrames::default(),
             rows: Rows::default(),
+            secret,
         })
     }
 
     pub fn row(&mut self, key: &[u8], value: &[u8]) -> eyre::Result<()> {
         self.rows.add(key, value);
+        let secret = (self.secret)(key);
+        if secret {
+            self.write(false)?;
+        }
         // At least one piece, for an empty value too.
         let last = value.len().div_ceil(PIECE_BYTES).saturating_sub(1);
         for n in 0..=last {
@@ -61,25 +73,36 @@ impl<W: Write> CopyWriter<W> {
             item.extend_from_slice(key);
             item.extend_from_slice(piece);
             if let Some(frame) = self.list.push(&item)? {
-                self.out.frame(ROWS, &self.context, &frame)?;
+                (self.out).frame_with(ROWS, &self.context, &frame, secret)?;
             }
+        }
+        if secret {
+            self.write(true)?;
         }
         Ok(())
     }
 
+    /// Writes the rows that are in no frame yet.
+    fn write(&mut self, secret: bool) -> eyre::Result<()> {
+        let frame = self.list.end();
+        frame.map_or(Ok(()), |f| {
+            (self.out).frame_with(ROWS, &self.context, &f, secret)
+        })
+    }
+
     pub fn finish(mut self) -> eyre::Result<(W, Rows)> {
-        if let Some(frame) = self.list.end() {
-            self.out.frame(ROWS, &self.context, &frame)?;
-        }
+        self.write(false)?;
         Ok((self.out.finish(&self.context, None)?, self.rows))
     }
 }
 
-/// Reads a full copy to its end: `each` row, which is proven whole only once this answers.
+/// Reads a full copy to its end: `each` row, which is proven whole only once this answers. Rows of
+/// more than `most` bytes are refused before memory is taken for them.
 pub fn read_copy(
     from: impl Read + Seek,
     storage_key: &[u8; 32],
     context: &[u8],
+    most: u64,
     mut each: impl FnMut(&[u8], Vec<u8>) -> eyre::Result<()>,
 ) -> eyre::Result<Rows> {
     let mut from = FrameSource::open(from, storage_key, COPY_FORMAT, MAX_FRAME_BYTES)?;
@@ -97,6 +120,12 @@ pub fn read_copy(
         }
         for item in list_items(&plain)? {
             let (more, key, piece) = parts(item)?;
+            let before = begun.as_ref().map_or(0, |(_, value)| value.len());
+            let row = (key.len() + before + piece.len()) as u64;
+            eyre::ensure!(
+                rows.bytes + row <= most,
+                damaged("a full copy holds more than it is said to")
+            );
             let value = match begun.take() {
                 None => piece.to_vec(),
                 Some((of, mut value)) => {
@@ -142,7 +171,7 @@ mod tests {
     type Row = (Vec<u8>, Vec<u8>);
 
     fn written(rows: &[Row]) -> (Vec<u8>, Rows) {
-        let mut w = CopyWriter::new(Vec::new(), &KEY, b"app").unwrap();
+        let mut w = CopyWriter::new(Vec::new(), &KEY, b"app", |k| k == b"secret").unwrap();
         for (k, v) in rows {
             w.row(k, v).unwrap();
         }
@@ -151,7 +180,7 @@ mod tests {
 
     fn read(bytes: &[u8]) -> eyre::Result<(Vec<Row>, Rows)> {
         let mut out = Vec::new();
-        let rows = read_copy(Cursor::new(bytes), &KEY, b"app", |k, v| {
+        let rows = read_copy(Cursor::new(bytes), &KEY, b"app", u64::MAX, |k, v| {
             out.push((k.to_vec(), v));
             Ok(())
         })?;
@@ -186,6 +215,77 @@ mod tests {
         assert_eq!(read(&empty).unwrap(), (vec![], none));
     }
 
+    #[test]
+    fn a_secret_row_is_alone_in_a_frame_that_is_not_compressed() {
+        let rows = [
+            row(b"a", 40),
+            (b"secret".to_vec(), vec![7; 40_000]),
+            row(b"b", 40),
+        ];
+        let (bytes, wrote) = written(&rows);
+        assert_eq!(read(&bytes).unwrap(), (rows.to_vec(), wrote));
+        let mut from =
+            FrameSource::open(Cursor::new(&bytes), &KEY, COPY_FORMAT, MAX_FRAME_BYTES).unwrap();
+        let (mut keys, mut sizes) = (Vec::new(), Vec::new());
+        let mut at = from.at().offset;
+        while let Frame::Of(_, plain) = from.next(b"app").unwrap() {
+            let items = list_items(&plain).unwrap();
+            keys.push(Vec::from_iter(
+                items.iter().map(|i| parts(i).unwrap().1.to_vec()),
+            ));
+            sizes.push((from.at().offset - at) / 1_024);
+            at = from.at().offset;
+        }
+        assert_eq!(
+            keys,
+            [[b"a".to_vec()], [b"secret".to_vec()], [b"b".to_vec()]]
+        );
+        // It would take three steps at most if it were.
+        assert!(
+            sizes[0] <= 3 && sizes[1] >= 39 && sizes[2] <= 3,
+            "{sizes:?}"
+        );
+    }
+
+    #[test]
+    fn a_copy_of_more_than_it_is_said_to_hold_is_refused_as_soon_as_it_is() {
+        let (bytes, wrote) = written(&[row(b"a", 9), row(b"b", 3 * PIECE_BYTES)]);
+        let read = |most| {
+            let mut given = 0;
+            let from = Cursor::new(&bytes);
+            let read = read_copy(from, &KEY, b"app", most, |_, _| {
+                given += 1;
+                Ok(())
+            });
+            (read.map_err(|e| e.to_string()), given)
+        };
+        assert_eq!(read(wrote.bytes), (Ok(wrote), 2));
+        let more = "a full copy holds more than it is said to".to_owned();
+        assert_eq!(read(wrote.bytes - 1), (Err(more.clone()), 1));
+        assert_eq!(read(9), (Err(more), 0));
+        // A row that never ends is refused while its pieces are read.
+        let mut begun = vec![1, 0, 0, 0, 1, b'a'];
+        begun.resize(PIECE_BYTES, 7);
+        let mut out =
+            FrameSink::new(Vec::new(), &KEY, (COPY_FORMAT, COPY), MAX_FRAME_BYTES).unwrap();
+        let mut list = ListFrames::default();
+        for _ in 0..5 {
+            if let Some(frame) = list.push(&begun).unwrap() {
+                out.frame(ROWS, b"app", &frame).unwrap();
+            }
+        }
+        if let Some(frame) = list.end() {
+            out.frame(ROWS, b"app", &frame).unwrap();
+        }
+        let endless = out.finish(b"app", None).unwrap();
+        let most = 2 * PIECE_BYTES as u64;
+        let e = read_copy(Cursor::new(&endless), &KEY, b"app", most, |_, _| Ok(()));
+        assert!(e
+            .unwrap_err()
+            .to_string()
+            .contains("more than it is said to"));
+    }
+
     /// The layout: a change to it raises [`COPY_FORMAT`], and keeps a reader for this one.
     #[test]
     fn a_copy_written_by_this_release_is_read_by_every_later_one() {
@@ -204,7 +304,7 @@ mod tests {
             assert!(read(&whole[..at]).is_err(), "cut at {at}");
         }
         let open = |key: &[u8; 32], context: &[u8]| {
-            read_copy(Cursor::new(&whole), key, context, |_, _| Ok(()))
+            read_copy(Cursor::new(&whole), key, context, u64::MAX, |_, _| Ok(()))
         };
         assert!(open(&[6; 32], b"app").is_err());
         assert!(open(&KEY, b"another app").is_err());

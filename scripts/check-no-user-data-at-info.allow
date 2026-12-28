@@ -36,6 +36,7 @@ crates/node/src/node/segments.rs | "segment not deleted" | io errors of the segm
 crates/node/src/node/component/files.rs | "file bytes not deleted" | io errors of the segment store; the segment is named by its hash
 crates/node/src/node.rs | "blob not deleted" | io errors of the blob store; the blob is named by its hash
 crates/node/src/node/restore_points.rs | "could not drop a restore point" | io errors; the file name is the node's (app id and index)
+crates/node/src/node/difference.rs | "the differences between replicas could not be stored: | RocksDB errors: paths and errno; the row holds node ids, indexes and digests
 crates/node/src/rollback.rs | "rollback checkpoint failed: {e:#}" | mero-kms's counter API, an attested node service; its errors carry epochs and marks
 crates/node/src/rollback.rs | "--accept-rollback: starting on a store mero-kms had seen newer ({why})" | the node's own rollback verdict: epochs and marks
 

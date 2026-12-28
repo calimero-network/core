@@ -29,6 +29,7 @@ pub mod codes;
 mod compute;
 pub mod connection_caps;
 mod deployments;
+mod differences;
 pub mod effects;
 mod fleet;
 pub mod joint;
@@ -72,6 +73,10 @@ pub use deployments::{
 };
 pub use deployments::{
     instance_cap_args, InstanceCap, InstanceCapSet, InstanceReservation, INSTANCE_RESERVATION_SECS,
+};
+pub use differences::{
+    difference_args, DifferenceRecord, Sighting, DIFFERENCE_CHANGED, MAX_DIFFERING_NODES,
+    MAX_SIGHTINGS, STILL_IN_GROUP,
 };
 pub use fleet::{Fleet, PriceTable};
 pub use orgs::tenant_marks_lag;
@@ -1004,9 +1009,11 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
 /// app keeps the founders among its replicas and is filled up to `replicas`
 /// from them, and every app waits for its own backup
 /// ([`crate::types::PendingRestore::AWAITING_BACKUP`]): its group is hosted
-/// nowhere until the operator restores it. Accounts, organizations, teams,
+/// nowhere until the operator restores it. `founding_id`, newly drawn, tells its logs from those of
+/// the cluster backed up. Accounts, organizations, teams,
 /// packages, governance and the operator key are kept as they were.
-pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
+pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize, founding_id: String) {
+    *s.founding_id = Some(founding_id);
     let new: BTreeSet<u64> = founders.iter().map(|n| n.id).collect();
     let gone: Vec<u64> = s
         .replica_nodes()
@@ -1203,6 +1210,12 @@ pub struct SystemState {
     /// Left out when `None`, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::none")]
     pub cluster_version: Tracked<Option<String>>,
+    /// What tells this founding of the cluster from its others, drawn as it was founded again
+    /// from a backup or recovery files ([`refound`]); `None` in a cluster never founded again.
+    /// Read from [`cluster_version::Feature::ProvenHistory`] on. Left out when `None`, so state
+    /// from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub founding_id: Tracked<Option<String>>,
     /// The deployments area's tables ([`DeploymentTables`]): deployers, the cluster owner, deployments, their secrets and the operator's secrets. Flattened: the state reads and writes
     /// as it did when they were its own.
     #[serde(flatten)]
@@ -1350,7 +1363,8 @@ macro_rules! small_fields {
             root_through,
             governance,
             proofs_forgotten_through,
-            cluster_version
+            cluster_version,
+            founding_id
         )
     };
 }
@@ -3042,6 +3056,8 @@ impl SystemState {
         if self.cluster_brings(cluster_version::Feature::WaitingMoves) {
             let _note = self.apps.moved_out.remove(app_id);
         }
+        self.apps.differences.retain(|_, r| r.app != app_id);
+        let _left = self.apps.earlier_groups.remove(app_id);
         self.forget_app_origins(app_id);
         self.forget_operator_grants(&Grantee::App(app_id.to_owned()));
         // A grant from or to the app goes with it. The accounts and apps that name it are
@@ -6776,6 +6792,9 @@ impl SystemCmd {
             Self::AcquireRun { .. } => Area::Compute,
             Self::ReleaseRun { .. } => Area::Compute,
             Self::SetReplicas { .. } => Area::Apps,
+            Self::ReportDifference { .. }
+            | Self::NoteAgreement { .. }
+            | Self::DecideDifference { .. } => Area::Apps,
             Self::RestoreApp { .. } => Area::Apps,
             Self::FinishRestore { .. } => Area::Apps,
             Self::SetAccess { .. } => Area::Apps,
@@ -7936,6 +7955,63 @@ pub enum SystemCmd {
         /// Which of the move's writes this is; `None` below [`cluster_version::Feature::ReplicaMoveSteps`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         step: Option<MoveStep>,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// Node `by` reports that replicas of an app had different states at one log index
+    /// ([`DifferenceRecord`]). Taken from a peer only where that is `by`.
+    ReportDifference {
+        app_id: AppId,
+        /// The app's group they are in, also one it left since.
+        group: u64,
+        index: u64,
+        /// `calimero_log::DIGEST_VERSION` of the digests.
+        version: u32,
+        /// Each node's state digest there, hex.
+        digests: BTreeMap<u64, String>,
+        /// More differences than these were seen and could not be kept until reported.
+        #[serde(default)]
+        more: bool,
+        /// [`SystemState::founding_id`] of the logs it was seen in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        founding: Option<String>,
+        /// [`Sighting::agreed`], as far as the reporter knows.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        agreed: BTreeMap<u64, u64>,
+        /// The node that writes it to the log, where its own digest is as the report says: a node
+        /// that takes it from a peer sets it anew.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed: Option<u64>,
+        by: u64,
+        at: u64,
+    },
+    /// Node `by`, which leads `group`, had the same state at `index` as `nodes`: a later difference
+    /// of one that differed before is a new one ([`DifferenceRecord::agree`]).
+    NoteAgreement {
+        group: u64,
+        index: u64,
+        nodes: BTreeSet<u64>,
+        by: u64,
+    },
+    /// The operator decides on what one sighting of a difference shows, or without `right` that no
+    /// replica of a group the app left was right, or signs off that a record was `full`
+    /// (`<app> / __digest_difference / { group, index, seen, right }`, [`difference_args`]).
+    /// It changes no replica.
+    DecideDifference {
+        app_id: AppId,
+        group: u64,
+        /// The sighting's log index; none for the whole record.
+        index: Option<u64>,
+        /// [`Sighting::seen`], or [`DifferenceRecord::seen`] for the whole record.
+        seen: String,
+        /// The digest (hex) of the state that was right.
+        right: Option<String>,
+        /// The record `seen` is of, where only the node that found it has it: root refuses a report
+        /// on a group it does not know the app ran on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record: Option<Box<DifferenceRecord>>,
+        at: u64,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,

@@ -43,6 +43,7 @@ fn config(dir: &Path, node_id: u64, counter: Option<Arc<MemoryCounter>>) -> Conf
         replicas: 1,
         backup_dir: None,
         backup_upload_state: None,
+        backup_upload_url: None,
         recovery_dir: None,
         recover_from: None,
         restore_from: None,

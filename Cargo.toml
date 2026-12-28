@@ -153,6 +153,8 @@ wat = "1.263.0"
 wit-bindgen = "0.63.0"
 wit-parser = "0.263.0"
 zeroize = "1.8"
+# The zstd RocksDB links already.
+zstd-sys = { version = "2.0.16", default-features = false }
 
 
 calimero-app-downloader = { path = "./crates/app-downloader" }

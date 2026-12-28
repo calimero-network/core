@@ -21,18 +21,27 @@ class BackupsStatus:
     """A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster
     key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good
     newest backup. 0 groups: nothing was checked (the node leads no group). `null` and 0 before the first pass.
+    `pieces`: apps are backed up in pieces, not as whole states. `piecesFault` says why not, or why the pieces are not
+    known to be taken away, and is `null` when all is well: `clusterVersion` (the cluster version does not bring pieces
+    yet), `noUploader` (`--backup-upload-state` or `--backup-upload-url` is not set), `otherUrl` (the state file names
+    another address than `--backup-upload-url`) or `uploaderSilent` (the state file does not read, or says no answer of
+    the bucket in the last 7 days).
 
         Attributes:
             checked_at (Union[None, int]):
             key_copy (Union['BackupsStatusKeyCopyType0', None]):
             groups (int):
             good (int):
+            pieces (bool):
+            pieces_fault (Union[None, str]):
     """
 
     checked_at: Union[None, int]
     key_copy: Union["BackupsStatusKeyCopyType0", None]
     groups: int
     good: int
+    pieces: bool
+    pieces_fault: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -51,6 +60,11 @@ class BackupsStatus:
 
         good = self.good
 
+        pieces = self.pieces
+
+        pieces_fault: Union[None, str]
+        pieces_fault = self.pieces_fault
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -59,6 +73,8 @@ class BackupsStatus:
                 "keyCopy": key_copy,
                 "groups": groups,
                 "good": good,
+                "pieces": pieces,
+                "piecesFault": pieces_fault,
             }
         )
 
@@ -96,11 +112,22 @@ class BackupsStatus:
 
         good = d.pop("good")
 
+        pieces = d.pop("pieces")
+
+        def _parse_pieces_fault(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        pieces_fault = _parse_pieces_fault(d.pop("piecesFault"))
+
         backups_status = cls(
             checked_at=checked_at,
             key_copy=key_copy,
             groups=groups,
             good=good,
+            pieces=pieces,
+            pieces_fault=pieces_fault,
         )
 
         backups_status.additional_properties = d

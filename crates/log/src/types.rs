@@ -89,11 +89,23 @@ openraft::declare_raft_types!(
         Node = openraft::BasicNode,
 );
 
+pub use openraft::EntryPayload;
+
 /// A group's Raft core over its state machine.
 pub type Raft<M> = openraft::Raft<TypeConfig, crate::machine::StateMachine<M>>;
 pub type LogId = openraft::alias::LogIdOf<TypeConfig>;
 pub type Vote = openraft::alias::VoteOf<TypeConfig>;
 pub type Entry = openraft::alias::EntryOf<TypeConfig>;
+
+/// The command an entry holds, `None` for a blank one and a change of members.
+#[must_use]
+pub fn command_of(entry: &Entry) -> Option<&[u8]> {
+    match &entry.payload {
+        openraft::EntryPayload::Normal(c) => Some(&c.0),
+        _ => None,
+    }
+}
+
 pub type StoredMembership = openraft::alias::StoredMembershipOf<TypeConfig>;
 pub type SnapshotMeta = openraft::alias::SnapshotMetaOf<TypeConfig>;
 pub type Snapshot = openraft::alias::SnapshotOf<TypeConfig, tokio::fs::File>;
