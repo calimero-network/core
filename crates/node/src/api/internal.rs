@@ -1484,7 +1484,8 @@ async fn internal_digests(
     Json(ask): Json<crate::node::digests::DigestsAsk>,
 ) -> ApiResult {
     let caller = peer(&node, &headers, key).await?;
-    if ask.groups.len() > crate::node::digests::DIGEST_GROUPS_PER_ASK {
+    let most = crate::node::digests::DIGEST_GROUPS_PER_ASK;
+    if ask.groups.len().max(ask.after.len()) > most {
         return Err(ApiError::bad_request(
             "BAD_REQUEST",
             "too many groups in one ask",

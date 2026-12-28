@@ -1,8 +1,9 @@
 //! Whether a state is proven, and where a log ends, asked over the peers' own route.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use calimero_node::node::digests::{DigestsAnswer, DigestsAsk, DIGEST_GROUPS_PER_ASK};
 use calimero_node::node::proof::{Outcome, Proof};
 use calimero_node::node::{Node, SYSTEM_GROUP};
 
@@ -84,4 +85,47 @@ async fn a_learner_proves_no_state() {
     let asks = node(&c, learner as usize - 1);
     let own = asks.prove_groups(&[(SYSTEM_GROUP, None)]).await;
     assert_eq!(own[&SYSTEM_GROUP], Outcome::NotYet);
+}
+
+/// Over the peers' route: a learner is told, the same node is not once it left the group, and what is
+/// past a limit is refused on either side.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_left_a_group_is_told_nothing_of_it() {
+    let (c, leader) = three_voters_and_a_learner().await;
+    let lead = node(&c, leader as usize - 1);
+    let learner = lead.system.status().learners[0];
+    let asks = node(&c, learner as usize - 1);
+    let addr = asks.sys(|s| s.fleet.nodes[&leader].addr.clone());
+    let ask = |groups: std::ops::Range<u64>, after: std::ops::Range<u64>| DigestsAsk {
+        groups: groups.collect(),
+        after: after.map(|g| (g, 0)).collect::<BTreeMap<_, _>>(),
+    };
+    let system = SYSTEM_GROUP..SYSTEM_GROUP + 1;
+    let route = "internal/digests";
+    let said = async |ask: DigestsAsk| -> DigestsAnswer {
+        let answer = asks.peer_post(&addr, route, &ask).await.unwrap();
+        serde_json::from_value(answer).unwrap()
+    };
+    for after in [0..0, system.clone()] {
+        let told = said(ask(system.clone(), after)).await;
+        assert!(told.groups.contains_key(&SYSTEM_GROUP), "{told:?}");
+    }
+    let most = DIGEST_GROUPS_PER_ASK as u64;
+    let _within = said(ask(0..most, 0..most)).await;
+    for past in [ask(0..most + 1, 0..0), ask(0..1, 0..most + 1)] {
+        let e = asks.peer_post(&addr, route, &past).await.unwrap_err();
+        assert!(e.to_string().contains("too many groups"), "{e}");
+    }
+    let whole = ask(system.clone(), 0..0);
+    let short = asks.peer_post_at_most(&addr, route, &whole, 10).await;
+    assert!(short.is_err(), "{short:?}");
+
+    let gone = BTreeSet::from([learner]);
+    let within = calimero_log::testing::soon();
+    lead.system.remove_learners(gone, within).await.unwrap();
+    assert!(lead.system.status().learners.is_empty());
+    for after in [0..0, system.clone()] {
+        let told = said(ask(system.clone(), after)).await;
+        assert!(told.groups.is_empty(), "{told:?}");
+    }
 }
