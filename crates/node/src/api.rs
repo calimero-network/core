@@ -149,7 +149,7 @@ pub(crate) use approvals::{
 use approvals::app_set_egress;
 pub(crate) use apps::judge_adds;
 pub(crate) use exports::ExportLimits;
-pub(crate) use internal::{peer, request_peer};
+pub(crate) use internal::request_peer;
 pub(crate) use limits::ApiLimits;
 pub(crate) use orgs::{
     create_invite, create_org, delete_org, redeem_invite, remove_member, remove_member_teams,
