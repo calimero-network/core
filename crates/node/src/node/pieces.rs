@@ -32,7 +32,9 @@ use super::{off_workers, Listed, Node};
 use crate::app::AppMachine;
 use crate::backup::build::PIECES;
 use crate::backup::copy::{self, Copy, CopyManifest};
-use crate::backup::pack::{End, History, Pack, PackWriter, PartHash, PieceOf, RowOf};
+use crate::backup::pack::{
+    self, End, History, Pack, PackWriter, PartHash, PieceOf, Proving, RowOf,
+};
 use crate::backup::uploads::{uploader, Uploader};
 use crate::backup::{
     reason, CheckedGroup, GroupBackup, PiecesBackup, SegmentHash, MANIFEST_SUFFIX,
@@ -159,6 +161,8 @@ struct Chain {
     new_group: bool,
     /// When the newest piece was written, Unix seconds.
     at: Option<u64>,
+    /// When the entry at the mark was applied, or later; Unix seconds.
+    applied_at: Option<u64>,
     /// Since when there is a state after the newest proven one, Unix seconds.
     unproven_since: Option<u64>,
     /// The segments of the files the state lists.
@@ -199,6 +203,8 @@ struct Copied {
     /// sides of it, which is of kept digests, hold for it. Not known since the start.
     as_kept: bool,
     last: LogId,
+    /// When its last entry was applied, and when it was written: Unix seconds.
+    applied_at: u64,
     at: u64,
     digest_version: u32,
     bytes: u64,
@@ -221,10 +227,21 @@ struct Ready {
     of: History,
     committed: LogId,
     complete: bool,
+    at: u64,
+    confirmed_at: Option<u64>,
     proof: Option<Proof>,
+    proving: Proving,
     new: Option<New>,
     /// Where the next piece goes on from, when the log did not reach the mark.
     base: Option<Base>,
+}
+
+/// What the voters and root say of some groups.
+struct Judged {
+    found: BTreeMap<GroupId, Found>,
+    proofs: BTreeMap<GroupId, Proof>,
+    /// Those whose voters differ now, or of which root holds an open difference.
+    differ: BTreeSet<GroupId>,
 }
 
 /// The last applied entry, where the state here did not come from the entries before it.
@@ -484,7 +501,8 @@ impl Copied {
             proven,
             as_kept: false,
             last: m.last,
-            at: m.at,
+            applied_at: m.at,
+            at: m.confirmed_at.map_or(m.at, |at| at.max(m.at)),
             digest_version: m.digest_version,
             bytes: m.state_bytes,
             rows: m.state_rows,
@@ -527,12 +545,14 @@ impl Chain {
             self.mark = Some(piece.last);
             self.digest = Some(piece.end.digest);
             self.at = Some(at);
+            self.applied_at = Some(piece.end.at);
         }
         if let Some(end) = row
             .committed
             .filter(|c| row.complete && Some(*c) > self.mark)
         {
             self.go_on_from(end, at, self.mark.is_some());
+            self.applied_at = row.at;
         }
         self.judge_proof(proven, at);
     }
@@ -541,6 +561,7 @@ impl Chain {
     fn wrote(&mut self, ready: Ready, at: u64, bytes: u64) {
         let proven = self.proven_at();
         self.told = Some((ready.committed, ready.complete));
+        self.applied_at = Some(ready.at);
         if ready.proof.is_some() {
             self.proof = ready.proof;
         }
@@ -685,6 +706,14 @@ impl Chain {
             self.asked = Some(why);
         }
         granted
+    }
+
+    /// When `last` was applied, or later, where the last pack or the full copy ends at it.
+    fn when_applied(&self, last: LogId) -> Option<u64> {
+        let of_copy = self.copy.as_ref().filter(|c| c.last == last);
+        self.applied_at
+            .filter(|_| self.mark == Some(last))
+            .or(of_copy.map(|c| c.applied_at))
     }
 
     /// The index its newest proof is of.
@@ -1166,7 +1195,11 @@ impl Node {
         let asks = unproven.map(|(of, _)| (of.group, chain(of).proven_at()));
         let asks: Vec<_> = asks.collect();
         let of: Vec<&History> = apps.iter().map(|(of, _)| of).collect();
-        let (found, mut proofs) = self.proven(&of, self.prove_groups(&asks)).await;
+        let Judged {
+            found,
+            mut proofs,
+            differ,
+        } = self.proven(&of, self.prove_groups(&asks)).await;
         let now = self.backup_clock();
         for of in of {
             if let Some(chain) = self.pieces.state().chains.get_mut(of) {
@@ -1180,24 +1213,37 @@ impl Node {
         for (of, g) in apps {
             let chain = chain(&of);
             // One that was given before too: whichever pack is lost, a later one has it.
-            let proof = (proofs.remove(&of.group))
+            let answer = proofs.remove(&of.group);
+            let answered = answer.is_some();
+            let proof = answer
                 .filter(|p| Some(p.at.index) > chain.proven_at())
                 .or_else(|| chain.proof.clone())
                 .filter(|_| is_settled(found[&of.group]));
             let quiet = chain.told.is_some_and(|(_, complete)| complete)
                 && chain.mark.is_some_and(|m| m.index >= g.applied());
             if all || !quiet || is_new(&chain, &proof) {
-                due.push((of, g, chain, proof));
+                let covers = |p: &Proof| answered || p.at.index >= g.applied();
+                let proving = if differ.contains(&of.group) {
+                    Proving::Differ
+                } else if proof.as_ref().is_some_and(covers) {
+                    Proving::Proven
+                } else {
+                    Proving::NotYet
+                };
+                due.push((of, g, chain, (proof, proving)));
             }
         }
         let groups: Vec<_> = due.iter().map(|(_, g, ..)| g.id()).collect();
-        // Asked before the logs are read: an entry read later is then no surprise.
+        // Asked before the logs are read: an entry read later is then no surprise. The time is taken
+        // before that, for it may only be too early.
+        let asked_at = self.backup_clock();
         let ends = self.ends_of(&groups).await;
         let mut ready = Vec::new();
         for (of, g, chain, proof) in due {
             let end = ends.get(&g.id()).copied().flatten();
+            let end = (end, asked_at);
             let app = of.app.clone();
-            let new_proof = is_new(&chain, &proof);
+            let new_proof = is_new(&chain, &proof.0);
             match off_workers(|| self.row_of(of, g, &chain, end, proof)) {
                 Ok(r)
                     if all
@@ -1215,14 +1261,14 @@ impl Node {
         ready
     }
 
-    /// What to say of an app whose log its leader says ends at `end`.
+    /// What to say of an app whose log its leader says ends at `end`, asked at a time.
     fn row_of(
         &self,
         of: History,
         group: Arc<AppGroup>,
         chain: &Chain,
-        end: Option<LogId>,
-        proof: Option<Proof>,
+        (end, asked_at): (Option<LogId>, u64),
+        (proof, proving): (Option<Proof>, Proving),
     ) -> eyre::Result<Ready> {
         // Before the state that is written: a file dropped meanwhile is one of its files.
         let listed = segments_of(&group)?;
@@ -1242,15 +1288,33 @@ impl Node {
             .or(base.as_ref().map(|b| b.at))
             .or(chain.mark);
         let last = last.ok_or_else(|| eyre::eyre!("an app without an entry"))?;
+        let at = match &new {
+            Some(new) => new.end.at,
+            None => self.applied_at(&group, last, chain),
+        };
+        // Only a majority's word: a leader cut off from it may hold entries that never count.
+        let complete = end.is_some_and(|end| end <= last);
         Ok(Ready {
             proof,
+            proving,
             group,
             of,
             committed: end.map_or(last, |end| end.max(last)),
-            // Only a majority's word: a leader cut off from it may hold entries that never count.
-            complete: end.is_some_and(|end| end <= last),
+            complete,
+            at,
+            confirmed_at: complete.then_some(asked_at),
             new,
             base,
+        })
+    }
+
+    /// When this node applied `last`, an entry of `g` it has, or later but never earlier; Unix
+    /// seconds.
+    fn applied_at(&self, g: &AppGroup, last: LogId, chain: &Chain) -> u64 {
+        chain.when_applied(last).unwrap_or_else(|| {
+            // The clock after the span: what passes between them makes it later.
+            let ago = g.since_applied().unwrap_or_default().as_secs();
+            self.backup_clock().saturating_sub(ago)
         })
     }
 
@@ -1319,7 +1383,7 @@ impl Node {
                 digest_version: digests.version,
                 state_bytes,
                 state_rows: chain.rows_in(state_bytes),
-                at: self.backup_clock(),
+                at: self.applied_at(g, last, chain),
             },
             digests: (digests.recorded.into_iter())
                 .filter(|d| Some(d.index) > after && d.index <= applied)
@@ -1384,8 +1448,7 @@ impl Node {
     /// Writes one pack and reads it back. It holds the first of `ready`: the bytes of each are the
     /// answer.
     fn write_pack(&self, place: &Place<'_>, ready: &[Ready]) -> Result<Vec<u64>, Void> {
-        let random = hex::encode(calimero_identity::random::<8>());
-        let name = format!("{}.{}.{random}.pack", place.minute, place.node);
+        let name = pack::new_name(place.minute, place.node)?;
         let tmp = place.dir.join(format!(".{name}.tmp"));
         std::fs::create_dir_all(&place.dir)?;
         let done = self.fill(place, &name, &tmp, ready).and_then(|()| {
@@ -1444,7 +1507,10 @@ impl Node {
                 of: r.of.clone(),
                 committed: Some(r.committed),
                 complete: r.complete,
+                at: Some(r.at),
+                confirmed_at: r.confirmed_at,
                 proof: r.proof.clone(),
+                proving: r.proving,
                 piece,
             };
             match pack.app(named) {
@@ -1502,7 +1568,7 @@ impl Node {
         let asks = (waiting.iter()).map(|(of, c)| (of.group, c.last.index));
         let asks: Vec<_> = asks.collect();
         let of: Vec<_> = waiting.iter().map(|(of, _)| of).collect();
-        let (_, mut proofs) = self.proven(&of, self.prove_copies_at(&asks)).await;
+        let mut proofs = self.proven(&of, self.prove_copies_at(&asks)).await.proofs;
         let mut failed = Vec::new();
         for (of, copied) in waiting {
             let Some(proof) = proofs.remove(&of.group) else {
@@ -1543,14 +1609,16 @@ impl Node {
         &self,
         of: &[&History],
         ask: impl Future<Output = BTreeMap<GroupId, Outcome>>,
-    ) -> (BTreeMap<GroupId, Found>, BTreeMap<GroupId, Proof>) {
+    ) -> Judged {
         let before = self.recorded(of).await;
         #[cfg(feature = "testing")]
         crate::testing::wait_to_prove(&self.config.data_dir).await;
         let outcomes = ask.await;
+        let mut differ = BTreeSet::new();
         for (group, outcome) in &outcomes {
             if let Outcome::Differ { index, digests } = outcome {
                 self.note_difference(*group, *index, digests);
+                let _new = differ.insert(*group);
             }
         }
         // Not known before, it is not known now: root is not waited for twice.
@@ -1569,7 +1637,13 @@ impl Node {
             _ => None,
         });
         let proofs = proofs.collect();
-        (found, proofs)
+        let open = found.iter().filter(|(_, f)| **f == Found::Open);
+        differ.extend(open.map(|(group, _)| *group));
+        Judged {
+            found,
+            proofs,
+            differ,
+        }
     }
 
     /// What is recorded of a difference between the replicas of each of `of`, by one round of root's.
@@ -1698,14 +1772,17 @@ impl Node {
         let wait = super::seal_wait(self.engine.state_bytes(g.id())?);
         let quiet = self.quiet_after();
         let (index, id, file) = g.sealed_snapshot_at_digest(wait, quiet).await?;
-        // Never before the state was this one: a build would take the log for further than it was.
-        let at = self.backup_clock();
+        let asked_at = self.backup_clock();
+        let ends = self.ends_of(&[g.id()]).await;
+        let end = ends.get(&g.id()).copied().flatten();
         // Before the copy is written: the replicas know a digest for a few minutes only.
         let asks = [(g.id(), index)];
-        let (_, mut proofs) = self.proven(&[of], self.prove_copies_at(&asks)).await;
+        let mut proofs = (self.proven(&[of], self.prove_copies_at(&asks)).await).proofs;
         let proof = proofs.remove(&g.id()).filter(|p| p.at.index == index);
         let last = self.id_at(g, index);
         let last = last.ok_or_else(|| eyre::eyre!("the state's last entry is not in the log"))?;
+        let chain = self.pieces.state().chains.get(of).cloned();
+        let at = self.applied_at(g, last, &chain.unwrap_or_default());
         let copied = off_workers(|| {
             let key = &self.cluster_key;
             // Twice through one sealed file: a copy is named by the digest of its rows.
@@ -1734,6 +1811,8 @@ impl Node {
                 state_bytes: 0,
                 state_rows: 0,
                 at,
+                confirmed_at: end.filter(|end| *end <= last).map(|_| asked_at),
+                file_bytes: 0,
                 sha256: String::new(),
                 needed_to_read: Vec::new(),
             };
@@ -1743,6 +1822,7 @@ impl Node {
             let wrote = wrote.ok_or_else(|| eyre::eyre!("a full copy is another file"))?;
             Ok(Copied {
                 as_kept: kept.is_some(),
+                at: asked_at,
                 ..Copied::of(dir, key, name, wrote)?
             })
         });

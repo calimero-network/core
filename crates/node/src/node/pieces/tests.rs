@@ -62,12 +62,50 @@ fn pack(dir: &Path, name: &str, rows: &[Said]) {
             of: of.clone(),
             committed: Some(id(*committed)),
             complete: *complete,
+            at: Some(1),
+            confirmed_at: complete.then_some(1),
             proof: None,
+            proving: Proving::NotYet,
             piece,
         };
         w.app(row).unwrap();
     }
     std::fs::write(dir.join(name), w.finish().unwrap()).unwrap();
+}
+
+#[test]
+fn the_time_of_an_entry_is_that_of_the_pack_or_copy_that_ends_at_it() {
+    let mut chain = since(1, 1);
+    chain.applied_at = Some(1_000);
+    assert_eq!(chain.when_applied(id(20)), Some(1_000));
+    assert_eq!(chain.when_applied(id(10)), Some(900), "the copy's");
+    assert_eq!(chain.when_applied(id(21)), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (history("a", 5, "f0"), history("b", 6, "f0"));
+    let rows = [
+        (a.clone(), Some((1, 4)), 4, true),
+        (b.clone(), None, 7, true),
+    ];
+    pack(dir.path(), "9.1.aa.pack", &rows);
+    let chains = read_chains(&place(dir.path(), 1)).unwrap();
+    assert_eq!(chains[&a].when_applied(id(4)), Some(1));
+    assert_eq!(chains[&b].when_applied(id(7)), Some(1), "without a piece");
+}
+
+/// The app wrote its last entry long before the copy: the copy is as old as its writing.
+#[test]
+fn a_copy_is_as_old_as_its_writing_and_not_as_its_last_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let of = history("app", 5, "f0");
+    let name = copy::write_one(dir.path(), &KEY, of.clone(), id(10), (b"k", b"v"));
+    for (confirmed_at, written) in [(Some(900), 900), (Some(90), 100), (None, 100)] {
+        copy::reseal(dir.path(), &KEY, &name, |m| {
+            (m.at, m.confirmed_at) = (100, confirmed_at);
+        });
+        let own = own_copy(&place(dir.path(), 1), &of).unwrap();
+        assert_eq!((own.applied_at, own.at), (100, written));
+    }
 }
 
 #[test]
@@ -160,6 +198,7 @@ fn since(bytes: u64, work: u64) -> Chain {
             proven: true,
             as_kept: true,
             last: id(10),
+            applied_at: 900,
             at: 900,
             digest_version: DIGEST_VERSION,
             bytes: 1,
