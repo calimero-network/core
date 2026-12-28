@@ -29,6 +29,10 @@ pub struct Proof {
     /// The voters its node knew when it asked: one set, or both during a change of members, and
     /// then a majority of each has to agree. A single voter has nobody to agree with.
     pub voters: Vec<BTreeSet<NodeId>>,
+    /// The operator's last decision on a difference between the replicas that its node knew of when
+    /// it asked, as [`Doubt::decided_at`](crate::backup::pack::Doubt::decided_at).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<u64>,
 }
 
 /// Whether `nodes` hold more than half of every set of `voters`. Who is no voter does not count.
@@ -103,6 +107,7 @@ pub fn prove(
                 digest_version: version,
                 agreed,
                 voters: voters.to_vec(),
+                decided_at: None,
             });
         }
     }

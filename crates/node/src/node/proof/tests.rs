@@ -261,6 +261,7 @@ fn a_state_is_proven_by_a_majority_of_the_voters_that_had_it() {
                 digest_version: DIGEST_VERSION,
                 agreed: nodes(agreed),
                 voters: voters.clone(),
+                decided_at: None,
             }),
             Differ(index, of) => Outcome::Differ {
                 index,

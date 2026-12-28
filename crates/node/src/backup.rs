@@ -26,6 +26,10 @@ use tracing::{info, warn};
 
 use crate::component::parse_hex32;
 
+pub mod build;
+pub mod chain;
+pub mod copy;
+pub mod pack;
 pub(crate) mod uploads;
 
 use uploads::{lets_go, Uploads};
@@ -1009,10 +1013,14 @@ pub(crate) fn instead_of(
         })
         .collect();
     good.sort();
-    let Some(here) = good.iter().position(|(.., name)| *name == refused.name) else {
+    let here = good.iter().position(|(.., name)| *name == refused.name);
+    // A built state lies elsewhere: its place among them is by the time it is of.
+    let of = refused.manifest.as_ref().map(|m| (m.written_at, m.index));
+    let place = || of.map(|of| good.partition_point(|(at, index, _)| (*at, *index) <= of));
+    let Some((before, after)) = here.map(|n| (n, n + 1)).or_else(|| place().map(|n| (n, n))) else {
         return Vec::new();
     };
-    let near = (good.iter().skip(here + 1)).chain(good.iter().take(here).rev());
+    let near = (good.iter().skip(after)).chain(good.iter().take(before).rev());
     let (last, first): (Vec<_>, Vec<_>) =
         near.partition(|(written_at, ..)| marked.marks(*written_at));
     (first.into_iter().chain(last))
@@ -1312,6 +1320,12 @@ impl Found {
         self.manifest.as_ref().map_or(0, |m| m.format)
     }
 
+    /// Whether it is a state built from backups that nothing proves.
+    #[must_use]
+    pub fn is_unproven(&self) -> bool {
+        self.snapshot_id.ends_with(UNPROVEN)
+    }
+
     /// Refuse a backup a newer `merod` than `own` wrote: its state may hold
     /// what this release does not know, and would drop.
     ///
@@ -1321,21 +1335,26 @@ impl Found {
         let Some(m) = &self.manifest else {
             return Ok(());
         };
-        let versions = semver::Version::parse(&m.merod).ok();
-        let newer = match versions.zip(semver::Version::parse(own).ok()) {
-            // Build metadata orders nothing: `1.0.0+rc.48` is `1.0.0`.
-            Some((backup, own)) => backup.cmp_precedence(&own).is_gt(),
-            None => m.merod != own,
-        };
-        if newer {
-            return Err(BackupError::NewerRelease {
-                file: format!("{}/{}", self.subject, self.name),
-                backup: m.merod.clone(),
-                own: own.to_owned(),
-            });
-        }
-        Ok(())
+        check_release(&format!("{}/{}", self.subject, self.name), &m.merod, own)
     }
+}
+
+/// Refuses `file`, which merod `backup` wrote, when that is newer than `own`.
+fn check_release(file: &str, backup: &str, own: &str) -> Result<(), BackupError> {
+    let versions = semver::Version::parse(backup).ok();
+    let newer = match versions.zip(semver::Version::parse(own).ok()) {
+        // Build metadata orders nothing: `1.0.0+rc.48` is `1.0.0`.
+        Some((backup, own)) => backup.cmp_precedence(&own).is_gt(),
+        None => backup != own,
+    };
+    if newer {
+        return Err(BackupError::NewerRelease {
+            file: file.to_owned(),
+            backup: backup.to_owned(),
+            own: own.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The index, group and snapshot id a backup file's name says ([`file_name`]'s form, no path);
@@ -1355,8 +1374,11 @@ fn parse_name(name: &str) -> Option<(u64, u64, &str)> {
 
 /// SHA-256 of a file, hex, read in pieces.
 pub fn file_sha256(path: &Path) -> eyre::Result<String> {
+    sha256_of(open_file(path)?)
+}
+
+fn sha256_of(mut file: impl Read) -> eyre::Result<String> {
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut file = open_file(path)?;
     let mut buf = vec![0_u8; 1024 * 1024];
     loop {
         let n = file.read(&mut buf)?;
@@ -1541,6 +1563,7 @@ pub fn find_newest(
         .unwrap_or_default()
         .iter()
         .filter(|n| !n.starts_with('.') && n.contains(".snap") && parse_name(n).is_none())
+        .filter(|n| !n.ends_with(copy::PROOF_SUFFIX))
         .count();
     if misnamed > 0 {
         warn!(
@@ -1859,11 +1882,43 @@ pub fn open_manifest(
     name: &str,
     bytes: &[u8],
 ) -> Result<Manifest, BackupError> {
+    let plain = open_plain(cluster_key, app_id, name, bytes, FORMAT)?;
+    serde_json::from_slice(&plain).map_err(|e| bad(&format!("{app_id}/{name}"), e))
+}
+
+/// The bytes of the manifest `name` of `app_id`, if it is of a format up to `reads`.
+fn open_plain(
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    name: &str,
+    bytes: &[u8],
+    reads: u32,
+) -> Result<Vec<u8>, BackupError> {
+    let file = format!("{app_id}/{name}");
+    let plain = open_sealed(cluster_key, app_id, name, bytes)?;
+    let head: ManifestHead = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
+    if head.format > reads {
+        return Err(BackupError::UnknownFormat {
+            file,
+            format: head.format,
+            merod: head.merod,
+        });
+    }
+    Ok(plain)
+}
+
+/// What was sealed beside a backup of `app_id` as `name`.
+fn open_sealed(
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<Vec<u8>, BackupError> {
     let file = format!("{app_id}/{name}");
     let sealed = bytes
         .strip_prefix(MANIFEST_MAGIC)
         .ok_or_else(|| bad(&file, "its manifest is not one"))?;
-    let plain = manifest_sealer(cluster_key)
+    manifest_sealer(cluster_key)
         .open(&manifest_aad(app_id, name), sealed)
         .map_err(|_| {
             bad(
@@ -1871,16 +1926,7 @@ pub fn open_manifest(
                 "its manifest does not open: another cluster wrote it, or it belongs to another \
                  app or file",
             )
-        })?;
-    let head: ManifestHead = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
-    if head.format > FORMAT {
-        return Err(BackupError::UnknownFormat {
-            file,
-            format: head.format,
-            merod: head.merod,
-        });
-    }
-    serde_json::from_slice(&plain).map_err(|e| bad(&file, e))
+        })
 }
 
 /// The snapshot id an app's backup carries for the live snapshot `id`: the backup is that
@@ -1894,6 +1940,16 @@ pub fn stored_id(app: &str, id: &str) -> String {
     }
 }
 
+/// What the snapshot id of a state that nothing proves ends with, so that its name says it to
+/// whoever signs a restore of it.
+const UNPROVEN: &str = "-unproven";
+
+/// [`stored_id`] of a state that nothing proves.
+#[must_use]
+pub fn unproven_id(app: &str, id: &str) -> String {
+    format!("{}{UNPROVEN}", stored_id(app, id))
+}
+
 /// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup, with its manifest
 /// beside it.
 /// Answers whether it wrote one (`false`: that backup is there already, and good). One that does
@@ -1904,11 +1960,23 @@ pub fn write(
     snapshot: &Path,
     manifest: &Manifest,
 ) -> eyre::Result<bool> {
+    let id = stored_id(&manifest.app, &manifest.snapshot_id);
+    write_as(dir, cluster_key, snapshot, manifest, id)
+}
+
+/// [`write`], with `id` as the backup's snapshot id.
+fn write_as(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    snapshot: &Path,
+    manifest: &Manifest,
+    id: String,
+) -> eyre::Result<bool> {
     let path = dir.join(&manifest.app);
     std::fs::create_dir_all(&path)?;
     let live_id = manifest.snapshot_id.clone();
     let mut manifest = manifest.clone();
-    manifest.snapshot_id = stored_id(&manifest.app, &live_id);
+    manifest.snapshot_id = id;
     let name = file_name(manifest.index, manifest.group, &manifest.snapshot_id);
     let out = path.join(&name);
     if out.exists() {
@@ -1962,6 +2030,20 @@ pub fn write(
     Ok(true)
 }
 
+/// Moves the backup `name` and its manifest from the directory `from` into `to`, on the same disk.
+fn move_backup(from: &Path, to: &Path, name: &str) -> eyre::Result<()> {
+    std::fs::create_dir_all(to)?;
+    // The manifest first, as when one is written: a stop between the two leaves it alone, and no
+    // backup without one.
+    let manifest = manifest_path(to, name);
+    std::fs::rename(manifest_path(from, name), &manifest)?;
+    if let Err(e) = std::fs::rename(from.join(name), to.join(name)) {
+        let _gone = std::fs::remove_file(&manifest);
+        return Err(e.into());
+    }
+    sync_dir(to)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1973,6 +2055,31 @@ pub(crate) mod tests {
 
     /// For a search that every backup counts in.
     const ANY: fn(u64, &str) -> bool = |_, _| true;
+
+    #[test]
+    fn a_backup_moves_after_its_manifest() {
+        let [from, to] = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let name = "1.3.a.snap";
+        for path in [from.path().join(name), manifest_path(from.path(), name)] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        std::fs::create_dir(manifest_path(to.path(), name)).unwrap();
+        let _e = move_backup(from.path(), to.path(), name).unwrap_err();
+        assert!(!to.path().join(name).exists());
+    }
+
+    #[test]
+    fn a_backup_that_does_not_move_whole_leaves_no_manifest() {
+        let [from, to] = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let name = "1.3.a.snap";
+        for path in [from.path().join(name), manifest_path(from.path(), name)] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        let blocks = to.path().join(name);
+        std::fs::create_dir(&blocks).unwrap();
+        let _e = move_backup(from.path(), to.path(), name).unwrap_err();
+        assert!(!manifest_path(to.path(), name).exists());
+    }
 
     #[test]
     fn the_app_mac_key_is_fixed_and_differs_per_app_and_cluster() {
@@ -2209,6 +2316,10 @@ pub(crate) mod tests {
         let offered = instead_of(dir.path(), &key, "app", &refused);
         let whole = [5, 1, 0, 4, 2].map(|n| names[n].clone());
         assert_eq!(offered, whole);
+        let mut built = refused.clone();
+        built.name = file_name(4, 3, "4-1-built");
+        let beside = [5, 1, 0, 4, 3, 2].map(|n| names[n].clone());
+        assert_eq!(instead_of(dir.path(), &key, "app", &built), beside);
 
         // The last one is of a later release, and is named, not passed over.
         let unread = || unread_after(dir.path(), &key, "app", &refused);
@@ -3150,9 +3261,7 @@ pub(crate) mod tests {
             let to = dir.path().join(subject);
             std::fs::create_dir_all(&to).unwrap();
             let name = stored_name(subject, &name);
-            let from = from.path().join(subject);
-            std::fs::rename(from.join(&name), to.join(&name)).unwrap();
-            std::fs::rename(manifest_path(&from, &name), manifest_path(&to, &name)).unwrap();
+            move_backup(&from.path().join(subject), &to, &name).unwrap();
             name
         };
         let foreign = bring("elsewhere", 9);

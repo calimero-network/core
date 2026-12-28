@@ -881,7 +881,7 @@ async fn a_stream_resumed_after_a_restore_gets_what_happens_next() {
     ops.use_api_key("ops-secret").await;
     let ops = ops.ops();
     let restore = async {
-        let done = ops.restore(&t.app, None, None, None, Some(&common::operator_sign));
+        let done = ops.restore(&t.app, Default::default(), Some(&common::operator_sign));
         let _restored = done.await.unwrap();
     };
     let opened = async {

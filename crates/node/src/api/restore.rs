@@ -39,6 +39,12 @@ pub(super) struct RestoreBody {
     /// Restore with the backup's secret values, not the app's present ones.
     #[serde(default)]
     use_backup_secrets: bool,
+    /// The name of a state built on this node instead (`POST /ops/apps/{app}/build`).
+    #[serde(default)]
+    built: Option<String>,
+    /// Takes a state that nothing proves.
+    #[serde(default)]
+    unproven: bool,
     #[serde(default)]
     operator_proof: Option<OperatorProofBody>,
 }
@@ -463,6 +469,7 @@ async fn ops_restore_recovery(
     refuse_off_lineage(&node, &app, &bundle, compute_bundle.as_deref())?;
     let replicas = restored_replicas(&node, &app, me).await?;
     node.require_current_release("restoring an app").await?;
+    let file = disk::path_in(&at, &r.file).map_err(bad)?;
     let source = RestoreSource {
         name: r.file.clone(),
         sha256: h.body_sha256.clone(),
@@ -499,7 +506,7 @@ async fn ops_restore_recovery(
             left: None,
             proof,
         };
-        let group = logged_restore(&node, &app_id, restore).await?;
+        let group = logged_restore(&node, &app_id, restore, &file).await?;
         node.seed_with(
             (&app_id, group),
             index,
@@ -606,19 +613,25 @@ pub(super) async fn ops_restore(
     if b.use_backup_secrets {
         node.require_features(&[Feature::PresentSecrets]).await?;
     }
+    let named = [b.backup.is_some(), b.built.is_some(), b.recovery.is_some()];
+    if named.into_iter().filter(|n| *n).count() > 1 {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "name one of a backup, a built state and a recovery file",
+        ));
+    }
     if let Some(r) = b.recovery {
-        if b.backup.is_some() {
-            return Err(ApiError::bad_request(
-                "BAD_REQUEST",
-                "name a backup or a recovery file, not both",
-            ));
-        }
         let signed = (b.use_backup_secrets, b.operator_proof);
         return ops_restore_recovery(node, app_id, r, signed).await;
     }
     let app = node.app(&app_id).await?;
     let mut dirs = node.backup_dirs(&app);
     let kept = (b.backup.as_deref()).and_then(|name| node.kept_state(&app_id, name));
+    let built = (b.built.as_deref()).map(|name| node.built_state(&app_id, name));
+    let kept = match built {
+        Some(built) => Some(built.map_err(|e| refused(&e))?),
+        None => kept,
+    };
     let filling = app.restore.as_ref().filter(|r| !r.awaits_backup());
     // Not named, it is the one the restore under way logged, whatever was backed up since; else of
     // the app's present group, while the app is in one that no restore fills.
@@ -683,6 +696,13 @@ pub(super) async fn ops_restore(
             "a backup of the group a restore is filling is not a source; one from before the cluster was founded again may carry that group's number: send the restore once more, then name it",
         ));
     }
+    if found.is_unproven() && !b.unproven {
+        return Err(ApiError::new(
+            409,
+            "NOT_PROVEN",
+            "nothing proves that this is the state the app had; send unproven to restore it all the same",
+        ));
+    }
     found
         .check_release(crate::RELEASE_VERSION)
         .map_err(|e| refused(&e))?;
@@ -739,7 +759,7 @@ pub(super) async fn ops_restore(
             left: None,
             proof,
         };
-        let group = logged_restore(&node, &app_id, restore).await?;
+        let group = logged_restore(&node, &app_id, restore, &found.path).await?;
         node.seed_restore(&app_id, group, &found, &moving, None)
             .await
             .map(|r| {
@@ -754,12 +774,14 @@ pub(super) async fn ops_restore(
 }
 
 /// Log `restore` of `app_id`, which this node seeds, once it keeps the secret values to seed it
-/// with; dropped again where the log refuses it. Answers the new group, also where the refusal is
-/// of a write sent again whose first try was logged.
+/// with; dropped again where the log refuses it, or this node has no room left for the state in
+/// `file`. Answers the new group, also where the refusal is of a write sent again whose first try
+/// was logged.
 async fn logged_restore(
     node: &Node,
     app_id: &str,
     mut restore: SystemCmd,
+    file: &std::path::Path,
 ) -> Result<u64, ApiError> {
     let SystemCmd::RestoreApp {
         source,
@@ -783,7 +805,12 @@ async fn logged_restore(
     };
     #[cfg(feature = "testing")]
     crate::testing::undo_held(&node.config.data_dir, crate::testing::UndoStep::Write).await;
-    let e = match node.sys_write_restore(&restore).await {
+    // Only now: a backup that lacks bytes is refused first, and those fetched lie on this disk.
+    let written = match node.require_room_for(file) {
+        Ok(()) => node.sys_write_restore(&restore).await,
+        Err(full) => Err(full),
+    };
+    let e = match written {
         Ok(out) => {
             #[cfg(feature = "testing")]
             if node.loses_upgrade_answer() {

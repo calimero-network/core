@@ -830,6 +830,139 @@ pub struct AppsReport {
     pub extra: Map<String, Value>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildStatusError {
+    pub status: u64,
+    pub error: String,
+    pub message: String,
+    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub details: Option<Value>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it still looks through the backup files for what it needs (`searching`), the Unix minute asked for, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildStatus {
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub searching: Option<bool>,
+    pub minute: u64,
+    #[serde(rename = "startedAt")]
+    pub started_at: u64,
+    #[serde(rename = "endedAt")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built: Option<StateBuilt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<BuildStatusError>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum StateBuiltNotProven {
+    /// `tooFew`.
+    TooFew,
+    /// `replicasDiffer`.
+    ReplicasDiffer,
+    /// `noPack`.
+    NoPack,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl StateBuiltNotProven {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::TooFew => "tooFew",
+            Self::ReplicasDiffer => "replicasDiffer",
+            Self::NoPack => "noPack",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for StateBuiltNotProven {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for StateBuiltNotProven {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "tooFew" => Self::TooFew,
+            "replicasDiffer" => Self::ReplicasDiffer,
+            "noPack" => Self::NoPack,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StateBuiltUnreadItem {
+    pub file: String,
+    pub why: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore names, on the same node; `sha256` is of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied, as the files say (Unix seconds). `asOf`: up to when the state holds every entry (Unix seconds), at most the end of the minute: where it is before that, later entries of the minute may be missing. `laterIndex`: the last entry the files show to have come before the end of the minute, where the state lacks it. `proven`: a majority of the replicas agreed on this state; not that it is the newest. `notProven`: why it is not: too few replicas confirmed it (`tooFew`), they are known to have had different states (`replicasDiffer`), or no pack at hand names the app's log, so whether they differed is not known (`noPack`). `newestMinute`: the newest Unix minute of a pack at hand that reads, by the clock of the node that wrote it. `namedUntil`: by node, the last Unix minute in which its packs at hand tell of the app; what was found about the app after that is not known here. `holeAfter`: the backups show that the log went on after `index`, and the next entries are missing. `packsFrom`: the nodes whose packs of that minute were at hand; `voters`: the nodes that vote, by the proof the state was judged by (empty: there is none). A voter that is not in `packsFrom` may have known of later entries of that minute. `unread`: the first of the files that may be of the app and were not used, and why; `moreUnread`: how many more there are. `missingSegments`: the first of the segments of the state's files that are neither in this node's store nor in its backup directory, by their names in `segments/`; `moreMissing`: how many more there are. `segmentsUnchecked`: the build's time was over before they were looked for. A restore asks the other nodes for them, and is refused while one is not to be had.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StateBuilt {
+    pub name: String,
+    pub sha256: String,
+    pub minute: u64,
+    pub founding: String,
+    pub group: u64,
+    pub term: u64,
+    pub index: u64,
+    pub at: u64,
+    #[serde(rename = "asOf")]
+    pub as_of: u64,
+    #[serde(rename = "laterIndex")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later_index: Option<u64>,
+    pub proven: bool,
+    #[serde(rename = "notProven")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_proven: Option<StateBuiltNotProven>,
+    #[serde(rename = "newestMinute")]
+    pub newest_minute: u64,
+    #[serde(rename = "namedUntil")]
+    pub named_until: BTreeMap<String, u64>,
+    #[serde(rename = "holeAfter")]
+    pub hole_after: bool,
+    #[serde(rename = "packsFrom")]
+    pub packs_from: Vec<u64>,
+    pub voters: Vec<u64>,
+    pub unread: Vec<StateBuiltUnreadItem>,
+    #[serde(rename = "moreUnread")]
+    pub more_unread: u64,
+    #[serde(rename = "missingSegments")]
+    pub missing_segments: Vec<String>,
+    #[serde(rename = "moreMissing")]
+    pub more_missing: u64,
+    #[serde(rename = "segmentsUnchecked")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments_unchecked: Option<bool>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, holds nothing of them yet, or left them to their leader, which answered while this node's copy was behind (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. `filesWaiting`: how many pieces of files the backups on this node still wait for, which its next passes copy; left out while that is not known.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackupWritten {
@@ -4658,6 +4791,23 @@ pub struct RecoveryNotReady {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UploadPosition {
     pub next: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildRefusedNearest {
+    pub before: Option<u64>,
+    pub after: Option<u64>,
+}
+
+/// `details` of a refused `POST /ops/apps/{app}/build`: the `nearest` Unix minutes before and after that can be had (`null`: none found), the `foundings` whose files are at hand (`FOUNDING_NOT_CLEAR`), or the app that is being built (`BUILD_IN_PROGRESS`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildRefused {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nearest: Option<BuildRefusedNearest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foundings: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub building: Option<String>,
 }
 
 /// `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `503 ORIGIN_PROOF_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.
@@ -9024,6 +9174,22 @@ pub struct AccountPageOpenAppRequestHolderProof {
 pub struct OpsRestoreRequestRecovery {
     pub file: String,
     pub key: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpsRestoreRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<OpsRestoreRequestRecovery>,
+    #[serde(rename = "useBackupSecrets")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_backup_secrets: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unproven: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
