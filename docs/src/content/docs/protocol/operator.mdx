@@ -505,7 +505,10 @@ A file whose name has another form is not opened: `unread` counts those files an
 For each app a pack says when the node applied the app's last entry, up to when it knows that nothing came after
 it, and whether the state is proven, not yet proven, or differs between the replicas.
 The times are by the clock of the node that wrote the pack.
-Where two nodes give one entry different times, the later counts.
+A node that does not know when it applied the entry, as after a start, gives a later time and says that it is a guess.
+A guess counts only where no file knows the time, and then the earliest one does.
+Where two nodes know different times for one entry, the later counts, so that the state is rather older than asked: `laterIndex` then names the entry.
+A time more than a minute after the first one given is left out: that node was down while the others applied the entry.
 A node whose clock is behind can still put an entry into too early a minute.
 
 Once the cluster knows of a difference between an app's replicas, every later pack that names the app says so:
@@ -546,7 +549,9 @@ The answer names the state: `name` and `sha256` of its file, the `founding` and 
 - `notProven`: why the state is not proven. `tooFew`: too few replicas confirmed it. `replicasDiffer`: they are
   known to have had different states. `noPack`: no pack at hand names the app's log, so whether they differed is
   not known.
-- `newestMinute`: the newest minute a pack at hand is named for, by the clock of the node that wrote it.
+- `newestMinute`: the newest minute of a pack at hand that reads, by the clock of the node that wrote it.
+- `namedUntil`: by node, the last minute in which its packs at hand tell of the app. What was found about the
+  app after that, as a difference between its replicas, is not known to the build.
 - `holeAfter`: the log went on after `index`, and the next entries are not at hand; some may be of this
   minute. A pack that only names a later committed entry, or a later copy, shows it too.
 - `packsFrom` and `voters`: the nodes whose packs of that minute were at hand, and the nodes that vote, by
@@ -556,7 +561,8 @@ The answer names the state: `name` and `sha256` of its file, the `founding` and 
   Entries from long before the copy or long after the minute are used only where the others do not give a
   proven state.
 - `missingSegments`: segments of the state's files that are neither in this node's store nor in its backup
-  directory (`moreMissing`: how many more). A restore asks the other nodes for them.
+  directory (`moreMissing`: how many more). A restore asks the other nodes for them. Where the build's time
+  was over before it looked for them, `segmentsUnchecked` says so.
 
 A state that is not proven is refused `409 NOT_PROVEN` unless the request sends `unproven`. Its file's
 name then ends in `-unproven`, the operator's signature on the restore covers that name, and the

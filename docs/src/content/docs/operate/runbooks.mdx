@@ -398,7 +398,7 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    release reads its format (`409 UNKNOWN_BACKUP_FORMAT`), a `merod` no newer
    than this node's wrote it (`409 BACKUP_FROM_NEWER_RELEASE`), the bundle its
    state runs is still installed (`409 BUNDLE_GONE`: install that release
-   again), its own data disk has room for the state (`409 NO_DISK_SPACE`), and every node runs this
+   again), and every node runs this
    release (`409 UPGRADE_PENDING`).
 
 4. The node puts every segment the backup's files list in its own store, from
@@ -409,6 +409,8 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    usable answer, send the restore again. Bytes that are lost for good get that answer too
    as long as a node that will not come back is still registered: remove that node, or
    choose an older backup by name).
+   Then its data disk must have room for the restored state (`409 NO_DISK_SPACE`): nothing was logged or
+   changed, so free some and send the restore again, or restore on another node.
 
 5. The node reads the app's present secret values, before the app moves and once
    more after: the app keeps them. If the answer has `secretsAsOf`, the second read
@@ -496,7 +498,17 @@ build from. Restore a snapshot there, as above.
    meroctl ops build <app> --minute 2026-12-24T18:30:00Z
    ```
 
-   The answer's `at` is when the last entry it holds was applied. Where `holeAfter` is true, entries
+   First look at `asOf`: the state holds everything up to that second. At the end of the minute it is
+   the whole minute. Before that, what came after `asOf` may be missing, and where `asOf` is before the
+   minute begins, the state may hold nothing of the minute itself: the pack of that minute was not at
+   hand, or did not read (`unread`). `laterIndex` names an entry the app had by then and the state
+   lacks. Add the missing packs and build again, or take the state as it is. `meroctl` says the same in
+   words, and again when you restore the state.
+
+   `namedUntil` says up to when each node's packs tell of the app. Where that is long before
+   `newestMinute`, look for the later packs that name the app before you rely on `proven`.
+
+   `at` is when the last entry the state holds was applied. Where `holeAfter` is true, entries
    after it are missing. Where a voter is not in `packsFrom`, its pack of that minute was not at hand,
    and the minute may have gone on past the last entry: add that pack and build again. A refusal names the nearest minutes to be had.
 

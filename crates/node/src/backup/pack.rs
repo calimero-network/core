@@ -87,8 +87,10 @@ pub struct End {
     pub digest_version: u32,
     pub state_bytes: u64,
     pub state_rows: u64,
-    /// When the last entry was applied, Unix seconds.
+    /// When the last entry was applied, Unix seconds, and whether that is a guess: as in [`Row`].
     pub at: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guessed: bool,
 }
 
 /// How the last attempt to prove an app's state ended, when the row was written.
@@ -147,9 +149,12 @@ pub struct Row {
     /// Only once a majority confirmed it: a node cut off from the others may not know of more.
     pub complete: bool,
     /// When the writer's replica applied the last entry it has, by the writer's clock, Unix seconds.
-    /// A writer that does not know, as after a start, says when it read: too late, never too early.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// The writer does not know that time, as after a start: `at` was taken once it had read the
+    /// entry, so it is too late, never too early.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guessed: bool,
     /// Up to when nothing came after `committed`, by the same clock: taken before the writer asked
     /// for the log's end, so it may be before `at`. Only a complete row has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,12 +256,12 @@ fn ends_well(committed: Option<LogId>, complete: bool, last: Option<LogId>) -> b
 /// Whether a row's times fit the rest of it, for a last piece whose end was applied at `piece`.
 fn times_fit(
     complete: bool,
-    (at, confirmed_at): (Option<u64>, Option<u64>),
-    piece: Option<u64>,
+    (at, guessed, confirmed_at): (Option<u64>, bool, Option<u64>),
+    piece: Option<&End>,
 ) -> bool {
     complete == confirmed_at.is_some()
-        && (!complete || at.is_some())
-        && (piece.is_none() || piece == at)
+        && (at.is_some() || (!complete && !guessed))
+        && piece.is_none_or(|p| (Some(p.at), p.guessed) == (at, guessed))
 }
 
 /// Whether `proof` names voters, and is there when the state is said to be proven.
@@ -338,6 +343,7 @@ impl<W: Write> PackWriter<W> {
             committed,
             complete,
             at,
+            guessed,
             confirmed_at,
             proving,
             proof,
@@ -358,8 +364,8 @@ impl<W: Write> PackWriter<W> {
         eyre::ensure!(
             times_fit(
                 complete,
-                (at, confirmed_at),
-                pieces.last().map(|p| p.end.at)
+                (at, guessed, confirmed_at),
+                pieces.last().map(|p| &p.end)
             ),
             "an app's times do not fit its log"
         );
@@ -376,6 +382,7 @@ impl<W: Write> PackWriter<W> {
             committed,
             complete,
             at,
+            guessed,
             confirmed_at,
             proving,
             proof,
@@ -481,6 +488,7 @@ pub struct RowOf<'a> {
     pub committed: Option<LogId>,
     pub complete: bool,
     pub at: Option<u64>,
+    pub guessed: bool,
     pub confirmed_at: Option<u64>,
     pub proving: Proving,
     pub proof: Option<Proof>,
@@ -685,9 +693,9 @@ fn check(rows: &[Row], from: FrameAt, to: FrameAt) -> eyre::Result<()> {
             ends_well(r.committed, r.complete, last),
             bad("the end of a log")
         );
-        let applied = r.pieces.last().map(|p| p.end.at);
+        let piece = r.pieces.last().map(|p| &p.end);
         eyre::ensure!(
-            times_fit(r.complete, (r.at, r.confirmed_at), applied),
+            times_fit(r.complete, (r.at, r.guessed, r.confirmed_at), piece),
             bad("the times of a log")
         );
         let joined = |two: &[Piece]| two[1].before == Some(two[0].last);

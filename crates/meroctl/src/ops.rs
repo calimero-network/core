@@ -342,12 +342,7 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             unproven,
         } => {
             let built = build(client, &context, minute, founding.as_deref(), unproven).await?;
-            for note in [not_whole(&built), without_packs(&built)]
-                .into_iter()
-                .flatten()
-            {
-                eprintln!("{note}");
-            }
+            notes(&built).for_each(|note| eprintln!("{note}"));
             built
         }
         OpsCmd::Restore {
@@ -388,6 +383,10 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             unproven,
             ..
         } => {
+            // What the node says of its last build; it checks the state itself.
+            if let (Some(name), Ok(last)) = (&built, ops.build_status(&context).await) {
+                notes_of(name, &last).for_each(|note| eprintln!("{note}"));
+            }
             let restore = OpsRestoreRequest {
                 backup,
                 built,
@@ -642,6 +641,9 @@ fn second_of(seconds: u64) -> String {
         .unwrap_or_else(|| seconds.to_string())
 }
 
+/// How old the last pack that tells of an app may be beside the newest one, in minutes: a node's
+/// packs name each app it backs up every ten.
+const TOLD_WITHIN: u64 = 30;
 /// How often a build is asked after, once its request got no answer.
 const BUILD_POLL: Duration = Duration::from_secs(2);
 /// How many of these in a row may go unanswered.
@@ -729,18 +731,62 @@ where
     }
 }
 
+/// What to know of a state that was `built` before it is restored.
+fn notes(built: &Value) -> impl Iterator<Item = String> {
+    let unchecked = built["segmentsUnchecked"] == true;
+    let unchecked = unchecked.then(|| {
+        "note: the build's time was over before it looked for the segments of the state's files"
+            .to_owned()
+    });
+    [
+        not_whole(built),
+        without_packs(built),
+        told_until(built),
+        unchecked,
+    ]
+    .into_iter()
+    .flatten()
+}
+
+/// The same for the state `name`, if it is what the `last` build came to.
+fn notes_of(name: &str, last: &BuildStatus) -> impl Iterator<Item = String> {
+    let built = last.built.as_ref().filter(|built| built.name == name);
+    let built = built.and_then(|built| to_json(built).ok());
+    built.into_iter().flat_map(|built| notes(&built))
+}
+
 /// What a state that was `built` may lack of its minute, if anything.
 fn not_whole(built: &Value) -> Option<String> {
     let as_of = built["asOf"].as_u64()?;
-    let whole = as_of / 60 > built["minute"].as_u64()?;
+    let minute = built["minute"].as_u64()?;
+    let whole = as_of / 60 > minute;
+    let lacks = if as_of / 60 < minute {
+        "may hold nothing of the minute itself"
+    } else {
+        "may lack what came after that in the minute"
+    };
     let later = built["laterIndex"].as_u64();
     let later = later.map(|last| format!("; the app had entry {last} by then, and it lacks that"));
     (!whole || later.is_some()).then(|| {
         format!(
-            "note: the state holds everything up to {}, and may lack what came after that in the \
-             minute{}",
+            "note: the state holds everything up to {}, and {lacks}{}",
             second_of(as_of),
             later.unwrap_or_default()
+        )
+    })
+}
+
+/// Up to when the packs tell of the app, where the newest pack is of long after that.
+fn told_until(built: &Value) -> Option<String> {
+    let newest = built["newestMinute"].as_u64()?;
+    let by_node = built["namedUntil"].as_object()?;
+    let last = by_node.values().filter_map(Value::as_u64).max()?;
+    (newest.saturating_sub(last) > TOLD_WITHIN).then(|| {
+        format!(
+            "note: the packs at hand tell of the app up to {}, and the newest is of {}: what was \
+             found about the app after that is not known here",
+            time_of(last),
+            time_of(newest)
         )
     })
 }
@@ -869,6 +915,22 @@ mod tests {
         assert!(note(end - 9, Some(20))
             .unwrap()
             .contains("had entry 20 by then"));
+        // The first second of the minute is of it.
+        for (as_of, nothing) in [(end - 60, false), (end - 61, true)] {
+            let said = note(as_of, None).unwrap();
+            assert_eq!(said.contains("may hold nothing of the minute"), nothing);
+        }
+    }
+
+    #[test]
+    fn packs_that_tell_no_more_of_the_app_are_said() {
+        let note = |newest: u64| {
+            told_until(&json!({ "newestMinute": newest, "namedUntil": { "1": 50, "2": 100 } }))
+        };
+        assert_eq!(note(130), None);
+        let said = note(131).unwrap();
+        assert!(said.contains("up to 1970-01-01T01:40:00Z"), "{said}");
+        assert_eq!(notes(&json!({ "segmentsUnchecked": true })).count(), 1);
     }
 
     #[test]
@@ -892,7 +954,7 @@ mod tests {
         };
         let state = json!({
             "name": "n", "sha256": "s", "minute": 1, "founding": "f", "group": 5, "term": 1,
-            "index": 9, "at": 70, "asOf": 100, "proven": true, "newestMinute": 2, "holeAfter": false,
+            "index": 9, "at": 70, "asOf": 100, "proven": true, "newestMinute": 2, "namedUntil": { "1": 2 }, "holeAfter": false,
             "packsFrom": [1], "voters": [1, 2, 3], "unread": [], "moreUnread": 0,
             "missingSegments": [], "moreMissing": 0,
         });
@@ -920,9 +982,13 @@ mod tests {
         };
         let runs = || said(8, json!({}));
         let built = said(8, json!({ "running": false, "built": state }));
-        let ended = ask(vec![runs(), runs(), built]).await;
+        let ended = ask(vec![runs(), runs(), built.clone()]).await;
         assert_eq!(ended.unwrap().unwrap()["name"], "n");
         let failed = said(8, json!({ "running": false, "error": error }));
+        // A restore repeats what the build said of that state, and of no other.
+        assert_eq!(notes_of("n", &built).count(), 2);
+        assert_eq!(notes_of("other", &built).count(), 0);
+        assert_eq!(notes_of("n", &failed).count(), 0);
         let ended = ask(vec![runs(), failed]).await.unwrap().unwrap_err();
         let expected = "BACKUP_GAP: why\nto be had instead: --minute 1970-01-01T00:00:00Z";
         assert_eq!(ended.to_string(), expected);

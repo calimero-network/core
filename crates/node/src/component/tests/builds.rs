@@ -12,7 +12,9 @@ use calimero_log::{DigestAt, Replay, StateDigest, DIGEST_VERSION};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::backup::build::{Asked, Build, BuildError, Builds, Built, Room, Turn, Unread, PIECES};
+use crate::backup::build::{
+    Asked, Build, BuildError, Builds, Built, Room, Turn, Unread, Unreads, PIECES,
+};
 use crate::backup::chain::Want;
 use crate::backup::copy::{self, Copy, CopyManifest};
 use crate::backup::pack::{Doubt, End, History, PackWriter, PieceOf, Proof, Proving, RowOf};
@@ -162,6 +164,7 @@ impl Ran {
             state_bytes: 0,
             state_rows: 0,
             at: applied(index),
+            guessed: false,
             confirmed_at: None,
             file_bytes: 0,
             sha256: String::new(),
@@ -198,6 +201,7 @@ impl Ran {
                 state_bytes: 1_000,
                 state_rows: says.rows.unwrap_or(1),
                 at,
+                guessed: false,
             },
         });
         let proof = says.proof.clone().unwrap_or_else(|| self.proof(to));
@@ -210,6 +214,7 @@ impl Ran {
                 committed: says.committed.or(Some(self.id(to))),
                 complete: !says.open,
                 at: Some(at),
+                guessed: false,
                 confirmed_at: (!says.open).then_some(minute * 60 + 40),
                 proving: if says.doubt.is_some_and(|d| d.open) {
                     Proving::Differ
@@ -232,6 +237,7 @@ impl Ran {
             committed: None,
             complete: false,
             at: None,
+            guessed: false,
             confirmed_at: None,
             proving: Proving::NotYet,
             proof: None,
@@ -2099,6 +2105,7 @@ fn a_pack_exchanged_while_a_state_is_built_is_not_used() {
             committed: Some(ran.id(29)),
             complete: true,
             at: Some(130),
+            guessed: false,
             confirmed_at: Some(160),
             proving: Proving::Proven,
             proof: Some(ran.proof(29)),
@@ -2116,6 +2123,7 @@ fn a_pack_exchanged_while_a_state_is_built_is_not_used() {
                     state_bytes: 1_000,
                     state_rows: 1,
                     at: 130,
+                    guessed: false,
                 },
             }),
             doubt: None,
@@ -2138,7 +2146,7 @@ fn a_pack_exchanged_while_a_state_is_built_is_not_used() {
     .into_iter()
     .enumerate()
     {
-        let at_hand = build.at_hand();
+        let at_hand = build.at_hand().unwrap();
         std::fs::write(&file, exchanged).unwrap();
         let e = build.build(at_hand, Room::default()).unwrap_err();
         assert_eq!(e.code(), "BAD_BACKUP", "{n}: {e}");
@@ -2146,7 +2154,7 @@ fn a_pack_exchanged_while_a_state_is_built_is_not_used() {
         assert_eq!(files(to.path()), Vec::<String>::new());
         std::fs::write(&file, &whole).unwrap();
     }
-    let at_hand = build.at_hand();
+    let at_hand = build.at_hand().unwrap();
     let _built = build.build(at_hand, Room::default()).unwrap();
 }
 
@@ -2338,7 +2346,7 @@ fn only_the_packs_near_the_minute_are_opened() {
     let to = tempfile::tempdir().unwrap();
     let built = build_in(dir.path(), to.path(), 4, Room::default()).unwrap();
     assert!(built.unread.files.is_empty(), "{:?}", built.unread);
-    assert_eq!(built.newest, 1000, "by its name");
+    assert_eq!(built.newest, 1000);
     // Only the one long after shows that nothing came by then, so every one is opened.
     let built = build_in(dir.path(), to.path(), 500, Room::default()).unwrap();
     assert_eq!((built.end, built.as_of), (ran.id(40), 501 * 60));
@@ -2427,6 +2435,71 @@ fn a_doubt_in_the_newest_packs_is_found() {
         assert_eq!(built(newer, 13, 1), Ok(true), "{newer:?}");
         assert_eq!(built(newer, 13, 2), not_proven(), "{newer:?}");
     }
+}
+
+/// The answer says up to when the packs tell of the app, by node, and which is the newest that reads.
+#[test]
+fn a_state_says_up_to_when_the_packs_tell_of_the_app() {
+    let ran = ran();
+    let dir = backed_up(&ran);
+    let of_2 = Says {
+        node: Some(2),
+        ..Says::default()
+    };
+    ran.pack_as(dir.path(), 300, None, 40, &of_2);
+    let unnamed = Says {
+        unnamed: true,
+        ..Says::default()
+    };
+    ran.pack_as(dir.path(), 900, None, 40, &unnamed);
+    let unreadable = dir.path().join(PIECES).join("901.1.0000000000000000.pack");
+    std::fs::write(&unreadable, b"x").unwrap();
+    let told = |minute| {
+        let to = tempfile::tempdir().unwrap();
+        let b = build_in(dir.path(), to.path(), minute, Room::default()).unwrap();
+        (b.newest, b.named.into_iter().collect::<Vec<_>>())
+    };
+    assert_eq!(told(2), (900, vec![(1, 4), (2, 300)]));
+    // Without a proven copy near it, every pack is opened.
+    for file in files(&dir.path().join("app")) {
+        if file.ends_with(".proof") {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+    let to = tempfile::tempdir().unwrap();
+    let b = build_unproven(dir.path(), to.path(), 2).unwrap();
+    assert_eq!((b.newest, b.named), (900, [(1, 4), (2, 300)].into()));
+}
+
+/// A build that is to end looks at no further file, in each of its three searches.
+#[test]
+fn a_search_ends_with_the_build() {
+    let ran = ran();
+    let whole = backed_up(&ran);
+    let (copies, packs) = (cloned(whole.path()), cloned(whole.path()));
+    std::fs::remove_dir_all(copies.path().join(PIECES)).unwrap();
+    std::fs::remove_dir_all(packs.path().join("app")).unwrap();
+    let (to, want) = (tempfile::tempdir().unwrap(), Want::default());
+    let stopping = CancellationToken::new();
+    let build = |dir| Build {
+        dir,
+        cluster_key: &KEY,
+        app: "app",
+        want: &want,
+        own: OWN,
+        release: "test",
+        node: 1,
+        to: to.path(),
+        stopping: &stopping,
+        until: Instant::now(),
+        known: &[],
+    };
+    for dir in [copies.path(), packs.path()] {
+        let e = build(dir).at_hand().err().unwrap();
+        assert_eq!(e.code(), "BUILD_TOO_LONG");
+    }
+    let e = build(packs.path()).latest_doubts(&history(), &mut Unreads::default(), |_| true);
+    assert_eq!(e.err().unwrap().code(), "BUILD_TOO_LONG");
 }
 
 /// Who asks how a build goes hears that it looks through its files, and no longer once it replays.

@@ -64,6 +64,7 @@ fn copy(last: LogId, proof: Option<Proof>) -> CopyAt {
             state_bytes: 1,
             state_rows: 1,
             at: applied(last.index),
+            guessed: false,
             confirmed_at: None,
             file_bytes: 0,
             sha256: String::new(),
@@ -89,6 +90,7 @@ struct Says {
     digest_version: u32,
     /// When its last entry was applied, by its node's clock.
     at: u64,
+    guessed: bool,
     proving: Proving,
 }
 
@@ -108,6 +110,7 @@ fn says(minute: u64, piece: Option<(u64, u64)>, committed: u64) -> Says {
             Some(_) => minute * 60 + 10,
             None => applied(committed).min(minute * 60 + 10),
         },
+        guessed: false,
         proving: Proving::Proven,
     }
 }
@@ -131,6 +134,7 @@ fn row(s: Says) -> RowAt {
             state_bytes: 1,
             state_rows: 1,
             at: s.at,
+            guessed: s.guessed,
         },
     });
     w.app(RowOf {
@@ -138,6 +142,7 @@ fn row(s: Says) -> RowAt {
         committed: Some(id(term, s.committed)),
         complete: s.complete,
         at: Some(s.at),
+        guessed: s.guessed,
         confirmed_at: s.complete.then_some(s.minute * 60 + 40),
         proving: match s.proving {
             Proving::Proven if s.proof.is_none() => Proving::NotYet,
@@ -585,7 +590,7 @@ fn a_minute_does_not_end_before_an_earlier_one() {
     let not_named = further(
         "2.1.0000000000000000.pack",
         "3.2.0000000000000000.pack",
-        near(None, None), // the last entry of the first minute counts for the third
+        near(Some(1), None), // entry 20 came in the first minute, whatever the clock ahead says
     );
     assert_eq!(plan(&b, 3).unwrap_err(), not_named);
     assert_eq!(unproven(&b, 3).unwrap_err(), not_named);
@@ -778,10 +783,9 @@ fn a_clock_behind_across_a_move_gives_no_minute_the_log_after_it() {
     copies.push(second);
     let b = backups(copies, rows);
     let refused = (1..=5).filter(|m| plan(&b, *m).is_err());
-    // The fourth ends before the third, by the clock behind.
-    assert_eq!(refused.collect::<Vec<_>>(), [2, 3, 4]);
-    // The other node says that entry 40 came later, and that counts.
-    assert_eq!(plan(&b, 1).unwrap().end.index, 20);
+    // The fourth ends before the third, by the clock behind. By that clock entry 40 is of the first
+    // minute, before entry 35 of the second.
+    assert_eq!(refused.collect::<Vec<_>>(), [1, 2, 3, 4]);
 }
 
 /// A node new in it may know of no entry there yet.
@@ -882,9 +886,9 @@ fn a_plan_says_what_is_at_hand_after_its_end() {
     let mut idle = says(1, None, 10);
     idle.proof = None;
     let mut first = good();
-    first[0].manifest.at = 77;
+    first[0].manifest.at = 66;
     let p = plan(&backups(first, vec![idle]), 1).unwrap();
-    assert_eq!((p.end_at, p.at_end.len()), (77, 0));
+    assert_eq!((p.end_at, p.at_end.len()), (66, 0));
 }
 
 #[test]
@@ -1276,17 +1280,83 @@ fn a_state_says_up_to_when_it_is_whole() {
     assert!(matches!(of(59), Err(Refusal::NotNamed(_))));
 }
 
-/// Of two times for one entry the later counts.
+/// Of two times for one entry the later counts, as far as two clocks may differ. One later than that
+/// is of a replica that was down.
 #[test]
 fn an_entry_two_nodes_time_otherwise_is_of_the_later_minute() {
+    for (at, minute) in [(185, 3), (190, 3), (191, 2)] {
+        let mut rows = minutes();
+        let mut other = says(3, None, 35);
+        (other.node, other.at) = (2, at);
+        rows.push(other);
+        let b = backups(good(), rows);
+        let p = plan(&b, 2).unwrap();
+        // The other file still says that entry 35 came by then.
+        let of_2 = [(20, 100, Some(35)), (35, 180, None)][usize::from(minute == 2)];
+        assert_eq!((p.end.index, p.as_of, p.later), of_2, "{at}");
+        assert_eq!(plan(&b, 3).unwrap().end.index, 35);
+    }
+}
+
+/// Entry 35 came at 130, and nothing after it until a node that started again, or was down when it
+/// came, wrote the pack of minute 10.
+#[test]
+fn a_time_long_after_the_first_changes_no_minute() {
+    for guessed in [true, false] {
+        let mut rows = minutes();
+        rows.truncate(2);
+        rows.extend((3..10).map(|minute| Says {
+            at: 130,
+            ..says(minute, None, 35)
+        }));
+        rows.push(Says {
+            node: 2,
+            at: 605,
+            guessed,
+            ..says(10, None, 35)
+        });
+        let b = backups(good(), rows);
+        for minute in 2..=10 {
+            let p = plan(&b, minute).unwrap();
+            let end = end_of_minute(minute).min(640);
+            assert_eq!((p.end.index, p.end_at, p.as_of), (35, 130, end));
+            assert!(p.proven && p.later.is_none());
+        }
+    }
+}
+
+/// A guess gives way to a time that is known, however near; without any, the earliest guess counts.
+#[test]
+fn a_guess_counts_only_where_no_file_knows_the_time() {
+    let end_at = |times: &[(u64, bool)]| {
+        let mut rows = minutes();
+        rows.truncate(2);
+        (rows[1].at, rows[1].guessed) = times[0];
+        for (node, (at, guessed)) in (2..).zip(&times[1..]) {
+            rows.push(Says {
+                node,
+                at: *at,
+                guessed: *guessed,
+                ..says(5, None, 35)
+            });
+        }
+        let p = plan(&backups(good(), rows), 5).unwrap();
+        assert_eq!(p.end.index, 35);
+        p.end_at
+    };
+    assert_eq!(end_at(&[(130, false), (150, true)]), 130);
+    assert_eq!(end_at(&[(170, true), (175, false), (130, true)]), 175);
+    assert_eq!(end_at(&[(170, true), (320, true)]), 170);
+    // The one that knows was down.
+    assert_eq!(end_at(&[(170, true), (320, false)]), 170);
+    // So for a full copy of that state.
+    let mut late = copy(id(1, 35), Some(proof(35)));
+    (late.manifest.at, late.manifest.guessed) = (605, true);
+    late.manifest.confirmed_at = Some(604);
     let mut rows = minutes();
-    let mut other = says(3, None, 35);
-    (other.node, other.at) = (2, 185);
-    rows.push(other);
-    let b = backups(good(), rows);
-    let p = plan(&b, 2).unwrap();
-    assert_eq!((p.end.index, p.as_of), (20, 100));
-    assert_eq!(plan(&b, 3).unwrap().end.index, 35);
+    rows.truncate(2);
+    let b = backups([good(), vec![late]].concat(), rows);
+    assert_eq!(plan(&b, 2).unwrap().end.index, 35);
 }
 
 /// Minutes 2 and 4 to 9 have no row: in 2 the log went on, from 4 to 9 it did not.
@@ -1354,6 +1424,19 @@ fn a_state_not_proven_says_whether_the_replicas_differ() {
     rows.truncate(2);
     let p = unproven(&backups(good(), rows), 2).unwrap();
     assert_eq!(p.not_proven, Some(Unproven::TooFew));
+    // They differ from entry 36 on, which is after the minute.
+    let mut rows = minutes();
+    (rows[1].proof, rows[1].proving) = (None, Proving::NotYet);
+    for (from, says) in [(36, Unproven::TooFew), (35, Unproven::ReplicasDiffer)] {
+        let mut rows = rows.clone();
+        for r in &mut rows[2..] {
+            (r.proof, r.proving) = (None, Proving::Differ);
+            r.doubt = doubt(from, None, true);
+        }
+        rows[3].committed = 40;
+        let b = backups(good(), rows);
+        assert_eq!(unproven(&b, 2).unwrap().not_proven, Some(says), "{from}");
+    }
 }
 
 /// A copy says where the log ended, and is proven: without a pack that names the log, a difference
