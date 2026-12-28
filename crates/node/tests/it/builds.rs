@@ -518,7 +518,8 @@ async fn a_node_on_a_release_the_app_did_not_approve_builds_nothing() {
     }
 
     // Approved in the organization's own group, which root's mirror does not show yet.
-    let org = (c.nodes[0].as_ref().unwrap().node).sys(|s| s.apps.records[&app].org.clone());
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let org = node.sys(|s| s.apps.records[&app].org.clone());
     testing::hold_mirror(&org, true);
     let approved = (alice.orgs()).release_approval(&org, "2.0.0", Some(true), Some(&mut pk));
     let _approved = approved.await.unwrap();
@@ -884,10 +885,17 @@ async fn the_files_of_a_built_state_come_from_the_backup_directory() {
         r.node.engine.delete_segment(&hash).unwrap();
     }
     let group = node.hosted(&w.app).unwrap().id();
+    // Other backups to take lie where it was built from: one of them does not read.
+    let unread = format!("{:020}.{}.x.snap", last + 1, log.of.group);
+    let unread_at = dir.join(&w.app).join(&unread);
+    std::fs::write(&unread_at, b"x").unwrap();
     let body = json!({ "built": built["name"], "unproven": true });
     let e = restore(&w.c, at, &w.app, body.clone()).await.unwrap_err();
     assert_eq!(said(&e), (409, "RECOVERY_SEGMENTS_MISSING"), "{e}");
-    let missing = e.details().unwrap()["missingSegments"].clone();
+    let details = e.details().unwrap();
+    assert_eq!(details["unreadBackups"], json!([unread]), "{e}");
+    std::fs::remove_file(unread_at).unwrap();
+    let missing = details["missingSegments"].clone();
     let missing: Vec<String> = serde_json::from_value(missing).unwrap();
     assert_eq!(missing.len(), 1, "{e}");
     assert!(

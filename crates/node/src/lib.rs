@@ -559,8 +559,8 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
             let swept = tokio::task::spawn_blocking(move || {
                 node.sweep_built(std::time::SystemTime::now());
             });
-            if let Err(e) = swept.await {
-                warn!(error = %e, "the sweep of built states failed");
+            if swept.await.is_err() {
+                warn!("the sweep of built states failed");
             }
         }
     }));
