@@ -13,12 +13,14 @@ import urllib.request
 import uuid
 
 import ed25519_sign
-from rv2 import HttpError, items
+from rv2 import CliError, HttpError, items
 from upgrade_deep import (VOLATILE, _http, DeepCase, Failed, anyone, check, decision, decisions, eq, events, host,
                           hosts, install, join, kv_component, kv_wasm, new_org, ops, pack, people, person, same_decisions,
                           same_read, scrub, snap, subset, team_id, until)
-from upgrade_deep import OLD_RUN_TRIES, _retry_after, _timed_out, not_covered, release_key
+from upgrade_deep import OLD_RUN_TRIES, _retry_after, _timed_out, code, not_covered, release_key
 from upgrade_path import case
+
+MOVE_TRIES = 5  # a move into an organization whose tenant group still elects its leader, 2 s apart
 
 
 def settled_days(old, new):
@@ -735,7 +737,18 @@ class TransferMove(DeepCase):
         join(tess, src, mae)
         moved = tess.deploy(kv_wasm(w), "moved", org=src)
         mae.call(moved, "set", {"key": "k", "value": "moved"})
-        tess.raw("post", f"apps/{moved}/move", {"toOrg": dst, "bringMembers": True})
+        # The target organization is a few seconds old: a node that holds no copy of it asks its
+        # tenant group's leader for tess's standing, and answers `503 UNAVAILABLE` ("the target
+        # organization's leader did not answer") before it writes anything while that group still
+        # elects its leader on a loaded five-node cluster. The node asks to be tried again.
+        for n in range(1, MOVE_TRIES + 1):
+            try:
+                tess.raw("post", f"apps/{moved}/move", {"toOrg": dst, "bringMembers": True})
+                break
+            except CliError as e:
+                if code(e) != "UNAVAILABLE" or n == MOVE_TRIES:
+                    raise
+                time.sleep(2)
         s = {"given": given, "moved": moved, "src": src, "dst": dst, "owner": "ted"}
         s["records"] = {"given": snap(ted, f"apps/{given}"), "moved": snap(tess, f"apps/{moved}")}
         eq(s["records"]["moved"].get("org"), dst, "the moved app's organization")
