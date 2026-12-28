@@ -7,10 +7,12 @@
 use calimero_client::pages::all_pages;
 use calimero_client::recovery::Header;
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use calimero_client::types::{
-    OpsOrgUpgradeRequest, OpsPoolsSetRequestPoolsValue, OpsPricesSetRequestTable,
+    BuildStatus, OpsOrgUpgradeRequest, OpsPoolsSetRequestPoolsValue, OpsPricesSetRequestTable,
     OpsQuotasSetRequest, OpsRecoverRequestCodeItem, OpsRecoverRequestSystem,
     OpsRegisterNodeRequestRole, OpsRestoreRequestRecovery, OpsUpgradeRequest,
 };
@@ -20,6 +22,8 @@ use ed25519_dalek::{Signer, SigningKey};
 use eyre::WrapErr;
 use serde::Serialize;
 use serde_json::{json, Value};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
 
 use crate::env::{json_arg, read_file, to_json, Env};
 
@@ -87,6 +91,22 @@ pub enum OpsCmd {
         #[arg(long)]
         all: bool,
     },
+    /// Build the state an instance had at the end of a minute, from the full copies and packs in
+    /// this node's `--backup-dir`, and wait for it. It stays on this node for a day, and the
+    /// instance is not changed: `ops restore INSTANCE --built NAME` restores it.
+    Build {
+        #[arg(value_name = "INSTANCE")]
+        context: String,
+        /// The minute, by any time in it: RFC 3339 (`2026-12-24T18:30:00Z`) or Unix seconds.
+        #[arg(long, value_parser = minute_of)]
+        minute: u64,
+        /// The founding of the cluster it is of, where backups of more than one are there.
+        #[arg(long)]
+        founding: Option<String>,
+        /// Take a state the replicas are not known to have agreed on.
+        #[arg(long)]
+        unproven: bool,
+    },
     /// Restore an instance from a sealed backup in this node's `--backup-dir`
     /// (`{backup-dir}/{app}/{name}`); this node seeds it and becomes its
     /// first replica. Everything the instance wrote after the backup is lost.
@@ -98,6 +118,12 @@ pub enum OpsCmd {
         /// The backup's file name; the newest one when left out.
         #[arg(long, conflicts_with = "recovery_key_file")]
         backup: Option<String>,
+        /// Restore a state built on this node instead (`ops build`), by its name.
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["backup", "recovery_key_file"])]
+        built: Option<String>,
+        /// Take a built state that nothing proves (`-unproven` in its name).
+        #[arg(long, requires = "built")]
+        unproven: bool,
         /// Restore from the node's recovery disk instead (`--recover-from`,
         /// else `--recovery-dir`), with the operator's backup key: the file's
         /// signature and attestation are checked here, and its data key is
@@ -309,6 +335,12 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             }
         }
         OpsCmd::Backup { all } => to_json(&ops.backup(all.then_some(true)).await?)?,
+        OpsCmd::Build {
+            context,
+            minute,
+            founding,
+            unproven,
+        } => build(client, &context, minute, founding.as_deref(), unproven).await?,
         OpsCmd::Restore {
             context,
             recovery_key_file: Some(key_file),
@@ -327,7 +359,7 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
                 key: hex::encode(*key),
             };
             decided(
-                ops.restore(&context, None, Some(recovery), backups, operator)
+                ops.restore(&context, None, Some(recovery), backups, None, None, operator)
                     .await,
             )?
         }
@@ -335,11 +367,15 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             context,
             backup,
             use_backup_secrets,
+            built,
+            unproven,
             ..
         } => {
             let backups = use_backup_secrets.then_some(true);
+            let unproven = unproven.then_some(true);
+            let (backup, built) = (backup.as_deref(), built.as_deref());
             decided(
-                ops.restore(&context, backup.as_deref(), None, backups, operator)
+                ops.restore(&context, backup, None, backups, built, unproven, operator)
                     .await,
             )?
         }
@@ -565,6 +601,128 @@ fn operator_key(env: &Env) -> eyre::Result<Option<SigningKey>> {
     Ok(Some(SigningKey::from_bytes(&seed)))
 }
 
+/// The Unix minute of a time: RFC 3339, or Unix seconds.
+fn minute_of(time: &str) -> Result<u64, String> {
+    let seconds = time.parse::<u64>().or_else(|_| {
+        let at = OffsetDateTime::parse(time, &Rfc3339).map_err(|e| {
+            format!("neither RFC 3339 (2026-12-24T18:30:00Z) nor Unix seconds: {e}")
+        })?;
+        u64::try_from(at.unix_timestamp()).map_err(|_| "before 1970".to_owned())
+    })?;
+    Ok(seconds / 60)
+}
+
+/// `minute` as `--minute` takes it.
+fn time_of(minute: u64) -> String {
+    let seconds = minute.saturating_mul(60);
+    let at = i64::try_from(seconds).ok();
+    at.and_then(|at| OffsetDateTime::from_unix_timestamp(at).ok())
+        .and_then(|at| at.format(&Rfc3339).ok())
+        .unwrap_or_else(|| seconds.to_string())
+}
+
+/// How often a build is asked after, once its request got no answer.
+const BUILD_POLL: Duration = Duration::from_secs(2);
+/// How many of these in a row may go unanswered.
+const BUILD_POLLS_LOST: u32 = 30;
+
+/// Builds the state of `minute` and waits for it, however long that takes.
+async fn build(
+    client: &Client,
+    context: &str,
+    minute: u64,
+    founding: Option<&str>,
+    unproven: bool,
+) -> eyre::Result<Value> {
+    let ops = client.ops();
+    let before = match ops.build_status(context).await {
+        Err(e) if e.code() == Some("NOT_FOUND") => None,
+        last => Some(last?),
+    };
+    let asked = ops.build(context, minute, founding, unproven.then_some(true));
+    match asked.await {
+        Ok(built) => to_json(&built),
+        Err(e) if e.code().is_some() => Err(not_built(&e.to_string(), e.details())),
+        // A request takes only so long; the build goes on without it.
+        Err(e) => match ended(before.as_ref(), minute, BUILD_POLL, || {
+            ops.build_status(context)
+        })
+        .await?
+        {
+            Some(how) => how,
+            None => Err(e.into()),
+        },
+    }
+}
+
+/// How the build of `minute` that began after `before` ended, by what `ask` answers;
+/// `None`: none began.
+///
+/// # Errors
+/// The node does not say, or it built something else meanwhile: how this one ended is not known.
+async fn ended<F>(
+    before: Option<&BuildStatus>,
+    minute: u64,
+    every: Duration,
+    ask: impl Fn() -> F,
+) -> eyre::Result<Option<eyre::Result<Value>>>
+where
+    F: Future<Output = calimero_client::Result<BuildStatus>>,
+{
+    let (mut ours, mut lost) = (None, 0);
+    loop {
+        let last = match ask().await {
+            // A connection that breaks off says no more of the build than one that is refused.
+            Err(e) if (e.is_unavailable() || e.code().is_none()) && lost < BUILD_POLLS_LOST => {
+                lost += 1;
+                tokio::time::sleep(every).await;
+                continue;
+            }
+            last => last?,
+        };
+        lost = 0;
+        let began = last.started_at;
+        // Times are whole seconds: one that began in the same second ended otherwise.
+        let is_same = |b: &&BuildStatus| {
+            let ended = (b.minute, b.ended_at) == (last.minute, last.ended_at);
+            b.started_at == began && (b.running || ended)
+        };
+        if before.filter(is_same).is_some() {
+            return Ok(None);
+        }
+        if last.minute != minute || *ours.get_or_insert(began) != began {
+            eyre::bail!(
+                "the node was asked for another state of this app meanwhile, that of {}: how this \
+                 build ended is not known, so ask for it again",
+                time_of(last.minute)
+            );
+        }
+        if let Some(built) = &last.built {
+            return Ok(Some(to_json(built)));
+        }
+        if let Some(why) = &last.error {
+            let text = format!("{}: {}", why.error, why.message);
+            return Ok(Some(Err(not_built(&text, why.details.as_ref()))));
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+/// Why nothing was built, and the nearest minutes to ask for instead.
+fn not_built(why: &str, details: Option<&Value>) -> eyre::Report {
+    let near = |side: &str| details?["nearest"][side].as_u64().map(time_of);
+    match (near("before"), near("after")) {
+        (None, None) => eyre::eyre!("{why}"),
+        (before, after) => {
+            let near: Vec<_> = before.into_iter().chain(after).collect();
+            eyre::eyre!(
+                "{why}\nto be had instead: --minute {}",
+                near.join(" or --minute ")
+            )
+        }
+    }
+}
+
 /// An operator decision's answer; asked for the operator's signature without
 /// a key to give it, says how to give one.
 fn decided<T: Serialize>(out: Result<T, calimero_client::Error>) -> eyre::Result<Value> {
@@ -617,5 +775,106 @@ mod tests {
         assert_eq!(taken("a", None).as_ref(), Some(&files[2].0));
         assert_eq!(taken("a", Some(&*files[0].0)).as_ref(), Some(&files[0].0));
         assert_eq!(taken("c", None), None);
+    }
+
+    #[test]
+    fn a_minute_is_named_by_any_time_in_it() {
+        assert_eq!(minute_of("1798137000"), Ok(29_968_950));
+        assert_eq!(minute_of("2026-12-24T18:30:00Z"), Ok(29_968_950));
+        assert_eq!(minute_of("2026-12-24T19:30:59.9+01:00"), Ok(29_968_950));
+        assert_eq!(time_of(29_968_950), "2026-12-24T18:30:00Z");
+        for bad in ["yesterday", "2026-12-24", "-60", "1969-12-31T23:59:00Z"] {
+            assert!(minute_of(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_refused_minute_names_the_times_to_ask_for_instead() {
+        let near = |before: Value, after: Value| {
+            let details = json!({ "nearest": { "before": before, "after": after } });
+            not_built("X: why", Some(&details)).to_string()
+        };
+        assert_eq!(
+            near(json!(29_968_949), json!(29_968_951)),
+            "X: why\nto be had instead: --minute 2026-12-24T18:29:00Z or --minute 2026-12-24T18:31:00Z"
+        );
+        assert_eq!(near(json!(null), json!(null)), "X: why");
+        assert_eq!(not_built("X: why", None).to_string(), "X: why");
+    }
+
+    #[tokio::test]
+    async fn a_build_that_got_no_answer_is_asked_after_until_it_ends() {
+        let said = |started_at: u64, more: Value| {
+            let mut said = json!({ "running": true, "minute": 1, "startedAt": started_at });
+            let more = more.as_object().unwrap().clone();
+            said.as_object_mut().unwrap().extend(more);
+            serde_json::from_value::<BuildStatus>(said).unwrap()
+        };
+        let state = json!({
+            "name": "n", "sha256": "s", "minute": 1, "founding": "f", "group": 5, "term": 1,
+            "index": 9, "at": null, "proven": true, "newestMinute": 2, "holeAfter": false,
+            "unread": [], "moreUnread": 0,
+        });
+        let error = json!({
+            "status": 409, "error": "BACKUP_GAP", "message": "why",
+            "details": { "nearest": { "before": 0, "after": null } },
+        });
+        let api = |status, code: &str| {
+            let (code, message, details) = (code.to_owned(), "x".to_owned(), Value::Null);
+            calimero_client::Error::Api {
+                status,
+                code,
+                message,
+                details,
+            }
+        };
+        let hear = async |answers: Vec<calimero_client::Result<BuildStatus>>| {
+            let left = std::cell::RefCell::new(answers.into_iter());
+            let next = || std::future::ready(left.borrow_mut().next().expect("asked too often"));
+            let before = said(7, json!({ "running": false, "endedAt": 7 }));
+            ended(Some(&before), 1, Duration::ZERO, next).await
+        };
+        let ask = async |answers: Vec<BuildStatus>| {
+            hear(answers.into_iter().map(Ok).collect()).await.unwrap()
+        };
+        let runs = || said(8, json!({}));
+        let built = said(8, json!({ "running": false, "built": state }));
+        let ended = ask(vec![runs(), runs(), built]).await;
+        assert_eq!(ended.unwrap().unwrap()["name"], "n");
+        let failed = said(8, json!({ "running": false, "error": error }));
+        let ended = ask(vec![runs(), failed]).await.unwrap().unwrap_err();
+        let expected = "BACKUP_GAP: why\nto be had instead: --minute 1970-01-01T00:00:00Z";
+        assert_eq!(ended.to_string(), expected);
+        // The one before: none began since.
+        let before = said(7, json!({ "running": false, "endedAt": 7 }));
+        assert!(ask(vec![before]).await.is_none());
+        // One that began in the same second is told apart from it.
+        let built = said(7, json!({ "running": false, "endedAt": 8, "built": state }));
+        let ended = ask(vec![said(7, json!({})), built]).await;
+        assert_eq!(ended.unwrap().unwrap()["name"], "n");
+
+        // Another caller's, of another minute or the same one, is not taken for this one.
+        let built = |at, minute: u64| {
+            said(
+                at,
+                json!({ "running": false, "minute": minute, "built": state }),
+            )
+        };
+        for other in [vec![built(9, 2)], vec![runs(), built(9, 1)]] {
+            let e = hear(other.into_iter().map(Ok).collect()).await.unwrap_err();
+            let e = e.to_string();
+            assert!(e.contains("how this build ended is not known"), "{e}");
+        }
+        // A node that does not answer for a while is asked again, and one that refuses is not.
+        let away = || api(503, "UNAVAILABLE");
+        let reset = calimero_client::Error::Transport(eyre::eyre!("connection reset"));
+        let heard = hear(vec![Err(away()), Ok(runs()), Err(reset), Ok(built(8, 1))]).await;
+        assert_eq!(heard.unwrap().unwrap().unwrap()["name"], "n");
+        assert!(hear(vec![Err(api(403, "FORBIDDEN"))]).await.is_err());
+        let mut all = Vec::new();
+        for _poll in 0..=BUILD_POLLS_LOST {
+            all.push(Err(away()));
+        }
+        assert!(hear(all).await.is_err());
     }
 }

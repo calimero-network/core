@@ -81,7 +81,8 @@ refused by the log. With no key recorded, operator decisions are refused
 | `GET /ops/served-origins` | Custom domains packages registered as served origins (`{ origin, host, label, addedAt }`, no package names), for certificates and routing |
 | `POST /ops/sign-up`, `/ops/sign-up/invites[/{key}]` | The sign-up policy and cluster sign-up invites, signed, until the cluster's owner is named ([Sign-up](/protocol/governance/#sign-up)) |
 | `POST /ops/backup` | Write sealed snapshots of the app groups this node leads (below) |
-| `POST /ops/apps/{app}/restore` | Restore an app from a backup or a recovery file, signed (below) |
+| `POST /ops/apps/{app}/build`, `GET` on the same path | Build the state an app had at a minute on this node, and how the last build went ([The state of a minute](#the-state-of-a-minute)) |
+| `POST /ops/apps/{app}/restore` | Restore an app from a backup, a state built here or a recovery file, signed (below) |
 | `GET` / `POST /ops/backup-key`, `GET /ops/recovery-files`, `POST /ops/recover` | The recovery disk: the operator's backup key, the recovery files' headers, founding the cluster again from them ([below](#the-recovery-disk)) |
 | `POST /ops/releases/{version}/deadline { after, operatorProof }`, `DELETE …` | Set (RFC 3339) or lift (`after: null`, or `DELETE` with the proof in its body) a release's end-of-new-work deadline, signed with the operator key (`428` first): after it, a party that has not approved the release creates, installs and upgrades nothing until it does; running apps go on ([Release deadlines](/protocol/governance/#release-deadlines)). Public at `GET /releases` |
 | `POST /ops/deployments/granted { operatorProof }` | Move the cluster's deployments from `open` to `granted`, once, never back ([Deployers](/protocol/governance/#deployers)) |
@@ -404,7 +405,8 @@ directory that takes no more files does not fill the disk. Watch
 such a segment are then marked as not complete (in `.waiting`). A restore of one is refused
 before anything changes (`409 RECOVERY_SEGMENTS_MISSING`), and the answer names the next
 complete backup, else the last one before it (`completeBackup`). Newer backups this release
-cannot read, as those of a later release, are named beside it (`unreadBackups`).
+cannot read, as those of a later release, are named beside it (`unreadBackups`), and so are the first
+20 of the missing files, by their names in `segments/` (`missingSegments`).
 
 **What copies the directory elsewhere** may rely on this, without reading a file:
 
@@ -480,6 +482,61 @@ What the operator decides is which backup the app goes back to: a restore is a
 rollback of the app's data, never a way to read it. A backup restores only on
 the cluster that sealed it (the same K_c), for the app its manifest names, on
 the release that wrote it or a later one ([Restore an app](/operate/runbooks/#restore-an-app)).
+
+### The state of a minute
+
+`POST /ops/apps/{app}/build { minute, founding?, unproven? }` builds the state an app had after the
+last entry of a minute (a Unix minute: seconds since the epoch, divided by 60), as a backup the
+[restore](#restore) takes. The node it is sent to builds it, from full copies of the app's state
+(backup format 2, in `{dir}/{app}/`) and the packs of log entries after them (`{dir}/pieces/`) in its
+own `--backup-dir`: it loads the newest copy before the minute and replays the entries. The app runs
+on meanwhile, and nothing of it changes.
+
+**It needs these files, and no node writes them yet.** On a cluster whose nodes do not write
+full copies and packs, every build answers `404 BACKUP_NOT_FOUND`: there is nothing to build from.
+The snapshots a backup pass writes (format 1) are restored as they are, and are not built from.
+
+- **It runs on without its caller.** The request answers once the state is built. `GET` on the same
+  path says how the last build of the app on that node went: `running`, what it `built`, or the
+  `error` it ended with. Neither is relayed to another node.
+- **One at a time.** A second build on the node is refused `409 BUILD_IN_PROGRESS`, and
+  `details.building` names the app.
+- **Where it lies.** In `{data}/built/{app}/` of that node, outside the backup directory, so it is not
+  copied elsewhere with it. It is removed 24 hours after it was built, but never while the app is
+  being restored or moved. A restore of it takes the bytes of files from `{dir}/{app}/segments/`.
+- **A node that stops** ends a build that still reads (`503 NODE_STOPPING`); the last step, writing the
+  file, is not cut short. After the node runs again, `GET` says how the build ended.
+
+The answer names the state: `name` and `sha256` of its file, the `founding` and `group` of its log, the
+`term` and `index` of its last entry and when that was applied (`at`). Then what is known of it:
+
+- `proven`: a majority of the replicas recorded this state's digest, at that entry or at one the
+  replay went on to. It does not say that the state is the newest.
+- `newestMinute`: the newest minute at hand of the app, by the clock of the node that wrote the pack. A
+  minute whose pack says it is incomplete counts too.
+- `holeAfter`: the log went on after `index`, and the next entries are not at hand; some may be of this
+  minute. A pack that only names a later committed entry, or a later copy, shows it too.
+- `unread`: files that may be of the app and were not used, each with why (`moreUnread`: how many more).
+
+A state that is not proven is refused `409 NOT_PROVEN` unless the request sends `unproven`. Its file's
+name then ends in `-unproven`, the operator's signature on the restore covers that name, and the
+restore refuses it too unless its request sends `unproven`.
+
+Every refusal has a code, and names in `details.nearest` the nearest minutes before and after that can
+be had, where it looked for them:
+
+| Code | Why |
+| --- | --- |
+| `404 BACKUP_NOT_FOUND` | No full copy and no pack of the app is in the directory |
+| `409 FOUNDING_NOT_CLEAR` | Files of more than one founding of the cluster are there, or none of the one asked for: `details.foundings` names them |
+| `409 MINUTE_NOT_BACKED_UP` | No pack says where the app's log ended in that minute, or the files' minutes and entries are not in one order, as a node's clock was wrong or the app was restored: the message names two files that disagree. Where a clock was wrong, move that node's file out of the directory and build again. The minutes around a move of the app to another log, in which files name both, are refused so too. A clock about a minute off, or any wrong clock where only one node wrote the files, may show in no file: the state may then be that of another minute |
+| `409 APP_BETWEEN_GROUPS` | The app moved from one log to another around that minute |
+| `409 BACKUP_GAP` | Entries between the copy and the minute are missing |
+| `409 NOT_PROVEN` | Nothing proves the state |
+| `409 OTHER_DIGEST_VERSION` | The files take a state's digest another way than this release does |
+| `409 BACKUP_FROM_NEWER_RELEASE` | A file that is needed is of a newer release |
+| `400 BAD_BACKUP` | The files contradict each other, or do not give the state they say |
+| `409 BUILD_TOO_LARGE` | The node has too little memory free, or the build would leave less than 15 % of its data disk free: build it on a larger one |
 
 ### The recovery disk
 

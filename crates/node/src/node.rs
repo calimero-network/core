@@ -36,6 +36,7 @@ use crate::usage::{Meter, Usage};
 mod auto_updates;
 mod backup_files;
 pub(crate) mod blob_guards;
+pub(crate) mod builds;
 mod cluster_version;
 mod component;
 pub mod digests;
@@ -56,6 +57,7 @@ pub(crate) mod restore;
 mod restore_points;
 pub use auto_updates::{AUTO_UPDATE_EVERY, AUTO_UPDATE_RETRY_MAX_SECS, MAX_AUTO_UPDATES_PER_PASS};
 pub use backup_files::SEGMENT_COPY_PER_PASS;
+pub use builds::BUILT_DIR;
 pub(crate) use restore_points::{FilesState, NEVER_STARTED};
 pub use restore_points::{
     AUTO_RESTORE_POINT_WAIT, KEPT_STATES_DIR, KEPT_STATE_FOR, MAX_RESTORE_POINTS_PER_APP,
@@ -852,6 +854,10 @@ pub struct Node {
     backing_up: tokio::sync::Mutex<()>,
     /// Held while a backup the operator asked for waits or runs: a second one is refused.
     pub(crate) backup_asked: tokio::sync::Mutex<()>,
+    /// The state of an app that is being built here ([`Node::build_state`]).
+    builds: crate::backup::build::Builds,
+    /// How the last build of an app went, where that could not be written down.
+    unkept_builds: Mutex<BTreeMap<String, builds::BuildStatus>>,
     /// What this node's last backup pass found in `--backup-dir` (`GET /ops/status`).
     backups_checked: Mutex<Option<Arc<crate::backup::Checked>>>,
     pub(crate) backup_files: backup_files::BackupFiles,
@@ -2062,6 +2068,8 @@ impl Node {
             kept_tenants: Mutex::default(),
             backing_up: tokio::sync::Mutex::new(()),
             backup_asked: tokio::sync::Mutex::new(()),
+            builds: crate::backup::build::Builds::default(),
+            unkept_builds: Mutex::default(),
             backups_checked: Mutex::new(None),
             backup_files: backup_files::BackupFiles::default(),
             placing: tokio::sync::Mutex::new(()),

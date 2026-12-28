@@ -474,6 +474,43 @@ files reads nothing in them. What the operator can do is choose which
 backup an app goes back to: a restore is a rollback of the app's data, which
 is why it needs the operator's signature, and why the log records it.
 
+### Restore the state of a minute
+
+Where the backup directory holds full copies of an app and packs of its log, an app goes back to a
+minute between two backups: a node builds that state, then restores it
+([The state of a minute](/protocol/operator/#the-state-of-a-minute)). No node writes these files
+yet: without them a build answers `404 BACKUP_NOT_FOUND`, that there is nothing to
+build from. Restore a snapshot there, as above.
+
+<Steps>
+
+1. Put the app's directory with `segments/`, and `pieces/`, into the `--backup-dir` of a node that holds
+   app replicas and has memory free for about twice the app's state. Leave out what in `segments/`
+   starts with a dot: those are the notes of the node that wrote them.
+
+2. Build it on that node. The app runs on meanwhile:
+
+   ```bash
+   meroctl ops build <app> --minute 2026-12-24T18:30:00Z
+   ```
+
+   The answer's `at` is when the last entry it holds was applied. Where `holeAfter` is true, entries
+   after it are missing. A refusal names the nearest minutes to be had.
+
+3. Restore it on the same node, within 24 hours:
+
+   ```bash
+   meroctl --operator-key-file operator.key ops restore <app> --built <name>
+   ```
+
+   A name that ends in `-unproven.snap` is of a state the replicas are not known to have agreed on, and
+   needs `--unproven` in both commands. If the restore stops half way, send it again with the same name.
+
+4. Take the full copies out of the directory again once the app is restored: while one lies there, the
+   node calls the app's backup `unreadable` and deletes no backup or segment of the app.
+
+</Steps>
+
 ## Found a cluster again from its backups
 
 When a cluster must be recreated (its storage format changed one way, its

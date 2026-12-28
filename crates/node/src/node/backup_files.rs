@@ -187,16 +187,31 @@ pub(super) fn disk_is_low(at: &Path) -> bool {
 
 #[allow(clippy::useless_conversion, reason = "u32 on macOS")]
 fn free_percent(at: &Path) -> Option<u64> {
+    let found = disk_of(at)?;
+    (u64::from(found.f_bavail) * 100).checked_div(u64::from(found.f_blocks))
+}
+
+/// The bytes that can be written to the disk `at` lies on before it is low ([`LOW_DISK_PERCENT`]).
+#[allow(clippy::useless_conversion, reason = "u32 on macOS")]
+pub(super) fn bytes_until_low(at: &Path) -> Option<u64> {
+    let found = disk_of(at)?;
+    let blocks = until_low(u64::from(found.f_bavail), u64::from(found.f_blocks));
+    blocks.checked_mul(u64::from(found.f_frsize))
+}
+
+const fn until_low(free: u64, all: u64) -> u64 {
+    free.saturating_sub((all / 100).saturating_mul(LOW_DISK_PERCENT))
+}
+
+fn disk_of(at: &Path) -> Option<libc::statvfs> {
     use std::os::unix::ffi::OsStrExt as _;
 
     let path = std::ffi::CString::new(at.as_os_str().as_bytes()).ok()?;
     // SAFETY: `statvfs` is plain numbers, for which all zeroes is a value.
     let mut found: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: `path` ends in NUL and `found` is a valid place for the answer, both for the call.
-    if unsafe { libc::statvfs(path.as_ptr(), &raw mut found) } != 0 {
-        return None;
-    }
-    (u64::from(found.f_bavail) * 100).checked_div(u64::from(found.f_blocks))
+    let failed = unsafe { libc::statvfs(path.as_ptr(), &raw mut found) } != 0;
+    (!failed).then_some(found)
 }
 
 impl Node {
@@ -798,6 +813,12 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_may_be_written_leaves_the_disk_its_part() {
+        assert_eq!(until_low(400, 1000), 250);
+        assert_eq!([until_low(150, 1000), until_low(10, 1000)], [0, 0]);
+    }
     use crate::backup::tests::hash_of;
     use crate::log_safe::tests::logged;
 
@@ -870,5 +891,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(free_percent(dir.path()).is_some_and(|p| p <= 100));
         assert_eq!(free_percent(&dir.path().join("none")), None);
+        assert!(bytes_until_low(dir.path()).is_some());
+        assert_eq!(bytes_until_low(&dir.path().join("none")), None);
     }
 }
