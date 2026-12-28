@@ -518,7 +518,7 @@ async fn a_node_on_a_release_the_app_did_not_approve_builds_nothing() {
     }
 
     // Approved in the organization's own group, which root's mirror does not show yet.
-    let org = c.node(0).sys(|s| s.apps.records[&app].org.clone());
+    let org = (c.nodes[0].as_ref().unwrap().node).sys(|s| s.apps.records[&app].org.clone());
     testing::hold_mirror(&org, true);
     let approved = (alice.orgs()).release_approval(&org, "2.0.0", Some(true), Some(&mut pk));
     let _approved = approved.await.unwrap();
