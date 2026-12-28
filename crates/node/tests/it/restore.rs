@@ -2776,6 +2776,52 @@ fn token_hash(token: &str) -> String {
     calimero_identity::b64url(&calimero_identity::sha256(token.as_bytes()))
 }
 
+/// A session group backed up amid its pass over expired sign-ins: the live ones go on after a
+/// founding, and none it forgot comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_group_backed_up_amid_a_clean_up_founds_a_cluster() {
+    use calimero_node::system::SystemCmd;
+    use calimero_node::types::{now_secs, RefreshRecord};
+
+    let mut old = Cluster::start(1).await;
+    crate::tenant_shards::raise_cluster_version(&old).await;
+    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let first = alice.session().await.unwrap();
+    let node = Arc::clone(&old.nodes[0].as_ref().unwrap().node);
+    let record = node
+        .refresh_record(&token_hash(&first.refresh_token))
+        .unwrap();
+    // Twenty expired ones, then live ones until a command stops amid them.
+    let amid = |s: &calimero_node::system::SystemState| s.sessions.refresh_checked.is_some();
+    let mut puts = 0;
+    while !node.refresh_sys(&first.refresh_token, amid) {
+        let live = puts >= 20;
+        let put = SystemCmd::PutSession {
+            hash: format!("-{puts:02}"),
+            record: RefreshRecord {
+                expires_at: if live { record.expires_at } else { 100 },
+                opened_at: if live { now_secs() } else { 0 },
+                ..record.clone()
+            },
+            exchanged: false,
+        };
+        let _put = node.sys_write(&put).await.unwrap();
+        puts += 1;
+        assert!(puts < 100, "no command stopped amid the tokens");
+    }
+    assert!(node.refresh_record("-00").is_none());
+    drop(node);
+    let (name, store) = backed_up_and_stopped(&mut old).await;
+    let c = founded(&name, store.path(), 1, Duration::ZERO).await;
+    c.nodes[0].as_ref().unwrap().node.sys(|s| {
+        assert!(!s.sessions.known("-00"));
+        assert!(s.sessions.known("-20"));
+    });
+    let alice = c.client(0);
+    alice.use_session(first).await;
+    let _next = refresh_caught_up(&alice).await.unwrap();
+}
+
 /// A session that opened another app holds a token for each: both go on after a founding.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_app_a_session_opened_goes_on_after_a_founding() {
