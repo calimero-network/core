@@ -16,11 +16,11 @@
     reason = "openraft's trait signatures fix these error types"
 )]
 
-use std::collections::VecDeque;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LockResult, RwLock, RwLockReadGuard, TryLockError};
+use std::time::Instant;
 
 use futures_util::{Stream, StreamExt};
 use openraft::storage::{EntryResponder, RaftStateMachine};
@@ -28,7 +28,7 @@ use openraft::{EntryPayload, OptionalSend, RaftSnapshotBuilder};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::digest::{DigestAt, StateDigest, DIGEST_EVERY, DIGEST_KEPT};
+use crate::digest::{DigestAt, Installed, Recorded, StateDigest, DIGEST_EVERY, INSTALLED_META};
 use crate::leases::{SnapshotLease, SEAL_RESERVE_BYTES};
 use crate::sizes::{
     row_bytes, settle_state, stage_state_bytes, StateBytesAt, Tally, STATE_BYTES_META,
@@ -201,7 +201,9 @@ pub struct Applied<M> {
     pub(crate) size: Tally,
     /// Its digests at the latest indexes that are multiples of
     /// [`crate::digest::DIGEST_EVERY`] this node applied, oldest first.
-    pub recorded: VecDeque<DigestAt>,
+    pub recorded: Recorded,
+    /// From which index on a disk machine's state came from its entries ([`Installed`]), when known.
+    pub(crate) installed: Option<u64>,
 }
 
 impl<M> Applied<M> {
@@ -238,6 +240,12 @@ struct AppliedMeta {
     membership: StoredMembership,
 }
 
+/// The last entry `group`'s stored state holds.
+pub(crate) fn last_applied(db: &Db, group: GroupId) -> eyre::Result<Option<LogId>> {
+    let applied: Option<AppliedMeta> = db.get_meta(group, "applied")?;
+    Ok(applied.and_then(|a| a.last_applied))
+}
+
 /// The snapshot a group can serve, the id its frames are sealed under, and the file that
 /// holds it.
 #[derive(Clone, Serialize, Deserialize)]
@@ -258,12 +266,28 @@ pub(crate) const DIGEST_META: &str = "digest";
 /// The `meta` row there from a replace until its state is handed on ([`crate::Group::hand_on_replaced`]).
 pub(crate) const REPLACED_META: &str = "replaced";
 
-/// Keep `at` among the recorded digests, at most [`DIGEST_KEPT`] of them.
-fn record(recorded: &mut VecDeque<DigestAt>, at: DigestAt) {
-    recorded.push_back(at);
-    while recorded.len() > DIGEST_KEPT {
-        let _oldest = recorded.pop_front();
+/// The snapshot the state `generation` came from, as recorded; a state nothing was applied to yet
+/// is recorded as built from the group's first entry.
+fn load_installed(
+    db: &Db,
+    group: GroupId,
+    generation: u32,
+    applied: Option<LogId>,
+) -> eyre::Result<Option<u64>> {
+    if let Some(from) = db.get_meta::<Installed>(group, INSTALLED_META)? {
+        return Ok((from.generation == generation).then_some(from.index));
     }
+    if applied.is_some() {
+        return Ok(None);
+    }
+    let mut tx = Transaction::default();
+    let from = Installed {
+        index: 0,
+        generation,
+    };
+    db.stage_meta(&mut tx, group, INSTALLED_META, &from)?;
+    db.commit(&tx, false)?;
+    Ok(Some(0))
 }
 
 /// The digest and size of a group generation's state rows, taken from all of them: for a
@@ -604,6 +628,7 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
                 );
             }
         }
+        st.installed = load_installed(db, group, generation, applied.last_applied)?;
     }
     // Not known, the state may be large: counted once the group runs.
     st.size = bytes.map_or_else(|| st.size.forget(), |b| st.size.reset(b));
@@ -692,7 +717,8 @@ impl<M: Machine> StateMachine<M> {
             membership: StoredMembership::default(),
             digest: StateDigest::default(),
             size: Tally::default(),
-            recorded: VecDeque::new(),
+            recorded: Recorded::default(),
+            installed: None,
         };
         load(&db, &state, &mut applied)?;
         if let Some((at, _)) = last_snapshot(&db, group)? {
@@ -823,8 +849,9 @@ impl<M: Machine> StateMachine<M> {
         if !M::IN_MEMORY {
             st.digest = digest;
             st.size = size;
+            let now = Instant::now();
             for at in &recorded {
-                record(&mut st.recorded, *at);
+                st.recorded.record(*at, now);
             }
         }
         Ok((out, last, recorded))
@@ -1161,8 +1188,13 @@ impl<M: Machine> StateMachine<M> {
             index: meta.last_log_id.map_or(0, |l| l.index),
             digest,
         };
+        let from = Installed {
+            index: at.index,
+            generation: next,
+        };
         if !M::IN_MEMORY {
             db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
+            db.stage_meta(&mut switch, group, INSTALLED_META, &from)?;
         }
         let size = st.size.reset(bytes);
         stage_state_bytes(db, &mut switch, group, at.index, size)?;
@@ -1173,8 +1205,9 @@ impl<M: Machine> StateMachine<M> {
         st.recorded.clear();
         if !M::IN_MEMORY {
             st.digest = digest;
+            st.installed = Some(from.index);
             if at.index.is_multiple_of(DIGEST_EVERY) {
-                record(&mut st.recorded, at);
+                st.recorded.record(at, Instant::now());
             }
         }
         if M::IN_MEMORY {
@@ -1574,6 +1607,12 @@ fn replace_state_with<M: Machine>(
             digest,
         };
         db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
+        let from = Installed {
+            // The entry at that index gave another state.
+            index: at.index + 1,
+            generation: next,
+        };
+        db.stage_meta(&mut switch, group, INSTALLED_META, &from)?;
         let size = st.size.reset(bytes);
         stage_state_bytes(db, &mut switch, group, at.index, size)?;
         db.commit(&switch, true)?;
@@ -1583,6 +1622,7 @@ fn replace_state_with<M: Machine>(
         // Another state at the same index: what was recorded before no longer holds.
         st.digest = digest;
         st.recorded.clear();
+        st.installed = Some(from.index);
     }
     db.drop_generation(group, old)?;
     if let Some(served) = served {
@@ -1878,6 +1918,9 @@ pub mod replay;
 #[cfg(test)]
 #[cfg(feature = "testing")]
 mod build_races;
+
+#[cfg(test)]
+mod installed;
 
 #[cfg(test)]
 #[cfg(feature = "testing")]

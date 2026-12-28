@@ -53,6 +53,7 @@ use rocksdb::{
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+use crate::digest::{Installed, INSTALLED_META};
 use crate::sizes::{row_change, LogBytesAt, StateBytesAt, Tally, LOG_BYTES_META, STATE_BYTES_META};
 use crate::types::{Entry, GroupId, LogId, StorageError, TypeConfig, Vote};
 
@@ -230,6 +231,15 @@ pub struct DbMemory {
     pub table_readers_bytes: u64,
     /// The write-ahead log files' size, the part of the disk the memtables are replayed from.
     pub wal_bytes: u64,
+}
+
+/// What [`crate::Engine::applied_entries`] read.
+#[derive(Clone, Debug)]
+pub enum LogRead {
+    /// In order and without a hole; empty when nothing newer is applied.
+    Entries(Vec<Entry>),
+    /// The entry after `after` is not here, or the state here did not come from it.
+    Cut,
 }
 
 /// Values of the `blobs` column from this size up go to blob files, out of the LSM tree.
@@ -1238,6 +1248,39 @@ impl Db {
             Ok(true)
         })?;
         Ok(out)
+    }
+
+    /// See [`crate::Engine::applied_entries`].
+    pub(crate) fn applied_entries(
+        &self,
+        group: GroupId,
+        after: u64,
+        max_bytes: usize,
+    ) -> eyre::Result<LogRead> {
+        // Asked last: a state put in place meanwhile did not come from the entries before it.
+        let built = || {
+            let installed = self.get_meta::<Installed>(group, INSTALLED_META)?;
+            eyre::Ok(installed.is_none_or(|from| from.index <= after))
+        };
+        let applied = crate::machine::last_applied(self, group)?;
+        let Some(applied) = applied.filter(|at| at.index > after) else {
+            let begins = applied.is_some() || after == 0;
+            return Ok(if begins && built()? {
+                LogRead::Entries(Vec::new())
+            } else {
+                LogRead::Cut
+            });
+        };
+        // Under a snapshot just installed may lie entries never applied: the log is the applied
+        // one only if it holds the last applied entry.
+        let last = self.range(group, applied.index, applied.index, 0)?;
+        let entries = self.range(group, after + 1, applied.index, max_bytes)?;
+        let whole = (entries.iter().zip(after + 1..)).all(|(e, at)| e.log_id.index == at);
+        let follows = !entries.is_empty() && whole && last.iter().any(|e| e.log_id == applied);
+        if !follows || !built()? {
+            return Ok(LogRead::Cut);
+        }
+        Ok(LogRead::Entries(entries))
     }
 
     fn last(&self, group: GroupId) -> eyre::Result<Option<Entry>> {
@@ -2650,6 +2693,106 @@ mod append_size {
             log_id: LogId::new(leader, index),
             payload: openraft::EntryPayload::Normal(Bytes(vec![7; bytes])),
         }
+    }
+
+    fn applied(db: &Db, at: LogId) {
+        let membership = crate::types::StoredMembership::default();
+        let row = serde_json::json!({ "last_applied": at, "membership": membership });
+        db.put_meta(1, "applied", &row).unwrap();
+    }
+
+    /// The indexes [`Db::applied_entries`] answers; `None` for a cut.
+    fn read(db: &Db, after: u64, max_bytes: usize) -> Option<Vec<u64>> {
+        match db.applied_entries(1, after, max_bytes).unwrap() {
+            LogRead::Entries(e) => Some(e.iter().map(|e| e.log_id.index).collect()),
+            LogRead::Cut => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_applied_entries_are_read_in_pages_and_without_a_hole() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        assert_eq!(read(&db, 0, 9), Some(vec![]), "nothing applied");
+        assert_eq!(read(&db, 1, 9), None, "a group that is gone from here");
+        let entries: Vec<_> = (1..=6).map(|i| entry(i, 100)).collect();
+        let mut log = LogStore::open(&GroupState::new(Arc::clone(&db), 1, 0)).unwrap();
+        log.put_entries(&entries).unwrap();
+        applied(&db, entries[4].log_id);
+        let one = calimero_cbor::to_vec(&entries[0]).unwrap().len();
+        assert_eq!(
+            read(&db, 0, usize::MAX),
+            Some(vec![1, 2, 3, 4, 5]),
+            "6 is not applied"
+        );
+        assert_eq!(
+            read(&db, 1, 2 * one),
+            Some(vec![2, 3]),
+            "exactly at the limit"
+        );
+        assert_eq!(read(&db, 1, 2 * one - 1), Some(vec![2]));
+        assert_eq!(read(&db, 1, one - 1), Some(vec![2]), "the first one always");
+        assert_eq!(read(&db, 5, usize::MAX), Some(vec![]));
+        assert_eq!(read(&db, 9, usize::MAX), Some(vec![]));
+
+        log.purge(entries[1].log_id).await.unwrap();
+        assert_eq!(read(&db, 1, usize::MAX), None);
+        assert_eq!(read(&db, 2, usize::MAX), Some(vec![3, 4, 5]));
+        let mut hole = Transaction::default();
+        hole.raw_delete(Column::Log, log_key(1, 4).to_vec());
+        db.write(&hole, true).unwrap();
+        assert_eq!(read(&db, 2, usize::MAX), None);
+    }
+
+    /// The snapshot was installed, and what lay in the log is not purged yet: never applied.
+    #[test]
+    fn a_log_under_a_snapshot_just_installed_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        let log = LogStore::open(&GroupState::new(Arc::clone(&db), 1, 0)).unwrap();
+        let entries: Vec<_> = (1..=6).map(|i| entry(i, 100)).collect();
+        log.put_entries(&entries).unwrap();
+        let newer = LeaderId {
+            term: 2,
+            node_id: 2,
+        };
+        applied(&db, LogId::new(newer, 9));
+        assert_eq!(read(&db, 3, usize::MAX), None);
+        applied(&db, LogId::new(newer, 5));
+        assert_eq!(read(&db, 3, usize::MAX), None);
+        applied(&db, entries[4].log_id);
+        assert_eq!(read(&db, 3, usize::MAX), Some(vec![4, 5]));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_during_cuts_has_no_hole() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        let mut log = LogStore::open(&GroupState::new(Arc::clone(&db), 1, 0)).unwrap();
+        let entries: Vec<_> = (1..=400).map(|i| entry(i, 100)).collect();
+        log.put_entries(&entries).unwrap();
+        applied(&db, entries[399].log_id);
+        let cuts = tokio::spawn(async move {
+            for e in &entries[..300] {
+                log.purge(e.log_id).await.unwrap();
+            }
+        });
+        let (mut whole, mut cut) = (0, 0);
+        while !cuts.is_finished() || cut == 0 {
+            for after in [100, 200, 300] {
+                match read(&db, after, usize::MAX) {
+                    Some(got) => {
+                        assert!(got.into_iter().eq(after + 1..=400));
+                        whole += 1;
+                    }
+                    None => cut += 1,
+                }
+            }
+        }
+        cuts.await.unwrap();
+        assert!(whole > 0);
+        assert_eq!(read(&db, 299, usize::MAX), None);
+        assert!(read(&db, 300, usize::MAX).is_some());
     }
 
     #[tokio::test]

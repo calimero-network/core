@@ -1011,8 +1011,8 @@ pub struct RaftSample {
     pub stopped: bool,
     /// How many times this node tried to restart the group's core.
     pub restarts: u64,
-    /// How many times this node, leading, cut the log past what a follower still needed.
-    pub holds_broken: u64,
+    /// How many times this node cut the log past what was still needed, by who needed it.
+    pub holds_broken: [(&'static str, u64); 3],
 }
 
 /// Read `g`'s Raft metrics; `status` says whether this node counts as its leader.
@@ -1047,7 +1047,7 @@ pub fn raft_sample<M: calimero_log::Machine>(
         snapshot: m.snapshot.map(|l| l.index),
         stopped: status.stopped.is_some(),
         restarts: status.restarts,
-        holds_broken: status.holds_broken,
+        holds_broken: g.holds_broken(),
     }
 }
 
@@ -1148,14 +1148,16 @@ pub fn render_raft(out: &mut String, samples: &[RaftSample]) {
     }
     let _w = writeln!(
         out,
-        "# HELP calimero_group_log_holds_broken_total Times this node, leading the group, cut its log past what a follower still needed because the log outgrew its cap, since the group started here.\n# TYPE calimero_group_log_holds_broken_total counter"
+        "# HELP calimero_group_log_holds_broken_total Times this node cut the group's log past what was still needed, since more was kept than may be, since the group started here, by who needed it: `snapshot` (a follower being sent one), `follower` or `backup`.\n# TYPE calimero_group_log_holds_broken_total counter"
     );
     for s in samples {
-        let _w = writeln!(
-            out,
-            "calimero_group_log_holds_broken_total{{group=\"{}\"}} {}",
-            s.group, s.holds_broken
-        );
+        for (reason, broken) in s.holds_broken {
+            let _w = writeln!(
+                out,
+                "calimero_group_log_holds_broken_total{{group=\"{}\",reason=\"{reason}\"}} {broken}",
+                s.group
+            );
+        }
     }
     family(
         out,
@@ -1389,6 +1391,30 @@ mod tests {
             .flat_map(|r| r.split(".route(").skip(1))
             .filter_map(|r| r.trim_start().strip_prefix('"')?.split('"').next())
             .collect()
+    }
+
+    #[test]
+    fn the_broken_holds_render_by_who_held_the_log() {
+        let mut out = String::new();
+        let sample = RaftSample {
+            group: "7".to_owned(),
+            term: 1,
+            leader: true,
+            apply_lag: 0,
+            quorum_ack_ms: None,
+            follower_lag: Vec::new(),
+            snapshot: None,
+            stopped: false,
+            restarts: 0,
+            holds_broken: [("snapshot", 0), ("follower", 2), ("backup", 1)],
+        };
+        render_raft(&mut out, &[sample]);
+        for (reason, count) in [("snapshot", 0), ("follower", 2), ("backup", 1)] {
+            let line = format!(
+                "calimero_group_log_holds_broken_total{{group=\"7\",reason=\"{reason}\"}} {count}\n"
+            );
+            assert!(out.contains(&line), "{line}{out}");
+        }
     }
 
     #[test]

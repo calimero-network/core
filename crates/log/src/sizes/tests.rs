@@ -1040,6 +1040,96 @@ async fn each_snapshot_being_sent_holds_the_log() {
     engine.shutdown().await;
 }
 
+/// A hold's limit is in bytes: a held log is counted though another group's count has the turn,
+/// kept from its first check on, and cut once it takes more than its limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_log_is_counted_ahead_of_its_turn_and_cut_at_its_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    older_store(dir.path()).await;
+    let engine = Engine::open(1, dir.path(), &KEY, Arc::new(Nowhere), Config::default()).unwrap();
+    let turn = engine.counting.acquire().await.unwrap();
+    engine.hold_log(GROUP, 1);
+    let group = engine.start_group(GROUP, Rows).await.unwrap();
+    until("it leads", || crate::RpcTarget::leads(&*group)).await;
+    until("the log is counted", || {
+        engine.log_bytes(GROUP).unwrap().is_some()
+    })
+    .await;
+    assert_eq!(engine.state_bytes(GROUP).unwrap(), None, "waits its turn");
+    for i in 0..200 {
+        propose(&group, &format!("a={i}")).await;
+    }
+    let last = group.applied();
+    (group.snapshot_through(last, Duration::from_secs(5)).await).unwrap();
+    engine.db.drop_meta(GROUP, STATE_BYTES_META).unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let held = |after| match engine.applied_entries(GROUP, after, usize::MAX).unwrap() {
+        crate::LogRead::Entries(e) => Some(e.len()),
+        crate::LogRead::Cut => None,
+    };
+    assert_eq!(held(1), Some(199 + 3), "all but the first entry");
+    assert_eq!(group.status().holds_broken, 0);
+
+    // As if the entries took more: less than the limit, then twice it.
+    let size: LogBytesAt = engine.db.size_row(GROUP, LOG_BYTES_META).unwrap().unwrap();
+    let grow = |mib: u64| {
+        let bytes = mib << 20;
+        let row = LogBytesAt { bytes, ..size };
+        engine.db.put_meta(GROUP, LOG_BYTES_META, &row).unwrap();
+    };
+    grow(200);
+    until("the check says what is kept", || {
+        engine.backup_holds.kept(GROUP) > 50 << 20
+    })
+    .await;
+    // The first entry is not held: its cut writes the true size again.
+    until("the first entry is cut", || {
+        engine.log_bytes(GROUP).unwrap() < Some(1 << 20)
+    })
+    .await;
+    assert_eq!(held(1), Some(199 + 3));
+    assert_eq!(group.status().holds_broken, 0);
+    grow(512);
+    until("the hold is broken", || held(1).is_none()).await;
+    let reasons = group.holds_broken();
+    assert_eq!(reasons, [("snapshot", 0), ("follower", 0), ("backup", 1)]);
+    let kept = held(group.metrics().purged.unwrap().index).unwrap();
+    assert!((95..=105).contains(&kept), "half of them: {kept}");
+    drop(turn);
+    engine.shutdown().await;
+}
+
+/// The node's checks go on while the count of a held log runs, and keep the log meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_checks_do_not_wait_for_the_count_of_a_held_log() {
+    let dir = tempfile::tempdir().unwrap();
+    older_store(dir.path()).await;
+    let held = HeldCount::at(dir.path());
+    let engine = Engine::open(1, dir.path(), &KEY, Arc::new(Nowhere), Config::default()).unwrap();
+    let turn = engine.counting.acquire().await.unwrap();
+    engine.hold_log(GROUP, 1);
+    let _group = engine.start_group(GROUP, Rows).await.unwrap();
+    until("the count runs", || {
+        crate::testing::build_waiting(dir.path(), GROUP)
+    })
+    .await;
+    engine.backup_holds.note(GROUP, 1);
+    until("another check says what is kept", || {
+        engine.backup_holds.kept(GROUP) == 0
+    })
+    .await;
+    assert_eq!(engine.log_bytes(GROUP).unwrap(), None);
+    drop(held);
+    until("the log is counted", || {
+        engine.log_bytes(GROUP).unwrap().is_some()
+    })
+    .await;
+    let read = engine.applied_entries(GROUP, 1, usize::MAX).unwrap();
+    assert!(matches!(read, crate::LogRead::Entries(e) if !e.is_empty()));
+    drop(turn);
+    engine.shutdown().await;
+}
+
 /// While a size is being counted, a replica snapshots by its entries: no log grows without a
 /// bound. Then a follower does when its log's size asks for it, and a leader waits for a long log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

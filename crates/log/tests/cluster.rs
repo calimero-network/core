@@ -13,9 +13,9 @@ use calimero_log::store::Db;
 use calimero_log::testing::{entry, members, Asked};
 use calimero_log::types::{Entry, LogId, Vote};
 use calimero_log::{
-    BoxFuture, Comparison, Config, Digests, Engine, Group, GroupId, GroupState, LogBudget, Machine,
-    NodeId, PortableRow, Proposal, RpcRequest, RpcResponse, Stage, Staged, StateDigest, StateTx,
-    Transport, WatchReceiver as _, WriteError,
+    BoxFuture, Comparison, Config, Digests, Engine, Group, GroupId, GroupState, LogBudget, LogEnd,
+    Machine, NodeId, PortableRow, Proposal, RpcRequest, RpcResponse, Stage, Staged, StateDigest,
+    StateTx, Transport, WatchReceiver as _, WriteError,
 };
 use openraft::raft::AppendEntriesRequest;
 
@@ -2079,6 +2079,84 @@ async fn digests_at(c: &DiskCluster, index: u64) -> BTreeMap<NodeId, Digests> {
         let _prev = out.insert(*id, g.digests().expect("a disk machine has digests"));
     }
     out
+}
+
+/// Wait until node `id` says the log is committed up to `end`.
+async fn says_committed(c: &DiskCluster, id: NodeId, end: Option<u64>) {
+    let g = &c.groups[&id];
+    let mut said = None;
+    for _ in 0..200 {
+        said = g.log_end().await.committed.map(|l| l.index);
+        if said == end {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("node {id} says {said:?} is committed, not {end:?}");
+}
+
+/// Until it commits an entry of its own term, a leader does not know how far the one before it got.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_leader_a_majority_answers_says_what_is_committed() {
+    let mut c = DiskCluster::new(3).await;
+    let last = c.put("k", "v").await;
+    let _all = digests_at(&c, last).await;
+    let old = c.leader().await;
+    for (id, g) in &c.groups {
+        let end = g.log_end().await;
+        assert_eq!(end.last.unwrap().index, last, "node {id}");
+        let committed = (*id == old).then_some(last);
+        assert_eq!(end.committed.map(|l| l.index), committed, "node {id}");
+    }
+
+    let others: Vec<NodeId> = (1..=3).filter(|id| *id != old).collect();
+    c.net.down.lock().unwrap().extend(&others);
+    says_committed(&c, old, None).await;
+    assert!(c.groups[&old].status().is_leader, "it does not know better");
+    c.net.down.lock().unwrap().clear();
+    says_committed(&c, c.leader().await, Some(last)).await;
+
+    // The next leader's votes and heartbeats are answered, its first entry reaches no one.
+    c.net.behind.lock().unwrap().extend(1..=3);
+    let old = c.leader().await;
+    let _dir = c.stop(old).await;
+    let new = c.leader().await;
+    let g = Arc::clone(&c.groups[&new]);
+    let acked = || {
+        g.quorum_ack_age()
+            .is_some_and(|age| age < Duration::from_millis(config().election_min_ms) / 2)
+    };
+    wait_for("a majority answers the new leader", acked).await;
+    assert_eq!(g.log_end().await.committed, None);
+    c.net.behind.lock().unwrap().clear();
+    let first = g.log_end().await.last.unwrap().index;
+    says_committed(&c, new, Some(first)).await;
+}
+
+/// The voters it asked to vote for another do so at once: they may have, before it hears of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_that_handed_the_lead_on_does_not_say_what_is_committed() {
+    let c = DiskCluster::new(3).await;
+    let last = c.put("k", "v").await;
+    let old = c.leader().await;
+    says_committed(&c, old, Some(last)).await;
+    // The engine sends no such request here, so the lead stays.
+    c.groups[&old].hand_lead_to(old % 3 + 1).await.unwrap();
+    assert_eq!(c.groups[&old].log_end().await.committed, None);
+    assert!(c.groups[&old].status().is_leader);
+}
+
+/// A voter alone is its own majority, whenever it last said so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_alone_says_what_is_committed_however_long_it_is_idle() {
+    let c = DiskCluster::new(1).await;
+    let last = c.put("k", "v").await;
+    tokio::time::sleep(Duration::from_millis(config().election_max_ms)).await;
+    let committed = c.groups[&1].log_end().await.committed;
+    assert_eq!(committed.map(|l| l.index), Some(last));
+
+    c.groups[&1].raft().shutdown().await.unwrap();
+    assert_eq!(c.groups[&1].log_end().await, LogEnd::default());
 }
 
 /// Replicas that applied the same entries hold the same digest at the same
@@ -4745,4 +4823,166 @@ async fn a_node_about_to_stop_takes_no_lead() {
     }
     assert!(c.net.down.lock().unwrap().remove(&next));
     let _ = put(&c, "after", "1").await;
+}
+
+mod held_logs {
+    use calimero_log::LogRead;
+
+    use super::*;
+
+    impl DiskCluster {
+        fn on(&self, id: NodeId) -> Arc<Engine> {
+            Arc::clone(&self.net.engines.read().unwrap()[&id])
+        }
+
+        /// Write until the log of node 1 would take `budgets` more, one check of it at least.
+        async fn fill(&self, budgets: u64) -> u64 {
+            let (mut last, mut written) = (0, 0);
+            while written < SMALL_LOG.min * budgets {
+                last = self.put("n", &"v".repeat(200)).await;
+                written += 200;
+            }
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            last
+        }
+    }
+
+    fn read(engine: &Engine, after: u64) -> Option<Vec<u64>> {
+        match engine.applied_entries(1, after, usize::MAX).unwrap() {
+            LogRead::Entries(e) => Some(e.iter().map(|e| e.log_id.index).collect()),
+            LogRead::Cut => None,
+        }
+    }
+
+    /// Set before the group starts, moved, let go, and gone with the group.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_held_log_stays_readable_until_it_is_let_go() {
+        let mut c = DiskCluster::new(1).await;
+        let first = c.put("n", "first").await;
+        let dir = c.stop(1).await;
+        let engine = Engine::open(
+            1,
+            dir.path(),
+            &KEY,
+            Arc::new(Wire(Arc::clone(&c.net), 1)),
+            config(),
+        )
+        .unwrap();
+        engine.hold_log(1, first);
+        let machine = || DiskKv {
+            state: None,
+            applies: Arc::default(),
+            skew: false,
+        };
+        let group = engine.start_group(1, machine()).await.unwrap();
+        let _prev = c.dirs.insert(1, dir);
+        let _prev = c.groups.insert(1, Arc::clone(&group));
+        let _prev = c
+            .net
+            .engines
+            .write()
+            .unwrap()
+            .insert(1, Arc::clone(&engine));
+
+        let last = c.fill(6).await;
+        let held: Vec<u64> = (first + 1..=last).collect();
+        assert_eq!(read(&engine, first), Some(held));
+        let log = || engine.log_bytes(1).unwrap().unwrap();
+        assert!(log() > SMALL_LOG.min * 4, "{}", log());
+
+        engine.hold_log(1, last - 30);
+        let last = c.fill(2).await;
+        assert_eq!(read(&engine, first), None, "the hold moved on");
+        engine.release_log(1);
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(log() <= SMALL_LOG.min, "{}", log());
+        assert_eq!(read(&engine, last), Some(vec![]));
+        assert_eq!(group.status().holds_broken, 0);
+
+        engine.hold_log(1, 1);
+        engine.remove_group(1).await.unwrap();
+        let group = engine.start_group(1, machine()).await.unwrap();
+        (group.initialize([(1, "node-1".to_owned())].into()))
+            .await
+            .unwrap();
+        let _prev = c.groups.insert(1, group);
+        let _last = c.fill(4).await;
+        assert!(
+            log() <= SMALL_LOG.min,
+            "forgotten with the group: {}",
+            log()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_entry_committed_and_not_applied_is_not_read() {
+        let c = DiskCluster::new(1).await;
+        let first = c.put("n", "first").await;
+        let dir = c.dirs[&1].path().to_owned();
+        calimero_log::testing::hold_apply(&dir, 1);
+        let soon = tokio::time::Instant::now() + Duration::from_millis(500);
+        let late = c.groups[&1].propose(|_, _| Proposal::Append(b"n=late".to_vec()), soon);
+        assert!(late.await.is_err());
+        assert!(c.groups[&1].status().last_log > Some(first));
+        assert_eq!(read(&c.on(1), first), Some(vec![]));
+        calimero_log::testing::release_apply(&dir, 1);
+        assert!(
+            c.groups[&1]
+                .wait_applied(first + 1, Duration::from_secs(5))
+                .await
+        );
+        assert_eq!(read(&c.on(1), first), Some(vec![first + 1]));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn entries_under_a_state_put_in_place_are_not_read() {
+        let c = DiskCluster::new(1).await;
+        let first = c.put("n", "first").await;
+        let last = c.put("n", "last").await;
+        assert_eq!(read(&c.on(1), first), Some(vec![last]));
+        let row = PortableRow::Plain {
+            key: b"n".to_vec(),
+            value: b"restored".to_vec(),
+        };
+        let _rows = c.groups[&1].replace_state_rows(|put| put(row)).unwrap();
+        assert_eq!(read(&c.on(1), first), None);
+        assert_eq!(read(&c.on(1), last), None, "nor is there nothing newer");
+        let next = c.put("n", "next").await;
+        assert_eq!(read(&c.on(1), first), None);
+        assert_eq!(read(&c.on(1), last), None);
+        assert_eq!(read(&c.on(1), next), Some(vec![]));
+        let after = c.put("n", "after").await;
+        assert_eq!(read(&c.on(1), next), Some(vec![after]));
+    }
+
+    /// A follower that was down for long gets the state, and none of the entries before it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn entries_that_came_by_snapshot_are_not_read() {
+        let c = DiskCluster::new(3).await;
+        let first = c.put("n", "first").await;
+        let down = c.leader().await % 3 + 1;
+        assert!(
+            c.groups[&down]
+                .wait_applied(first, Duration::from_secs(5))
+                .await
+        );
+        c.on(down).hold_log(1, first);
+        let _cut = c.net.down.lock().unwrap().insert(down);
+        let last = c.fill(4).await;
+        let _back = c.net.down.lock().unwrap().remove(&down);
+        assert!(
+            c.groups[&down]
+                .wait_applied(last, Duration::from_secs(10))
+                .await
+        );
+        assert!(!c.net.snapshots.lock().unwrap().is_empty());
+        assert_eq!(read(&c.on(down), first), None);
+        let next = c.put("n", "next").await;
+        assert!(
+            c.groups[&down]
+                .wait_applied(next, Duration::from_secs(5))
+                .await
+        );
+        assert_eq!(read(&c.on(down), next - 1), Some(vec![next]));
+    }
 }

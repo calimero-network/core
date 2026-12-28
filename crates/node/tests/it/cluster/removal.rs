@@ -38,7 +38,7 @@ pub(super) fn at(c: &Cluster, id: u64) -> Arc<Node> {
 const BEFORE_REPEATED_REMOVALS: &str = "1.0.4";
 
 /// 3 voters and a learner, and the leader's id.
-async fn three_voters_and_a_learner() -> (Cluster, u64) {
+pub(super) async fn three_voters_and_a_learner() -> (Cluster, u64) {
     three_voters_and_a_learner_at(None).await
 }
 

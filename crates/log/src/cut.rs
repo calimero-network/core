@@ -2,7 +2,8 @@
 //!
 //! Every replica checks its own log ([`crate::snapshot_supervisor`]). One larger than its budget
 //! ([`LogBudget`]) is cut to a little under it, but on the leader not past what a follower still
-//! needs until the log takes [`HELD_BUDGETS`] budgets.
+//! needs until the log takes [`HELD_BUDGETS`] budgets, and nowhere past what a backup
+//! ([`crate::backup_holds`]) still reads until its own limit.
 //!
 //! Spec: [Replication](https://calimero-network.github.io/core/protocol/replication/#state-restarts-and-snapshots)
 
@@ -49,6 +50,11 @@ impl Default for LogBudget {
 impl LogBudget {
     fn of(self, state_bytes: u64) -> u64 {
         (state_bytes / STATE_PER_LOG).clamp(self.min, self.max)
+    }
+
+    /// The log bytes up to which a follower's needs are honoured.
+    pub(crate) fn held(self, state_bytes: u64) -> u64 {
+        self.of(state_bytes).saturating_mul(HELD_BUDGETS)
     }
 }
 
@@ -100,22 +106,53 @@ fn scale(n: u64, part: u64, whole: u64) -> u64 {
     u64::try_from(scaled).unwrap_or(u64::MAX)
 }
 
-/// The entries from `after` on are still needed, and by whom.
+/// Who still needs entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reason {
+    /// A follower that is being sent a snapshot.
+    Snapshot,
+    Follower,
+    Backup,
+}
+
+impl Reason {
+    pub(crate) const ALL: [Self; 3] = [Self::Snapshot, Self::Follower, Self::Backup];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Snapshot => "snapshot",
+            Self::Follower => "follower",
+            Self::Backup => "backup",
+        }
+    }
+}
+
+/// The entries after `after` are still needed, which counts until the log takes `most` bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Hold {
     pub after: u64,
     /// Stays where it is until it ends, as a file being sent does.
     pub fixed: bool,
-    pub why: &'static str,
+    pub most: u64,
+    pub reason: Reason,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl Hold {
+    /// The furthest cut it allows.
+    fn allows(self, log: Extent) -> u64 {
+        self.after.max(log.leaving(self.most))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Cut {
     pub through: u64,
     /// The last snapshot is too old to bring the log under its budget: take one first.
     pub snapshot: bool,
-    /// The hold this cut goes past, since the log outgrew it.
-    pub broken: Option<Hold>,
+    /// The holds this cut goes past, since the log outgrew them.
+    pub broken: Vec<Hold>,
+    /// The bytes kept for a backup alone.
+    pub for_backup: u64,
 }
 
 /// The cut `log` needs now, if any. openraft cuts no further than `covered`, its last snapshot.
@@ -137,19 +174,28 @@ pub(crate) fn decide(
     // One already cut past needs a snapshot whatever is kept now.
     let holds = holds.into_iter().filter(|h| h.after >= log.purged);
     let holds: Vec<Hold> = holds.collect();
-    let hold = holds.iter().min_by_key(|h| h.after).copied();
-    let through = hold.map_or(wanted, |h| {
-        let most = log.leaving(budget.saturating_mul(HELD_BUDGETS));
-        wanted.min(h.after.max(most))
-    });
     // What is before a file goes first: large entries there would pass for ones after it.
     let ahead = holds.iter().filter(|h| h.fixed && h.after > log.purged);
-    let through = ahead.map(|h| h.after).fold(through, u64::min);
+    let bounded = ahead.map(|h| h.after).fold(wanted, u64::min);
+    let (backup, others): (Vec<_>, Vec<_>) =
+        holds.into_iter().partition(|h| h.reason == Reason::Backup);
+    let lowest = |from: u64, holds: &[Hold]| holds.iter().fold(from, |at, h| at.min(h.allows(log)));
+    let without = lowest(bounded, &others);
+    let through = lowest(without, &backup);
+    // Before a file the backup keeps the file's hold from ever ending too: all after counts for it.
+    let kept = if through < without {
+        lowest(wanted, &others) - through
+    } else {
+        0
+    };
     let cut = through.min(covered);
+    let broken = others.into_iter().chain(backup);
     Some(Cut {
         through: cut,
-        snapshot: through > covered && log.applied_after(covered) > budget.max(file_bytes),
-        broken: hold.filter(|h| h.after < cut),
+        // As if a backup held nothing, by the average entry, which it may make larger.
+        snapshot: without > covered && log.applied_after(covered) > budget.max(file_bytes),
+        broken: broken.filter(|h| h.after < cut).collect(),
+        for_backup: scale(log.bytes, kept, log.entries()),
     })
 }
 
@@ -175,13 +221,18 @@ pub(crate) fn is_long_after(log: Extent, state_bytes: u64, index: u64, budget: L
     log.applied_after(index) > budget.of(state_bytes).saturating_mul(HELD_BUDGETS)
 }
 
-/// [`decide`] while a size is not known.
-pub(crate) fn decide_uncounted(purged: u64, covered: u64) -> Option<Cut> {
-    let through = covered.saturating_sub(UNCOUNTED_KEPT);
-    (through > purged).then_some(Cut {
+/// [`decide`] while a size is not known: the state's, or that of `log`, which then says 0. Of the
+/// holds only a `backup`'s counts, which needs the log's.
+pub(crate) fn decide_uncounted(log: Extent, covered: u64, backup: Option<Hold>) -> Option<Cut> {
+    let wanted = covered.saturating_sub(UNCOUNTED_KEPT);
+    let backup = backup.filter(|h| h.after >= log.purged);
+    let through = backup.map_or(wanted, |h| wanted.min(h.allows(log)));
+    let for_backup = scale(log.bytes, wanted - through, log.entries());
+    (through > log.purged || for_backup > 0).then(|| Cut {
         through,
         snapshot: false,
-        broken: None,
+        broken: backup.into_iter().filter(|h| h.after < through).collect(),
+        for_backup,
     })
 }
 
@@ -224,21 +275,62 @@ mod tests {
         }
     }
 
-    fn hold(after: u64, fixed: bool) -> Hold {
-        let why = "a test";
-        Hold { after, fixed, why }
+    #[derive(Debug, PartialEq)]
+    struct Seen {
+        through: u64,
+        snapshot: bool,
+        broken: Option<Hold>,
     }
 
-    fn cut(log: Extent, state_mib: u64, covered: u64, holds: &[u64]) -> Option<Cut> {
-        let holds = holds.iter().map(|&after| hold(after, false));
-        decide(
-            log,
-            state_mib * MIB,
-            0,
-            covered,
-            LogBudget::default(),
-            holds,
-        )
+    /// [`super::decide`] without a backup's hold, and the lowest hold it breaks.
+    fn decide(
+        log: Extent,
+        state_bytes: u64,
+        file_bytes: u64,
+        covered: u64,
+        budget: LogBudget,
+        holds: impl IntoIterator<Item = Hold>,
+    ) -> Option<Seen> {
+        let cut = super::decide(log, state_bytes, file_bytes, covered, budget, holds)?;
+        assert_eq!(cut.for_backup, 0);
+        Some(Seen {
+            through: cut.through,
+            snapshot: cut.snapshot,
+            broken: cut.broken.into_iter().min_by_key(|h| h.after),
+        })
+    }
+
+    /// A follower's of a state of nothing, or of a `fixed` file being sent.
+    fn hold(after: u64, fixed: bool) -> Hold {
+        Hold {
+            after,
+            fixed,
+            most: LogBudget::default().held(0),
+            reason: if fixed {
+                Reason::Snapshot
+            } else {
+                Reason::Follower
+            },
+        }
+    }
+
+    fn cut(log: Extent, state_mib: u64, covered: u64, holds: &[u64]) -> Option<Seen> {
+        let budget = LogBudget::default();
+        let most = budget.held(state_mib * MIB);
+        let holds = holds.iter().map(|&after| Hold {
+            most,
+            ..hold(after, false)
+        });
+        decide(log, state_mib * MIB, 0, covered, budget, holds)
+    }
+
+    fn backup(after: u64) -> Hold {
+        Hold {
+            after,
+            fixed: false,
+            most: 256 * MIB,
+            reason: Reason::Backup,
+        }
     }
 
     #[test]
@@ -343,6 +435,150 @@ mod tests {
         assert_eq!([from(100, 979), from(100, 900)], [0, 0]);
         assert_eq!(from(100, 899), 980);
         assert_eq!([from(0, 996), from(0, 995)], [0, 996], "a budget at least");
+    }
+
+    #[test]
+    fn each_hold_counts_up_to_its_own_limit() {
+        let follower = hold(300, false);
+        let both = |log| {
+            super::decide(
+                log,
+                0,
+                0,
+                log.applied,
+                LogBudget::default(),
+                [follower, backup(400)],
+            )
+        };
+        // The follower's is broken by a log of 16 MiB, and the cut stops at the other.
+        let c = both(log(100, 1100, 16)).unwrap();
+        assert_eq!((c.through, c.broken), (400, vec![follower]));
+        assert_eq!(
+            c.for_backup,
+            scale(16 * MIB, 200, 1000),
+            "to 600 without it"
+        );
+        let c = both(log(100, 1100, 512)).unwrap();
+        assert_eq!((c.through, c.broken), (600, vec![follower, backup(400)]));
+    }
+
+    #[test]
+    fn beside_a_file_being_sent_a_backup_counts_only_what_it_keeps_itself() {
+        let cut = |mib, from| {
+            let holds = [hold(300, true), backup(from)];
+            let log = log(100, 1100, mib);
+            let c = super::decide(log, 0, 0, 1100, LogBudget::default(), holds).unwrap();
+            assert_eq!(c.broken, vec![]);
+            (c.through, c.for_backup)
+        };
+        let kept = |mib, to: u64| (150, scale(mib * MIB, to - 150, 1000));
+        assert_eq!(cut(8, 150), kept(8, 300), "to 300 without it");
+        // Past two budgets the file's hold would have ended without the backup's.
+        assert_eq!(cut(40, 150), kept(40, 900), "to 900 without it");
+        for mib in [8, 40] {
+            assert_eq!(cut(mib, 400), (300, 0), "a file before it: {mib} MiB");
+        }
+    }
+
+    #[test]
+    fn a_backups_hold_puts_no_snapshot_off() {
+        for (covered, asked) in [(400, true), (600, false)] {
+            let c = super::decide(
+                log(0, 1000, 8),
+                0,
+                0,
+                covered,
+                LogBudget::default(),
+                [backup(100)],
+            )
+            .unwrap();
+            assert_eq!((c.through, c.snapshot), (100, asked), "after {covered}");
+        }
+    }
+
+    #[test]
+    fn a_backup_holds_the_log_of_a_small_app_up_to_256_mib() {
+        let held = |mib| {
+            super::decide(
+                log(100, 1100, mib),
+                0,
+                0,
+                1100,
+                LogBudget::default(),
+                [backup(100)],
+            )
+        };
+        let c = held(8).unwrap();
+        assert_eq!((c.through, c.broken), (100, vec![]));
+        let c = held(257).unwrap();
+        assert_eq!((c.through, c.broken), (104, vec![backup(100)]));
+    }
+
+    /// Whatever the state takes, its size known or not: the log is kept up to the limit, and
+    /// a check takes back what it grew past it.
+    #[test]
+    fn a_held_log_never_outgrows_its_hold() {
+        const PER_MIB: u64 = 8;
+        for (state_mib, most) in [(None, 256), (Some(0), 256), (Some(10_000), 512)] {
+            let budget = LogBudget::default();
+            let hold = Hold {
+                most: budget.held(state_mib.unwrap_or(0) * MIB).max(256 * MIB),
+                ..backup(1)
+            };
+            let (mut log, mut covered, mut largest) = (log(0, 0, 0), 0, 0);
+            for _ in 0..3 * most {
+                log.applied += PER_MIB;
+                log.last = log.applied;
+                log.bytes += MIB;
+                largest = largest.max(log.bytes);
+                let cut = match state_mib {
+                    Some(mib) => super::decide(log, mib * MIB, 0, covered, budget, [hold]),
+                    None => decide_uncounted(log, covered, Some(hold)),
+                };
+                // The state's rows are counted by nobody here: snapshots come by the entries.
+                if state_mib.is_none() || cut.as_ref().is_some_and(|c| c.snapshot) {
+                    covered = log.applied;
+                }
+                let through = cut.map_or(0, |c| c.through).max(log.purged);
+                log.bytes -= (through - log.purged) * MIB / PER_MIB;
+                log.purged = through;
+            }
+            assert!(
+                (most * MIB..=(most + 2) * MIB).contains(&largest),
+                "{state_mib:?}: {largest}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_log_not_counted_yet_is_kept_for_a_backup() {
+        let cut = |mib: Option<u64>, hold| {
+            let c = decide_uncounted(log(100, 1100, mib.unwrap_or(0)), 1000, hold)?;
+            Some((c.through, c.broken.len(), c.for_backup))
+        };
+        assert_eq!(cut(None, None), Some((900, 0, 0)));
+        assert_eq!(cut(None, Some(backup(300))), Some((300, 0, 0)));
+        assert_eq!(cut(None, Some(backup(100))), None);
+        assert_eq!(
+            cut(None, Some(backup(99))),
+            Some((900, 0, 0)),
+            "cut past before"
+        );
+        let half = Some((100, 0, 80 * MIB));
+        assert_eq!(
+            cut(Some(100), Some(backup(100))),
+            half,
+            "800 of 1000 entries"
+        );
+        assert_eq!(
+            cut(Some(512), Some(backup(300))),
+            Some((600, 1, 153 * MIB + 629_145))
+        );
+        let low = Hold {
+            most: 0,
+            ..backup(300)
+        };
+        assert_eq!(cut(None, Some(low)), Some((900, 1, 0)));
     }
 
     #[test]
