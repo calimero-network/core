@@ -200,7 +200,7 @@ impl Node {
     }
 
     /// [`Self::every_groups_digests`] of one group.
-    fn group_digests(&self, group: GroupId) -> Option<GroupDigests> {
+    pub(super) fn group_digests(&self, group: GroupId) -> Option<GroupDigests> {
         if let Some(g) = self.app_group(group) {
             return Some((g.status(), app_digests(&g)));
         }
@@ -246,10 +246,14 @@ impl Node {
             if !member(&status) {
                 return None;
             }
-            match ask.after.get(&group) {
+            let heard = match ask.after.get(&group) {
                 Some(after) => self.heard_here(group, *after).await,
                 None => digests.map(|d| Heard::only(self.config.node_id, d)),
-            }
+            };
+            #[cfg(feature = "testing")]
+            let heard =
+                heard.and_then(|h| crate::testing::told_digests(&self.config.public_url, h));
+            heard
         };
         let said = futures_util::stream::iter(ask.groups.iter().copied())
             .map(heard)
@@ -343,6 +347,7 @@ impl Node {
                 _ => {}
             }
         }
+        self.tend_differences(&compared).await;
         compared
     }
 }

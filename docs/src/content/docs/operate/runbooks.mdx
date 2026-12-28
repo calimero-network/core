@@ -326,6 +326,51 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   does not change it afterwards. A manifest appears just before its snapshot and is
   final once that is there: copy a manifest only then, and the two together.
 
+### Packs of entries
+
+With `--backup-upload-state` and `--backup-upload-url` a node writes each app's log entries every
+minute instead of its state ([Pieces](/protocol/operator/#pieces)). `backup.reason` of an app in `ops
+status` then says what is wrong, beside the reasons above:
+
+- `failed`: the app could not be read, or no pack could be written three times in a row (log line `no
+  pack of the apps' entries could be written`). Look for a full or read-only disk. The entries wait in
+  the log and go into the next pack.
+- `gap`: the node has no full copy that the app's packs go on from. It has just begun to write for the
+  app, or entries left the log before they were in a pack, or the copy went from the directory.
+  The node writes one at once (10 minutes after one went), and minutes from then on can be built from its files; those in the gap cannot.
+  A new app, a restored one and one with a new leader say so for a minute or two.
+  Where it stays, look for `a full copy was not written` in the log.
+- `differs`: the replicas have different states ([A replica's state differs](#a-replicas-state-differs)).
+- `notProven`: for 10 minutes no majority of the app's voters confirmed a state, or this node could not
+  catch up with the system group. Or for two minutes no majority said where the app's log ends, and
+  its newest minutes cannot be built. Look for voters that are down or far behind.
+- `lowDisk`: less than 15 % of the backup directory's disk is free, and no entries are written for any
+  app (`calimero_backup_pieces_stopped` is 1), or a full copy that is due would leave less than 5 %.
+  See that the program that takes the files away runs, or make room. Until then an app's
+  minutes can be built only up to about two after its last pack or full copy. If the log was cut meanwhile, a `gap` follows.
+
+`backups.pieces` of `ops status` (and the metric `calimero_backup_pieces_on`) says whether the node writes
+packs. One that still writes whole states takes far more storage.
+`backups.piecesFault` says why it does, and the log warns once (`apps are backed up as whole states`):
+
+- `noUploader`: one of the two settings is missing.
+- `otherUrl`: the state file's `url` is not `--backup-upload-url` to the letter. The setting is the address
+  the program gets its upload links from, not the bucket's.
+- `uploaderSilent`: the state file does not read, is not of format 1, or its `answeredAt` is older than 7
+  days or in the future.
+- `clusterVersion`: a node of the cluster runs an older release.
+
+A node that has begun with packs goes on with them whatever `piecesFault` says, and warns once too (`the
+packs of the apps' entries are not known to be taken away`).
+
+Once the state file's `answeredAt` is more than an hour old, or `piecesFault` names the program, the node
+begins no full copy until the program is answered again, except for an app that has none its packs go on from.
+Packs are written down to 15 % of free disk, so nothing is lost before that, but a restore replays more.
+
+The node looks every minute whether each app's newest full copy is there in its full size, and writes
+another when it is not. Damage that keeps the size shows only when the copy is read: a build or a
+restore refuses the copy, and the next one is written when it is due.
+
 ### Schedule, RPO and RTO
 
 - **RPO** (what a restore loses) is the time since the backup restored, at
@@ -398,7 +443,8 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    release reads its format (`409 UNKNOWN_BACKUP_FORMAT`), a `merod` no newer
    than this node's wrote it (`409 BACKUP_FROM_NEWER_RELEASE`), the bundle its
    state runs is still installed (`409 BUNDLE_GONE`: install that release
-   again), and every node runs this release (`409 UPGRADE_PENDING`).
+   again), and every node runs this
+   release (`409 UPGRADE_PENDING`).
 
 4. The node puts every segment the backup's files list in its own store, from
    `segments/` beside the backup, else from the nodes hosting the app now, so any node that holds the backup can
@@ -408,6 +454,8 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    usable answer, send the restore again. Bytes that are lost for good get that answer too
    as long as a node that will not come back is still registered: remove that node, or
    choose an older backup by name).
+   Then its data disk must have room for the restored state (`409 NO_DISK_SPACE`): nothing was logged or
+   changed, so free some and send the restore again, or restore on another node.
 
 5. The node reads the app's present secret values, before the app moves and once
    more after: the app keeps them. If the answer has `secretsAsOf`, the second read
@@ -442,6 +490,7 @@ On a node with an uploader, look first whether the backup is still in the direct
 timed out, a clean-up may have come before the restore was known here. Bring it back from the uploads.
 Without a name it takes the same backup again, on a node that holds it; name another
 (`--backup <name>`) to restore from that one.
+The state the app had before the restore is dropped on every node, also while the new group is not filled yet: keep the backup until the restore has ended.
 One move or restore of an app runs at a time (`409 MOVE_IN_PROGRESS`).
 If the restore waits for a node that does not come back,
 [move the app](#move-an-apps-replicas) onto running nodes, the seed among them:
@@ -473,6 +522,54 @@ the same cluster opens it, whatever its release; the operator holding the
 files reads nothing in them. What the operator can do is choose which
 backup an app goes back to: a restore is a rollback of the app's data, which
 is why it needs the operator's signature, and why the log records it.
+
+### Restore the state of a minute
+
+Where the backup directory holds full copies of an app and packs of its log, an app goes back to a
+minute between two backups: a node builds that state, then restores it
+([The state of a minute](/protocol/operator/#the-state-of-a-minute)). The node that leads an app writes them
+once its uploader works ([Packs of entries](#packs-of-entries)). Without them a build answers
+`404 BACKUP_NOT_FOUND`, that there is nothing to build from: restore a snapshot there, as above.
+
+<Steps>
+
+1. Put the app's directory with `segments/`, and `pieces/`, into the `--backup-dir` of a node that holds
+   app replicas and has memory free for about twice the app's state. Leave out what in `segments/`
+   starts with a dot: those are the notes of the node that wrote them.
+
+2. Build it on that node. The app runs on meanwhile:
+
+   ```bash
+   meroctl ops build <app> --minute 2026-12-24T18:30:00Z
+   ```
+
+   First look at `asOf`: the state holds everything up to that second. At the end of the minute it is
+   the whole minute. Before that, what came after `asOf` may be missing, and where `asOf` is before the
+   minute begins, the state may hold nothing of the minute itself: the pack of that minute was not at
+   hand, or did not read (`unread`). `laterIndex` names an entry the app had by then and the state
+   lacks. Add the missing packs and build again, or take the state as it is. `meroctl` says the same in
+   words, and again when you restore the state.
+
+   `namedUntil` says up to when each node's packs tell of the app. Where that is long before
+   `newestMinute`, look for the later packs that name the app before you rely on `proven`.
+
+   `at` is when the last entry the state holds was applied. Where `holeAfter` is true, entries
+   after it are missing. Where a voter is not in `packsFrom`, its pack of that minute was not at hand,
+   and the minute may have gone on past the last entry: add that pack and build again. A refusal names the nearest minutes to be had.
+
+3. Restore it on the same node, within 24 hours:
+
+   ```bash
+   meroctl --operator-key-file operator.key ops restore <app> --built <name>
+   ```
+
+   A name that ends in `-unproven.snap` is of a state the replicas are not known to have agreed on, and
+   needs `--unproven` in both commands. If the restore stops half way, send it again with the same name.
+
+4. Take the full copies out of the directory again once the app is restored: while one lies there, the
+   node calls the app's backup `unreadable` and deletes no backup or segment of the app.
+
+</Steps>
 
 ## Found a cluster again from its backups
 
@@ -1166,19 +1263,93 @@ than the leader at the same log index: it applied an entry differently, or a
 row changed on its disk outside the log. The replicas still serve; the one that
 differs answers reads from its own state.
 
+The difference is also recorded in the cluster's root group and stays open, though
+the replicas agree again, until you decide on it. `calimero_apps_differing` counts
+the open ones on every node, and this lists them, with the index, which nodes
+agreed there and who reported it:
+
+```bash
+meroctl ops differences
+```
+
 1. Find which side is wrong: with three replicas, the two that agree hold the
    group's state (`calimero_group_diverged` names only the peers that differ
    from the leader; if it names both followers, the leader is the odd one out).
-2. Move the app off the replica that differs (`ops move`, [Move an app's
+2. Name a replica that was right, by its node id:
+
+   ```bash
+   meroctl ops digest-difference <app> --right 1
+   ```
+
+   It shows the index and each side's nodes and asks before it signs with the
+   operator's key; a script passes `--yes`. Where the app differed at more than one
+   index, name one with `--index` and decide on each. `409 DIFFERENCE_CHANGED`
+   means that a report added to it since you looked: look again.
+
+   The answer lists the replicas to `replace`. It
+   proves nothing (`proven` is `false`) and changes no replica: a state counts as
+   proven by a majority of the voters' digests, not by this decision, and the
+   wrong replicas answer from their own state until the next steps are done. They
+   are not reported again as a new difference; another replica that differs is, and
+   so is one of them after it left the app or agreed again. Where no node is named
+   under `confirmed`, only the nodes that reported the difference say that it was
+   there: a decision closes it, and if a replica still differs it is shown again, and
+   so after each decision, until you move the app off that replica (step 3). Below cluster version
+   1.0.16 no difference is recorded and this answers `409 FEATURE_NOT_ACTIVE`; the
+   steps below work without it.
+3. Move the app off the replica that differs (`ops move`, [Move an app's
    replicas](#move-an-apps-replicas)) to a healthy node: the new replica starts
    from a snapshot of the leader, and the old one drops the group.
-3. If the leader is the one that differs, transfer leadership away first (stop
+4. If the leader is the one that differs, transfer leadership away first (stop
    it briefly, or move its replica), then move it.
-4. Keep the replica's data directory for the bug report before reusing the
+5. Keep the replica's data directory for the bug report before reusing the
    node: `merod inspect` on a stopped copy shows the group's applied index.
 
-The series goes away once a comparison agrees again (after the move, the peer
-is no longer a replica and is no longer compared).
+**No replica was right**, or the app was moved off every node that was
+(`409 RIGHT_SIDE_LEFT`): [restore the app](#restore-an-app) from a backup made
+before the index shown, which puts it into a new group. Then close the old group's
+record. `--none-right` before the restore answers `409 STILL_IN_GROUP`.
+
+Before you close it after any undo or restore, find out which replica the present state came from.
+If that was the wrong one, restore again, from a minute that is proven.
+Until you decide, no backup of the app counts as proven and `ops status` says `differs`, also when the restored
+state is from before the difference; `ops differences` names the earlier group:
+
+```bash
+meroctl ops digest-difference <app> --none-right
+```
+
+A record marked `full` differed more often than it shows; `fullBy` names the nodes that said so.
+While the app runs on the group, decide on each difference it shows, move the app off the
+replicas that were wrong, and then sign the rest off with the same command.
+What still differs is reported again.
+
+**An earlier group of the app**, which it left by a move, a restore or an undo, is decided on
+in the same way, with `--right` or `--none-right`, and `--raft` where more than one group has a
+difference. An item with `logged: false` and `current: false` is only on the node it names
+(`node`): root does not know that the app ran on that group. Close it there, with its `group` as `--raft`:
+
+```bash
+meroctl --node https://node-1.example.cloud ops digest-difference <app> --none-right --raft 42
+```
+
+The `calimero_group_diverged` series goes away once a comparison agrees again
+(after the move, the peer is no longer a replica and is no longer compared). The
+recorded difference goes only with your decision, or when the app is deleted.
+
+### An app is not compared
+
+`calimero_apps_not_compared` above `0`: the node leads apps whose state it could not
+compare with every other voter's for over an hour. Until it did, nobody can say
+that their replicas do not differ. `meroctl ops differences` names each app under
+`notCompared`, with its leader, since when, and the missing node and why:
+
+- `noDigests`: the node is down, cannot be reached, or has no whole copy of the
+  app. Bring it back, or move the app off it ([Move an app's
+  replicas](#move-an-apps-replicas)).
+- `notComparable`: the node lags too far, or its release makes digests of another
+  kind than the leader's. The second is normal during a roll to such a release and
+  ends with it.
 
 ## A group stays stopped
 

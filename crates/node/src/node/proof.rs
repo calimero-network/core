@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
+use std::ops::RangeInclusive;
 
+use calimero_log::digest::{DIGEST_EVERY, DIGEST_KEPT_MOST};
 use calimero_log::types::LogId;
 use calimero_log::{DigestAt, GroupId, NodeId, StateDigest};
 use futures_util::StreamExt;
@@ -29,6 +31,10 @@ pub struct Proof {
     /// The voters its node knew when it asked: one set, or both during a change of members, and
     /// then a majority of each has to agree. A single voter has nobody to agree with.
     pub voters: Vec<BTreeSet<NodeId>>,
+    /// The operator's last decision on a difference between the replicas that its node knew of when
+    /// it asked, as [`Doubt::decided_at`](crate::backup::pack::Doubt::decided_at).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<u64>,
 }
 
 /// Whether `nodes` hold more than half of every set of `voters`. Who is no voter does not count.
@@ -62,6 +68,42 @@ pub fn prove(
     others: &BTreeMap<NodeId, Heard>,
     voters: &[BTreeSet<NodeId>],
 ) -> Outcome {
+    prove_within(own, others, voters, own.proven, &(0..=u64::MAX))
+}
+
+/// [`prove`] of the state a full copy has at `at`: at that index, or, as replicas record a digest
+/// every [`DIGEST_EVERY`] entries alone, on both sides of it, and then the latest after it.
+fn prove_copy(
+    own: &Heard,
+    others: &BTreeMap<NodeId, Heard>,
+    voters: &[BTreeSet<NodeId>],
+    at: u64,
+) -> Outcome {
+    // A replica that took its state over after `at` may repeat what the copy says.
+    let proven = own.proven.map(|p| p.min(at));
+    let within = |range| prove_within(own, others, voters, proven, &range);
+    let here = within(at..=at);
+    if here != Outcome::NotYet {
+        return here;
+    }
+    // Every replica began with the same state: none.
+    let begins = at < DIGEST_EVERY;
+    let before = || within(at.saturating_sub(DIGEST_EVERY)..=at.saturating_sub(1));
+    if !begins && !matches!(before(), Outcome::Proven(_)) {
+        return Outcome::NotYet;
+    }
+    within(at + 1..=at.saturating_add(DIGEST_EVERY))
+}
+
+/// [`prove`] of a state at an index in `range` alone, `own`'s taken as last proven at `proven`; a
+/// difference counts wherever it is.
+fn prove_within(
+    own: &Heard,
+    others: &BTreeMap<NodeId, Heard>,
+    voters: &[BTreeSet<NodeId>],
+    proven: Option<u64>,
+    range: &RangeInclusive<u64>,
+) -> Outcome {
     let everyone: BTreeSet<NodeId> = voters.iter().flatten().copied().collect();
     let version = own.digests.version;
     let heard: BTreeMap<NodeId, &Heard> = (others.iter().map(|(node, h)| (*node, h)))
@@ -87,9 +129,12 @@ pub fn prove(
     }
     let counts = |node: &NodeId| {
         let installed = heard[node].digests.installed;
-        installed.is_some_and(|at| at <= own.proven.unwrap_or(0))
+        installed.is_some_and(|at| at <= proven.unwrap_or(0))
     };
-    for (index, digests) in by_index.into_iter().rev() {
+    let in_range = by_index
+        .into_iter()
+        .filter(|(index, _)| range.contains(index));
+    for (index, digests) in in_range.rev() {
         let Some(digest) = digests.get(&own.node).copied() else {
             continue;
         };
@@ -103,31 +148,39 @@ pub fn prove(
                 digest_version: version,
                 agreed,
                 voters: voters.to_vec(),
+                decided_at: None,
             });
         }
     }
     Outcome::NotYet
 }
 
-/// The last committed entry: a leader's word, else an applied entry that a majority of the voters
-/// have last in their logs, since any committed later would be in the log of one of them. The voters
-/// are those in the logs that end there: the asker may not know of a later change.
+/// The last committed entry: this node's own word as the leader, else another's or an applied entry,
+/// if a majority of the voters have it in their logs, since any committed later would be in the log
+/// of one of them. The voters are those the asker knows and those in the logs that reach there: the
+/// asker may not know of a later change.
 fn end_of(own: &Heard, others: &BTreeMap<NodeId, Heard>) -> Option<LogId> {
+    if own.committed.is_some() {
+        return own.committed;
+    }
     let heard: BTreeMap<NodeId, &Heard> = (others.iter().map(|(node, h)| (*node, h)))
         .chain([(own.node, own)])
         .collect();
-    if let Some(end) = heard.values().filter_map(|h| h.committed).max() {
+    let majority_has = |reaches: &dyn Fn(LogId) -> bool| {
+        let there = || heard.iter().filter(|(_, h)| h.last.is_some_and(reaches));
+        let nodes = there().map(|(node, _)| *node).collect();
+        majority(&own.voters, &nodes) && there().all(|(_, h)| majority(&h.voters, &nodes))
+    };
+    let claimed = heard.values().filter_map(|h| h.committed);
+    let claimed = claimed.filter(|end| majority_has(&|last| last >= *end));
+    if let Some(end) = claimed.max() {
         return Some(end);
     }
-    let applied = heard.values().filter_map(|h| {
+    let mut applied = heard.values().filter_map(|h| {
         let last = h.last?;
         (h.digests.applied.index == last.index).then_some(last)
     });
-    applied.into_iter().find(|end| {
-        let there = || heard.iter().filter(|(_, h)| h.last == Some(*end));
-        let nodes = there().map(|(node, _)| *node).collect();
-        there().all(|(_, h)| majority(&h.voters, &nodes))
-    })
+    applied.find(|end| majority_has(&|last| last == *end))
 }
 
 /// Which of `wanted` to ask each voter but `me` for, as `own` names them: from any one on, so that a
@@ -161,7 +214,8 @@ fn not_led(own: &BTreeMap<GroupId, Heard>, groups: &[GroupId]) -> Vec<(GroupId, 
 }
 
 /// Ask one voter for `groups`, in their order, each with the index after which its digests are
-/// wanted, until it has said all, `post` answers `None` or it is `until`.
+/// wanted, until it has said all, `post` answers `None` or it is `until`. What it says of a group
+/// with more digests than a node keeps is left out.
 async fn ask_all<F: Future<Output = Option<DigestsAnswer>>>(
     groups: Vec<(GroupId, u64)>,
     until: Instant,
@@ -185,7 +239,9 @@ async fn ask_all<F: Future<Output = Option<DigestsAnswer>>>(
         }
         left.retain(|(g, _)| !after.contains_key(g) || answer.rest.contains(g));
         let asked = answer.groups.into_iter();
-        heard.extend(asked.filter(|(g, _)| after.contains_key(g)));
+        heard.extend(asked.filter(|(g, h)| {
+            after.contains_key(g) && h.digests.recorded.len() <= DIGEST_KEPT_MOST
+        }));
     }
     heard
 }
@@ -214,12 +270,36 @@ impl Node {
         groups.iter().map(outcome).collect()
     }
 
+    /// Whether the full copy each of `groups` has at an index is proven ([`prove_copy`]).
+    pub(super) async fn prove_copies_at(
+        &self,
+        groups: &[(GroupId, u64)],
+    ) -> BTreeMap<GroupId, Outcome> {
+        let from = |at: u64| at.saturating_sub(DIGEST_EVERY + 1);
+        let wanted: Vec<_> = (groups.iter().map(|(g, at)| (*g, from(*at)))).collect();
+        let own = self.heard_here_of(&wanted).await;
+        let heard = self.ask_voters(&own, &wanted).await;
+        let none = BTreeMap::new();
+        let outcome = |(group, at): &(GroupId, u64)| {
+            let own = own.get(group)?;
+            let others = heard.get(group).unwrap_or(&none);
+            Some((*group, prove_copy(own, others, &own.voters, *at)))
+        };
+        groups.iter().filter_map(outcome).collect()
+    }
+
     /// The last committed entry of each of `groups`, `None` where no majority says it. No quiet
     /// group is woken for it.
     pub async fn ends_of(&self, groups: &[GroupId]) -> BTreeMap<GroupId, Option<LogId>> {
+        #[cfg(feature = "testing")]
+        crate::testing::wait_at_ends(&self.config.data_dir, crate::testing::EndsAsked::Before)
+            .await;
         let wanted: Vec<_> = groups.iter().map(|g| (*g, u64::MAX)).collect();
         let own = self.heard_here_of(&wanted).await;
         let heard = self.ask_voters(&own, &not_led(&own, groups)).await;
+        #[cfg(feature = "testing")]
+        crate::testing::wait_at_ends(&self.config.data_dir, crate::testing::EndsAsked::Answered)
+            .await;
         let none = BTreeMap::new();
         let end = |g: &GroupId| end_of(own.get(g)?, heard.get(g).unwrap_or(&none));
         groups.iter().map(|g| (*g, end(g))).collect()

@@ -323,6 +323,7 @@ async fn org_get(
     // Its settings, whatever they are: the state leaves a default out.
     v["allowGuests"] = json!(o.allow_guests);
     v["allowPublicLinks"] = json!(o.allow_public_links);
+    v["allowEmbedding"] = json!(o.allow_embedding);
     v["egressOff"] = json!(o.egress_off);
     for field in ["members", "capabilities", "memberMetadata"] {
         if let Some(m) = v.get_mut(field).and_then(Value::as_object_mut) {
@@ -1393,9 +1394,10 @@ pub(super) struct OrgSettingsBody {
     confirm: Option<ConfirmBody>,
 }
 
-/// Change the organization's settings (`allowGuests`): its owner or an admin, with a
-/// passkey over `org:<org> / __set_org_settings / settings` (`412` first). `404` to anyone
-/// outside it, `403` to a member below admin, `400` for no setting.
+/// Change the organization's settings (`allowGuests`, `allowPublicLinks`, `allowEmbedding`): its
+/// owner or an admin, with a passkey over `org:<org> / __set_org_settings / settings` (`412`
+/// first). `404` to anyone outside it, `403` to a member below admin, `400` for no setting,
+/// `409 FEATURE_NOT_ACTIVE` for `allowEmbedding` below the cluster version that brings it.
 async fn org_settings(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1426,6 +1428,15 @@ async fn org_settings(
             "name a setting to change",
         ));
     }
+    // Before the passkey step-up: `allowEmbedding` is a field an older node cannot decode.
+    let cmd_features = SystemCmd::SetOrgSettings {
+        org: org.clone(),
+        settings: body.settings.clone(),
+        actor: actor.clone(),
+        consent: Value::Null,
+    }
+    .features();
+    node.require_features(&cmd_features).await?;
     let args = serde_json::to_value(&body.settings).unwrap_or_default();
     let consent = org_consent(&node, &p, &org, "__set_org_settings", &args, body.confirm).await?;
     Ok(Json(

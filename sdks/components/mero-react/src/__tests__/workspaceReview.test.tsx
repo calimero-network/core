@@ -76,7 +76,7 @@ function connect(
   return fake;
 }
 
-const review = (props: { creating?: boolean } = {}) => {
+const review = (props: { creating?: boolean; publicAccess?: string } = {}) => {
   const onBack = vi.fn();
   const onCreate = vi.fn();
   render(<WorkspaceReview client={current?.client ?? null} cluster={current?.cluster} local={current?.local} release={RELEASE} onBack={onBack} onCreate={onCreate} {...props} />);
@@ -216,6 +216,40 @@ describe("what it can do", () => {
     expect(within(section("What it can do")).queryByText("Lets anyone use 1 action without signing in")).toBeNull();
     expect(within(section("Your data")).getByText("Anyone can change: Join waitlist")).toBeTruthy();
     expect(within(section("Your data")).getByText("Anyone can see: Pipeline summary")).toBeTruthy();
+  });
+
+  it("says what is open in the app's own sentence, with every public method behind it and outside hosts still named", async () => {
+    const withCall = card();
+    withCall.abi!.methods.joinWaitlist = method({ public: true });
+    connect(sealed, async () => withCall);
+    review({ publicAccess: "Website visitors can join the waitlist." });
+    await ready();
+    const data = within(section("Your data"));
+    expect(data.getByText("Website visitors can join the waitlist.").closest("details")).toBeNull();
+    const details = data.getByText("Show details (2)").closest("details")!;
+    expect(details.open).toBe(false);
+    for (const line of ["Anyone can see: Pipeline summary", "Anyone can change: Join waitlist"]) expect(data.getByText(line).closest("details")).toBe(details);
+    expect(data.getByText("Leaves the sealed hardware: api.stripe.com").closest("details")).toBeNull();
+    // Said once, under Your data.
+    expect(within(section("What it can do")).queryByText("Shows 1 thing to anyone")).toBeNull();
+  });
+
+  it("has no empty What it can do when Your data already says it all", async () => {
+    const only = card({ outbound: [], abi: { ...card().abi!, methods: { pipelineSummary: method({ kind: "view", public: true }) } } });
+    connect(mock, async () => only);
+    review({ publicAccess: "Anyone can read the summary." });
+    await screen.findByText("Anyone can read the summary.");
+    expect(screen.queryByRole("region", { name: "What it can do" })).toBeNull();
+    // The test server vouches for the list, not for the app's sentence.
+    expect(screen.getByText("As this test server lists the app:").closest("details")).toBeTruthy();
+  });
+
+  it("ignores the app's sentence when nothing is public", async () => {
+    connect(sealed, async () => closed());
+    review({ publicAccess: "Website visitors can join the waitlist." });
+    await ready();
+    expect(screen.queryByText("Website visitors can join the waitlist.")).toBeNull();
+    expect(screen.queryByText(/^Show details/)).toBeNull();
   });
 
   it("filters the groups with the chips", async () => {

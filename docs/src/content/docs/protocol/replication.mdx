@@ -253,6 +253,41 @@ same index hold the same digest exactly when they hold the same rows.
 - **Across releases**: replicas compare only digests of the same
   `DIGEST_VERSION`, raised with any change to a row's stored shape; a peer on a
   release before digests answers `404` and is not compared.
+- **Kept until the operator decides.** The leader stores each difference it finds
+  in an app group (the index and each replica's digest there) in its own store and
+  reports it to the root group (`ReportDifference`), which every node holds. There
+  it stays open through a restart, a later agreement, a move of the app, a
+  restore, an undo and a new founding, until the operator decides; it goes with
+  the app only when the app is deleted. The leader's own copy goes once root's log
+  has it, also when the leader left the app by then.
+  Reports only add: a group's record keeps up to 16 *sightings* (an index and the
+  nodes that agreed there), and one more marks it `full`, with who reported it, and
+  drops nothing.
+  A later report of the same nodes is the same sighting going on, until the leader saw
+  one of them agree with another again or it left the app: from the lowest such index
+  on, what they show is a sighting of its own.
+  `GET /ops/differences` lists the open ones on any node.
+- **The decision** (`POST /ops/apps/{app}/digest-difference`, `DecideDifference`)
+  names one sighting as the operator saw it and the digest that was right there; if
+  the sighting changed meanwhile, it is refused. While the app runs on the group,
+  one of its voters must have had that state. That no replica was right is taken
+  once the app left the group, and closes the group's whole record. In the app's
+  present group a `full` record is signed off the same way, once each sighting it
+  shows is decided. An app's decisions are in order of time over all its groups. A
+  decision proves no state. The nodes it names wrong are not reported anew while the
+  operator moves the app off them; they are once they left the app, or from the
+  lowest index on that the leader saw them agree again at (`NoteAgreement`).
+- **What nobody confirmed.** A sighting names the nodes whose own digest is as the
+  reports say (`confirmed`). Where there is none, a decision closes the sighting and
+  says nothing of a node: one that still differs is shown again until the app is
+  moved off it.
+- **What nobody can know yet.** Only a leader compares, so a leader that has not
+  compared itself with every other voter since it leads cannot say that there is no
+  difference. `GET /ops/differences` names such apps (`notCompared`), and
+  `calimero_apps_not_compared` counts those that wait for over an hour. A difference
+  that only a node saw which was lost before its report was committed is not known.
+- **Below cluster version 1.0.16** root's log takes no difference: the node that
+  found one keeps it in its own store and reports it once the version is raised.
 
 The system groups (root, the tenant groups, the session groups) are covered
 alike: their state is rows too ([The system group's tables](/protocol/storage/#the-system-groups-tables)).
@@ -531,15 +566,15 @@ A move sent before the restore's seed holds the backup is refused `409 MOVE_IN_P
 A restore that is taken up again adds the app's replicas only while one node votes alone in the new group, and not while a move is under way there; a group with more voters keeps them, since an earlier try or a move chose them.
 The wait before a restore is taken up starts anew when the node's pass over its apps finds that it does not lead the group.
 
-The id is written from cluster version 1.0.9 on. Below it a move records both
+The id is written from cluster version 1.0.14 on. Below it a move records both
 sets without one: two moves of one app sent to two leaders at about the same
 time can still end on the older one's nodes, so send the next move once the one
 before has answered.
-A move under way as the cluster version rises to 1.0.9 is refused `400 REJECTED` at its end, since it began without an id, and keeps every old node: send it again.
+A move under way as the cluster version rises to 1.0.14 is refused `400 REJECTED` at its end, since it began without an id, and keeps every old node: send it again.
 
 **A move cut short.**
 It answers an error, leaves the voters as they were or already changed, and keeps every old node and its copies.
-Nothing resumes it: until the move is sent again and ends, or a restore or an undo takes its place, `GET /ops/placement` shows `moving: true` on the app (from cluster version 1.0.9 on).
+Nothing resumes it: until the move is sent again and ends, or a restore or an undo takes its place, `GET /ops/placement` shows `moving: true` on the app (from cluster version 1.0.14 on).
 A restore or an undo puts the app on every node its record names then, the old ones and the new ones.
 
 **Files after a move.**
@@ -790,6 +825,21 @@ A difference logs an error once per (group, peer) and sets `calimero_group_diver
 every comparison that agreed or differed.
 A peer that answers `404` (a release before) or another `DIGEST_VERSION` is not compared.
 The system groups are compared alike.
+
+A difference in an app group is kept (`node/difference.rs`).
+`Node::note_difference` writes it to the node's own row `unreported_differences` (`Engine::put_node_meta`, which a release that does not know the name never reads, so the store's format is unchanged).
+After a comparison that found one, the leader asks the replicas for their digests again and takes the index at which most of them are known, since a comparison names two nodes.
+Each minute, and after a restart, a node sends what its row holds to root, and drops what root's record `knows`.
+A report that is refused waits for the next minute and holds up no other app's; the pass ends early only where root does not answer.
+A peer that takes the command from another node (`Node::judge_report`) refuses one that is not in the sender's own name; if it hosts the group, also one that gives it another digest than it had there, and one of a node that is no voter, unless the report gives the receiver's own digest as it was.
+Where the receiver does not know its own digest at that index, or has not applied it, it takes the report, since the node that made it may be the only one left that knows, and names no node that confirmed it (`confirmed`), as a receiver that does not host the group does.
+Root refuses a report of another founding (`founding`), and one on a group it does not know the app ran on: `earlier_groups` keeps the latest 16 it left since cluster version 1.0.16, and two moves that reach root as one leave out the group between.
+Such a difference stays with the node that found it until the operator decides there that none was right: `DecideDifference` then brings the record along (`record`), and root keeps it as decided.
+A report carries what its node knows of later agreements (`agreed`), so root judges the reports after it as that node does (`DifferenceRecord::agree`).
+Root keeps one `system::DifferenceRecord` for each app group (`differences`, `system/differences.rs` of `calimero-control-plane`).
+
+`Node::recorded_difference` answers what root's log and this node's own row have of a group, on any node, as of an index of root's log.
+`Node::difference_state` also needs that this node leads the group and compared itself with each voter in its term; else it is not known.
 
 `Node::prove_groups` (`node/proof.rs`) asks each other voter of the groups it is given once, with the
 index after which it wants digests (`after`, by group).

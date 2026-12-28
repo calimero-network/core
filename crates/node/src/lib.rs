@@ -543,7 +543,8 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }
     }));
 
-    // Restore points no upgrade names any more, or past their undo window.
+    // Restore points no upgrade names any more, or past their undo window, and states built
+    // more than a day ago.
     let weak = Arc::downgrade(&node);
     let stop = shutdown.clone();
     drop(tokio::spawn(async move {
@@ -555,6 +556,12 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
             let Some(node) = weak.upgrade() else { return };
             node.sweep_kept_secrets(crate::node::KEPT_SECRETS_FOR).await;
             node.sweep_restore_points().await;
+            let swept = tokio::task::spawn_blocking(move || {
+                node.sweep_built(std::time::SystemTime::now());
+            });
+            if swept.await.is_err() {
+                warn!("the sweep of built states failed");
+            }
         }
     }));
 
@@ -563,10 +570,14 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         let weak = Arc::downgrade(&node);
         let stop = shutdown.clone();
         drop(tokio::spawn(async move {
+            // From start to start, however long a pass takes: each minute has its pack.
+            let every = Duration::from_secs(60);
+            let mut minutes = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+            minutes.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     () = stop.cancelled() => return,
-                    () = tokio::time::sleep(Duration::from_secs(60)) => {}
+                    _ = minutes.tick() => {}
                 }
                 let Some(node) = weak.upgrade() else { return };
                 // Each file is written to a temporary name and renamed: a pass cut by the stop
@@ -577,6 +588,30 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                 };
                 if let Err(e) = backed_up {
                     warn!(error = %e, "backup failed");
+                }
+            }
+        }));
+    }
+
+    // The full copies the packs of a backup pass go on from.
+    if node.config.backup_dir.is_some() {
+        let weak = Arc::downgrade(&node);
+        let stop = shutdown.clone();
+        let due = node.copies_due();
+        drop(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = due.notified() => {}
+                }
+                let Some(node) = weak.upgrade() else { return };
+                #[cfg(feature = "testing")]
+                if testing::copies_held(&node.config.data_dir) {
+                    continue;
+                }
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    _failed = node.write_due_copies() => {}
                 }
             }
         }));

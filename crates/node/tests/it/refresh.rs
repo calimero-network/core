@@ -7,13 +7,17 @@
 //! token presented again after it was exchanged revokes its session.
 //! (`tests/it/cluster.rs` runs the harness's zero: every refresh exchanges.)
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use calimero_client::{Client, Passkey, Request, Session};
 use calimero_identity::testing::SoftAuthenticator;
+use calimero_log::digest::DIGEST_EVERY;
+use calimero_log::Comparison;
 use calimero_node::api::REFRESH_ROTATE_AFTER;
 use calimero_node::error::ApiError;
 use calimero_node::node::{SYSTEM_GROUP, SYSTEM_WRITE_TIMEOUT};
+use calimero_node::system::shard::session_group;
 use calimero_node::system::SystemCmd;
 use calimero_node::testing;
 use calimero_node::types::RECOVERY_DELAY_SECS;
@@ -691,7 +695,7 @@ fn expired_beside(record: &mut calimero_node::types::RefreshRecord, hash: &str) 
 /// session goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_expired_token_forgotten_elsewhere_ends_no_session_on_a_node_that_is_behind() {
-    use calimero_node::system::shard::{refresh_prefix, refresh_shard, session_group};
+    use calimero_node::system::shard::{refresh_prefix, refresh_shard};
 
     let (c, leader, asking, session) = signed_in_beside_the_leader().await;
     crate::tenant_shards::raise_cluster_version(&c).await;
@@ -753,6 +757,37 @@ async fn every_node_forgets_an_expired_sign_in() {
     let _next = owner.refresh().await.unwrap();
     until(EVENTUALLY, "every node forgot it", || held().count() == 0).await;
     let _next = owner.refresh().await.expect("the live sign-in goes on");
+    agree_past_the_next_digest(&c, &expired).await;
+}
+
+/// Writes `put`, one of a session, until its group records a digest: every replica's is the same.
+async fn agree_past_the_next_digest(c: &Cluster, put: &SystemCmd) {
+    let k = put.session_group().unwrap();
+    let nodes: Vec<_> = c.nodes.iter().flatten().map(|r| &r.node).collect();
+    let after = nodes[0].session_status(k).unwrap().applied;
+    for _ in 0..DIGEST_EVERY {
+        let _put = nodes[0].sys_write(put).await.unwrap();
+    }
+    let mut agree = BTreeSet::new();
+    for _ in 0..100 {
+        for node in &nodes {
+            for found in node.compare_digests().await {
+                match found.outcome {
+                    _ if found.group != session_group(k) => {}
+                    Comparison::Agree { index } if index > after => {
+                        let _new = agree.insert(found.peer);
+                    }
+                    Comparison::Differ { .. } => panic!("{found:?}"),
+                    _ => {}
+                }
+            }
+        }
+        if agree.len() == nodes.len() - 1 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("only {agree:?} compared");
 }
 
 /// Signing out and ending a session answer `503` when the log did not decide it.

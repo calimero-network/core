@@ -221,7 +221,7 @@ async fn actions_and_timed_out_calls_are_metered() {
 }
 
 /// The newest cluster version below the one that brings `Feature::CallUnits`.
-const BEFORE_CALL_UNITS: &str = "1.0.3";
+const BEFORE_CALL_UNITS: &str = "1.0.13";
 
 /// Runs, and call units, over every day of `app`'s usage book, which every node answers alike.
 async fn book_units(c: &Cluster, pk: &mut SoftAuthenticator, app: &str) -> (u64, u64) {

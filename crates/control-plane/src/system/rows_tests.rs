@@ -857,6 +857,56 @@ fn the_remaining_areas_read_back_from_json() {
     assert_eq!(restored.fleet.node_epoch.get(&7), Some(&2));
 }
 
+/// The id a founding drew is a row of its own; a cluster never founded again writes none, so its
+/// state reads and writes as one from before.
+#[test]
+fn a_foundings_id_reads_back() {
+    round_trip(
+        |s| *s.founding_id = Some("00ff".into()),
+        |s| s.founding_id.clone(),
+        &Some("00ff".to_owned()),
+    );
+    let plain = serde_json::to_value(SystemState::default()).unwrap();
+    assert!(plain.get("foundingId").is_none(), "{plain}");
+}
+
+/// The differences of an app group are a row of its own, which reads back whole; a state without
+/// one writes no row, so it reads and writes as one from before.
+#[test]
+fn a_difference_reads_back() {
+    let digests = [(1, "aa".into()), (2, "bb".into())].into();
+    let record = super::DifferenceRecord {
+        app: "app".into(),
+        open: vec![super::Sighting::of(9, 1, &digests).unwrap()],
+        full: true,
+        full_by: [(1, 5)].into(),
+        from: Some(9),
+        decided_at: Some(7),
+        settled: [(
+            4,
+            serde_json::from_value(serde_json::json!({ "index": 3 })).unwrap(),
+        )]
+        .into(),
+    };
+    round_trip(
+        |s| {
+            let _new = s.apps.differences.insert(3, record.clone());
+        },
+        |s| s.apps.differences.get(&3).cloned(),
+        &Some(record.clone()),
+    );
+    round_trip(
+        |s| {
+            let _new = s.apps.earlier_groups.insert("app".into(), [3, 5].into());
+        },
+        |s| s.apps.earlier_groups.get("app").cloned(),
+        &Some([3, 5].into()),
+    );
+    let plain = serde_json::to_value(SystemState::default()).unwrap();
+    assert!(plain.get("differences").is_none(), "{plain}");
+    assert!(plain.get("earlierGroups").is_none(), "{plain}");
+}
+
 /// The rows of the families that ranges split are led by their owner's hash
 /// ([`shard::owner_hash`]): an account's record and activity, the account index of its
 /// passkeys, a session's revocation and the session index of its tokens, an organization's

@@ -254,6 +254,8 @@ fn ops_answers_answer_as_before() {
             "keyCopy": { "release": "1.0.0", "writtenAt": 3, "good": true },
             "groups": 1,
             "good": 1,
+            "pieces": true,
+            "piecesFault": "noUploader",
         },
     }));
     // A node of an earlier release sends no `outbound` and no `backups`.

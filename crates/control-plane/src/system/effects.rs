@@ -155,6 +155,9 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::CreatePublicLink { .. }
         // What a link's visitors may send: read by the body route alone, never a view.
         | C::SetPublicLinkBodies { .. }
+        // The websites that may frame an instance's pages: read by the frontend host alone,
+        // never a view.
+        | C::SetEmbedSites { .. }
         | C::SetAccountRecoveryKey { .. }
         | C::RemoveAccountRecoveryKey { .. }
         | C::StartAccountRecovery { .. }
@@ -186,6 +189,9 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::RevokeOperatorSecret { .. }
         // What runs spent with a limited secret: read by the outbound gate, never a view.
         | C::NoteOperatorSecretUse { .. }
+        | C::ReportDifference { .. }
+        | C::NoteAgreement { .. }
+        | C::DecideDifference { .. }
         // Who may sign up through a deployment: read by sign-up alone, never a view.
         | C::SetDeploymentSignUp { .. } => SysEffect::Quiet,
         C::RevokeSession { .. }

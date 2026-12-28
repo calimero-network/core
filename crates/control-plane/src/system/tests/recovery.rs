@@ -1463,6 +1463,52 @@ fn an_import_carrying_framed_pages_needs_embed_pages() {
     }
 }
 
+/// A slice carries what `embedSites` brings in two places: an app whose owner named the
+/// websites that may frame its pages, and an organization that switched embedding off. An
+/// older node drops both, so it would frame nothing for the first and, worse, let the second's
+/// instances be framed again: an import carrying either needs the feature, and one whose
+/// apps name none in an organization that allows embedding needs nothing
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+#[test]
+fn an_import_carrying_embed_sites_needs_embed_sites() {
+    use super::{BackupHolder, HolderSlice, ImportedApp};
+    use crate::system::cluster_version::Feature;
+    let old = lineage_fixture();
+    let holder = BackupHolder::Org("org".into());
+    let slice = old.state.holder_slice(&holder);
+    let import = |slice: HolderSlice| SystemCmd::ImportHolder {
+        holder: holder.clone(),
+        slice: Box::new(slice),
+        slice_sha256: "cd".repeat(32),
+        public_key: "ef".repeat(32),
+        seed: 1,
+        apps: vec![ImportedApp {
+            app_id: "kv".into(),
+            replicas: vec![1],
+            source: crate::types::RestoreSource {
+                name: "app-kv.rbak".into(),
+                sha256: "ab".repeat(32),
+                index: 9,
+            },
+        }],
+        at: 7,
+        proof: Value::Null,
+    };
+    assert!(import(slice.clone()).features().is_empty());
+    let mut named = slice.clone();
+    named.apps.get_mut("kv").unwrap().embed_sites = vec!["https://shop.example.com".into()];
+    let mut off = slice;
+    off.org.as_mut().unwrap().allow_embedding = false;
+    for (what, slice) in [("an instance's websites", named), ("the switch off", off)] {
+        let cmd = import(slice);
+        assert_eq!(cmd.features(), vec![Feature::EmbedSites], "{what}");
+        assert!(
+            crate::system::cluster_version::check(Some("1.0.12"), &cmd.features()).is_err(),
+            "{what}"
+        );
+    }
+}
+
 /// An import keeps each passkey's site as its slice carries it, and names the accounts whose
 /// sites this cluster does not hold. A slice written before they were kept brings its passkeys
 /// as they were, whatever origins the cluster holds.

@@ -606,6 +606,9 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::AcquireRun { .. }
         | SystemCmd::ReleaseRun { .. }
         | SystemCmd::SetReplicas { .. }
+        | SystemCmd::ReportDifference { .. }
+        | SystemCmd::NoteAgreement { .. }
+        | SystemCmd::DecideDifference { .. }
         | SystemCmd::RestoreApp { .. }
         | SystemCmd::FinishRestore { .. }
         | SystemCmd::CreateAccount { .. }
@@ -693,6 +696,7 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::UnbindInvite { .. }
         | SystemCmd::SetDelegation { .. }
         | SystemCmd::LinkApp { .. }
+        | SystemCmd::SetEmbedSites { .. }
         | SystemCmd::UpgradeFailed { .. }
         | SystemCmd::StartUpgradeRun { .. }
         | SystemCmd::FinishUpgradeRun { .. }

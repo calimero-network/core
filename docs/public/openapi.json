@@ -58,8 +58,23 @@
     "APP_ERROR": {
       "$ref": "#/components/schemas/AppError"
     },
+    "APP_BETWEEN_GROUPS": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "BACKUP_FROM_NEWER_RELEASE": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "BACKUP_GAP": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "BAD_BACKUP": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
     "BAD_BUNDLE": {
       "$ref": "#/components/schemas/ServiceRefused"
+    },
+    "BUILD_IN_PROGRESS": {
+      "$ref": "#/components/schemas/BuildRefused"
     },
     "BYTES_UNAVAILABLE": {
       "$ref": "#/components/schemas/RetryAfter"
@@ -81,6 +96,18 @@
     },
     "FOLLOW_UP_FAILED": {
       "$ref": "#/components/schemas/FollowUpFailed"
+    },
+    "FOUNDING_NOT_CLEAR": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "MINUTE_NOT_BACKED_UP": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "NOT_PROVEN": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "OTHER_DIGEST_VERSION": {
+      "$ref": "#/components/schemas/BuildRefused"
     },
     "FILES_UNAVAILABLE": {
       "$ref": "#/components/schemas/RetryAfter"
@@ -288,7 +315,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -464,7 +491,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -672,7 +699,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1261,7 +1288,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1798,7 +1825,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2189,7 +2216,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2482,7 +2509,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2628,6 +2655,310 @@
             },
             "x-calimero-codes": [
               "NOT_FOUND"
+            ]
+          },
+          "421": {
+            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "WRONG_NODE"
+            ]
+          }
+        }
+      }
+    },
+    "/apps/{app}/embed-sites": {
+      "get": {
+        "operationId": "embed_sites_get",
+        "tags": [
+          "Apps"
+        ],
+        "x-calimero-group": "apps",
+        "summary": "The websites that may frame an instance's pages",
+        "description": "For whoever manages the instance (its owner or an admin of its organization): the websites they named (`sites`, in the order given) and whether its organization allows embedding (`allowEmbedding`). A page is framed by one of them only where the release the instance runs marks it (`frontend.embed`) and only on the instance's route, `/app/{app}/{path}` of the package's frontend host.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend).",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-calimero-who": "an account holder (a passkey session not bound to an app's frontend)",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbedSites"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          },
+          "421": {
+            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "WRONG_NODE"
+            ]
+          }
+        }
+      },
+      "put": {
+        "operationId": "embed_sites_set",
+        "tags": [
+          "Apps"
+        ],
+        "x-calimero-group": "apps",
+        "summary": "Name the websites that may frame an instance's pages",
+        "description": "The whole list, replacing the one before; empty: no website frames the instance. Each is an origin as `frontend.connect` writes one: `https://` and a lowercase DNS name of two labels or more, its leftmost label optionally `*` (every subdomain), with no port or path; at most 16 (a wildcard counts as one), none twice (`400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`, before the step-up). The pages the instance's release marks (`frontend.embed`) are then served on its route, `/app/{app}/{path}` of the package's frontend host, with `frame-ancestors 'self'` and these websites, while its organization allows embedding (`allowEmbedding`). Whoever manages the instance (its owner or an admin of its organization); needs a cluster version that brings `embedSites`. `412` first.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-calimero-who": "an account holder (a passkey session not bound to an app's frontend)",
+        "x-calimero-sealed": true,
+        "x-calimero-step-up": true,
+        "x-calimero-user-verification": "required",
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sites": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "confirm": {
+                    "$ref": "#/components/schemas/Confirm"
+                  }
+                },
+                "required": [
+                  "sites"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbedSites"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_EMBED_SITE`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `TOO_MANY_EMBED_SITES`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_EMBED_SITE",
+              "BAD_REQUEST",
+              "EXPIRED_CHALLENGE",
+              "TOO_MANY_EMBED_SITES",
+              "UNKNOWN_CHALLENGE",
+              "WRONG_CHALLENGE"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "ASSERTION_REFUSED",
+              "FORBIDDEN",
+              "SIGN_COUNT_REPLAYED"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          },
+          "409": {
+            "description": "`FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE"
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
+          },
+          "412": {
+            "description": "`CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "CONFIRM_REQUIRED"
+            ],
+            "x-calimero-details": {
+              "CONFIRM_REQUIRED": {
+                "$ref": "#/components/schemas/ConfirmRequired"
+              }
+            }
+          },
+          "413": {
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "TOO_LARGE"
+            ]
+          },
+          "415": {
+            "description": "`UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNSUPPORTED_MEDIA_TYPE"
             ]
           },
           "421": {
@@ -2977,7 +3308,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3335,7 +3666,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3599,7 +3930,7 @@
             }
           },
           "413": {
-            "description": "`ARGS_TOO_LARGE`; `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`ARGS_TOO_LARGE`; `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3864,7 +4195,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4172,7 +4503,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4757,7 +5088,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4953,7 +5284,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5084,7 +5415,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5368,7 +5699,7 @@
             }
           },
           "413": {
-            "description": "`ARGS_TOO_LARGE`; `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`ARGS_TOO_LARGE`; `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5625,7 +5956,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -6069,7 +6400,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -6306,7 +6637,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -6717,7 +7048,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -7022,7 +7353,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -7330,7 +7661,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -7534,7 +7865,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -7663,7 +7994,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8191,7 +8522,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8376,7 +8707,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8656,7 +8987,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8959,7 +9290,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -9300,7 +9631,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -9555,7 +9886,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -9833,7 +10164,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10044,7 +10375,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10333,7 +10664,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10549,7 +10880,7 @@
             ]
           },
           "413": {
-            "description": "`ARGS_TOO_LARGE`; `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`ARGS_TOO_LARGE`; `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -11131,7 +11462,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -11557,7 +11888,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -11868,7 +12199,7 @@
             }
           },
           "413": {
-            "description": "`ARGS_TOO_LARGE`; `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`ARGS_TOO_LARGE`; `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -12153,7 +12484,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -12431,7 +12762,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -12593,7 +12924,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -12965,7 +13296,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13100,7 +13431,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13233,7 +13564,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13423,7 +13754,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13670,7 +14001,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13806,7 +14137,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13970,7 +14301,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14114,7 +14445,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14268,7 +14599,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14365,7 +14696,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14526,7 +14857,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14691,7 +15022,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14824,7 +15155,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14945,7 +15276,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -15358,7 +15689,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -16614,7 +16945,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -16874,7 +17205,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17128,7 +17459,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17283,7 +17614,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17619,7 +17950,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17784,7 +18115,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17958,7 +18289,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -18142,7 +18473,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -18543,7 +18874,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -18746,7 +19077,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -18930,7 +19261,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -19127,7 +19458,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -19310,7 +19641,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -19511,7 +19842,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -19907,7 +20238,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -20086,7 +20417,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -20263,7 +20594,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -20440,7 +20771,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -20649,7 +20980,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -20779,6 +21110,505 @@
             },
             "x-calimero-codes": [
               "FORBIDDEN"
+            ]
+          }
+        }
+      }
+    },
+    "/ops/apps/{app}/build": {
+      "post": {
+        "operationId": "ops_build",
+        "tags": [
+          "Ops"
+        ],
+        "x-calimero-group": "ops",
+        "summary": "Build the state an app had at a minute",
+        "description": "From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore { built }`.\n\n**Who:** the ops token.",
+        "security": [
+          {
+            "opsToken": []
+          }
+        ],
+        "x-calimero-who": "the ops token",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "minute": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "founding": {
+                    "type": "string"
+                  },
+                  "unproven": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "minute"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateBuilt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_BACKUP`; `BAD_REQUEST`: the request is malformed. `details` of `BAD_BACKUP`: a `BuildRefused`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_BACKUP",
+              "BAD_REQUEST"
+            ],
+            "x-calimero-details": {
+              "BAD_BACKUP": {
+                "$ref": "#/components/schemas/BuildRefused"
+              }
+            }
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          },
+          "404": {
+            "description": "`BACKUP_NOT_FOUND`; `NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BACKUP_NOT_FOUND",
+              "NOT_FOUND"
+            ]
+          },
+          "409": {
+            "description": "`APP_BETWEEN_GROUPS`; `BACKUP_FROM_NEWER_RELEASE`; `BACKUP_GAP`; `BUILD_IN_PROGRESS`; `BUILD_TOO_LARGE`; `BUILD_TOO_LONG`; `FOUNDING_NOT_CLEAR`; `MINUTE_NOT_BACKED_UP`; `NOT_PROVEN`; `NO_BACKUP_DIR`; `OTHER_DIGEST_VERSION`. `details` of `APP_BETWEEN_GROUPS`: a `BuildRefused`, `BACKUP_FROM_NEWER_RELEASE`: a `BuildRefused`, `BACKUP_GAP`: a `BuildRefused`, `BUILD_IN_PROGRESS`: a `BuildRefused`, `FOUNDING_NOT_CLEAR`: a `BuildRefused`, `MINUTE_NOT_BACKED_UP`: a `BuildRefused`, `NOT_PROVEN`: a `BuildRefused`, `OTHER_DIGEST_VERSION`: a `BuildRefused`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "APP_BETWEEN_GROUPS",
+              "BACKUP_FROM_NEWER_RELEASE",
+              "BACKUP_GAP",
+              "BUILD_IN_PROGRESS",
+              "BUILD_TOO_LARGE",
+              "BUILD_TOO_LONG",
+              "FOUNDING_NOT_CLEAR",
+              "MINUTE_NOT_BACKED_UP",
+              "NOT_PROVEN",
+              "NO_BACKUP_DIR",
+              "OTHER_DIGEST_VERSION"
+            ],
+            "x-calimero-details": {
+              "APP_BETWEEN_GROUPS": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "BACKUP_FROM_NEWER_RELEASE": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "BACKUP_GAP": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "BUILD_IN_PROGRESS": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "FOUNDING_NOT_CLEAR": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "MINUTE_NOT_BACKED_UP": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "NOT_PROVEN": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "OTHER_DIGEST_VERSION": {
+                "$ref": "#/components/schemas/BuildRefused"
+              }
+            }
+          },
+          "413": {
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "TOO_LARGE"
+            ]
+          },
+          "415": {
+            "description": "`UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNSUPPORTED_MEDIA_TYPE"
+            ]
+          },
+          "503": {
+            "description": "`NODE_STOPPING`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NODE_STOPPING"
+            ]
+          }
+        }
+      },
+      "get": {
+        "operationId": "ops_build_status",
+        "tags": [
+          "Ops"
+        ],
+        "x-calimero-group": "ops",
+        "summary": "How the last build of an app's state went",
+        "description": "On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. `404 NOT_FOUND` where none was asked for in the last day.\n\n**Who:** the ops token.",
+        "security": [
+          {
+            "opsToken": []
+          }
+        ],
+        "x-calimero-who": "the ops token",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          }
+        }
+      }
+    },
+    "/ops/apps/{app}/digest-difference": {
+      "post": {
+        "operationId": "ops_digest_difference",
+        "tags": [
+          "Ops"
+        ],
+        "x-calimero-group": "ops",
+        "summary": "Decide which state was right where an app's replicas differed",
+        "description": "Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more, so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group, so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its voters had that state. `503` while nobody can say who votes.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "security": [
+          {
+            "opsToken": []
+          }
+        ],
+        "x-calimero-who": "the ops token",
+        "x-calimero-sealed": true,
+        "x-calimero-operator": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "group": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "index": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "seen": {
+                    "type": "string"
+                  },
+                  "right": {
+                    "type": "string"
+                  },
+                  "operatorProof": {
+                    "$ref": "#/components/schemas/OperatorProof"
+                  }
+                },
+                "required": [
+                  "group",
+                  "seen"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DifferenceDecided"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_OPERATOR_SIGNATURE",
+              "FORBIDDEN"
+            ]
+          },
+          "409": {
+            "description": "`DIFFERENCE_CHANGED`; `FEATURE_NOT_ACTIVE`; `NO_DIFFERENCE`; `RIGHT_SIDE_LEFT`; `STILL_IN_GROUP`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "DIFFERENCE_CHANGED",
+              "FEATURE_NOT_ACTIVE",
+              "NO_DIFFERENCE",
+              "RIGHT_SIDE_LEFT",
+              "STILL_IN_GROUP"
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
+          },
+          "413": {
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "TOO_LARGE"
+            ]
+          },
+          "415": {
+            "description": "`UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNSUPPORTED_MEDIA_TYPE"
+            ]
+          },
+          "428": {
+            "description": "`OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "OPERATOR_SIGNATURE_REQUIRED"
+            ],
+            "x-calimero-details": {
+              "OPERATOR_SIGNATURE_REQUIRED": {
+                "$ref": "#/components/schemas/OperatorSignatureRequired"
+              }
+            }
+          },
+          "503": {
+            "description": "`UNAVAILABLE`: the cluster cannot answer now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAVAILABLE"
             ]
           }
         }
@@ -20914,7 +21744,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -20986,7 +21816,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Restore an app from its sealed backup",
-        "description": "Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "description": "Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. `built` names a state built on the receiving node (`POST /ops/apps/{app}/build`) instead of a backup, which is kept for a day; one that nothing proves (`-unproven` in its name, and so in what is signed) is refused `409 NOT_PROVEN` unless `unproven` is sent. The bytes of the app's files come from beside the backup, `{app}/segments` of `--backup-dir` or a node that serves them; `409 RECOVERY_SEGMENTS_MISSING` names what is nowhere. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
         "security": [
           {
             "opsToken": []
@@ -21033,6 +21863,12 @@
                   "useBackupSecrets": {
                     "type": "boolean"
                   },
+                  "built": {
+                    "type": "string"
+                  },
+                  "unproven": {
+                    "type": "boolean"
+                  },
                   "operatorProof": {
                     "$ref": "#/components/schemas/OperatorProof"
                   }
@@ -21054,7 +21890,7 @@
             }
           },
           "400": {
-            "description": "`BAD_BACKUP`; `BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `NOT_A_REPLICA_NODE`; `UNATTESTED_RECOVERY_FILE`",
+            "description": "`BAD_BACKUP`; `BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `NOT_A_REPLICA_NODE`; `UNATTESTED_RECOVERY_FILE`. `details` of `BAD_BACKUP`: a `BuildRefused`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21069,7 +21905,12 @@
               "BAD_REQUEST",
               "NOT_A_REPLICA_NODE",
               "UNATTESTED_RECOVERY_FILE"
-            ]
+            ],
+            "x-calimero-details": {
+              "BAD_BACKUP": {
+                "$ref": "#/components/schemas/BuildRefused"
+              }
+            }
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -21112,7 +21953,7 @@
             ]
           },
           "409": {
-            "description": "`APP_GROUP_CHANGED`; `BACKUP_FROM_NEWER_RELEASE`; `BUNDLE_GONE`; `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `LINEAGE_OLDER_RELEASE`; `MOVE_IN_PROGRESS`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `PRESENT_SECRETS_UNREACHABLE`; `RECOVERY_SEGMENTS_MISSING`; `UNKNOWN_BACKUP_FORMAT`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
+            "description": "`APP_GROUP_CHANGED`; `BACKUP_FROM_NEWER_RELEASE`; `BUNDLE_GONE`; `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `LINEAGE_OLDER_RELEASE`; `MOVE_IN_PROGRESS`; `NOT_PROVEN`; `NO_BACKUP_DIR`; `NO_DISK_SPACE`; `OUTSIDE_LINEAGE`; `PRESENT_SECRETS_UNREACHABLE`; `RECOVERY_SEGMENTS_MISSING`; `UNKNOWN_BACKUP_FORMAT`; `UPGRADE_PENDING`. `details` of `BACKUP_FROM_NEWER_RELEASE`: a `BuildRefused`, `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `NOT_PROVEN`: a `BuildRefused`, `UPGRADE_PENDING`: a `UpgradePending`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21128,7 +21969,9 @@
               "FEATURE_NOT_ACTIVE",
               "LINEAGE_OLDER_RELEASE",
               "MOVE_IN_PROGRESS",
+              "NOT_PROVEN",
               "NO_BACKUP_DIR",
+              "NO_DISK_SPACE",
               "OUTSIDE_LINEAGE",
               "PRESENT_SECRETS_UNREACHABLE",
               "RECOVERY_SEGMENTS_MISSING",
@@ -21136,8 +21979,14 @@
               "UPGRADE_PENDING"
             ],
             "x-calimero-details": {
+              "BACKUP_FROM_NEWER_RELEASE": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
               "FEATURE_NOT_ACTIVE": {
                 "$ref": "#/components/schemas/FeatureNotActive"
+              },
+              "NOT_PROVEN": {
+                "$ref": "#/components/schemas/BuildRefused"
               },
               "UPGRADE_PENDING": {
                 "$ref": "#/components/schemas/UpgradePending"
@@ -21145,7 +21994,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -21332,7 +22181,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -21665,7 +22514,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -21871,7 +22720,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -21996,7 +22845,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -22132,7 +22981,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -22255,7 +23104,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -22381,7 +23230,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -22732,7 +23581,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -22774,6 +23623,62 @@
                 "$ref": "#/components/schemas/OperatorSignatureRequired"
               }
             }
+          }
+        }
+      }
+    },
+    "/ops/differences": {
+      "get": {
+        "operationId": "ops_differences",
+        "tags": [
+          "Ops"
+        ],
+        "x-calimero-group": "ops",
+        "summary": "The differences between apps' replicas",
+        "description": "What waits for the operator's decision, though the replicas agree again and also for a group the app left. Every node shows what root's log has; what only the node that found it has yet (`logged: false`) and `notCompared` are the answering node's own.\n\n**Who:** the ops token.",
+        "security": [
+          {
+            "opsToken": []
+          }
+        ],
+        "x-calimero-who": "the ops token",
+        "x-calimero-sealed": true,
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsDifferences"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
           }
         }
       }
@@ -23136,7 +24041,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23387,7 +24292,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23615,7 +24520,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23752,7 +24657,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24099,7 +25004,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24359,7 +25264,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24504,7 +25409,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24757,7 +25662,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -25341,7 +26246,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -25597,7 +26502,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -25795,7 +26700,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -25976,7 +26881,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26189,7 +27094,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26333,7 +27238,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26467,7 +27372,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26831,7 +27736,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27010,7 +27915,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27285,7 +28190,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27460,7 +28365,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27788,7 +28693,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27934,7 +28839,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28158,7 +29063,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28281,7 +29186,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28499,7 +29404,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28776,7 +29681,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28959,7 +29864,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29241,7 +30146,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29628,7 +30533,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29780,7 +30685,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29958,7 +30863,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -30131,7 +31036,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -30426,7 +31331,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -30710,7 +31615,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -30871,7 +31776,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -31010,7 +31915,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -31189,7 +32094,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -31366,7 +32271,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -31497,7 +32402,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -31680,7 +32585,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -31849,7 +32754,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32022,7 +32927,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32187,7 +33092,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32353,7 +33258,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32519,7 +33424,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32703,7 +33608,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32845,7 +33750,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33011,7 +33916,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33060,7 +33965,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "Change the organization's settings",
-        "description": "`allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first.\n\n**Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "`allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. `allowEmbedding` (default on): whether other websites may frame its instances' pages, where the instance's release marks them and its owner named the websites (`PUT /apps/{app}/embed-sites`); off, every page is served with `frame-ancestors 'self'` from the next request; it needs a cluster version that brings `embedSites` (`409 FEATURE_NOT_ACTIVE`, before the step-up). A setting left out is kept; none is `400`. The owner or an admin; `412` first.\n\n**Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -33194,7 +34099,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33335,7 +34240,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33585,7 +34490,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33775,7 +34680,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33935,7 +34840,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34104,7 +35009,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34379,7 +35284,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34666,7 +35571,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34971,7 +35876,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -35366,7 +36271,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -35585,7 +36490,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -35754,7 +36659,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -36047,7 +36952,7 @@
             ]
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -36549,7 +37454,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37205,7 +38110,7 @@
             ]
           },
           "409": {
-            "description": "`FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `NO_DISK_SPACE`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37216,6 +38121,7 @@
             "x-calimero-codes": [
               "FEATURE_NOT_ACTIVE",
               "NO_BACKUP_DIR",
+              "NO_DISK_SPACE",
               "OUTSIDE_LINEAGE",
               "RECOVERY_SEGMENTS_MISSING",
               "UPGRADE_PENDING"
@@ -37230,7 +38136,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37442,7 +38348,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37601,7 +38507,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37855,7 +38761,7 @@
             }
           },
           "413": {
-            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -38223,6 +39129,9 @@
             "type": "boolean"
           },
           "allowPublicLinks": {
+            "type": "boolean"
+          },
+          "allowEmbedding": {
             "type": "boolean"
           },
           "confirm": {
@@ -39221,6 +40130,216 @@
           "next"
         ],
         "description": "`GET /orgs/{org}/apps` and `GET /auth/apps`: a page of one approval scope's apps, with the scope's approved releases and the releases the cluster's nodes run."
+      },
+      "BuildStatus": {
+        "type": "object",
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "searching": {
+            "type": "boolean"
+          },
+          "minute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "endedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "built": {
+            "$ref": "#/components/schemas/StateBuilt"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "error": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "details": {
+                "description": "Free-form JSON: its shape is not this API's (see the description around it for whose it is)."
+              }
+            },
+            "required": [
+              "status",
+              "error",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "running",
+          "minute",
+          "startedAt"
+        ],
+        "description": "`GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it still looks through the backup files for what it needs (`searching`), the Unix minute asked for, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went)."
+      },
+      "StateBuilt": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "minute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "founding": {
+            "type": "string"
+          },
+          "group": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "term": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "index": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "asOf": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "laterIndex": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "proven": {
+            "type": "boolean"
+          },
+          "notProven": {
+            "type": "string",
+            "enum": [
+              "tooFew",
+              "replicasDiffer",
+              "noPack"
+            ]
+          },
+          "newestMinute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "namedUntil": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "holeAfter": {
+            "type": "boolean"
+          },
+          "packsFrom": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "voters": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "unread": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "why": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file",
+                "why"
+              ]
+            }
+          },
+          "moreUnread": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "missingSegments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "moreMissing": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "segmentsUnchecked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "sha256",
+          "minute",
+          "founding",
+          "group",
+          "term",
+          "index",
+          "at",
+          "asOf",
+          "proven",
+          "newestMinute",
+          "namedUntil",
+          "holeAfter",
+          "packsFrom",
+          "voters",
+          "unread",
+          "moreUnread",
+          "missingSegments",
+          "moreMissing"
+        ],
+        "description": "`POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore names, on the same node; `sha256` is of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied, as the files say (Unix seconds). `asOf`: up to when the state holds every entry (Unix seconds), at most the end of the minute: where it is before that, later entries of the minute may be missing. `laterIndex`: the last entry the files show to have come before the end of the minute, where the state lacks it. `proven`: a majority of the replicas agreed on this state; not that it is the newest. `notProven`: why it is not: too few replicas confirmed it (`tooFew`), they are known to have had different states (`replicasDiffer`), or no pack at hand names the app's log, so whether they differed is not known (`noPack`). `newestMinute`: the newest Unix minute of a pack at hand that reads, by the clock of the node that wrote it. `namedUntil`: by node, the last Unix minute in which its packs at hand tell of the app; what was found about the app after that is not known here. `holeAfter`: the backups show that the log went on after `index`, and the next entries are missing. `packsFrom`: the nodes whose packs of that minute were at hand; `voters`: the nodes that vote, by the proof the state was judged by (empty: there is none). A voter that is not in `packsFrom` may have known of later entries of that minute. `unread`: the first of the files that may be of the app and were not used, and why; `moreUnread`: how many more there are. `missingSegments`: the first of the segments of the state's files that are neither in this node's store nor in its backup directory, by their names in `segments/`; `moreMissing`: how many more there are. `segmentsUnchecked`: the build's time was over before they were looked for. A restore asks the other nodes for them, and is refused while one is not to be had."
       },
       "BackupWritten": {
         "type": "object",
@@ -40535,15 +41654,243 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "pieces": {
+            "type": "boolean"
+          },
+          "piecesFault": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "checkedAt",
           "keyCopy",
           "groups",
-          "good"
+          "good",
+          "pieces",
+          "piecesFault"
         ],
-        "description": "A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. 0 groups: nothing was checked (the node leads no group). `null` and 0 before the first pass."
+        "description": "A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. 0 groups: nothing was checked (the node leads no group). `null` and 0 before the first pass. `pieces`: apps are backed up in pieces, not as whole states. `piecesFault` says why not, or why the pieces are not known to be taken away, and is `null` when all is well: `clusterVersion` (the cluster version does not bring pieces yet), `noUploader` (`--backup-upload-state` or `--backup-upload-url` is not set), `otherUrl` (the state file names another address than `--backup-upload-url`) or `uploaderSilent` (the state file does not read, or says no answer of the bucket in the last 7 days)."
+      },
+      "OpsDifferences": {
+        "type": "object",
+        "properties": {
+          "node": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "fresh": {
+            "type": "boolean"
+          },
+          "recorded": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpenDifference"
+            }
+          },
+          "notCompared": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppNotCompared"
+            }
+          }
+        },
+        "required": [
+          "node",
+          "fresh",
+          "recorded",
+          "items",
+          "notCompared"
+        ],
+        "description": "`GET /ops/differences`. `items`: the differences between apps' replicas that wait for the operator's decision; `fresh`: whether this node had caught up with root's log. `recorded`: whether the cluster version records them there (from 1.0.16 on); below it only the node that found one shows it. `notCompared`: the apps this node leads whose state it has not compared with each other voter's since it leads."
+      },
+      "OpenDifference": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "group": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "logged": {
+            "type": "boolean"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "fullBy": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "node": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "node",
+                "at"
+              ]
+            }
+          },
+          "seen": {
+            "type": "string"
+          },
+          "sightings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DifferenceSighting"
+            }
+          }
+        },
+        "required": [
+          "app",
+          "group",
+          "current",
+          "logged",
+          "full",
+          "fullBy",
+          "seen",
+          "sightings"
+        ],
+        "description": "The differences between the replicas of one app group. `current`: the app runs on this group now, else it left it (a restore, an undo). `logged`: root's log has them, so every node shows them and they can be decided on; else only the node that answers has them yet. `full`: it differed more often than `sightings` shows, as the nodes in `fullBy` reported (when: RFC 3339). `seen`: what a decision on all of it signs, that no replica of a group the app left was right, or, once each sighting is decided, that `full` is signed off."
+      },
+      "DifferenceSighting": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "seen": {
+            "type": "string"
+          },
+          "sides": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "digest": {
+                  "type": "string"
+                },
+                "nodes": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                }
+              },
+              "required": [
+                "digest",
+                "nodes"
+              ]
+            }
+          },
+          "reported": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "node": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "node",
+                "at"
+              ]
+            }
+          },
+          "confirmed": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        },
+        "required": [
+          "index",
+          "seen",
+          "sides",
+          "reported",
+          "confirmed"
+        ],
+        "description": "A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. `confirmed`: the nodes whose own digest there is as the reports say, by their own word; the digests of the others are the reporters' word. Empty: only the word of the nodes that reported it, and a decision on it settles no node."
+      },
+      "AppNotCompared": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "group": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "since": {
+            "type": "string"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "node": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "why": {
+                  "type": "string",
+                  "enum": [
+                    "noDigests",
+                    "notComparable"
+                  ]
+                }
+              },
+              "required": [
+                "node",
+                "why"
+              ]
+            }
+          }
+        },
+        "required": [
+          "app",
+          "group",
+          "since",
+          "missing"
+        ],
+        "description": "An app whose leader has not compared its state with each other voter's since it leads, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind)."
       },
       "GroupBackup": {
         "type": "object",
@@ -40572,6 +41919,40 @@
               "string",
               "null"
             ]
+          },
+          "pieces": {
+            "type": "object",
+            "properties": {
+              "proven": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "copy": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "copyWrittenAt": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "proven",
+              "copy",
+              "copyWrittenAt"
+            ]
           }
         },
         "required": [
@@ -40580,7 +41961,7 @@
           "good",
           "reason"
         ],
-        "description": "A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied."
+        "description": "A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index), `keyCopy`, or, of an app whose log entries are backed up, `gap` (entries are in no pack, and no full copy is after them), `differs` (its replicas have different states), `notProven` (no majority of its voters confirmed a state for 10 minutes) or `lowDisk` (the disk has no room for more). An idle group's backup stays the newest while `index` is what the group applied. `pieces` is there while the app's log entries are backed up every minute: `index` and `writtenAt` are then its last piece's, `proven` the index of the newest state a majority of its voters confirmed, `copy` the index of the node's newest full copy and `copyWrittenAt` when that was written (Unix seconds)."
       },
       "JobCancelled": {
         "type": "object",
@@ -40770,6 +42151,25 @@
           }
         },
         "description": "`GET /ops/prices`: the price table, every field absent until one is set."
+      },
+      "EmbedSites": {
+        "type": "object",
+        "properties": {
+          "sites": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowEmbedding": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sites",
+          "allowEmbedding"
+        ],
+        "description": "`GET` and `PUT /apps/{app}/embed-sites`: the websites the instance's managers named that may frame its marked pages, and whether its organization allows embedding."
       },
       "PublicLinkMade": {
         "type": "object",
@@ -40967,6 +42367,57 @@
           "unchanged"
         ],
         "description": "What `POST /ops/apps/{app}/replicas` answers: the app group's status after, and whether the set was already the one asked for."
+      },
+      "DifferenceDecided": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "group": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "right": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replace": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "proven": {
+            "type": "boolean"
+          },
+          "next": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "app",
+          "group",
+          "index",
+          "right",
+          "replace",
+          "proven",
+          "next"
+        ],
+        "description": "What `POST /ops/apps/{app}/digest-difference` answers: what was decided, the replicas of the app whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`)."
       },
       "RunList": {
         "type": "object",
@@ -43804,12 +45255,16 @@
           },
           "allowPublicLinks": {
             "type": "boolean"
+          },
+          "allowEmbedding": {
+            "type": "boolean"
           }
         },
         "required": [
           "org",
           "allowGuests",
-          "allowPublicLinks"
+          "allowPublicLinks",
+          "allowEmbedding"
         ],
         "description": "What `SetOrgSettings` answers: the settings after the change."
       },
@@ -45195,6 +46650,46 @@
           "next"
         ],
         "description": "`details` of a `409 PART_CONFLICT`, `409 PART_OUT_OF_ORDER` or `409 UPLOAD_INCOMPLETE`: the part the upload expects next."
+      },
+      "BuildRefused": {
+        "type": "object",
+        "properties": {
+          "nearest": {
+            "type": "object",
+            "properties": {
+              "before": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "after": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "before",
+              "after"
+            ]
+          },
+          "foundings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "building": {
+            "type": "string"
+          }
+        },
+        "description": "`details` of a refused `POST /ops/apps/{app}/build`: the `nearest` Unix minutes before and after that can be had (`null`: none found), the `foundings` whose files are at hand (`FOUNDING_NOT_CLEAR`), or the app that is being built (`BUILD_IN_PROGRESS`)."
       },
       "RetryAfter": {
         "type": "object",
@@ -48051,6 +49546,12 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "embedSites": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -48066,7 +49567,7 @@
           "createdAt",
           "metadata"
         ],
-        "description": "An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`."
+        "description": "An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`; `embedSites`: the websites its owner or an admin named that may frame the pages its release marks (`PUT /apps/{app}/embed-sites`), absent while none."
       },
       "AppEntry": {
         "type": "object",
@@ -48590,6 +50091,9 @@
           "allowPublicLinks": {
             "type": "boolean"
           },
+          "allowEmbedding": {
+            "type": "boolean"
+          },
           "egressOff": {
             "type": "boolean"
           },
@@ -48728,7 +50232,7 @@
           "memberMetadata",
           "upgradeRuns"
         ],
-        "description": "An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none)."
+        "description": "An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests, `allowPublicLinks` whether their public links admit visitors and `allowEmbedding` whether other websites may frame their marked pages (its owner or an admin sets them, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none)."
       },
       "Team": {
         "type": "object",

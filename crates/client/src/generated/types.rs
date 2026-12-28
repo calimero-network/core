@@ -198,6 +198,9 @@ pub struct OrgSettingsBody {
     #[serde(rename = "allowPublicLinks")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_public_links: Option<bool>,
+    #[serde(rename = "allowEmbedding")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_embedding: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<Confirm>,
 }
@@ -825,6 +828,139 @@ pub struct AppsReport {
     pub cluster_releases: Vec<ClusterRelease>,
     pub items: Vec<ReportApp>,
     pub next: Option<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildStatusError {
+    pub status: u64,
+    pub error: String,
+    pub message: String,
+    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub details: Option<Value>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it still looks through the backup files for what it needs (`searching`), the Unix minute asked for, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildStatus {
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub searching: Option<bool>,
+    pub minute: u64,
+    #[serde(rename = "startedAt")]
+    pub started_at: u64,
+    #[serde(rename = "endedAt")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built: Option<StateBuilt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<BuildStatusError>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum StateBuiltNotProven {
+    /// `tooFew`.
+    TooFew,
+    /// `replicasDiffer`.
+    ReplicasDiffer,
+    /// `noPack`.
+    NoPack,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl StateBuiltNotProven {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::TooFew => "tooFew",
+            Self::ReplicasDiffer => "replicasDiffer",
+            Self::NoPack => "noPack",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for StateBuiltNotProven {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for StateBuiltNotProven {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "tooFew" => Self::TooFew,
+            "replicasDiffer" => Self::ReplicasDiffer,
+            "noPack" => Self::NoPack,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StateBuiltUnreadItem {
+    pub file: String,
+    pub why: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore names, on the same node; `sha256` is of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied, as the files say (Unix seconds). `asOf`: up to when the state holds every entry (Unix seconds), at most the end of the minute: where it is before that, later entries of the minute may be missing. `laterIndex`: the last entry the files show to have come before the end of the minute, where the state lacks it. `proven`: a majority of the replicas agreed on this state; not that it is the newest. `notProven`: why it is not: too few replicas confirmed it (`tooFew`), they are known to have had different states (`replicasDiffer`), or no pack at hand names the app's log, so whether they differed is not known (`noPack`). `newestMinute`: the newest Unix minute of a pack at hand that reads, by the clock of the node that wrote it. `namedUntil`: by node, the last Unix minute in which its packs at hand tell of the app; what was found about the app after that is not known here. `holeAfter`: the backups show that the log went on after `index`, and the next entries are missing. `packsFrom`: the nodes whose packs of that minute were at hand; `voters`: the nodes that vote, by the proof the state was judged by (empty: there is none). A voter that is not in `packsFrom` may have known of later entries of that minute. `unread`: the first of the files that may be of the app and were not used, and why; `moreUnread`: how many more there are. `missingSegments`: the first of the segments of the state's files that are neither in this node's store nor in its backup directory, by their names in `segments/`; `moreMissing`: how many more there are. `segmentsUnchecked`: the build's time was over before they were looked for. A restore asks the other nodes for them, and is refused while one is not to be had.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StateBuilt {
+    pub name: String,
+    pub sha256: String,
+    pub minute: u64,
+    pub founding: String,
+    pub group: u64,
+    pub term: u64,
+    pub index: u64,
+    pub at: u64,
+    #[serde(rename = "asOf")]
+    pub as_of: u64,
+    #[serde(rename = "laterIndex")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later_index: Option<u64>,
+    pub proven: bool,
+    #[serde(rename = "notProven")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_proven: Option<StateBuiltNotProven>,
+    #[serde(rename = "newestMinute")]
+    pub newest_minute: u64,
+    #[serde(rename = "namedUntil")]
+    pub named_until: BTreeMap<String, u64>,
+    #[serde(rename = "holeAfter")]
+    pub hole_after: bool,
+    #[serde(rename = "packsFrom")]
+    pub packs_from: Vec<u64>,
+    pub voters: Vec<u64>,
+    pub unread: Vec<StateBuiltUnreadItem>,
+    #[serde(rename = "moreUnread")]
+    pub more_unread: u64,
+    #[serde(rename = "missingSegments")]
+    pub missing_segments: Vec<String>,
+    #[serde(rename = "moreMissing")]
+    pub more_missing: u64,
+    #[serde(rename = "segmentsUnchecked")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments_unchecked: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1584,7 +1720,7 @@ pub struct BackupsStatusKeyCopy {
     pub extra: Map<String, Value>,
 }
 
-/// A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. 0 groups: nothing was checked (the node leads no group). `null` and 0 before the first pass.
+/// A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. 0 groups: nothing was checked (the node leads no group). `null` and 0 before the first pass. `pieces`: apps are backed up in pieces, not as whole states. `piecesFault` says why not, or why the pieces are not known to be taken away, and is `null` when all is well: `clusterVersion` (the cluster version does not bring pieces yet), `noUploader` (`--backup-upload-state` or `--backup-upload-url` is not set), `otherUrl` (the state file names another address than `--backup-upload-url`) or `uploaderSilent` (the state file does not read, or says no answer of the bucket in the last 7 days).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackupsStatus {
     #[serde(rename = "checkedAt")]
@@ -1593,12 +1729,156 @@ pub struct BackupsStatus {
     pub key_copy: Option<BackupsStatusKeyCopy>,
     pub groups: u64,
     pub good: u64,
+    pub pieces: bool,
+    #[serde(rename = "piecesFault")]
+    pub pieces_fault: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
-/// A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied.
+/// `GET /ops/differences`. `items`: the differences between apps' replicas that wait for the operator's decision; `fresh`: whether this node had caught up with root's log. `recorded`: whether the cluster version records them there (from 1.0.16 on); below it only the node that found one shows it. `notCompared`: the apps this node leads whose state it has not compared with each other voter's since it leads.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpsDifferences {
+    pub node: u64,
+    pub fresh: bool,
+    pub recorded: bool,
+    pub items: Vec<OpenDifference>,
+    #[serde(rename = "notCompared")]
+    pub not_compared: Vec<AppNotCompared>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpenDifferenceFullByItem {
+    pub node: u64,
+    pub at: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The differences between the replicas of one app group. `current`: the app runs on this group now, else it left it (a restore, an undo). `logged`: root's log has them, so every node shows them and they can be decided on; else only the node that answers has them yet. `full`: it differed more often than `sightings` shows, as the nodes in `fullBy` reported (when: RFC 3339). `seen`: what a decision on all of it signs, that no replica of a group the app left was right, or, once each sighting is decided, that `full` is signed off.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpenDifference {
+    pub app: String,
+    pub group: u64,
+    pub current: bool,
+    pub logged: bool,
+    pub full: bool,
+    #[serde(rename = "fullBy")]
+    pub full_by: Vec<OpenDifferenceFullByItem>,
+    pub seen: String,
+    pub sightings: Vec<DifferenceSighting>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DifferenceSightingSidesItem {
+    pub digest: String,
+    pub nodes: Vec<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DifferenceSightingReportedItem {
+    pub node: u64,
+    pub at: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. `confirmed`: the nodes whose own digest there is as the reports say, by their own word; the digests of the others are the reporters' word. Empty: only the word of the nodes that reported it, and a decision on it settles no node.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DifferenceSighting {
+    pub index: u64,
+    pub seen: String,
+    pub sides: Vec<DifferenceSightingSidesItem>,
+    pub reported: Vec<DifferenceSightingReportedItem>,
+    pub confirmed: Vec<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AppNotComparedMissingItemWhy {
+    /// `noDigests`.
+    NoDigests,
+    /// `notComparable`.
+    NotComparable,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl AppNotComparedMissingItemWhy {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::NoDigests => "noDigests",
+            Self::NotComparable => "notComparable",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for AppNotComparedMissingItemWhy {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for AppNotComparedMissingItemWhy {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "noDigests" => Self::NoDigests,
+            "notComparable" => Self::NotComparable,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AppNotComparedMissingItem {
+    pub node: u64,
+    pub why: AppNotComparedMissingItemWhy,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An app whose leader has not compared its state with each other voter's since it leads, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppNotCompared {
+    pub app: String,
+    pub group: u64,
+    pub since: String,
+    pub missing: Vec<AppNotComparedMissingItem>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GroupBackupPieces {
+    pub proven: Option<u64>,
+    pub copy: Option<u64>,
+    #[serde(rename = "copyWrittenAt")]
+    pub copy_written_at: Option<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index), `keyCopy`, or, of an app whose log entries are backed up, `gap` (entries are in no pack, and no full copy is after them), `differs` (its replicas have different states), `notProven` (no majority of its voters confirmed a state for 10 minutes) or `lowDisk` (the disk has no room for more). An idle group's backup stays the newest while `index` is what the group applied. `pieces` is there while the app's log entries are backed up every minute: `index` and `writtenAt` are then its last piece's, `proven` the index of the newest state a majority of its voters confirmed, `copy` the index of the node's newest full copy and `copyWrittenAt` when that was written (Unix seconds).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GroupBackup {
     pub index: Option<u64>,
@@ -1606,6 +1886,8 @@ pub struct GroupBackup {
     pub written_at: Option<u64>,
     pub good: bool,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<GroupBackupPieces>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1707,6 +1989,17 @@ pub struct PriceTableView {
     pub extra: Map<String, Value>,
 }
 
+/// `GET` and `PUT /apps/{app}/embed-sites`: the websites the instance's managers named that may frame its marked pages, and whether its organization allows embedding.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct EmbedSites {
+    pub sites: Vec<String>,
+    #[serde(rename = "allowEmbedding")]
+    pub allow_embedding: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `POST /apps/{app}/public-links`: the link's key and, this once, its token.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PublicLinkMade {
@@ -1789,6 +2082,21 @@ pub type ReleaseRecipes = BTreeMap<String, ReleaseRecipe>;
 pub struct ReplicasSet {
     pub status: GroupStatus,
     pub unchanged: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `POST /ops/apps/{app}/digest-difference` answers: what was decided, the replicas of the app whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DifferenceDecided {
+    pub app: String,
+    pub group: u64,
+    pub index: Option<u64>,
+    pub right: Option<String>,
+    pub replace: Vec<u64>,
+    pub proven: bool,
+    pub next: String,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3917,6 +4225,8 @@ pub struct OrgSettingsSet {
     pub allow_guests: bool,
     #[serde(rename = "allowPublicLinks")]
     pub allow_public_links: bool,
+    #[serde(rename = "allowEmbedding")]
+    pub allow_embedding: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4658,6 +4968,23 @@ pub struct RecoveryNotReady {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UploadPosition {
     pub next: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildRefusedNearest {
+    pub before: Option<u64>,
+    pub after: Option<u64>,
+}
+
+/// `details` of a refused `POST /ops/apps/{app}/build`: the `nearest` Unix minutes before and after that can be had (`null`: none found), the `foundings` whose files are at hand (`FOUNDING_NOT_CLEAR`), or the app that is being built (`BUILD_IN_PROGRESS`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildRefused {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nearest: Option<BuildRefusedNearest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foundings: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub building: Option<String>,
 }
 
 /// `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `503 ORIGIN_PROOF_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.
@@ -6519,7 +6846,7 @@ pub struct AppLineage {
     pub extra: Map<String, Value>,
 }
 
-/// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
+/// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`; `embedSites`: the websites its owner or an admin named that may frame the pages its release marks (`PUT /apps/{app}/embed-sites`), absent while none.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct App {
     #[serde(rename = "appId")]
@@ -6587,6 +6914,9 @@ pub struct App {
     #[serde(rename = "secretsAsOf")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets_as_of: Option<u64>,
+    #[serde(rename = "embedSites")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed_sites: Option<Vec<String>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -7081,7 +7411,7 @@ pub struct OrgNewWorkStopped {
     pub extra: Map<String, Value>,
 }
 
-/// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
+/// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests, `allowPublicLinks` whether their public links admit visitors and `allowEmbedding` whether other websites may frame their marked pages (its owner or an admin sets them, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Org {
     #[serde(rename = "orgId")]
@@ -7115,6 +7445,9 @@ pub struct Org {
     #[serde(rename = "allowPublicLinks")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_public_links: Option<bool>,
+    #[serde(rename = "allowEmbedding")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_embedding: Option<bool>,
     #[serde(rename = "egressOff")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_off: Option<bool>,
@@ -9024,6 +9357,22 @@ pub struct AccountPageOpenAppRequestHolderProof {
 pub struct OpsRestoreRequestRecovery {
     pub file: String,
     pub key: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpsRestoreRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<OpsRestoreRequestRecovery>,
+    #[serde(rename = "useBackupSecrets")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_backup_secrets: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unproven: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

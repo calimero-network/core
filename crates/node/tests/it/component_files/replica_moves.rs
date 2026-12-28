@@ -2039,8 +2039,8 @@ enum Gets {
 
 /// Moves the app onto three other nodes, and its record to another organization as it was before:
 /// the nodes it is on keep it, also over a restart, no other node leads it, and the move sent again
-/// to a node without the app ends with every write. The cluster is raised from 1.0.9 between the two
-/// writes of the app's move: from 1.0.10 on the source refuses such a record.
+/// to a node without the app ends with every write. The cluster is raised from 1.0.13 between the two
+/// writes of the app's move: from 1.0.14 on the source refuses such a record.
 async fn a_move_the_record_does_not_show_ends_when_sent_again(gets: Gets) {
     use crate::common::egress::{self, lands_before_root_knows, raise_between_the_writes};
     use calimero_node::testing::{hold_org_moves, parked_org_moves};
@@ -2233,7 +2233,7 @@ async fn written_while_a_restore_adds_the_replicas(taken: bool) {
         f.node(leader).stop_move_at(None, false);
         id
     };
-    let restored = (ops.ops()).restore(&f.app, None, None, None, Some(&common::operator_sign));
+    let restored = (ops.ops()).restore(&f.app, Default::default(), Some(&common::operator_sign));
     let (restored, id) = tokio::join!(restored, written);
     if taken {
         let _restored = restored.unwrap();

@@ -338,7 +338,8 @@ impl Shape {
                     .map(|f| (f.name.clone(), f.shape.sample(refs)))
                     .collect();
                 if let (true, Some(rest)) = (fields.is_empty(), rest) {
-                    let _prev = out.insert("k".to_owned(), rest.sample(refs));
+                    // A map keyed by numbers reads it too.
+                    let _prev = out.insert("1".to_owned(), rest.sample(refs));
                 }
                 Value::Object(out)
             }
@@ -429,7 +430,7 @@ mod tests {
         let sample = s.sample(&|_| Shape::Bool);
         assert_eq!(
             sample,
-            json!({ "a": "x", "b": "1", "c": ["x"], "d": { "k": true } })
+            json!({ "a": "x", "b": "1", "c": ["x"], "d": { "1": true } })
         );
         // A shape admits its own sample, and refuses a missing field or an unnamed one
         // (here only the map's `[string]: any` takes it).

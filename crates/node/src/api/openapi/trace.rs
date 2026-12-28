@@ -233,7 +233,7 @@ impl<'de> MapAccess<'de> for Props<'_> {
         let Some((k, v)) = self.rest.next() else {
             return Ok(None);
         };
-        let key = seed.deserialize(Value::String(k.clone()))?;
+        let key = Map::from_iter([(k.clone(), Value::Null)]).deserialize_map(Key(seed))?;
         self.next = Some((k, v));
         Ok(Some(key))
     }
@@ -250,6 +250,23 @@ impl<'de> MapAccess<'de> for Props<'_> {
             path,
             log: self.log,
         })
+    }
+}
+
+/// The key of a map of one, read as `Value` reads keys: a number in quotes too.
+struct Key<K>(K);
+
+impl<'de, K: DeserializeSeed<'de>> Visitor<'de> for Key<K> {
+    type Value = K::Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a map of one")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<K::Value, A::Error> {
+        let key = map.next_key_seed(self.0)?;
+        let _null: de::IgnoredAny = map.next_value()?;
+        key.ok_or_else(|| de::Error::custom("no key"))
     }
 }
 

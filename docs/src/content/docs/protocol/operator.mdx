@@ -47,7 +47,7 @@ app's upgrade, replica move or restore), `org:<id>` (an organization's run) or
 `__set_org_quotas` (`{ payer, quotas }`), `__set_pools`, `__set_price_table`,
 `__set_joint_accounts` (`{ allowed }`), `__app_names` (`{ names }`, every name),
 `__set_replicas` (`{ replicas }`, the target set sorted; one signature covers
-both writes of the move), `__restore_app` (`{ backup, sha256 }`, with `bundle` and
+both writes of the move), `__digest_difference` (`{ group, index, seen, right }`: the difference as the operator saw it), `__restore_app` (`{ backup, sha256 }`, with `bundle` and
 `computeBundle` for a pinned instance),
 `__set_backup_key` (`{ publicKey }`) and `__recover_holder`
 (`{ holder, slice, apps }`); `args` is the exact JSON text the
@@ -72,6 +72,8 @@ refused by the log. With no key recorded, operator decisions are refused
 | `POST /ops/nodes` | Register a node, signed (`428` first); the system leader then adds it as a learner ([Replication](/protocol/replication/#joining-nodes)). The nodes a cluster starts with are registered at genesis |
 | `DELETE /ops/nodes/{id}` | Remove a node, signed (`428` first; the proof in a JSON body) |
 | `POST /ops/apps/{app}/replicas` | Move an app to a new replica set, onto approved releases only, signed (`428` first) ([Replica moves](/protocol/replication/#replica-moves)) |
+| `POST /ops/apps/{app}/digest-difference` | Decide which state was right where an app's replicas differed, or that none was, signed (`428` first); it proves and replaces nothing ([State digests](/protocol/replication/#state-digests)) |
+| `GET /ops/differences` | The differences that wait for that decision, and the apps this node leads and could not compare yet |
 | `GET /ops/cluster` | The cluster's identity key, which a job node is started with (`merod run --job-node --cluster-identity`) |
 | `GET /ops/job-nodes/{id}/attestation` | Whether the cluster accepts a job node: `admitted` with its release, `refused` (final: a 400 or 404 from the node, a 2xx that does not decode, a failed verification, or a 400 or 404 from the collateral source on the PCK certificate or TCB info request) or `unreachable` (transient: anything else, including any other status from the node and any other collateral failure) with the reason; `404` for an id that is no job node, `503` when this node's directory is stale ([Compute actions](/protocol/compute-actions/#who-attests-a-job-node)) |
 | `GET /ops/nodes/{id}/receipt-key` | The receipt key this node holds for a peer, to check an account proof from any node |
@@ -81,7 +83,8 @@ refused by the log. With no key recorded, operator decisions are refused
 | `GET /ops/served-origins` | Custom domains packages registered as served origins (`{ origin, host, label, addedAt }`, no package names), for certificates and routing |
 | `POST /ops/sign-up`, `/ops/sign-up/invites[/{key}]` | The sign-up policy and cluster sign-up invites, signed, until the cluster's owner is named ([Sign-up](/protocol/governance/#sign-up)) |
 | `POST /ops/backup` | Write sealed snapshots of the app groups this node leads (below) |
-| `POST /ops/apps/{app}/restore` | Restore an app from a backup or a recovery file, signed (below) |
+| `POST /ops/apps/{app}/build`, `GET` on the same path | Build the state an app had at a minute on this node, and how the last build went ([The state of a minute](#the-state-of-a-minute)) |
+| `POST /ops/apps/{app}/restore` | Restore an app from a backup, a state built here or a recovery file, signed (below) |
 | `GET` / `POST /ops/backup-key`, `GET /ops/recovery-files`, `POST /ops/recover` | The recovery disk: the operator's backup key, the recovery files' headers, founding the cluster again from them ([below](#the-recovery-disk)) |
 | `POST /ops/releases/{version}/deadline { after, operatorProof }`, `DELETE …` | Set (RFC 3339) or lift (`after: null`, or `DELETE` with the proof in its body) a release's end-of-new-work deadline, signed with the operator key (`428` first): after it, a party that has not approved the release creates, installs and upgrades nothing until it does; running apps go on ([Release deadlines](/protocol/governance/#release-deadlines)). Public at `GET /releases` |
 | `POST /ops/deployments/granted { operatorProof }` | Move the cluster's deployments from `open` to `granted`, once, never back ([Deployers](/protocol/governance/#deployers)) |
@@ -324,7 +327,7 @@ again once the directory changed, after a restart, and otherwise every 10 minute
   (`keyCopy: { release, writtenAt, good }`), and how many groups it covered and
   how many of them are good (`groups`, `good`); `groups: 0` means nothing was
   checked;
-- each hosted app's `backup: { index, writtenAt, good, reason }`, and the same for each
+- each hosted app's `backup: { index, writtenAt, good, reason, pieces? }`, and the same for each
   control-plane group in `GET /ops/groups`, left out while this node does not
   back the group up.
 
@@ -334,7 +337,7 @@ system group, a session group or an organization's group is also brought up to i
 leader first, and is `behind` when none answered: the copy may be an old one.
 Otherwise `reason` says why: `failed`, `stopped` (the group's Raft core is stopped
 on this node), `behind`, `unreadable`, `files` (some bytes of the app's files are
-not in the directory yet), `unclear` (below) or `keyCopy`. `good` does not read again
+not in the directory yet), `unclear` (below), `keyCopy`, or one of an app in [pieces](#pieces). `good` does not read again
 the segments and the code kept there before. A group that is idle is not written again while the backup this
 node wrote of it opens, so its backup is current
 while its `index` is what the group applied, however old `writtenAt` is. Each
@@ -404,7 +407,8 @@ directory that takes no more files does not fill the disk. Watch
 such a segment are then marked as not complete (in `.waiting`). A restore of one is refused
 before anything changes (`409 RECOVERY_SEGMENTS_MISSING`), and the answer names the next
 complete backup, else the last one before it (`completeBackup`). Newer backups this release
-cannot read, as those of a later release, are named beside it (`unreadBackups`).
+cannot read, as those of a later release, are named beside it (`unreadBackups`), and so are the first
+20 of the missing files, by their names in `segments/` (`missingSegments`).
 
 **What copies the directory elsewhere** may rely on this, without reading a file:
 
@@ -444,6 +448,85 @@ founding, it takes of each group's newest the one written last, on a tie the hig
 group's. A backup of the group a restore is filling
 is not a source, named or not.
 
+### Pieces
+
+Where a separate program copies the backup directory to a bucket, the node that backs an app up
+writes the entries of the app's log instead of its state: once a minute those since its last pack, of
+all its apps in one file, and about once a week a full copy of each app. A build replays them to the end of
+a minute (`backup::build`). The system, session and organization groups keep the backups above, and
+so does `POST /ops/backup?all=true` for every group.
+
+**When.** The node learns of the program from `--backup-upload-state` and `--backup-upload-url`. It
+begins with pieces while the program's state file says that the bucket answered in the last 7 days,
+and only once the cluster version brings `backupPieces`
+([The cluster version](/protocol/upgrades/#the-cluster-version)). Without such a program it makes
+whole states. `--backup-upload-url` is the address the program gets its upload links from, as its state
+file names it, not the bucket's. A node whose directory holds packs of its own goes on with them when the
+program stops. Once the bucket has not answered for an hour it begins no full copy, except for an app without
+one its packs go on from.
+Below 15 % free on the directory's disk it writes no pack, with or without the program, and says so.
+Once there is room it goes on from the last entry its packs hold. A minute of the pause in which the
+app wrote is not one to build. The feature is switched on only together with the clean-up of uploaded packs, since the
+program stops at too many files ([Limits](/protocol/limits/)).
+
+**A pack** is `pieces/{unix-minute}.{node}.{random}.pack` (`backup::pack`), with 16 random hex digits, and opens under
+that name alone. No name is ever used again, so a node may write several packs for one minute, as after a
+restart, and a build takes them all. The node writes it under a
+name that begins with a dot, syncs it, renames it, and reads every piece back. Only then does an
+app's mark move, the last entry of the app that the node's own packs hold; after a start the marks
+are read from the directory. A pack that fails is removed, and its entries go into the next one. An
+app that cannot be read is left out, and the others are written without it.
+
+An app has a row in a pack when it wrote, when its last entry or its proof is new, and every 10
+minutes (`ALL_APPS_EVERY`). A minute with nothing to say has no pack. A minute without a row of the
+app counts as quiet when the nearest rows before and after it name the same group, founding and last
+committed entry, and both are complete; else a build refuses it.
+
+**A full copy** (`backup::copy`) is `{app}/`'s own file, one at a time on a node, beside the pass. It
+is due 7 days after the first piece since the last one, or sooner when the pieces are larger than ten
+times the state (at least 256 MiB, at most 10 GiB) or are much work to replay; at once after a gap,
+where the node has none of the app's log yet, and where the digest's version changed; and a day after one that was never proven,
+once a later state is. It is begun only where 5 % of the disk stay free after it, as whole states are.
+Copies the pieces wait for are written before the others.
+One that went from the directory is written again 10 minutes later.
+An app that wrote nothing gets none, unless its last copy is gone from the directory or of
+another digest version. A copy of a state that has a good one already is not written again.
+
+A copy is of an entry whose number is a multiple of 16, as every replica keeps the digest of those, or of
+the app's last one when none follows for 10 seconds.
+
+**A proof** says that a majority of the voters had the same digest of the state at one entry. It
+stands in the app's row of the next pack, or beside a full copy that waits for one: the copy is proven
+at its own index, or at one before and one after it, each at most 16 entries away. An app whose
+replicas differed gets none until the operator decides which was right, and its pieces go on.
+The node reads what root's log has of a difference before it asks the voters and again after they answered (`Node::recorded_difference`), and takes a proof only where both say the same: none was ever reported, or the same last decision.
+While it cannot catch up with root it takes none.
+A difference may reach root's log after a state was proven.
+So each row also says what stands against the app's proofs, its `doubt`: the lowest entry a difference was reported at (`from`), the operator's last decision (`decidedAt`) and whether one is open.
+A proof names the last decision its node knew of.
+A proof of an entry before `from` stays good; one of a later entry counts only while no difference is open and when it names the last decision.
+Decisions are compared as root's log orders them, never by a node's clock.
+After an undo or a restore the app runs in a new group, whose state came from the group before.
+So a difference in an earlier group also counts in the later ones, from their first entry on, until the operator decides on it there.
+This holds up the proofs too when the restored state is from before the difference.
+A proof says that the replicas have had the same state since the group began, not that the state it began with was right.
+A doubt that changed gives the app a row in the next pack, also when it wrote nothing.
+
+A row says that the log was complete only when a majority of the voters confirmed where it ends. A
+leader cut off from them goes on writing, but what it wrote since counts for nothing.
+A minute that ends within 120 seconds of the last confirmation can still be built, up to the entry confirmed then and only with `unproven`.
+Later ones are refused.
+
+When the log no longer reaches back to the mark, the app has a gap: the next piece begins at the
+oldest entry there is, or after the last applied one when the state did not come from the log.
+Its status is `gap` (or `differs`, which is said first) until a full copy holds the entry the pieces go on after, and so is that of an app of which the node has no full copy yet: no minute can be built from its files before.
+A node that wrote whole states of an app goes on with them beside the pieces until that first copy is written. A group that the node drops while it writes for it, after a restore, an undo
+or a move, gets a last piece first, for 30 seconds at most.
+
+`GET /ops/status` tells `index` and `writtenAt` of the app's last piece, and in `backup.pieces` the
+last proven index (`proven`) and the last full copy (`copy`, `copyWrittenAt`). `backup.reason` is
+`failed`, `gap`, `differs`, `notProven` (for 10 minutes, or as soon as no majority confirmed where the log ends for two minutes) or `lowDisk` when it is not good.
+
 ### Restore
 
 `POST /ops/apps/{app}/restore` puts an app back to a backup the receiving node
@@ -480,6 +563,112 @@ What the operator decides is which backup the app goes back to: a restore is a
 rollback of the app's data, never a way to read it. A backup restores only on
 the cluster that sealed it (the same K_c), for the app its manifest names, on
 the release that wrote it or a later one ([Restore an app](/operate/runbooks/#restore-an-app)).
+
+### The state of a minute
+
+`POST /ops/apps/{app}/build { minute, founding?, unproven? }` builds the state an app had after the
+last entry of a minute (a Unix minute: seconds since the epoch, divided by 60), as a backup the
+[restore](#restore) takes. The node it is sent to builds it, from full copies of the app's state
+(backup format 2, in `{dir}/{app}/`) and the packs of log entries after them (`{dir}/pieces/`) in its
+own `--backup-dir`: it loads the newest copy before the minute and replays the entries. The app runs
+on meanwhile, and nothing of it changes.
+
+**A build never gives a state newer than the end of the minute, and says as of when it is.**
+What counts is when an entry was applied, not the minute in a file's name.
+The state is that of the last entry before the end of the minute after which the log is known to have ended for a while.
+Where a copy or a pack shows a later entry of the minute, the state goes up to that one, if it is proven as well.
+
+A file in `pieces/` whose name has another form is not opened: `unread` counts those files and does not repeat their names.
+
+For each app a pack says when the node applied the app's last entry (`guessed` where it knows only by when at the latest), up to when it knows that nothing came after
+it, and whether the state is proven, not yet proven, or differs between the replicas.
+The times are by the clock of the node that wrote the pack.
+A node that does not know when it applied the entry, as after a start, gives a later time and says that it is a guess.
+A guess counts only where no file knows the time, and then the earliest one does.
+Where two nodes know different times for one entry, the later counts, so that the state is rather older than asked: `laterIndex` then names the entry.
+A time more than a minute after the first one given is left out: that node was down while the others applied the entry.
+A node whose clock is behind can still put an entry into too early a minute.
+
+A build takes no proof that a [difference found since](#pieces) stands against.
+It counts what the packs say of it and, on the cluster the app runs on, what root's log says now.
+It looks for the former in the newest packs that name the app's log, however long after the minute they are.
+Where no pack at hand names that log, the state is not given as a proven one.
+The state from before the difference can still be built as a proven one.
+
+**It needs these files.** On a cluster whose nodes do not write
+[full copies and packs](#pieces), every build answers `404 BACKUP_NOT_FOUND`: there is nothing to build from.
+The snapshots a backup pass writes (format 1) are restored as they are, and are not built from.
+
+Full copies and packs are compressed (zstd) before they are sealed, frame by frame, and a frame that
+would not get smaller is kept as it is.
+Each frame is then padded to a multiple of 1 KiB by a random length, and its true length is sealed with it.
+A reader refuses a frame of more than 4 MiB, before and after it is decompressed.
+
+Whoever can list the bucket sees the names, times and sizes of these files.
+They show roughly how much an app changed and how many apps were active.
+Compressed sizes can also give hints about content.
+
+- **It runs on without its caller.** The request answers once the state is built. `GET` on the same
+  path says how the last build of the app on that node went: `running`, what it `built`, or the
+  `error` it ended with. Neither is relayed to another node.
+- **One at a time.** A second build on the node is refused `409 BUILD_IN_PROGRESS`, and
+  `details.building` names the app.
+- **At most 6 hours.** A build that takes longer ends with `409 BUILD_TOO_LONG`. Every piece of the log
+  is read whole before the first is replayed, so a damaged one costs no replay.
+- **Where it lies.** In `{data}/built/{app}/` of that node, outside the backup directory, so it is not
+  copied elsewhere with it. It is removed 24 hours after it was built, but never while the app is
+  being restored or moved. A restore of it takes the bytes of files from `{dir}/{app}/segments/`.
+- **A node that stops** ends a build that still reads (`503 NODE_STOPPING`); the last step, writing the
+  file, is not cut short. After the node runs again, `GET` says how the build ended.
+
+The answer names the state: `name` and `sha256` of its file, the `founding` and `group` of its log, the
+`term` and `index` of its last entry and when that was applied (`at`). Then what is known of it:
+
+- `asOf`: up to when the state holds every entry, at most the end of the minute. Where it is before that,
+  entries that came after it in the minute may be missing: about a minute's worth where the next pack is not
+  at hand. Nothing is built where more than two minutes would be open.
+- `laterIndex`: the last entry the files show to have come before the end of the minute, where the state
+  lacks it.
+- `proven`: a majority of the replicas recorded this state's digest, at that entry or at one the
+  replay went on to. It does not say that the state is the newest.
+- `notProven`: why the state is not proven. `tooFew`: too few replicas confirmed it. `replicasDiffer`: they are
+  known to have had different states. `noPack`: no pack at hand names the app's log, so whether they differed is
+  not known.
+- `newestMinute`: the newest minute of a pack at hand that reads, by the clock of the node that wrote it.
+- `namedUntil`: by node, the last minute in which its packs at hand tell of the app. What was found about the
+  app after that, as a difference between its replicas, is not known to the build.
+- `holeAfter`: the log went on after `index`, and the next entries are not at hand; some may be of this
+  minute. A pack that only names a later committed entry, or a later copy, shows it too.
+- `packsFrom` and `voters`: the nodes whose packs of that minute were at hand, and the nodes that vote, by
+  the proof the state was judged by. When a voter is not in `packsFrom`, its pack may name later entries of
+  that minute: the state is still proven at its `index`, but the minute may have ended after it.
+- `unread`: files that may be of the app and were not used, each with why (`moreUnread`: how many more).
+  Entries from long before the copy or long after the minute are used only where the others do not give a
+  proven state.
+- `missingSegments`: segments of the state's files that are neither in this node's store nor in its backup
+  directory (`moreMissing`: how many more). A restore asks the other nodes for them. Where the build's time
+  was over before it looked for them, `segmentsUnchecked` says so.
+
+A state that is not proven is refused `409 NOT_PROVEN` unless the request sends `unproven`. Its file's
+name then ends in `-unproven`, the operator's signature on the restore covers that name, and the
+restore refuses it too unless its request sends `unproven`.
+
+Every refusal has a code, and names in `details.nearest` the nearest minutes before and after that can
+be had, where it looked for them:
+
+| Code | Why |
+| --- | --- |
+| `404 BACKUP_NOT_FOUND` | No full copy and no pack of the app is in the directory |
+| `409 FOUNDING_NOT_CLEAR` | Files of more than one founding of the cluster are there, or none of the one asked for: `details.foundings` names them |
+| `409 MINUTE_NOT_BACKED_UP` | No file says where the app's log ended in that minute or up to a minute before, or the files' minutes and entries are not in one order, as a node's clock was wrong or the app was restored: the message names two files that disagree. Where a clock was wrong, move that node's file out of the directory and build again. The minutes around a move of the app to another log, in which files name both, are refused so too. A clock about a minute off, or any wrong clock where only one node wrote the files, may show in no file: the state may then be that of another minute |
+| `409 APP_BETWEEN_GROUPS` | The app moved from one log to another around that minute |
+| `409 BACKUP_GAP` | Entries between the copy and the minute are missing |
+| `409 NOT_PROVEN` | Nothing proves the state: the message says whether too few replicas confirmed it, they are known to have had different states, or no pack at hand names the app's log |
+| `409 OTHER_DIGEST_VERSION` | The files take a state's digest another way than this release does |
+| `409 BACKUP_FROM_NEWER_RELEASE` | A file that is needed is of a newer release |
+| `400 BAD_BACKUP` | The files contradict each other, do not give the state they say, or a file lies where a directory belongs |
+| `409 BUILD_TOO_LARGE` | The node has too little memory free, or the build would leave less than 15 % of its data disk free: build it on a larger one |
+| `409 BUILD_TOO_LONG` | The state was not built within 6 hours: build it on a faster node, or a minute sooner after a full copy |
 
 ### The recovery disk
 

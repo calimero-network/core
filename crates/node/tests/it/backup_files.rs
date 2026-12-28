@@ -218,6 +218,8 @@ async fn a_backup_whose_bytes_a_low_disk_took_refuses_and_names_the_next_complet
     assert_eq!(e.details().unwrap()["unreadBackups"], json!([last]), "{e}");
     assert_eq!(node.hosted(&w.app).unwrap().id(), group, "nothing changed");
     assert!(node.sys(|s| s.apps.records[&w.app].restore.is_none()));
+    // The complete one needs room on the disk.
+    testing::low_disk(&node.config.data_dir, false);
     let _restored = restore(&w, at, &next).await.unwrap();
 }
 

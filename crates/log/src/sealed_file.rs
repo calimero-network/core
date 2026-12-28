@@ -5,12 +5,14 @@
 //! file (1), three zero bytes and a random salt (32). A frame is its kind (1), the length of what
 //! follows (4), and the nonce, ciphertext and tag. The header, the frame's position in the file,
 //! its kind, its length and the caller's context are bound to it, so a frame moved, dropped,
-//! swapped or taken from another file does not open.
+//! swapped or taken from another file does not open. What a frame seals is compressed and padded
+//! (`squeeze`): the length anyone can read is a whole number of steps, some of them random.
 
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 
 use ring::rand::{SecureRandom, SystemRandom};
 
+use crate::squeeze::{most, squeeze, unsqueeze, whole};
 use crate::store::{derive, Sealer};
 
 const MAGIC: &[u8; 8] = b"CALIBKUP";
@@ -108,6 +110,11 @@ impl Header {
     }
 }
 
+/// The most bytes in a frame that takes no more than `cap`, its padding and its sealing included.
+const fn most_in(cap: u32) -> usize {
+    most((cap as usize).saturating_sub(SEALING_BYTES))
+}
+
 fn ended(e: std::io::Error, why: &str) -> eyre::Report {
     if e.kind() == ErrorKind::UnexpectedEof {
         damaged(why)
@@ -181,15 +188,31 @@ impl<W: Write> FrameSink<W> {
     }
 
     pub fn frame(&mut self, kind: u8, context: &[u8], plain: &[u8]) -> eyre::Result<()> {
-        eyre::ensure!(kind != LAST, "only `finish` writes the closing frame");
-        self.put(kind, context, plain)
+        self.frame_with(kind, context, plain, false)
     }
 
-    fn put(&mut self, kind: u8, context: &[u8], plain: &[u8]) -> eyre::Result<()> {
-        let len = u32::try_from(plain.len() + SEALING_BYTES)?;
-        eyre::ensure!(len <= self.cap, "a frame of {len} bytes is too large");
+    /// [`Self::frame`], but one with a `secret` in it is not compressed.
+    pub fn frame_with(
+        &mut self,
+        kind: u8,
+        context: &[u8],
+        plain: &[u8],
+        secret: bool,
+    ) -> eyre::Result<()> {
+        eyre::ensure!(kind != LAST, "only `finish` writes the closing frame");
+        self.put(kind, context, plain, secret)
+    }
+
+    fn put(&mut self, kind: u8, context: &[u8], plain: &[u8], secret: bool) -> eyre::Result<()> {
+        let bytes = plain.len();
+        eyre::ensure!(
+            bytes <= most_in(self.cap),
+            "a frame of {bytes} bytes is too large"
+        );
+        let kept = if secret { whole(plain) } else { squeeze(plain) }?;
+        let len = u32::try_from(kept.len() + SEALING_BYTES)?;
         let bound = self.header.bound(self.at.position, kind, len, context);
-        let sealed = self.sealer.seal(&bound, plain)?;
+        let sealed = self.sealer.seal(&bound, &kept)?;
         self.out.write_all(&[kind])?;
         self.out.write_all(&len.to_be_bytes())?;
         self.out.write_all(&sealed)?;
@@ -201,7 +224,7 @@ impl<W: Write> FrameSink<W> {
     /// Close the file. `table`: where the frames to read first start; a footer then says so.
     pub fn finish(mut self, context: &[u8], table: Option<FrameAt>) -> eyre::Result<W> {
         let first = table.map_or_else(Vec::new, |t| t.to_bytes().to_vec());
-        self.put(LAST, context, &first)?;
+        self.put(LAST, context, &first, false)?;
         self.out.write_all(&first)?;
         self.out.flush()?;
         Ok(self.out)
@@ -221,7 +244,7 @@ pub struct FrameSource<R> {
     from: R,
     header: Header,
     sealer: Sealer,
-    /// The most bytes a frame may take, its sealing included.
+    /// The most bytes a frame may take, its sealing included, compressed or not.
     cap: u32,
     size: u64,
     at: FrameAt,
@@ -301,10 +324,11 @@ impl<R: Read + Seek> FrameSource<R> {
         let mut sealed = vec![0; len as usize];
         (self.from.read_exact(&mut sealed)).map_err(|e| ended(e, cut))?;
         let bound = self.header.bound(self.at.position, kind, len, context);
-        let plain = (self.sealer.open(&bound, &sealed)).map_err(|_| {
+        let kept = (self.sealer.open(&bound, &sealed)).map_err(|_| {
             let n = self.at.position;
             damaged(format!("frame {n} of a backup file does not open: it was changed or moved, or is of another cluster"))
         })?;
+        let plain = unsqueeze(&kept, most_in(self.cap))?;
         self.at = FrameAt {
             offset: next,
             position: self.at.position + 1,
@@ -454,7 +478,6 @@ mod tests {
     fn a_file_written_by_this_release_is_read_by_every_later_one() {
         let hex = include_str!("sealed_file/v2.hex");
         let kept = hex::decode(hex.trim()).unwrap();
-        assert_eq!(kept.len(), file(true).len());
         assert_eq!(all(&kept).unwrap(), all(&file(true)).unwrap());
         assert_eq!(table(&kept).unwrap(), b"table");
     }
@@ -479,8 +502,10 @@ mod tests {
     #[test]
     fn a_frame_left_out_doubled_moved_or_of_another_file_does_not_open() {
         let (one, other) = (file(false), file(false));
-        let at = frames(&one);
-        let part = |of: &[u8], n: usize| of[at[n]..at[n + 1]].to_vec();
+        let part = |of: &[u8], n: usize| {
+            let at = frames(of);
+            of[at[n]..at[n + 1]].to_vec()
+        };
         let with = |parts: [&[u8]; 4]| [&one[..HEADER_BYTES], &parts.concat()].concat();
         let own = [0, 1, 2, 3].map(|n| part(&one, n));
         let [a, b, c, d] = own.each_ref().map(Vec::as_slice);
@@ -597,10 +622,58 @@ mod tests {
 
     #[test]
     fn a_frame_no_reader_takes_is_not_written() {
-        let mut w = FrameSink::new(Vec::new(), &KEY, (1, 2), 100).unwrap();
-        w.frame(1, b"", &[0; 72]).unwrap();
-        let e = w.frame(1, b"", &[0; 73]).unwrap_err().to_string();
-        assert!(e.contains("101 bytes is too large"), "{e}");
+        // Four steps and the sealing, less two for the padding and the two lengths.
+        let cap = u32::try_from(4 * 1_024 + SEALING_BYTES).unwrap();
+        let mut most = [0; 2_040];
+        SystemRandom::new().fill(&mut most).unwrap();
+        let mut w = FrameSink::new(Vec::new(), &KEY, (1, 2), cap).unwrap();
+        for _ in 0..100 {
+            w.frame(1, b"a", &most).unwrap();
+        }
+        // As little fits where it would compress.
+        let e = w.frame(1, b"a", &[0; 2_041]).unwrap_err().to_string();
+        assert!(e.contains("2041 bytes is too large"), "{e}");
+        let file = w.finish(b"a", None).unwrap();
+        let mut r = FrameSource::open(Cursor::new(&file), &KEY, 1, cap).unwrap();
+        for _ in 0..100 {
+            assert_eq!(r.next(b"a").unwrap(), Frame::Of(1, most.to_vec()));
+        }
+    }
+
+    /// Sealed by who holds the key, and larger once decompressed than its reader takes.
+    #[test]
+    fn a_frame_that_gets_too_large_once_decompressed_is_refused() {
+        let frame = |bytes: usize| {
+            let mut w = FrameSink::new(Vec::new(), &KEY, (1, 2), 2 * CAP).unwrap();
+            w.frame(1, b"a", &vec![0; bytes]).unwrap();
+            let file = w.finish(b"a", None).unwrap();
+            assert!(file.len() < 7_000, "{}", file.len());
+            source(&file).unwrap().next(b"a")
+        };
+        let most = most_in(CAP);
+        assert_eq!(frame(most).unwrap(), Frame::Of(1, vec![0; most]));
+        let e = frame(most + 1).unwrap_err();
+        assert!(e.downcast_ref::<FileError>().is_some());
+        assert!(e.to_string().contains("too large once decompressed"), "{e}");
+    }
+
+    /// The length does not hide whether a frame was compressed: a short one that is not the last of
+    /// its list was.
+    #[test]
+    fn a_frame_with_a_secret_is_not_compressed_and_reads_as_any_other() {
+        let text = b"a line of text ".repeat(1_000);
+        let steps = |secret| {
+            let mut w = FrameSink::new(Vec::new(), &KEY, (1, 2), CAP).unwrap();
+            let from = w.at().offset;
+            w.frame_with(1, b"a", &text, secret).unwrap();
+            let steps = (w.at().offset - from) / 1_024;
+            let file = w.finish(b"a", None).unwrap();
+            let read = source(&file).unwrap().next(b"a").unwrap();
+            assert_eq!(read, Frame::Of(1, text.clone()));
+            steps
+        };
+        assert!((1..=3).contains(&steps(false)));
+        assert!((15..=17).contains(&steps(true)));
     }
 
     #[test]

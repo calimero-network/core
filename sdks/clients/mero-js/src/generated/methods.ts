@@ -126,6 +126,23 @@ export function createRoutes(api: RouteClient) {
       egress: (args: operations['app_egress']['parameters']['path'], options?: MethodOptions): Promise<operations['app_egress']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/egress","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_egress']['responses'][200]['content']['application/json']>,
       /**
+       * The websites that may frame an instance's pages.
+       *
+       * `GET /apps/{app}/embed-sites` (`embed_sites_get`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      embedSitesGet: (args: operations['embed_sites_get']['parameters']['path'], options?: MethodOptions): Promise<operations['embed_sites_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/embed-sites","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['embed_sites_get']['responses'][200]['content']['application/json']>,
+      /**
+       * Name the websites that may frame an instance's pages.
+       *
+       * `PUT /apps/{app}/embed-sites` (`embed_sites_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      embedSitesSet: (args: operations['embed_sites_set']['parameters']['path'] & operations['embed_sites_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['embed_sites_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/apps/{app}/embed-sites","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['embed_sites_set']['responses'][200]['content']['application/json']>,
+      /**
        * Export the whole app.
        *
        * `POST /apps/{app}/export` (`export_app`). **Who:** an account holder (a passkey session not bound to an app's frontend).
@@ -1130,6 +1147,20 @@ export function createRoutes(api: RouteClient) {
       backupKey: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_backup_key']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/ops/backup-key","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_backup_key']['responses'][200]['content']['application/json']>,
       /**
+       * Build the state an app had at a minute.
+       *
+       * `POST /ops/apps/{app}/build` (`ops_build`). **Who:** the ops token.
+       */
+      build: (args: operations['ops_build']['parameters']['path'] & operations['ops_build']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_build']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/ops/apps/{app}/build","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_build']['responses'][200]['content']['application/json']>,
+      /**
+       * How the last build of an app's state went.
+       *
+       * `GET /ops/apps/{app}/build` (`ops_build_status`). **Who:** the ops token.
+       */
+      buildStatus: (args: operations['ops_build_status']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_build_status']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/apps/{app}/build","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_build_status']['responses'][200]['content']['application/json']>,
+      /**
        * The cluster's identity.
        *
        * `GET /ops/cluster` (`ops_cluster`). **Who:** the ops token.
@@ -1183,6 +1214,21 @@ export function createRoutes(api: RouteClient) {
        */
       deploymentsGranted: (args: Partial<NonNullable<operations['ops_deployments_granted']['requestBody']>['content']['application/json']> = {}, options?: MethodOptions): Promise<operations['ops_deployments_granted']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/deployments/granted","pathParams":[],"query":[],"body":"fields","optionalBody":true,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_deployments_granted']['responses'][200]['content']['application/json']>,
+      /**
+       * The differences between apps' replicas.
+       *
+       * `GET /ops/differences` (`ops_differences`). **Who:** the ops token.
+       */
+      differences: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_differences']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/differences","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_differences']['responses'][200]['content']['application/json']>,
+      /**
+       * Decide which state was right where an app's replicas differed.
+       *
+       * `POST /ops/apps/{app}/digest-difference` (`ops_digest_difference`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      digestDifference: (args: operations['ops_digest_difference']['parameters']['path'] & operations['ops_digest_difference']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_digest_difference']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/ops/apps/{app}/digest-difference","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_digest_difference']['responses'][200]['content']['application/json']>,
       /**
        * The control-plane groups on this node.
        *

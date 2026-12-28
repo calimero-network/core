@@ -98,6 +98,8 @@ from .openapi.api.apps import app_xcalls as _app_xcalls
 from .openapi.api.apps import bytes_egress_log as _bytes_egress_log
 from .openapi.api.apps import bytes_egress_read as _bytes_egress_read
 from .openapi.api.apps import bytes_egress_set as _bytes_egress_set
+from .openapi.api.apps import embed_sites_get as _embed_sites_get
+from .openapi.api.apps import embed_sites_set as _embed_sites_set
 from .openapi.api.apps import export_app as _export_app
 from .openapi.api.apps import export_log as _export_log
 from .openapi.api.apps import export_ref as _export_ref
@@ -121,6 +123,8 @@ from .openapi.api.ops import ops_app_names_set as _ops_app_names_set
 from .openapi.api.ops import ops_apps as _ops_apps
 from .openapi.api.ops import ops_backup as _ops_backup
 from .openapi.api.ops import ops_backup_key as _ops_backup_key
+from .openapi.api.ops import ops_build as _ops_build
+from .openapi.api.ops import ops_build_status as _ops_build_status
 from .openapi.api.ops import ops_cluster as _ops_cluster
 from .openapi.api.ops import ops_cluster_owner as _ops_cluster_owner
 from .openapi.api.ops import ops_deployer_grant as _ops_deployer_grant
@@ -128,6 +132,8 @@ from .openapi.api.ops import ops_deployer_revoke_delete as _ops_deployer_revoke_
 from .openapi.api.ops import ops_deployer_revoke_post as _ops_deployer_revoke_post
 from .openapi.api.ops import ops_deployment as _ops_deployment
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
+from .openapi.api.ops import ops_differences as _ops_differences
+from .openapi.api.ops import ops_digest_difference as _ops_digest_difference
 from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_instance_cap_get as _ops_instance_cap_get
 from .openapi.api.ops import ops_instance_cap_set as _ops_instance_cap_set
@@ -375,6 +381,7 @@ from .openapi.models import DeploymentSecretBody
 from .openapi.models import DeploymentSignUpBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
+from .openapi.models import EmbedSitesSetBody
 from .openapi.models import HandoverBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
@@ -388,7 +395,9 @@ from .openapi.models import MetadataBody
 from .openapi.models import OfferBody
 from .openapi.models import OperatorSecretChange
 from .openapi.models import OpsAppNamesSetBody
+from .openapi.models import OpsBuildBody
 from .openapi.models import OpsClusterOwnerBody
+from .openapi.models import OpsDigestDifferenceBody
 from .openapi.models import OpsInstanceCapSetBody
 from .openapi.models import OpsJointAccountsSetBody
 from .openapi.models import OpsManagedPackageSetBody
@@ -526,6 +535,19 @@ _APP_EGRESS = Operation(
     "app_egress",
     body="none",
     answer="json",
+)
+_EMBED_SITES_GET = Operation(
+    _embed_sites_get,
+    "embed_sites_get",
+    body="none",
+    answer="json",
+)
+_EMBED_SITES_SET = Operation(
+    _embed_sites_set,
+    "embed_sites_set",
+    body=EmbedSitesSetBody,
+    answer="json",
+    confirm=True,
 )
 _EXPORT_APP = Operation(
     _export_app, "export_app", body=AppExport, answer="bytes", confirm=True
@@ -1087,6 +1109,38 @@ class Apps(Group):
         Returns: EgressView
         """
         return self._run(_APP_EGRESS, (app,), {}, None)
+
+    def embed_sites_get(self, *, app):
+        """The websites that may frame an instance's pages (`GET /apps/{app}/embed-sites`, `embed_sites_get`).
+
+        For whoever manages the instance (its owner or an admin of its organization): the websites they named (`sites`, in the order given) and whether its organization allows embedding (`allowEmbedding`). A page is framed by one of them only where the release the instance runs marks it (`frontend.embed`) and only on the instance's route, `/app/{app}/{path}` of the package's frontend host.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            app: path
+
+        Returns: EmbedSites
+        """
+        return self._run(_EMBED_SITES_GET, (app,), {}, None)
+
+    def embed_sites_set(self, *, app, sites, confirm=None):
+        """Name the websites that may frame an instance's pages (`PUT /apps/{app}/embed-sites`, `embed_sites_set`).
+
+        The whole list, replacing the one before; empty: no website frames the instance. Each is an origin as `frontend.connect` writes one: `https://` and a lowercase DNS name of two labels or more, its leftmost label optionally `*` (every subdomain), with no port or path; at most 16 (a wildcard counts as one), none twice (`400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`, before the step-up). The pages the instance's release marks (`frontend.embed`) are then served on its route, `/app/{app}/{path}` of the package's frontend host, with `frame-ancestors 'self'` and these websites, while its organization allows embedding (`allowEmbedding`). Whoever manages the instance (its owner or an admin of its organization); needs a cluster version that brings `embedSites`. `412` first.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            sites: body `sites`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: EmbedSites
+        """
+        return self._run(
+            _EMBED_SITES_SET, (app,), {}, {"sites": sites}, confirm=confirm
+        )
 
     def export_app(self, *, app, joint_account=UNSET, to=UNSET, confirm=None):
         """Export the whole app (`POST /apps/{app}/export`, `export_app`).
@@ -3758,6 +3812,18 @@ _OPS_BACKUP_KEY = Operation(
     body="none",
     answer="json",
 )
+_OPS_BUILD = Operation(
+    _ops_build,
+    "ops_build",
+    body=OpsBuildBody,
+    answer="json",
+)
+_OPS_BUILD_STATUS = Operation(
+    _ops_build_status,
+    "ops_build_status",
+    body="none",
+    answer="json",
+)
 _OPS_CLUSTER = Operation(
     _ops_cluster,
     "ops_cluster",
@@ -3802,6 +3868,19 @@ _OPS_DEPLOYMENTS_GRANTED = Operation(
     _ops_deployments_granted,
     "ops_deployments_granted",
     body=ProofOnly,
+    answer="json",
+    operator=True,
+)
+_OPS_DIFFERENCES = Operation(
+    _ops_differences,
+    "ops_differences",
+    body="none",
+    answer="json",
+)
+_OPS_DIGEST_DIFFERENCE = Operation(
+    _ops_digest_difference,
+    "ops_digest_difference",
+    body=OpsDigestDifferenceBody,
     answer="json",
     operator=True,
 )
@@ -4199,6 +4278,42 @@ class Ops(Group):
         """
         return self._run(_OPS_BACKUP_KEY, (), {}, None)
 
+    def build(self, *, app, minute, founding=UNSET, unproven=UNSET):
+        """Build the state an app had at a minute (`POST /ops/apps/{app}/build`, `ops_build`).
+
+        From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore { built }`.
+
+        **Who:** the ops token.
+
+        Args:
+            app: path
+            minute: body `minute`
+            founding: body `founding`
+            unproven: body `unproven`
+
+        Returns: StateBuilt
+        """
+        return self._run(
+            _OPS_BUILD,
+            (app,),
+            {},
+            {"minute": minute, "founding": founding, "unproven": unproven},
+        )
+
+    def build_status(self, *, app):
+        """How the last build of an app's state went (`GET /ops/apps/{app}/build`, `ops_build_status`).
+
+        On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. `404 NOT_FOUND` where none was asked for in the last day.
+
+        **Who:** the ops token.
+
+        Args:
+            app: path
+
+        Returns: BuildStatus
+        """
+        return self._run(_OPS_BUILD_STATUS, (app,), {}, None)
+
     def cluster(self):
         """The cluster's identity (`GET /ops/cluster`, `ops_cluster`).
 
@@ -4309,6 +4424,44 @@ class Ops(Group):
         """
         return self._run(
             _OPS_DEPLOYMENTS_GRANTED, (), {}, {}, operator_proof=operator_proof
+        )
+
+    def differences(self):
+        """The differences between apps' replicas (`GET /ops/differences`, `ops_differences`).
+
+        What waits for the operator's decision, though the replicas agree again and also for a group the app left. Every node shows what root's log has; what only the node that found it has yet (`logged: false`) and `notCompared` are the answering node's own.
+
+        **Who:** the ops token.
+
+        Returns: OpsDifferences
+        """
+        return self._run(_OPS_DIFFERENCES, (), {}, None)
+
+    def digest_difference(
+        self, *, app, group, index=UNSET, seen, right=UNSET, operator_proof=None
+    ):
+        """Decide which state was right where an app's replicas differed (`POST /ops/apps/{app}/digest-difference`, `ops_digest_difference`).
+
+        Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more, so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group, so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its voters had that state. `503` while nobody can say who votes.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            app: path
+            group: body `group`
+            index: body `index`
+            seen: body `seen`
+            right: body `right`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: DifferenceDecided
+        """
+        return self._run(
+            _OPS_DIGEST_DIFFERENCE,
+            (app,),
+            {},
+            {"group": group, "index": index, "seen": seen, "right": right},
+            operator_proof=operator_proof,
         )
 
     def groups(self, *, cursor=UNSET, limit=UNSET):
@@ -5006,11 +5159,13 @@ class Ops(Group):
         backup=UNSET,
         recovery=UNSET,
         use_backup_secrets=UNSET,
+        built=UNSET,
+        unproven=UNSET,
         operator_proof=None,
     ):
         """Restore an app from its sealed backup (`POST /ops/apps/{app}/restore`, `ops_restore`).
 
-        Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
+        Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. `built` names a state built on the receiving node (`POST /ops/apps/{app}/build`) instead of a backup, which is kept for a day; one that nothing proves (`-unproven` in its name, and so in what is signed) is refused `409 NOT_PROVEN` unless `unproven` is sent. The bytes of the app's files come from beside the backup, `{app}/segments` of `--backup-dir` or a node that serves them; `409 RECOVERY_SEGMENTS_MISSING` names what is nowhere. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -5019,6 +5174,8 @@ class Ops(Group):
             backup: body `backup`
             recovery: body `recovery`
             use_backup_secrets: body `useBackupSecrets`
+            built: body `built`
+            unproven: body `unproven`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: AppRestored
@@ -5031,6 +5188,8 @@ class Ops(Group):
                 "backup": backup,
                 "recovery": recovery,
                 "useBackupSecrets": use_backup_secrets,
+                "built": built,
+                "unproven": unproven,
             },
             operator_proof=operator_proof,
         )
@@ -6374,11 +6533,17 @@ class Orgs(Group):
         )
 
     def settings(
-        self, *, org, allow_guests=UNSET, allow_public_links=UNSET, confirm=None
+        self,
+        *,
+        org,
+        allow_guests=UNSET,
+        allow_public_links=UNSET,
+        allow_embedding=UNSET,
+        confirm=None,
     ):
         """Change the organization's settings (`POST /orgs/{org}/settings`, `org_settings`).
 
-        `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first.
+        `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. `allowEmbedding` (default on): whether other websites may frame its instances' pages, where the instance's release marks them and its owner named the websites (`PUT /apps/{app}/embed-sites`); off, every page is served with `frame-ancestors 'self'` from the next request; it needs a cluster version that brings `embedSites` (`409 FEATURE_NOT_ACTIVE`, before the step-up). A setting left out is kept; none is `400`. The owner or an admin; `412` first.
 
         **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -6386,6 +6551,7 @@ class Orgs(Group):
             org: path
             allow_guests: body `allowGuests`
             allow_public_links: body `allowPublicLinks`
+            allow_embedding: body `allowEmbedding`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: OrgSettingsSet
@@ -6394,7 +6560,11 @@ class Orgs(Group):
             _ORG_SETTINGS,
             (org,),
             {},
-            {"allowGuests": allow_guests, "allowPublicLinks": allow_public_links},
+            {
+                "allowGuests": allow_guests,
+                "allowPublicLinks": allow_public_links,
+                "allowEmbedding": allow_embedding,
+            },
             confirm=confirm,
         )
 

@@ -68,12 +68,31 @@ pub const OPERATOR_HEADER: &str = "x-calimero-relay-operator";
 /// still act on the node the operator reached, never relayed: `(method, path, why)`. The API's
 /// test `every_route_naming_an_organization_or_an_app_relays_or_answers_here` checks each is
 /// a route.
-pub(crate) const OPS_ANSWERED_HERE: &[(&str, &str, &str)] = &[(
-    "post",
-    "/ops/apps/{app}/restore",
-    "the restore reads this node's own backup or recovery directory, and this node seeds the \
-     restored state; a holder elsewhere holds other files",
-)];
+pub(crate) const OPS_ANSWERED_HERE: &[(&str, &str, &str)] = &[
+    (
+        "post",
+        "/ops/apps/{app}/restore",
+        "the restore reads this node's own backup or recovery directory, and this node seeds the \
+         restored state; a holder elsewhere holds other files",
+    ),
+    (
+        "post",
+        "/ops/apps/{app}/build",
+        "the state is built from this node's own backup directory, and lies on this node for the \
+         restore sent to it",
+    ),
+    (
+        "get",
+        "/ops/apps/{app}/build",
+        "it says what was built on this node, which no holder elsewhere knows",
+    ),
+    (
+        "post",
+        "/ops/apps/{app}/digest-difference",
+        "root's records are on every node, and a difference root does not take is only on the node \
+         that found it",
+    ),
+];
 
 /// The path parameters the route layer ([`relay`]) relays on: a route naming either is passed
 /// to a holder of the organization it names, or of the app's.

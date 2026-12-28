@@ -236,7 +236,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   `api/limits.rs` (`ApiLimits`: the node-local export, sign-up, visitor and unknown-API-key
   limiters), `connections.rs` (the connections taken within the open-files limit: the clients' share and
   the reserve for peers and the operator),
-  `error.rs`, `metrics.rs`, `consent_page.rs` and `consent_page/`, `app_host.rs` (frontends),
+  `error.rs`, `metrics.rs`, `consent_page.rs` and `consent_page/`, `app_host.rs` (frontends; a page its release marks is served on its instance's route, framed by the websites `api/embed_sites.rs` names, while its organization's `allowEmbedding` holds),
   `origins.rs` (new registrations; the rest is the control plane's), `presence.rs` (members' presence, and a public link's visitors' where the release declares `visitors.presence`: `api::presence_gate`, `public_links::visitor_presence_gate`, `presence::Viewer`, `MAX_VISITOR_AUTHORS_PER_APP`, `EventStreams::take_visitor`; refused below `Feature::VisitorPresence`); a visitor's `/events` stream where the release declares `visitors.events` (`api::EVENTS_GATE`, `public_links::visitor_events_gate`, `SystemState::visitor_hears`, the leader's `HostCore::with_visitor_audience` and `EventOut::visitor`; refused below `Feature::VisitorEvents`); a visitor's byte body where the release declares `visitors.bodies`, the method `visitorBody` and the link `maxBodyBytes` (`public_links::visitor_body_gate`, stored under `component::link_uploader`, `CallBody::visitor`, the leader's `visitor_body_refusal`; refused below `Feature::VisitorBodies`), `watch.rs` with `api/watches.rs` (live views: watch streams
   on `/apps/{app}/events?watch=true`, each watch's read set checked against every applied
   diff through `AppMachine::changes_tx`, and a view that read the directory
@@ -258,8 +258,11 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
-  `node/segments.rs`, `node/disk.rs`, `backup.rs` and `backup/`, `node/backup_files.rs`, `node/restore.rs`, `recovery_disk.rs` and
-  `node/recovery_disk.rs`, `node/digests.rs`, `node/proof.rs` (which state a majority of the voters
+  `node/segments.rs`, `node/disk.rs`, `backup.rs` and `backup/`, `node/backup_files.rs`, `node/builds.rs` (the state of a minute, `api/builds.rs`), `node/restore.rs`, `recovery_disk.rs` and
+  `node/recovery_disk.rs`, `node/digests.rs`, `node/difference.rs` (a
+  difference between an app's replicas, until root's log has it, and what is known of one),
+  `node/pieces.rs` (the packs of apps' log entries and
+  their full copies), `node/proof.rs` (which state a majority of the voters
   proves, and where a group's log ends).
 - **Job nodes**: `job_node.rs` and `job_node/`, `job_wire.rs`, `node/job.rs` (`JobNodes`: the
   remembered attestations, the replicas-current flag and the transfer and control places).

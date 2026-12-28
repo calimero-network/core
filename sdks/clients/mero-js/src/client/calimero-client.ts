@@ -202,6 +202,14 @@ export interface FrontendManifest {
    * absent while no release marks any, and from older nodes.
    */
   embed?: Record<string, string[]>;
+  /** The instance's id, when the file was read on its route (`/app/{app}/.well-known/calimero.json`). */
+  app?: string;
+  /**
+   * On an instance's route, the websites that may frame the pages its release
+   * marks; absent while none may (no website named, or its organization turned
+   * embedding off).
+   */
+  embedSites?: string[];
 }
 
 /**

@@ -41,6 +41,8 @@ Generated from core's `docs/public/openapi.json`.
 | `delegations(app, cursor=…, limit=…)` | `GET /apps/{app}/delegations` | What you let an app do as you |
 | `delete(app)` | `DELETE /apps/{app}` | Delete an app. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `409 UNIT_MEMBER` |
 | `egress(app)` | `GET /apps/{app}/egress` | Where an app's unit may send data |
+| `embed_sites_get(app)` | `GET /apps/{app}/embed-sites` | The websites that may frame an instance's pages |
+| `embed_sites_set(app, sites, confirm=None)` | `PUT /apps/{app}/embed-sites` | Name the websites that may frame an instance's pages. **passkey**. *Refusals:* `400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `export_app(app, joint_account=…, to=…, confirm=None)` | `POST /apps/{app}/export` | Export the whole app. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 JOINT_APPROVALS_NEEDED`, `409 NOT_SUPPORTED`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 TOO_MANY_EXPORTS`, `503 BUSY`, `503 NOT_CAUGHT_UP` |
 | `export_log(app, cursor=…, limit=…)` | `GET /apps/{app}/export/log` | An app's export log |
 | `export_ref(app, reference, joint_account=…, to=…, confirm=None)` | `POST /apps/{app}/export/{reference}` | Export one file of the app. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 JOINT_APPROVALS_NEEDED`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 TOO_MANY_EXPORTS`, `503 BUSY` |
@@ -180,6 +182,8 @@ Generated from core's `docs/public/openapi.json`.
 | `apps(cursor=…, limit=…)` | `GET /ops/apps` | What each app runs |
 | `backup(all_=…)` | `POST /ops/backup` | Snapshot the apps this node leads. *Refusals:* `409 BACKUP_IN_PROGRESS` |
 | `backup_key()` | `GET /ops/backup-key` | The operator's backup key |
+| `build(app, minute, founding=…, unproven=…)` | `POST /ops/apps/{app}/build` | Build the state an app had at a minute. *Refusals:* `400 BAD_BACKUP`, `404 BACKUP_NOT_FOUND`, `409 APP_BETWEEN_GROUPS`, `409 BACKUP_FROM_NEWER_RELEASE`, `409 BACKUP_GAP`, `409 BUILD_IN_PROGRESS`, `409 BUILD_TOO_LARGE`, `409 BUILD_TOO_LONG`, `409 FOUNDING_NOT_CLEAR`, `409 MINUTE_NOT_BACKED_UP`, `409 NOT_PROVEN`, `409 NO_BACKUP_DIR`, `409 OTHER_DIGEST_VERSION`, `415 UNSUPPORTED_MEDIA_TYPE`, `503 NODE_STOPPING` |
+| `build_status(app)` | `GET /ops/apps/{app}/build` | How the last build of an app's state went |
 | `cluster()` | `GET /ops/cluster` | The cluster's identity |
 | `cluster_owner(owner, operator_proof=None)` | `POST /ops/cluster-owner` | Name the cluster's owner. **operator**. *Refusals:* `409 CONFLICT`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `deployer_grant(deployer, until=…, operator_proof=None)` | `POST /ops/deployers` | Grant a deployer. **operator**. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
@@ -187,6 +191,8 @@ Generated from core's `docs/public/openapi.json`.
 | `deployer_revoke_post(key, operator_proof=None)` | `POST /ops/deployers/{key}/revoke` | Revoke a deployer (POST). **operator** |
 | `deployment(id)` | `GET /ops/deployments/{id}` | Whose deployment it is |
 | `deployments_granted(operator_proof=None)` | `POST /ops/deployments/granted` | Require deployer grants. **operator**. *Refusals:* `409 CONFLICT` |
+| `differences()` | `GET /ops/differences` | The differences between apps' replicas |
+| `digest_difference(app, group, index=…, seen, right=…, operator_proof=None)` | `POST /ops/apps/{app}/digest-difference` | Decide which state was right where an app's replicas differed. **operator**. *Refusals:* `409 DIFFERENCE_CHANGED`, `409 FEATURE_NOT_ACTIVE`, `409 NO_DIFFERENCE`, `409 RIGHT_SIDE_LEFT`, `409 STILL_IN_GROUP`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `groups(cursor=…, limit=…)` | `GET /ops/groups` | The control-plane groups on this node. *Refusals:* `400 BAD_CURSOR` |
 | `instance_cap_get(id)` | `GET /ops/deployments/{id}/instance-cap` | A deployment's instance cap |
 | `instance_cap_set(id, total=…, per_minute=…, operator_proof=None)` | `PUT /ops/deployments/{id}/instance-cap` | Cap the instances made from a deployment. **operator**. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
@@ -221,7 +227,7 @@ Generated from core's `docs/public/openapi.json`.
 | `release_deadline(version, after=…, operator_proof=None)` | `POST /ops/releases/{version}/deadline` | Set a release deadline. **operator**. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
 | `release_deadline_lift(version, operator_proof=None)` | `DELETE /ops/releases/{version}/deadline` | Lift a release deadline. **operator** |
 | `remove_node(id, operator_proof=None)` | `DELETE /ops/nodes/{id}` | Remove a node. **operator**. *Refusals:* `400 LAST_NODE` |
-| `restore(app, backup=…, recovery=…, use_backup_secrets=…, operator_proof=None)` | `POST /ops/apps/{app}/restore` | Restore an app from its sealed backup. **operator**. *Refusals:* `400 BAD_BACKUP`, `400 BAD_RECOVERY_FILE`, `400 BAD_RECOVERY_KEY`, `400 NOT_A_REPLICA_NODE`, `400 UNATTESTED_RECOVERY_FILE`, `404 BACKUP_NOT_FOUND`, `409 APP_GROUP_CHANGED`, `409 BACKUP_FROM_NEWER_RELEASE`, `409 BUNDLE_GONE`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 LINEAGE_OLDER_RELEASE`, `409 MOVE_IN_PROGRESS`, `409 NO_BACKUP_DIR`, `409 OUTSIDE_LINEAGE`, `409 PRESENT_SECRETS_UNREACHABLE`, `409 RECOVERY_SEGMENTS_MISSING`, `409 UNKNOWN_BACKUP_FORMAT`, `409 UPGRADE_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `restore(app, backup=…, recovery=…, use_backup_secrets=…, built=…, unproven=…, operator_proof=None)` | `POST /ops/apps/{app}/restore` | Restore an app from its sealed backup. **operator**. *Refusals:* `400 BAD_BACKUP`, `400 BAD_RECOVERY_FILE`, `400 BAD_RECOVERY_KEY`, `400 NOT_A_REPLICA_NODE`, `400 UNATTESTED_RECOVERY_FILE`, `404 BACKUP_NOT_FOUND`, `409 APP_GROUP_CHANGED`, `409 BACKUP_FROM_NEWER_RELEASE`, `409 BUNDLE_GONE`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 LINEAGE_OLDER_RELEASE`, `409 MOVE_IN_PROGRESS`, `409 NOT_PROVEN`, `409 NO_BACKUP_DIR`, `409 NO_DISK_SPACE`, `409 OUTSIDE_LINEAGE`, `409 PRESENT_SECRETS_UNREACHABLE`, `409 RECOVERY_SEGMENTS_MISSING`, `409 UNKNOWN_BACKUP_FORMAT`, `409 UPGRADE_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `secret(name)` | `GET /ops/secrets/{name}` | One of the operator's secrets |
 | `secret_clear(name, version=…, operator_proof=None)` | `DELETE /ops/secrets/{name}` | Remove an operator's secret. **operator**. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION` |
 | `secret_grant(name, grantee, version=…, operator_proof=None)` | `PUT /ops/secrets/{name}/grants/{grantee}` | Grant an operator's secret. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION`, `429 QUOTA_EXCEEDED` |
@@ -278,7 +284,7 @@ Generated from core's `docs/public/openapi.json`.
 | `rename(org, name, confirm=None)` | `POST /orgs/{org}/name` | Rename an organization. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `set_backup_key(org, public_key, confirm=None)` | `POST /orgs/{org}/backup-key` | Set the organization's backup key. **passkey**. *Refusals:* `400 BAD_BACKUP_KEY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `set_member(org, account, role, confirm=None)` | `POST /orgs/{org}/members` | Set a member's role. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `settings(org, allow_guests=…, allow_public_links=…, confirm=None)` | `POST /orgs/{org}/settings` | Change the organization's settings. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `settings(org, allow_guests=…, allow_public_links=…, allow_embedding=…, confirm=None)` | `POST /orgs/{org}/settings` | Change the organization's settings. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `team_create(org, name, parent=…, join)` | `POST /orgs/{org}/teams` | Create a team. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
 | `team_delete(org, team, keep_apps=…, confirm=None)` | `DELETE /orgs/{org}/teams/{team}` | Delete a team. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `team_get(org, team)` | `GET /orgs/{org}/teams/{team}` | One team |
@@ -319,4 +325,4 @@ Generated from core's `docs/public/openapi.json`.
 | `health()` | `GET /health` | Node health |
 | `publisher_binding(signer)` | `GET /publishers/{signer}` | Whether a signing key is bound |
 | `releases_public()` | `GET /releases` | The cluster's releases |
-| `restore_recover_holder(holder, slice_, apps=…, code=…, operator_proof=None)` | `POST /recover/holder` | Bring an organization's or account's apps back from its recovery files. **operator**. *Refusals:* `400 BAD_RECOVERY_FILE`, `400 BAD_RECOVERY_KEY`, `400 NOT_A_REPLICA_NODE`, `400 TOO_MANY_FILES`, `400 UNATTESTED_RECOVERY_FILE`, `409 FEATURE_NOT_ACTIVE`, `409 NO_BACKUP_DIR`, `409 OUTSIDE_LINEAGE`, `409 RECOVERY_SEGMENTS_MISSING`, `409 UPGRADE_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `restore_recover_holder(holder, slice_, apps=…, code=…, operator_proof=None)` | `POST /recover/holder` | Bring an organization's or account's apps back from its recovery files. **operator**. *Refusals:* `400 BAD_RECOVERY_FILE`, `400 BAD_RECOVERY_KEY`, `400 NOT_A_REPLICA_NODE`, `400 TOO_MANY_FILES`, `400 UNATTESTED_RECOVERY_FILE`, `409 FEATURE_NOT_ACTIVE`, `409 NO_BACKUP_DIR`, `409 NO_DISK_SPACE`, `409 OUTSIDE_LINEAGE`, `409 RECOVERY_SEGMENTS_MISSING`, `409 UPGRADE_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |

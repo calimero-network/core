@@ -1204,6 +1204,26 @@ fn operator_and_deployments(scene: &Scene) {
         ])
         .unwrap_err();
     assert!(refused.contains("POOL_FOR_JOB_NODES"), "{refused}");
+    // No difference between replicas, as each node says, so there is none to decide on.
+    let differences = ops(&["differences"]);
+    assert_eq!(differences["items"], serde_json::json!([]), "{differences}");
+    assert_eq!(
+        differences["unanswered"],
+        serde_json::json!([]),
+        "{differences}"
+    );
+    let decide = [
+        "--ops-token",
+        "ops-token",
+        "ops",
+        "digest-difference",
+        &notes,
+    ];
+    let decide = |more: &[&str]| alice.try_run(&[&decide[..], more].concat()).unwrap_err();
+    let none = decide(&["--right", "1"]);
+    assert!(none.contains("no such difference"), "{none}");
+    let neither = decide(&[]);
+    assert!(neither.contains("--right"), "{neither}");
     // A node no context lives on, and one that does not exist.
     let unknown = alice
         .try_run(&["--ops-token", "ops-token", "ops", "remove-node", "99"])
@@ -1216,6 +1236,26 @@ fn operator_and_deployments(scene: &Scene) {
             || unknown.contains("no operator key"),
         "{unknown}"
     );
+
+    // This node is told of no uploader, so it has nothing to build a minute from.
+    let refused = |args: &[&str]| {
+        let mut all = vec!["--ops-token", "ops-token", "ops"];
+        all.extend_from_slice(args);
+        alice.try_run(&all).unwrap_err()
+    };
+    let none = refused(&["build", &notes, "--minute", "2026-12-24T18:30:00Z"]);
+    assert!(none.contains("BACKUP_NOT_FOUND"), "{none}");
+    assert!(none.contains("nothing to build from"), "{none}");
+    let name = "00000000000000000001.9.x-unproven.snap";
+    let none = refused(&["restore", &notes, "--built", name, "--unproven"]);
+    assert!(
+        none.contains("among the states built on this node"),
+        "{none}"
+    );
+    let both = refused(&["restore", &notes, "--built", name, "--backup", name]);
+    assert!(both.contains("cannot be used with"), "{both}");
+    let no_time = refused(&["build", &notes, "--minute", "yesterday"]);
+    assert!(no_time.contains("RFC 3339"), "{no_time}");
 
     // network, attest.
     assert_eq!(alice.run(&["network", "status"])["ok"], true);

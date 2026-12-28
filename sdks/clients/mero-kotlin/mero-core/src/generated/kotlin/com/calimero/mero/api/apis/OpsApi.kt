@@ -32,12 +32,14 @@ import com.calimero.mero.api.models.AppRestored
 import com.calimero.mero.api.models.ApprovedReleases
 import com.calimero.mero.api.models.BackupKeyAnswer
 import com.calimero.mero.api.models.BackupWritten
+import com.calimero.mero.api.models.BuildStatus
 import com.calimero.mero.api.models.ClusterIdentity
 import com.calimero.mero.api.models.ClusterOwnerNamed
 import com.calimero.mero.api.models.Deadlines
 import com.calimero.mero.api.models.DeployerBody
 import com.calimero.mero.api.models.DeployerGranted
 import com.calimero.mero.api.models.DeployerRevoked
+import com.calimero.mero.api.models.DifferenceDecided
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.GovernanceSet
 import com.calimero.mero.api.models.InstanceCapView
@@ -54,8 +56,11 @@ import com.calimero.mero.api.models.OperatorSecretUsage
 import com.calimero.mero.api.models.OperatorSecretView
 import com.calimero.mero.api.models.OpsAppNamesSetRequest
 import com.calimero.mero.api.models.OpsApps
+import com.calimero.mero.api.models.OpsBuildRequest
 import com.calimero.mero.api.models.OpsClusterOwnerRequest
 import com.calimero.mero.api.models.OpsDeployment
+import com.calimero.mero.api.models.OpsDifferences
+import com.calimero.mero.api.models.OpsDigestDifferenceRequest
 import com.calimero.mero.api.models.OpsGroups
 import com.calimero.mero.api.models.OpsInstanceCapSetRequest
 import com.calimero.mero.api.models.OpsJointAccountsSetRequest
@@ -95,6 +100,7 @@ import com.calimero.mero.api.models.ServedOrigins
 import com.calimero.mero.api.models.SignUpInvite
 import com.calimero.mero.api.models.SignUpInviteList
 import com.calimero.mero.api.models.SignUpSet
+import com.calimero.mero.api.models.StateBuilt
 import com.calimero.mero.api.models.SystemRecovered
 import com.calimero.mero.api.models.Uninstalled
 import com.calimero.mero.api.models.UpgradeApplied
@@ -497,6 +503,156 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/ops/backup-key",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /ops/apps/{app}/build
+     * Build the state an app had at a minute
+     * From the full copies and packs in the receiving node&#39;s &#x60;--backup-dir&#x60;, never relayed to another; &#x60;409 NO_BACKUP_DIR&#x60; without one, &#x60;404 BACKUP_NOT_FOUND&#x60; where no such file of the app is there. &#x60;minute&#x60; is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. &#x60;founding&#x60; names the founding of the cluster it is of, needed where files of more than one are at hand (&#x60;409 FOUNDING_NOT_CLEAR&#x60;, whose &#x60;details&#x60; name them). A state the replicas are not known to have agreed on is refused &#x60;409 NOT_PROVEN&#x60; unless &#x60;unproven&#x60; is sent. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (&#x60;GET&#x60; then says how it went); one is built at a time on a node, another is refused &#x60;409 BUILD_IN_PROGRESS&#x60;. The state is kept on that node for a day, for &#x60;POST /ops/apps/{app}/restore { built }&#x60;.  **Who:** the ops token.
+     * @param app 
+     * @param opsBuildRequest 
+     * @return StateBuilt
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsBuild(app: kotlin.String, opsBuildRequest: OpsBuildRequest) : StateBuilt = withContext(Dispatchers.IO) {
+        val localVarResponse = opsBuildWithHttpInfo(app = app, opsBuildRequest = opsBuildRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as StateBuilt
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /ops/apps/{app}/build
+     * Build the state an app had at a minute
+     * From the full copies and packs in the receiving node&#39;s &#x60;--backup-dir&#x60;, never relayed to another; &#x60;409 NO_BACKUP_DIR&#x60; without one, &#x60;404 BACKUP_NOT_FOUND&#x60; where no such file of the app is there. &#x60;minute&#x60; is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. &#x60;founding&#x60; names the founding of the cluster it is of, needed where files of more than one are at hand (&#x60;409 FOUNDING_NOT_CLEAR&#x60;, whose &#x60;details&#x60; name them). A state the replicas are not known to have agreed on is refused &#x60;409 NOT_PROVEN&#x60; unless &#x60;unproven&#x60; is sent. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (&#x60;GET&#x60; then says how it went); one is built at a time on a node, another is refused &#x60;409 BUILD_IN_PROGRESS&#x60;. The state is kept on that node for a day, for &#x60;POST /ops/apps/{app}/restore { built }&#x60;.  **Who:** the ops token.
+     * @param app 
+     * @param opsBuildRequest 
+     * @return ApiResponse<StateBuilt?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsBuildWithHttpInfo(app: kotlin.String, opsBuildRequest: OpsBuildRequest) : ApiResponse<StateBuilt?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsBuildRequestConfig(app = app, opsBuildRequest = opsBuildRequest)
+
+        return@withContext request<OpsBuildRequest, StateBuilt>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsBuild
+     *
+     * @param app 
+     * @param opsBuildRequest 
+     * @return RequestConfig
+     */
+    fun opsBuildRequestConfig(app: kotlin.String, opsBuildRequest: OpsBuildRequest) : RequestConfig<OpsBuildRequest> {
+        val localVariableBody = opsBuildRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/ops/apps/{app}/build".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/apps/{app}/build
+     * How the last build of an app&#39;s state went
+     * On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. &#x60;404 NOT_FOUND&#x60; where none was asked for in the last day.  **Who:** the ops token.
+     * @param app 
+     * @return BuildStatus
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsBuildStatus(app: kotlin.String) : BuildStatus = withContext(Dispatchers.IO) {
+        val localVarResponse = opsBuildStatusWithHttpInfo(app = app)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as BuildStatus
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/apps/{app}/build
+     * How the last build of an app&#39;s state went
+     * On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. &#x60;404 NOT_FOUND&#x60; where none was asked for in the last day.  **Who:** the ops token.
+     * @param app 
+     * @return ApiResponse<BuildStatus?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsBuildStatusWithHttpInfo(app: kotlin.String) : ApiResponse<BuildStatus?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsBuildStatusRequestConfig(app = app)
+
+        return@withContext request<Unit, BuildStatus>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsBuildStatus
+     *
+     * @param app 
+     * @return RequestConfig
+     */
+    fun opsBuildStatusRequestConfig(app: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/apps/{app}/build".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -1016,6 +1172,153 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/ops/deployments/granted",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/differences
+     * The differences between apps&#39; replicas
+     * What waits for the operator&#39;s decision, though the replicas agree again and also for a group the app left. Every node shows what root&#39;s log has; what only the node that found it has yet (&#x60;logged: false&#x60;) and &#x60;notCompared&#x60; are the answering node&#39;s own.  **Who:** the ops token.
+     * @return OpsDifferences
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsDifferences() : OpsDifferences = withContext(Dispatchers.IO) {
+        val localVarResponse = opsDifferencesWithHttpInfo()
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as OpsDifferences
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/differences
+     * The differences between apps&#39; replicas
+     * What waits for the operator&#39;s decision, though the replicas agree again and also for a group the app left. Every node shows what root&#39;s log has; what only the node that found it has yet (&#x60;logged: false&#x60;) and &#x60;notCompared&#x60; are the answering node&#39;s own.  **Who:** the ops token.
+     * @return ApiResponse<OpsDifferences?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsDifferencesWithHttpInfo() : ApiResponse<OpsDifferences?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsDifferencesRequestConfig()
+
+        return@withContext request<Unit, OpsDifferences>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsDifferences
+     *
+     * @return RequestConfig
+     */
+    fun opsDifferencesRequestConfig() : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/differences",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /ops/apps/{app}/digest-difference
+     * Decide which state was right where an app&#39;s replicas differed
+     * Signed over &#x60;&lt;app&gt; / __digest_difference / { group, index, seen, right }&#x60;: a sighting of &#x60;GET /ops/differences&#x60; (its &#x60;index&#x60; and &#x60;seen&#x60;) and the &#x60;digest&#x60; of its side that was right, or the item&#39;s own &#x60;seen&#x60; with &#x60;index&#x60; and &#x60;right&#x60; left out (signed as &#x60;null&#x60;) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in &#x60;replace&#x60; with &#x60;POST /ops/apps/{app}/replicas&#x60;. &#x60;409 DIFFERENCE_CHANGED&#x60;: it is not as it was signed for any more, so look again. &#x60;409 STILL_IN_GROUP&#x60;: that none was right is taken only once the app left the group, so restore it from a backup first. &#x60;409 RIGHT_SIDE_LEFT&#x60;: the app runs on the group and none of its voters had that state. &#x60;503&#x60; while nobody can say who votes.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param app 
+     * @param opsDigestDifferenceRequest 
+     * @return DifferenceDecided
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsDigestDifference(app: kotlin.String, opsDigestDifferenceRequest: OpsDigestDifferenceRequest) : DifferenceDecided = withContext(Dispatchers.IO) {
+        val localVarResponse = opsDigestDifferenceWithHttpInfo(app = app, opsDigestDifferenceRequest = opsDigestDifferenceRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as DifferenceDecided
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /ops/apps/{app}/digest-difference
+     * Decide which state was right where an app&#39;s replicas differed
+     * Signed over &#x60;&lt;app&gt; / __digest_difference / { group, index, seen, right }&#x60;: a sighting of &#x60;GET /ops/differences&#x60; (its &#x60;index&#x60; and &#x60;seen&#x60;) and the &#x60;digest&#x60; of its side that was right, or the item&#39;s own &#x60;seen&#x60; with &#x60;index&#x60; and &#x60;right&#x60; left out (signed as &#x60;null&#x60;) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in &#x60;replace&#x60; with &#x60;POST /ops/apps/{app}/replicas&#x60;. &#x60;409 DIFFERENCE_CHANGED&#x60;: it is not as it was signed for any more, so look again. &#x60;409 STILL_IN_GROUP&#x60;: that none was right is taken only once the app left the group, so restore it from a backup first. &#x60;409 RIGHT_SIDE_LEFT&#x60;: the app runs on the group and none of its voters had that state. &#x60;503&#x60; while nobody can say who votes.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param app 
+     * @param opsDigestDifferenceRequest 
+     * @return ApiResponse<DifferenceDecided?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsDigestDifferenceWithHttpInfo(app: kotlin.String, opsDigestDifferenceRequest: OpsDigestDifferenceRequest) : ApiResponse<DifferenceDecided?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsDigestDifferenceRequestConfig(app = app, opsDigestDifferenceRequest = opsDigestDifferenceRequest)
+
+        return@withContext request<OpsDigestDifferenceRequest, DifferenceDecided>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsDigestDifference
+     *
+     * @param app 
+     * @param opsDigestDifferenceRequest 
+     * @return RequestConfig
+     */
+    fun opsDigestDifferenceRequestConfig(app: kotlin.String, opsDigestDifferenceRequest: OpsDigestDifferenceRequest) : RequestConfig<OpsDigestDifferenceRequest> {
+        val localVariableBody = opsDigestDifferenceRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/ops/apps/{app}/digest-difference".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -3604,7 +3907,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/apps/{app}/restore
      * Restore an app from its sealed backup
-     * Signed over &#x60;&lt;app&gt; / __restore_app / { backup, sha256 }&#x60;, and for a pinned instance (its record&#39;s &#x60;lineage&#x60;) &#x60;bundle&#x60; and &#x60;computeBundle&#x60; too, what the restore runs; with &#x60;useBackupSecrets&#x60; also &#x60;useBackupSecrets: true&#x60;. The app keeps the secret values it had when the restore started; where its group does not confirm them, &#x60;409 PRESENT_SECRETS_UNREACHABLE&#x60; and nothing is restored, unless &#x60;useBackupSecrets&#x60; takes the backup&#39;s (only from the cluster version of &#x60;presentSecrets&#x60; on: &#x60;409 FEATURE_NOT_ACTIVE&#x60; below it). An app that waits for its backup in a cluster founded again gets the backup&#39;s without it. The receiving node holds the backup (&#x60;backup&#x60;, in &#x60;{app}/&#x60; of its &#x60;--backup-dir&#x60; or, on the founder of a cluster founded again, of &#x60;--restore-from&#x60;, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app&#39;s present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (&#x60;format&#x60; 0, with &#x60;merod&#x60; and &#x60;release&#x60; &#x60;null&#x60;, for one written before manifests) and the app group&#39;s Raft status. &#x60;recovery&#x60; restores from a recovery-disk file instead (in the app&#39;s holder&#39;s directory under &#x60;--recover-from&#x60;, else &#x60;--recovery-dir&#x60;), opened with the data key its holder opened from it (hex); &#x60;backup&#x60; is then the file&#39;s name and &#x60;sha256&#x60; its body&#39;s. A pinned instance (its record&#39;s &#x60;lineage&#x60;) is restored only from a backup whose bundle a release of its own package and publisher ships (&#x60;409 OUTSIDE_LINEAGE&#x60;), never one older than its &#x60;floor&#x60; (&#x60;409 LINEAGE_OLDER_RELEASE&#x60;), whoever signs it, each before the signature is asked for.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Signed over &#x60;&lt;app&gt; / __restore_app / { backup, sha256 }&#x60;, and for a pinned instance (its record&#39;s &#x60;lineage&#x60;) &#x60;bundle&#x60; and &#x60;computeBundle&#x60; too, what the restore runs; with &#x60;useBackupSecrets&#x60; also &#x60;useBackupSecrets: true&#x60;. The app keeps the secret values it had when the restore started; where its group does not confirm them, &#x60;409 PRESENT_SECRETS_UNREACHABLE&#x60; and nothing is restored, unless &#x60;useBackupSecrets&#x60; takes the backup&#39;s (only from the cluster version of &#x60;presentSecrets&#x60; on: &#x60;409 FEATURE_NOT_ACTIVE&#x60; below it). An app that waits for its backup in a cluster founded again gets the backup&#39;s without it. &#x60;built&#x60; names a state built on the receiving node (&#x60;POST /ops/apps/{app}/build&#x60;) instead of a backup, which is kept for a day; one that nothing proves (&#x60;-unproven&#x60; in its name, and so in what is signed) is refused &#x60;409 NOT_PROVEN&#x60; unless &#x60;unproven&#x60; is sent. The bytes of the app&#39;s files come from beside the backup, &#x60;{app}/segments&#x60; of &#x60;--backup-dir&#x60; or a node that serves them; &#x60;409 RECOVERY_SEGMENTS_MISSING&#x60; names what is nowhere. The receiving node holds the backup (&#x60;backup&#x60;, in &#x60;{app}/&#x60; of its &#x60;--backup-dir&#x60; or, on the founder of a cluster founded again, of &#x60;--restore-from&#x60;, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app&#39;s present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (&#x60;format&#x60; 0, with &#x60;merod&#x60; and &#x60;release&#x60; &#x60;null&#x60;, for one written before manifests) and the app group&#39;s Raft status. &#x60;recovery&#x60; restores from a recovery-disk file instead (in the app&#39;s holder&#39;s directory under &#x60;--recover-from&#x60;, else &#x60;--recovery-dir&#x60;), opened with the data key its holder opened from it (hex); &#x60;backup&#x60; is then the file&#39;s name and &#x60;sha256&#x60; its body&#39;s. A pinned instance (its record&#39;s &#x60;lineage&#x60;) is restored only from a backup whose bundle a release of its own package and publisher ships (&#x60;409 OUTSIDE_LINEAGE&#x60;), never one older than its &#x60;floor&#x60; (&#x60;409 LINEAGE_OLDER_RELEASE&#x60;), whoever signs it, each before the signature is asked for.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param app 
      * @param opsRestoreRequest 
      * @return AppRestored
@@ -3637,7 +3940,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/apps/{app}/restore
      * Restore an app from its sealed backup
-     * Signed over &#x60;&lt;app&gt; / __restore_app / { backup, sha256 }&#x60;, and for a pinned instance (its record&#39;s &#x60;lineage&#x60;) &#x60;bundle&#x60; and &#x60;computeBundle&#x60; too, what the restore runs; with &#x60;useBackupSecrets&#x60; also &#x60;useBackupSecrets: true&#x60;. The app keeps the secret values it had when the restore started; where its group does not confirm them, &#x60;409 PRESENT_SECRETS_UNREACHABLE&#x60; and nothing is restored, unless &#x60;useBackupSecrets&#x60; takes the backup&#39;s (only from the cluster version of &#x60;presentSecrets&#x60; on: &#x60;409 FEATURE_NOT_ACTIVE&#x60; below it). An app that waits for its backup in a cluster founded again gets the backup&#39;s without it. The receiving node holds the backup (&#x60;backup&#x60;, in &#x60;{app}/&#x60; of its &#x60;--backup-dir&#x60; or, on the founder of a cluster founded again, of &#x60;--restore-from&#x60;, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app&#39;s present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (&#x60;format&#x60; 0, with &#x60;merod&#x60; and &#x60;release&#x60; &#x60;null&#x60;, for one written before manifests) and the app group&#39;s Raft status. &#x60;recovery&#x60; restores from a recovery-disk file instead (in the app&#39;s holder&#39;s directory under &#x60;--recover-from&#x60;, else &#x60;--recovery-dir&#x60;), opened with the data key its holder opened from it (hex); &#x60;backup&#x60; is then the file&#39;s name and &#x60;sha256&#x60; its body&#39;s. A pinned instance (its record&#39;s &#x60;lineage&#x60;) is restored only from a backup whose bundle a release of its own package and publisher ships (&#x60;409 OUTSIDE_LINEAGE&#x60;), never one older than its &#x60;floor&#x60; (&#x60;409 LINEAGE_OLDER_RELEASE&#x60;), whoever signs it, each before the signature is asked for.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Signed over &#x60;&lt;app&gt; / __restore_app / { backup, sha256 }&#x60;, and for a pinned instance (its record&#39;s &#x60;lineage&#x60;) &#x60;bundle&#x60; and &#x60;computeBundle&#x60; too, what the restore runs; with &#x60;useBackupSecrets&#x60; also &#x60;useBackupSecrets: true&#x60;. The app keeps the secret values it had when the restore started; where its group does not confirm them, &#x60;409 PRESENT_SECRETS_UNREACHABLE&#x60; and nothing is restored, unless &#x60;useBackupSecrets&#x60; takes the backup&#39;s (only from the cluster version of &#x60;presentSecrets&#x60; on: &#x60;409 FEATURE_NOT_ACTIVE&#x60; below it). An app that waits for its backup in a cluster founded again gets the backup&#39;s without it. &#x60;built&#x60; names a state built on the receiving node (&#x60;POST /ops/apps/{app}/build&#x60;) instead of a backup, which is kept for a day; one that nothing proves (&#x60;-unproven&#x60; in its name, and so in what is signed) is refused &#x60;409 NOT_PROVEN&#x60; unless &#x60;unproven&#x60; is sent. The bytes of the app&#39;s files come from beside the backup, &#x60;{app}/segments&#x60; of &#x60;--backup-dir&#x60; or a node that serves them; &#x60;409 RECOVERY_SEGMENTS_MISSING&#x60; names what is nowhere. The receiving node holds the backup (&#x60;backup&#x60;, in &#x60;{app}/&#x60; of its &#x60;--backup-dir&#x60; or, on the founder of a cluster founded again, of &#x60;--restore-from&#x60;, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app&#39;s present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (&#x60;format&#x60; 0, with &#x60;merod&#x60; and &#x60;release&#x60; &#x60;null&#x60;, for one written before manifests) and the app group&#39;s Raft status. &#x60;recovery&#x60; restores from a recovery-disk file instead (in the app&#39;s holder&#39;s directory under &#x60;--recover-from&#x60;, else &#x60;--recovery-dir&#x60;), opened with the data key its holder opened from it (hex); &#x60;backup&#x60; is then the file&#39;s name and &#x60;sha256&#x60; its body&#39;s. A pinned instance (its record&#39;s &#x60;lineage&#x60;) is restored only from a backup whose bundle a release of its own package and publisher ships (&#x60;409 OUTSIDE_LINEAGE&#x60;), never one older than its &#x60;floor&#x60; (&#x60;409 LINEAGE_OLDER_RELEASE&#x60;), whoever signs it, each before the signature is asked for.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param app 
      * @param opsRestoreRequest 
      * @return ApiResponse<AppRestored?>

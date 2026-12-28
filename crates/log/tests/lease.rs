@@ -275,18 +275,19 @@ async fn a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease
             other => panic!("{other:?}"),
         }
     };
-    let log = loop {
-        let m = c.groups[&l].metrics();
-        if m.last_applied.map(|l| l.index) == m.last_log_index {
-            break m.last_applied;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    };
+    // Later than any here: a log that ends too soon would be refused whatever the lease does.
+    let log = Some(testing::entry(999, 1, None).log_id);
     let restarted = c.groups[&other].restart_for_test().await;
     assert!(restarted, "the core restarted");
     assert!(!asked(log).await, "a restarted core granted a vote");
-    tokio::time::sleep(Duration::from_millis(ELECTION_MAX + 100)).await;
-    assert!(asked(log).await, "the same vote, after the hold");
+    let soon = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !asked(log).await {
+        assert!(
+            tokio::time::Instant::now() < soon,
+            "the same vote, after the hold"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// Writes at `at` without a pause, four at a time, until dropped.

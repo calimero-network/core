@@ -4976,8 +4976,19 @@ mod held_logs {
         assert_eq!(proven(&c), None, "not of this state");
         c.groups[&1].note_proven(at).unwrap();
         assert_eq!(proven(&c), Some(last));
-        let _group = c.restart(1).await;
+        drop(c.restart(1).await);
         assert_eq!(proven(&c), Some(last));
+        let _leads = c.leader().await;
+
+        let state = c.groups[&1].state().clone();
+        let mut tx = StateTx::new(&state);
+        tx.put(b"n".to_vec(), b"changed".to_vec());
+        tx.commit().unwrap();
+        drop(state);
+        for _ in 0..2 {
+            drop(c.restart(1).await);
+            assert_eq!(proven(&c), None, "rows changed outside the log");
+        }
         let _leads = c.leader().await;
 
         let row = PortableRow::Plain {
@@ -4988,6 +4999,36 @@ mod held_logs {
         assert_eq!(proven(&c), None, "another state");
         c.groups[&1].note_proven(at).unwrap();
         assert_eq!(proven(&c), None, "of the state before, noted late");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_proof_noted_after_the_group_was_removed_leaves_nothing() {
+        let c = DiskCluster::new(1).await;
+        let _last = c.put("n", "last").await;
+        let (engine, group) = (c.on(1), Arc::clone(&c.groups[&1]));
+        let at = group.digests().unwrap().applied;
+        engine.remove_group(1).await.unwrap();
+        group.note_proven(at).unwrap();
+        assert!(engine.stored_groups().unwrap().is_empty());
+    }
+
+    /// After a start no new entry comes to an idle group: the quiet time counts from the start.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sealed_snapshot_of_a_group_idle_since_its_start_waits_no_more() {
+        let mut c = DiskCluster::new(3).await;
+        let last = c.put("n", "last").await;
+        assert_ne!(last % calimero_log::digest::DIGEST_EVERY, 0);
+        let follower = c.leader().await % 3 + 1;
+        let g = &c.groups[&follower];
+        assert!(g.wait_applied(last, Duration::from_secs(5)).await);
+        let g = c.restart(follower).await;
+        let quiet = Duration::from_secs(3);
+        tokio::time::sleep(quiet).await;
+        assert_eq!((g.applied(), g.since_applied()), (last, None));
+        let began = std::time::Instant::now();
+        let sealed = g.sealed_snapshot_at_digest(Duration::from_secs(10), quiet);
+        assert_eq!(sealed.await.unwrap().0, last);
+        assert!(began.elapsed() < quiet, "{:?}", began.elapsed());
     }
 
     /// A follower that was down for long gets the state, and none of the entries before it.

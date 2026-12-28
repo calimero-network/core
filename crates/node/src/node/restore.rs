@@ -96,6 +96,11 @@ pub const APP_RESTORING: &str = "APP_RESTORING";
 /// How long a restore stays stopped (or unseen, after a start) before the new group's
 /// leader takes it up again ([`Node::resume_restore`]).
 pub const RESUME_AFTER: Duration = Duration::from_secs(30);
+/// How many of the segments a restore lacks its refusal names.
+pub(super) const MISSING_NAMED: usize = 20;
+/// How many times a state's file its restore may take of the disk: its rows, and those the store
+/// has yet to merge.
+const RESTORE_TAKES: u64 = 2;
 
 /// The restores under way on this node, by app: `None` while one is seeding, else when the last
 /// try ended or the restore was first seen, so a stopped one is taken up again after
@@ -610,6 +615,19 @@ impl Node {
         Ok(())
     }
 
+    /// Which founding of the cluster this one is, as a backed-up log names it: the id drawn when it
+    /// was founded again from its backups or recovery files, else its first founding's. Below the
+    /// cluster version that brings ids it is the first one's. `None` until root's state is here.
+    #[must_use]
+    pub fn founding_id(&self) -> Option<String> {
+        let feature = crate::system::cluster_version::Feature::ProvenHistory;
+        self.sys(|s| {
+            let again = s.founding_id.clone().filter(|_| s.cluster_brings(feature));
+            (!crate::cluster_key::is_being_founded(s))
+                .then(|| again.unwrap_or_else(|| crate::backup::first_founding(&self.cluster_key)))
+        })
+    }
+
     /// Seed the system group, which this founder is the only member of, with
     /// `state` made the state of this fleet (`system::refound`), and make
     /// that the only way the other nodes catch up. Answers how many apps and
@@ -633,7 +651,8 @@ impl Node {
                 slots: 0,
             })
             .collect();
-        crate::system::refound(&mut state, &founders, self.config.replicas);
+        let founding_id = hex::encode(calimero_identity::random::<16>());
+        crate::system::refound(&mut state, &founders, self.config.replicas, founding_id);
         for group in restores {
             let _placed = state.founding.insert(*group, vec![self.config.node_id]);
         }
@@ -1185,10 +1204,15 @@ impl Node {
     }
 
     /// The backup a restore of `app` logged as its `source`, while this node holds that very file:
-    /// in one of [`Self::backup_dirs`], among its restore points or the states it kept before an undo.
+    /// in one of [`Self::backup_dirs`], among its restore points, the states it kept before an undo
+    /// or those it built.
     pub(crate) fn logged_backup(&self, app: &AppRecord, source: &RestoreSource) -> Option<Found> {
         let mut dirs = self.backup_dirs(app);
-        dirs.extend([self.restore_points_dir(), self.kept_states_dir()]);
+        dirs.extend([
+            self.restore_points_dir(),
+            self.kept_states_dir(),
+            self.built_dir(),
+        ]);
         super::off_workers(|| {
             dirs.iter().find_map(|dir| {
                 crate::backup::find(dir, &self.cluster_key, &app.app_id, &source.name)
@@ -1208,6 +1232,54 @@ impl Node {
             dirs.reverse();
         }
         dirs
+    }
+
+    /// Refuses a restore from the file `from` before anything changes, where this node, its seed, has
+    /// no room for the state in it.
+    pub(crate) fn require_room_for(&self, from: &Path) -> Result<(), ApiError> {
+        let free = super::off_workers(|| super::backup_files::bytes_free(&self.config.data_dir));
+        let need = std::fs::metadata(from).map_or(0, |m| m.len().saturating_mul(RESTORE_TAKES));
+        if free.is_none_or(|free| need <= free) {
+            return Ok(());
+        }
+        Err(ApiError::new(
+            409,
+            "NO_DISK_SPACE",
+            &format!(
+                "the restored state needs about {} MiB on this node's data disk, and {} MiB are \
+                 free, so nothing was changed; free some, or restore on another node",
+                need.div_ceil(1 << 20),
+                free.unwrap_or_default() >> 20
+            ),
+        ))
+    }
+
+    /// The segments of the files the state `found` lists that lie neither in this node's store nor
+    /// in its backup directory, by their names there. The caller gives it a thread.
+    pub(super) fn segments_not_here(
+        &self,
+        app_id: &str,
+        found: &Found,
+        go_on: impl Fn() -> Result<(), ApiError>,
+    ) -> Result<Vec<String>, ApiError> {
+        let file_key = crate::backup::file_key(&self.cluster_key, app_id);
+        let beside = (self.config.backup_dir.as_ref()).map(|dir| dir.join(app_id));
+        let files = self.files_of_backup(found)?;
+        let all: std::collections::BTreeSet<&String> = files.iter().flatten().collect();
+        let here = |hash: &str| {
+            self.engine.has_segment(hash).unwrap_or(false)
+                || (beside.as_ref())
+                    .is_some_and(|dir| crate::backup::kept_segment(dir, &file_key, hash).is_some())
+        };
+        let mut missing = Vec::new();
+        for hash in all {
+            go_on()?;
+            if !here(hash) {
+                missing.push(crate::backup::segment_name(&file_key, hash));
+            }
+        }
+        missing.sort();
+        Ok(missing)
     }
 
     /// Before a restore from `found` is logged: put every segment the backup's files list
@@ -1249,10 +1321,23 @@ impl Node {
                 ),
             ));
         }
-        let instead = self.complete_instead(app_id, found, &missing);
-        let app_dir = found.path.parent().unwrap_or(Path::new(""));
-        let dir = app_dir.parent().unwrap_or(app_dir);
         let key = self.cluster_key;
+        let file_key = crate::backup::file_key(&key, app_id);
+        let mut named: Vec<String> = (missing.iter())
+            .map(|hash| crate::backup::segment_name(&file_key, &hash.to_string()))
+            .collect();
+        named.sort();
+        named.truncate(MISSING_NAMED);
+        // The backups to take instead of a state built here lie where it was built from.
+        let mut near = found.clone();
+        if let Some(dir) =
+            (self.config.backup_dir.as_ref()).filter(|_| found.path.starts_with(self.built_dir()))
+        {
+            near.path = dir.join(app_id).join(&found.name);
+        }
+        let instead = self.complete_instead(app_id, &near, &missing);
+        let app_dir = near.path.parent().unwrap_or(Path::new(""));
+        let dir = app_dir.parent().unwrap_or(app_dir);
         let unread = super::off_workers(|| crate::backup::unread_after(dir, &key, app_id, found));
         let offer = instead.as_ref().map_or_else(
             || "no complete backup was found near it in this directory".to_owned(),
@@ -1268,13 +1353,18 @@ impl Node {
             409,
             "RECOVERY_SEGMENTS_MISSING",
             &format!(
-                "{} of the {} segment(s) of the backup's files are neither beside the \
-                 backup nor on a node that serves them, so nothing was changed; {offer}{newer}",
+                "{} of the {} segment(s) of the backup's files are neither in the backup \
+                 directory nor on a node that serves them, so nothing was changed; missing in \
+                 {app_id}/{}: {}; {offer}{newer}",
                 missing.len(),
-                listed.len()
+                listed.len(),
+                crate::backup::SEGMENTS,
+                named.join(", "),
             ),
         )
-        .with_details(serde_json::json!({ "completeBackup": instead, "unreadBackups": unread })))
+        .with_details(serde_json::json!({
+            "completeBackup": instead, "unreadBackups": unread, "missingSegments": named,
+        })))
     }
 
     /// The segments of each file `found`'s state lists.
