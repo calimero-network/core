@@ -32,7 +32,9 @@ use crate::backup::build::PIECES;
 use crate::backup::copy::{self, Copy, CopyManifest};
 use crate::backup::pack::{End, History, Pack, PackWriter, PartHash, PieceOf, RowOf};
 use crate::backup::uploads::{uploader, Uploader};
-use crate::backup::{reason, CheckedGroup, GroupBackup, PiecesBackup, SegmentHash};
+use crate::backup::{
+    reason, CheckedGroup, GroupBackup, PiecesBackup, SegmentHash, MANIFEST_SUFFIX,
+};
 use crate::component::{decode_entry, ComponentCmd};
 use crate::system::cluster_version::Feature;
 
