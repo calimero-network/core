@@ -5012,6 +5012,25 @@ mod held_logs {
         assert!(engine.stored_groups().unwrap().is_empty());
     }
 
+    /// After a start no new entry comes to an idle group: the quiet time counts from the start.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sealed_snapshot_of_a_group_idle_since_its_start_waits_no_more() {
+        let mut c = DiskCluster::new(3).await;
+        let last = c.put("n", "last").await;
+        assert_ne!(last % calimero_log::digest::DIGEST_EVERY, 0);
+        let follower = c.leader().await % 3 + 1;
+        let g = &c.groups[&follower];
+        assert!(g.wait_applied(last, Duration::from_secs(5)).await);
+        let g = c.restart(follower).await;
+        let quiet = Duration::from_secs(3);
+        tokio::time::sleep(quiet).await;
+        assert_eq!((g.applied(), g.since_applied()), (last, None));
+        let began = std::time::Instant::now();
+        let sealed = g.sealed_snapshot_at_digest(Duration::from_secs(10), quiet);
+        assert_eq!(sealed.await.unwrap().0, last);
+        assert!(began.elapsed() < quiet, "{:?}", began.elapsed());
+    }
+
     /// A follower that was down for long gets the state, and none of the entries before it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn entries_that_came_by_snapshot_are_not_read() {

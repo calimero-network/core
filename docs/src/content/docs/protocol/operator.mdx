@@ -513,7 +513,9 @@ A proof says that the replicas have had the same state since the group began, no
 A doubt that changed gives the app a row in the next pack, also when it wrote nothing.
 
 A row says that the log was complete only when a majority of the voters confirmed where it ends. A
-leader cut off from them goes on writing, and none of those minutes can be built from its packs.
+leader cut off from them goes on writing, but what it wrote since counts for nothing.
+A minute that ends within 120 seconds of the last confirmation can still be built, up to the entry confirmed then and only with `unproven`.
+Later ones are refused.
 
 When the log no longer reaches back to the mark, the app has a gap: the next piece begins at the
 oldest entry there is, or after the last applied one when the state did not come from the log.
@@ -523,7 +525,7 @@ or a move, gets a last piece first, for 30 seconds at most.
 
 `GET /ops/status` tells `index` and `writtenAt` of the app's last piece, and in `backup.pieces` the
 last proven index (`proven`) and the last full copy (`copy`, `copyWrittenAt`). `backup.reason` is
-`failed`, `gap`, `differs`, `notProven` (for 10 minutes) or `lowDisk` when it is not good.
+`failed`, `gap`, `differs`, `notProven` (for 10 minutes, or as soon as no majority confirmed where the log ends for two minutes) or `lowDisk` when it is not good.
 
 ### Restore
 

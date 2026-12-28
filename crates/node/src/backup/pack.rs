@@ -74,8 +74,8 @@ pub struct Piece {
     pub before: Option<LogId>,
     pub first: LogId,
     pub last: LogId,
-    /// The added parts are all the state lists at `last`, not only those new since the piece before.
-    /// Some it listed shortly before or after may be among them, and none is missing.
+    /// The added parts are all the state lists at `last`, not only those new since the piece before by
+    /// the same node. Some it listed shortly before or after may be among them, and none is missing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole_parts: bool,
     pub end: End,

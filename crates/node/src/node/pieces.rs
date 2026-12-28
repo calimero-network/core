@@ -148,6 +148,8 @@ struct Chain {
     digest: Option<StateDigest>,
     /// What its last row says: where the log ended, and whether nothing was after it.
     told: Option<(LogId, bool)>,
+    /// Since when no majority says where the log ends, Unix seconds.
+    open_since: Option<u64>,
     /// The parts of files the app listed at the mark; `None`: not known since the start.
     parts: Option<BTreeSet<SegmentHash>>,
     /// This node's newest full copy.
@@ -185,6 +187,17 @@ struct Applied {
     at: u64,
     /// Not known: by `at` at the latest.
     guessed: bool,
+}
+
+impl Applied {
+    /// When `last` was, by `now`: known only of the `newest` entry, which came so long ago.
+    fn of(last: LogId, newest: Option<(LogId, Duration)>, now: u64) -> Self {
+        let ago = newest.filter(|(newest, _)| *newest == last);
+        Self {
+            at: now.saturating_sub(ago.map_or(0, |(_, ago)| ago.as_secs())),
+            guessed: ago.is_none(),
+        }
+    }
 }
 
 /// Why another part of the node asks for a full copy before it is due.
@@ -495,7 +508,11 @@ impl Copied {
     /// The copy `name` in `root`, as its manifest and its proof say.
     fn of(root: &Path, key: &[u8; 32], name: String, m: CopyManifest) -> eyre::Result<Self> {
         let path = root.join(&m.of.app).join(&name);
-        let file_bytes = std::fs::metadata(&path)?.len();
+        let file_bytes = m.file_bytes;
+        eyre::ensure!(
+            std::fs::metadata(&path)?.len() == file_bytes,
+            "a full copy is cut short"
+        );
         let copy = Copy {
             path,
             name,
@@ -540,7 +557,7 @@ impl Chain {
     /// complete names an entry no pack may hold.
     fn add(&mut self, row: &crate::backup::pack::Row, at: u64, bytes: u64) {
         if let Some(committed) = row.committed {
-            self.told = Some((committed, row.complete));
+            self.tell(committed, row.complete, at);
         }
         let proven = self.proven_at();
         if row.proof.is_some() {
@@ -580,7 +597,7 @@ impl Chain {
     /// `ready` is in a pack that was read back, with a piece of so many `bytes`.
     fn wrote(&mut self, ready: Ready, at: u64, bytes: u64) {
         let proven = self.proven_at();
-        self.told = Some((ready.committed, ready.complete));
+        self.tell(ready.committed, ready.complete, at);
         self.applied_at = Some(ready.applied_at);
         self.doubt = ready.doubt;
         if ready.proof.is_some() {
@@ -599,6 +616,17 @@ impl Chain {
             self.go_on_from(base, at);
         }
         self.judge_proof(proven, at);
+    }
+
+    fn tell(&mut self, committed: LogId, complete: bool, at: u64) {
+        self.told = Some((committed, complete));
+        self.open_since = (!complete).then(|| self.open_since.unwrap_or(at));
+    }
+
+    /// Whether the newest minute at `now` cannot be built, for no majority said where the log ended
+    /// in it or in the one before.
+    fn ends_unknown(&self, now: u64) -> bool {
+        self.open_since.is_some_and(|since| now / 60 > since / 60)
     }
 
     /// The next piece goes on from `mark`, up to which the pieces do not go. Only a full copy after
@@ -1122,6 +1150,7 @@ impl Node {
             Some(fault)
         } else if chain.unproven_since.is_some_and(unproven)
             || chain.not_known_since.is_some_and(unproven)
+            || chain.ends_unknown(now)
         {
             Some(reason::NOT_PROVEN)
         } else {
@@ -1372,14 +1401,9 @@ impl Node {
     fn applied_at(&self, g: &AppGroup, last: LogId, chain: &Chain) -> Applied {
         chain.when_applied(last).unwrap_or_else(|| {
             let newest = g.since_applied();
-            let ago = newest.filter(|(newest, _)| *newest == last);
             // The clock after the span and the entry: what passes between them makes it later, and
             // a reader takes a guess that is too early for the truth.
-            let now = self.backup_clock();
-            Applied {
-                at: now.saturating_sub(ago.map_or(0, |(_, ago)| ago.as_secs())),
-                guessed: ago.is_none(),
-            }
+            Applied::of(last, newest, self.backup_clock())
         })
     }
 

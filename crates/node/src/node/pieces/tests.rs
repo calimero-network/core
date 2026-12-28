@@ -103,6 +103,18 @@ fn the_time_of_an_entry_is_that_of_the_pack_or_copy_that_ends_at_it() {
     assert_eq!(chains[&b].when_applied(id(7)), guess, "without a piece");
 }
 
+#[test]
+fn the_time_of_an_entry_is_a_guess_once_another_came_after_it() {
+    let ago = Duration::from_secs(30);
+    let of = |newest| {
+        let of = Applied::of(id(4), newest, 100);
+        (of.at, of.guessed)
+    };
+    assert_eq!(of(Some((id(4), ago))), (70, false));
+    assert_eq!(of(Some((id(5), ago))), (100, true));
+    assert_eq!(of(None), (100, true), "since a start");
+}
+
 /// The app wrote its last entry long before the copy: the copy is as old as its writing.
 #[test]
 fn a_copy_is_as_old_as_its_writing_and_not_as_its_last_entry() {
@@ -469,6 +481,32 @@ fn the_directory_says_what_a_full_copy_waits_for() {
         .map(|m| std::fs::metadata(at.join(format!("{m}.1.00000000000000aa.pack"))).unwrap());
     let files = sizes.iter().map(std::fs::Metadata::len).sum::<u64>();
     assert!(hour.bytes > 0 && hour.bytes + b.since[0].bytes < files);
+}
+
+/// No majority said where the log ends: the minute that begins then can be built, no later one.
+#[test]
+fn an_unknown_end_of_the_log_counts_from_the_first_row_that_says_so() {
+    let mut chain = Chain::default();
+    chain.tell(id(4), true, 600);
+    assert!(!chain.ends_unknown(6_000));
+    chain.tell(id(4), false, 660);
+    chain.tell(id(5), false, 780);
+    assert!(!chain.ends_unknown(719));
+    assert!(chain.ends_unknown(720));
+    chain.tell(id(5), true, 840);
+    assert!(!chain.ends_unknown(6_000));
+
+    let dir = tempfile::tempdir().unwrap();
+    let of = history("a", 5, "f0");
+    let said = |name: &str, complete| {
+        let row = (of.clone(), None, 4, complete);
+        pack(dir.path(), name, &[row]);
+    };
+    said("9.1.00000000000000aa.pack", true);
+    said("10.1.00000000000000aa.pack", false);
+    said("11.1.00000000000000aa.pack", false);
+    let chains = read_chains(&place(dir.path(), 1)).unwrap();
+    assert_eq!(chains[&of].open_since, Some(600), "after a start");
 }
 
 #[test]

@@ -782,7 +782,7 @@ async fn differ(w: &World, node: &Node, index: u64, nth: usize) {
         version: calimero_log::DIGEST_VERSION,
         digests: voters.iter().map(digest).collect(),
         more: false,
-        founding: root.node.founding_id(),
+        founding: root.node.sys(|s| s.founding_id.clone()),
         agreed: [].into(),
         confirmed: Some(root.node.config.node_id),
         by: root.node.config.node_id,
@@ -1332,6 +1332,11 @@ async fn a_leader_cut_off_from_its_majority_says_no_minute_is_complete() {
     assert_eq!(complete(&node), [(START, true), (START + 1, false)]);
     let built = build_as(&node, &w.app, START + 1, true).unwrap().0;
     assert_eq!((built.end.index, built.later.is_some()), (confirmed, true));
+    // The next minute cannot be built, and the status says so.
+    let _behind = pass(&node, START + 2).await;
+    let e = build_as(&node, &w.app, START + 2, true).unwrap_err();
+    assert_eq!(e.code(), "MINUTE_NOT_BACKED_UP");
+    assert_eq!(status(&w, &node).await.reason.as_deref(), Some("notProven"));
     for (i, config) in away.iter().zip(configs) {
         w.c.nodes[*i] = Some(calimero_node::run(config).await.unwrap());
     }
@@ -1340,7 +1345,7 @@ async fn a_leader_cut_off_from_its_majority_says_no_minute_is_complete() {
     })
     .await;
     // Whoever leads now, the minute it could not confirm stays open.
-    let _done = pass(&node, START + 2).await;
+    let _done = pass(&node, START + 3).await;
     let minute = complete(&node).into_iter().find(|(m, _)| *m == START + 1);
     assert_eq!(minute, Some((START + 1, false)));
 }
@@ -1498,8 +1503,8 @@ async fn a_copy_of_a_busy_app_is_proven_at_its_own_entry() {
     assert!(failed.is_empty(), "{failed:?}");
     let made = copies(&node, &w.app).remove(0);
     assert_eq!(made.last.index % calimero_log::digest::DIGEST_EVERY, 0);
-    // Later entries came before the clock was read.
-    assert!(made.guessed && made.at >= START * 60, "{made:?}");
+    // Later entries came before the clock was read, or it is known when this one did.
+    assert!(!made.guessed || made.at >= START * 60, "{made:?}");
     let dir = node.config.backup_dir.as_ref().unwrap();
     let name = made.name(node.cluster_key()).unwrap();
     let found = Copy::find(dir, node.cluster_key(), &w.app, &name, "99.0.0").unwrap();
@@ -1551,6 +1556,17 @@ async fn a_copy_that_is_gone_is_written_again_though_the_app_is_quiet() {
     assert_eq!(status(&w, &node).await.pieces.unwrap().copy, None);
     pass_and_copies(&node, START + 11).await;
     assert_eq!(copies_of(&node, &w.app), [name], "the same state");
+    let whole = copies(&node, &w.app)[0].file_bytes;
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), whole);
+    // Cut while the node is down.
+    let cut = std::fs::File::options().write(true).open(&file).unwrap();
+    cut.set_len(whole - 1).unwrap();
+    node.forget_pieces();
+    pass(&node, START + 12).await.unwrap();
+    let found = status(&w, &node).await;
+    assert_eq!(found.reason.as_deref(), Some("gap"));
+    assert_eq!(found.pieces.unwrap().copy, None);
+    pass_and_copies(&node, START + 13).await;
     let whole = copies(&node, &w.app)[0].file_bytes;
     assert_eq!(std::fs::metadata(&file).unwrap().len(), whole);
 }

@@ -737,6 +737,7 @@ pub struct Group<M: Machine> {
     shared: Shared<M>,
     state: GroupState,
     applied_rx: watch::Receiver<u64>,
+    opened: std::time::Instant,
     propose_lock: Arc<Mutex<()>>,
     /// Entries proposed ahead of the log ([`Group::propose_pipelined`]): the machine as they
     /// leave it, while any is in flight.
@@ -2709,7 +2710,7 @@ impl<M: Machine> Group<M> {
                     return true;
                 }
                 let ago = self.since_applied().map(|(_, ago)| ago);
-                let quiet = quiet.saturating_sub(ago.unwrap_or_default());
+                let quiet = quiet.saturating_sub(ago.unwrap_or_else(|| self.opened.elapsed()));
                 match tokio::time::timeout(quiet, applied.changed()).await {
                     Ok(Ok(())) => {}
                     Ok(Err(_)) | Err(_) => return false,
@@ -3762,6 +3763,7 @@ impl Engine {
             shared,
             state,
             applied_rx,
+            opened: std::time::Instant::now(),
             propose_lock: Arc::default(),
             spec: std::sync::Mutex::new(None),
             pipeline: Arc::new(Pipeline {

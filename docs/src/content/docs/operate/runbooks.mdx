@@ -342,11 +342,12 @@ status` then says what is wrong, beside the reasons above:
   Where it stays, look for `a full copy was not written` in the log.
 - `differs`: the replicas have different states ([A replica's state differs](#a-replicas-state-differs)).
 - `notProven`: for 10 minutes no majority of the app's voters confirmed a state, or this node could not
-  catch up with the system group. Look for voters that are down or far behind.
+  catch up with the system group. Or for two minutes no majority said where the app's log ends, and
+  its newest minutes cannot be built. Look for voters that are down or far behind.
 - `lowDisk`: less than 15 % of the backup directory's disk is free, and no entries are written for any
   app (`calimero_backup_pieces_stopped` is 1), or a full copy that is due would leave less than 5 %.
-  See that the program that takes the files away runs, or make room. Until then the minutes in which
-  an app writes cannot be built. If the log was cut meanwhile, a `gap` follows.
+  See that the program that takes the files away runs, or make room. Until then an app's
+  minutes can be built only up to about two after its last pack or full copy. If the log was cut meanwhile, a `gap` follows.
 
 `backups.pieces` of `ops status` (and the metric `calimero_backup_pieces_on`) says whether the node writes
 packs. One that still writes whole states takes far more storage.
