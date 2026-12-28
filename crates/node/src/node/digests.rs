@@ -226,10 +226,14 @@ impl Node {
             if !member(&status) {
                 return None;
             }
-            match ask.after.get(&group) {
+            let heard = match ask.after.get(&group) {
                 Some(after) => self.heard_here(group, *after).await,
                 None => digests.map(|d| Heard::only(self.config.node_id, d)),
-            }
+            };
+            #[cfg(feature = "testing")]
+            let heard =
+                heard.and_then(|h| crate::testing::told_digests(&self.config.public_url, h));
+            heard
         };
         let said = futures_util::stream::iter(ask.groups.iter().copied())
             .map(heard)

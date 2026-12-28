@@ -1271,22 +1271,23 @@ pub fn tell_other_digests(public_url: &str, on: bool) {
     list_url(&OTHER_DIGESTS, public_url, on);
 }
 
-/// What the node at `public_url` tells of `digests`.
+/// What the node at `public_url` tells of a group it has `heard` of here.
 pub(crate) fn told_digests(
     public_url: &str,
-    mut digests: calimero_log::Digests,
-) -> Option<calimero_log::Digests> {
+    mut heard: crate::node::digests::Heard,
+) -> Option<crate::node::digests::Heard> {
     let listed = |l: &Mutex<Vec<String>>| l.lock().is_ok_and(|l| l.iter().any(|u| u == public_url));
     if listed(&HIDDEN_DIGESTS) {
         return None;
     }
     if listed(&OTHER_DIGESTS) {
         let other = calimero_log::StateDigest::of_row(b"another", b"state");
+        let digests = &mut heard.digests;
         for d in digests.recorded.iter_mut().chain([&mut digests.applied]) {
             d.digest = d.digest.plus(other);
         }
     }
-    Some(digests)
+    Some(heard)
 }
 
 /// The time each node's backups go by, Unix seconds, by data directory.
@@ -1384,25 +1385,29 @@ pub fn slow_backup_files(dir: &std::path::Path, delay: Duration) {
     }
 }
 
-/// Data directories a test says are on a disk that is low, or is not.
-static LOW_DISKS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+/// How much of the disk is free, in percent, by a directory on it.
+static FREE_DISKS: Mutex<Vec<(std::path::PathBuf, u64)>> = Mutex::new(Vec::new());
 
 /// Has the node of `data_dir` find its disk low, or not; not, unless a test said so.
 pub fn low_disk(data_dir: &std::path::Path, low: bool) {
-    if let Ok(mut s) = LOW_DISKS.lock() {
-        s.retain(|d| d != data_dir);
-        if low {
-            s.push(data_dir.to_owned());
-        }
+    disk_free(data_dir, if low { 10 } else { 100 });
+}
+
+/// Has the disk `dir` is on be one of 100 GiB of which `percent` are free.
+pub fn disk_free(dir: &std::path::Path, percent: u64) {
+    if let Ok(mut s) = FREE_DISKS.lock() {
+        s.retain(|(d, _)| d != dir);
+        s.push((dir.to_owned(), percent));
     }
 }
 
-/// What [`low_disk`] said of `data_dir`, never how full the machine that runs the tests is.
-pub(crate) fn disk_low(data_dir: &std::path::Path) -> Option<bool> {
-    LOW_DISKS
-        .lock()
-        .ok()
-        .map(|s| s.iter().any(|d| d == data_dir))
+/// The free and all bytes [`disk_free`] said, never how full the machine that runs the tests is:
+/// `Some(None)` where no test said it.
+#[allow(clippy::option_option, reason = "outside, that no disk is asked")]
+pub(crate) fn disk_free_of(dir: &std::path::Path) -> Option<Option<(u64, u64)>> {
+    let disks = FREE_DISKS.lock().ok()?;
+    let percent = disks.iter().find(|(d, _)| d == dir).map(|(_, p)| *p);
+    Some(percent.map(|p| (p << 30, 100 << 30)))
 }
 
 /// Let backup files into `dir` be written at the disk's speed again, a write

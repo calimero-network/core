@@ -135,7 +135,8 @@ fn seal(
 
 /// Write a full copy into `dir`: `rows` puts them, and `manifest` says whose they are and what
 /// they should sum to. Its file's hash, size and count are filled in here. Answers its name. The
-/// copy is read back before it gets that name, and nothing is left behind when it is not good.
+/// copy is read back before it gets that name, and nothing is left behind when it is not good. One
+/// already there stays: a crash between a new file and its manifest would ruin it.
 pub fn write(
     dir: &Path,
     cluster_key: &[u8; 32],
@@ -145,6 +146,10 @@ pub fn write(
     let app_dir = dir.join(&manifest.of.app);
     std::fs::create_dir_all(&app_dir)?;
     let name = manifest.name(cluster_key)?;
+    let own = &manifest.merod;
+    if Copy::find(dir, cluster_key, &manifest.of.app, &name, own).is_ok() {
+        return Ok(name);
+    }
     let tmp = app_dir.join(format!(".{name}.tmp"));
     let written = (|| {
         let out = BufWriter::new(std::fs::File::create(&tmp)?);
@@ -460,6 +465,29 @@ mod tests {
         let e = r.unwrap_err();
         assert!(e.to_string().contains(why), "{e}");
         assert_eq!(e.code(), "BAD_BACKUP");
+    }
+
+    #[test]
+    fn a_good_copy_is_not_written_again_and_a_damaged_one_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = state();
+        let name = write_rows(dir.path(), manifest(&rows), &rows).unwrap();
+        let file = dir.path().join("app").join(&name);
+        let first = std::fs::read(&file).unwrap();
+        let later = || CopyManifest {
+            at: 10,
+            ..manifest(&rows)
+        };
+        let at = || {
+            let found = Copy::find(dir.path(), &KEY, "app", &name, "1.0.0");
+            found.map(|c| c.manifest.at)
+        };
+        assert_eq!(write_rows(dir.path(), later(), &rows).unwrap(), name);
+        assert_eq!(at().unwrap(), 9);
+        assert_eq!(std::fs::read(&file).unwrap(), first);
+        std::fs::write(&file, &first[1..]).unwrap();
+        assert_eq!(write_rows(dir.path(), later(), &rows).unwrap(), name);
+        assert_eq!(at().unwrap(), 10);
     }
 
     #[test]

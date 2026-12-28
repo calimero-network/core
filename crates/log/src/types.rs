@@ -89,6 +89,8 @@ openraft::declare_raft_types!(
         Node = openraft::BasicNode,
 );
 
+pub use openraft::EntryPayload;
+
 /// A group's Raft core over its state machine.
 pub type Raft<M> = openraft::Raft<TypeConfig, crate::machine::StateMachine<M>>;
 pub type LogId = openraft::alias::LogIdOf<TypeConfig>;

@@ -4848,7 +4848,7 @@ mod held_logs {
     }
 
     fn read(engine: &Engine, after: u64) -> Option<Vec<u64>> {
-        match engine.applied_entries(1, after, usize::MAX).unwrap() {
+        match engine.applied_entries(1, Some(after), usize::MAX).unwrap() {
             LogRead::Entries(e) => Some(e.iter().map(|e| e.log_id.index).collect()),
             LogRead::Cut => None,
         }

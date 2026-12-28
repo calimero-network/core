@@ -257,6 +257,10 @@ struct SnapshotRecord {
     /// which in turn reads past the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bytes: Option<u64>,
+    /// The digest the node kept of that state as it applied, which the rows of the file should sum
+    /// to. `None` where it kept none, and in a record of a release without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest: Option<StateDigest>,
 }
 
 /// The group meta row the state digest at the applied index lives in
@@ -1018,6 +1022,7 @@ impl<M: Machine> StateMachine<M> {
             file: format!("g{}-{id}.snap", self.group),
             id,
             bytes: self.db.state_bytes(self.group)?,
+            digest: (!M::IN_MEMORY).then_some(st.digest),
         })
     }
 
@@ -1273,6 +1278,7 @@ impl<M: Machine> StateMachine<M> {
             id,
             file: name,
             bytes: Some(bytes),
+            digest: None,
         };
         let _served = self.keep_snapshot(record, Some(path))?;
         self.state
@@ -1702,6 +1708,12 @@ pub(crate) fn current_snapshot_file(
 ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
     Ok(served(db, group)?
         .and_then(|(r, file)| Some((r.meta.last_log_id.map_or(0, |l| l.index), r.id, file?))))
+}
+
+/// The digest the node kept of the state in snapshot `id`, while the group serves that one.
+pub(crate) fn kept_digest(db: &Db, group: GroupId, id: &str) -> eyre::Result<Option<StateDigest>> {
+    let record: Option<SnapshotRecord> = db.get_meta(group, "snapshot")?;
+    Ok(record.filter(|r| r.id == id).and_then(|r| r.digest))
 }
 
 /// The index of the snapshot a group recorded, its file there or not, and the state size its next

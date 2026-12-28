@@ -363,6 +363,8 @@ struct Way<'b, 'a> {
 
 /// A group of the app and the last entry known in it, if any.
 type Reached = (u64, Option<LogId>);
+/// Which log ended in a minute, its last entry then, and the pack that says so.
+type Ended<'a> = (&'a History, LogId, &'a str);
 /// What a file names: its minute, a group, whether that may go on, its last entry, and the file.
 type Named<'a> = (u64, u64, bool, Option<LogId>, &'a str);
 
@@ -620,30 +622,57 @@ impl<'a> Founded<'a> {
     /// Where the app's log ended in `minute`, and which log that was: of an app that moved to
     /// another group, the newer one's.
     fn end_of(&self, minute: u64) -> Result<(&'a History, LogId), Refusal> {
-        match self.minutes.get(&minute) {
-            Some(rows) => Self::end_in(rows),
-            None => self.end_around(minute),
+        let (of, end, pack) = match self.minutes.get(&minute) {
+            Some(rows) => Self::end_in(rows)?,
+            None => self.end_around(minute)?,
+        };
+        let before = self.reached.range(..minute).next_back();
+        let own = (of.group, Some(end));
+        let before = before.filter(|(_, (at, _))| *at > own);
+        // In the minute itself only a newer group counts: a copy may be of after the packs' end.
+        let within = (self.reached.get(&minute)).filter(|(at, _)| at.0 > of.group);
+        let after = self.ended.get(&of.group);
+        let mut after = after
+            .into_iter()
+            .flat_map(|ends| ends.range((Excluded(minute), Unbounded)));
+        let after = after.next().filter(|(_, (at, _))| *at < end);
+        let mut crossed = self.crossed.iter();
+        let crossed = crossed.find(|(minutes, ..)| minutes.contains(&minute));
+        let further = before.map(|(_, by)| by).or(within);
+        let further = further.map(|(_, file)| (*file, pack));
+        let further = further.or(after.map(|(_, (_, file))| (pack, *file)));
+        if let Some((file, than)) = further.or(crossed.map(|(_, new, old)| (*new, *old))) {
+            let place = |name: &str| {
+                let is_pack = name.ends_with(PACK_SUFFIX);
+                format!("{}/{name}", if is_pack { PIECES } else { &of.app }).into()
+            };
+            return Err(Refusal::FurtherBefore {
+                file: place(file),
+                than: place(than),
+                near: Near::default(),
+            });
         }
+        Ok((of, end))
     }
 
     /// Where the log ended in a `minute` no row is of: nothing happened in it when the nearest rows
     /// before and after it name one end. A log only grows, so the later one would show an entry in
     /// between, also when its pack was lost.
-    fn end_around(&self, minute: u64) -> Result<(&'a History, LogId), Refusal> {
+    fn end_around(&self, minute: u64) -> Result<Ended<'a>, Refusal> {
         let before = self.minutes.range(..minute).next_back();
         let after = self.minutes.range(minute..).next();
         let (Some((_, before)), Some((_, after))) = (before, after) else {
             return Err(Refusal::NotNamed(Near::default()));
         };
         match (Self::end_in(before), Self::end_in(after)) {
-            (Ok(end), Ok(same)) if end == same => Ok(end),
+            (Ok(end), Ok(same)) if (end.0, end.1) == (same.0, same.1) => Ok(end),
             _ => Err(Refusal::NotNamed(Near::default())),
         }
     }
 
     /// Where the log ended in the minute all of `rows` are of.
-    fn end_in(rows: &[&'a RowAt]) -> Result<(&'a History, LogId), Refusal> {
-        let mut found: Option<(&History, LogId, &str)> = None;
+    fn end_in(rows: &[&'a RowAt]) -> Result<Ended<'a>, Refusal> {
+        let mut found: Option<Ended<'a>> = None;
         for r in rows.iter().filter(|r| r.row.complete) {
             let Some(committed) = r.row.committed else {
                 return Err(contradiction("a complete log without an end"));
@@ -672,33 +701,7 @@ impl<'a> Founded<'a> {
         if rows.iter().copied().any(|r| !r.row.complete && goes_on(&r)) {
             return Err(Refusal::NotNamed(Near::default()));
         }
-        let before = self.reached.range(..minute).next_back();
-        let own = (of.group, Some(end));
-        let before = before.filter(|(_, (at, _))| *at > own);
-        // In the minute itself only a newer group counts: a copy may be of after the packs' end.
-        let within = (self.reached.get(&minute)).filter(|(at, _)| at.0 > of.group);
-        let after = self.ended.get(&of.group);
-        let mut after = after
-            .into_iter()
-            .flat_map(|ends| ends.range((Excluded(minute), Unbounded)));
-        let after = after.next().filter(|(_, (at, _))| *at < end);
-        let mut crossed = self.crossed.iter();
-        let crossed = crossed.find(|(minutes, ..)| minutes.contains(&minute));
-        let further = before.map(|(_, by)| by).or(within);
-        let further = further.map(|(_, file)| (*file, pack));
-        let further = further.or(after.map(|(_, (_, file))| (pack, *file)));
-        if let Some((file, than)) = further.or(crossed.map(|(_, new, old)| (*new, *old))) {
-            let place = |name: &str| {
-                let is_pack = name.ends_with(PACK_SUFFIX);
-                format!("{}/{name}", if is_pack { PIECES } else { &of.app }).into()
-            };
-            return Err(Refusal::FurtherBefore {
-                file: place(file),
-                than: place(than),
-                near: Near::default(),
-            });
-        }
-        Ok((of, end))
+        Ok((of, end, pack))
     }
 
     /// `why`, with the nearest minutes that can be had instead.

@@ -340,12 +340,30 @@ status` then says what is wrong, beside the reasons above:
 - `differs`: the replicas have different states ([A replica's state differs](#a-replicas-state-differs)).
 - `notProven`: no majority of the app's voters confirmed a state for 10 minutes. Look for voters that
   are down or far behind.
-- `lowDisk`: the program that takes the packs away stopped, less than 15 % of the backup directory's
-  disk is free, and nothing is written for any app (`calimero_backup_pieces_stopped` is 1). Bring the
-  program back, or make room. The node deletes nothing. If the log was cut meanwhile, a `gap` follows.
+- `lowDisk`: less than 15 % of the backup directory's disk is free, and no entries are written for any
+  app (`calimero_backup_pieces_stopped` is 1), or a full copy that is due would leave less than 5 %.
+  See that the program that takes the files away runs, or make room. Until then the minutes in which
+  an app writes cannot be built. If the log was cut meanwhile, a `gap` follows.
 
-A node that shows no `backup.pieces` still writes whole states: its state file does not name that
-URL, is not of format 1, or its `answeredAt` is older than 7 days or in the future.
+`backups.pieces` of `ops status` (and the metric `calimero_backup_pieces_on`) says whether the node writes
+packs. One that still writes whole states takes far more storage.
+`backups.piecesFault` says why it does, and the log warns once (`apps are backed up as whole states`):
+
+- `noUploader`: one of the two settings is missing.
+- `otherUrl`: the state file's `url` is not `--backup-upload-url` to the letter. The setting is the address
+  the program gets its upload links from, not the bucket's.
+- `uploaderSilent`: the state file does not read, is not of format 1, or its `answeredAt` is older than 7
+  days or in the future.
+- `clusterVersion`: a node of the cluster runs an older release.
+
+A node that has begun with packs goes on with them whatever `piecesFault` says, and warns once too (`the
+packs of the apps' entries are not known to be taken away`).
+Until the program works again it writes no full copy, except for an app that has none its packs go on from.
+Packs are written down to 15 % of free disk, so nothing is lost before that, but a restore replays more.
+
+The node looks every minute whether each app's newest full copy is there in its full size, and writes
+another when it is not. Damage that keeps the size shows only when the copy is read: a build or a
+restore refuses the copy, and the next one is written when it is due.
 
 ### Schedule, RPO and RTO
 

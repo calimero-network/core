@@ -145,11 +145,11 @@ async fn ops_status(
                     hosts: o.host_count() as u64,
                 }),
         ),
-        backups: node
-            .config
-            .backup_dir
-            .is_some()
-            .then(|| checked.map_or_else(BackupsStatus::default, |c| BackupsStatus::of(&c))),
+        backups: node.config.backup_dir.is_some().then(|| BackupsStatus {
+            pieces: node.backs_apps_up_in_pieces(),
+            pieces_fault: node.pieces_fault().map(str::to_owned),
+            ..checked.map_or_else(BackupsStatus::default, |c| BackupsStatus::of(&c))
+        }),
     }))
 }
 
@@ -2139,6 +2139,12 @@ pub(super) struct BackupsStatus {
     key_copy: Option<crate::backup::KeyCopy>,
     groups: u64,
     good: u64,
+    /// Whether apps are backed up in pieces, not as whole states.
+    #[serde(default)]
+    pieces: bool,
+    /// Why not, or why the pieces are not known to be taken away.
+    #[serde(default)]
+    pieces_fault: Option<String>,
 }
 
 impl BackupsStatus {
@@ -2149,6 +2155,8 @@ impl BackupsStatus {
             key_copy: Some(c.key_copy.clone()),
             groups: groups as u64,
             good: good as u64,
+            pieces: false,
+            pieces_fault: None,
         }
     }
 }

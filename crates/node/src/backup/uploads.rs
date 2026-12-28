@@ -47,6 +47,47 @@ struct Parts {
     at: u64,
 }
 
+/// Of the state file, whether the uploader gets its files away.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Answered {
+    format: u32,
+    /// Where it asks for its upload links: no bucket's address.
+    url: String,
+    /// When the bucket last answered, Unix seconds.
+    answered_at: Option<u64>,
+}
+
+/// What the state file says of the uploader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Uploader {
+    /// Its bucket answered at most [`STATE_MAX_AGE_SECS`] ago.
+    Works,
+    /// It did not, or the file does not read.
+    Silent,
+    /// The file names another address than this node is set to.
+    OtherUrl,
+}
+
+/// What the state file at `path` says at `now` of the uploader that asks `url` for its links. Never
+/// by the file's age: it is also written while nothing answers.
+pub(crate) fn uploader(path: &Path, url: &str, now: u64) -> Uploader {
+    let bytes = read_at_most(path, MAX_STATE_BYTES).ok().flatten();
+    let state = bytes.and_then(|b| serde_json::from_slice::<Answered>(&b).ok());
+    let Some(state) = state.filter(|s| s.format == STATE_FORMAT) else {
+        return Uploader::Silent;
+    };
+    if state.url != url {
+        return Uploader::OtherUrl;
+    }
+    let ago = state.answered_at.and_then(|at| now.checked_sub(at));
+    if ago.is_some_and(|ago| ago <= STATE_MAX_AGE_SECS) {
+        Uploader::Works
+    } else {
+        Uploader::Silent
+    }
+}
+
 /// Which files of a backup directory are uploaded.
 #[derive(Debug)]
 pub(crate) struct Uploads {
@@ -327,6 +368,31 @@ mod tests {
 
     fn parts(kept_before: u64, at: u64) -> String {
         format!(r#"{{"format":1,"parts":{{"keptBefore":{kept_before},"at":{at}}}}}"#)
+    }
+
+    #[test]
+    fn an_uploader_works_for_seven_days_after_an_answer() {
+        use Uploader::{OtherUrl, Silent, Works};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let lately = |state: serde_json::Value, now| {
+            std::fs::write(&path, state.to_string()).unwrap();
+            uploader(&path, "https://manager.test", now)
+        };
+        let of = |format, url, at: Option<u64>| serde_json::json!({ "format": format, "url": url, "answeredAt": at, "done": {} });
+        let (at, week) = (1_000_000, 7 * 86_400);
+        let said = || of(1, "https://manager.test", Some(at));
+        let days = [at - 1, at, at + week, at + week + 1];
+        assert_eq!(
+            days.map(|now| lately(said(), now)),
+            [Silent, Works, Works, Silent]
+        );
+        assert_eq!(lately(of(1, "https://manager.test", None), at), Silent);
+        assert_eq!(lately(of(2, "https://manager.test", Some(at)), at), Silent);
+        let other = of(1, "https://manager.test/", Some(at));
+        assert_eq!(lately(other, at), OtherUrl, "to the letter");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(uploader(&path, "https://manager.test", at), Silent);
     }
 
     #[test]

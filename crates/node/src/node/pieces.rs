@@ -18,22 +18,21 @@ use std::time::{Duration, Instant};
 
 use calimero_log::digest::DIGEST_EVERY;
 use calimero_log::state_copy::COPY_FORMAT;
-use calimero_log::store::LogStore;
-use calimero_log::types::{Entry, LogId};
-use calimero_log::{DigestAt, Digests, Group, GroupId, NodeId, StateDigest, DIGEST_VERSION};
-use futures_util::FutureExt as _;
-use openraft::storage::RaftLogReader as _;
+use calimero_log::types::{Entry, EntryPayload, LogId};
+use calimero_log::{
+    DigestAt, Digests, Group, GroupId, LogRead, NodeId, StateDigest, DIGEST_VERSION,
+};
 use tracing::{error, warn};
 
-use super::backup_files::disk_is_low;
-use super::digests::{DigestsAnswer, DigestsAsk, DIGEST_GROUPS_PER_ASK};
-use super::uploaded;
+use super::backup_files::{disk_is_low, NoRoom};
+use super::proof::{Outcome, Proof};
 use super::{off_workers, Listed, Node};
 use crate::app::AppMachine;
 use crate::backup::build::PIECES;
 use crate::backup::copy::{self, Copy, CopyManifest};
-use crate::backup::pack::{End, History, Pack, PackWriter, PartHash, PieceOf, Proof, RowOf};
-use crate::backup::{reason, CheckedGroup, GroupBackup, PiecesBackup};
+use crate::backup::pack::{End, History, Pack, PackWriter, PartHash, PieceOf, RowOf};
+use crate::backup::uploads::{uploader, Uploader};
+use crate::backup::{reason, CheckedGroup, GroupBackup, PiecesBackup, SegmentHash};
 use crate::component::{decode_entry, ComponentCmd};
 use crate::system::cluster_version::Feature;
 
@@ -44,25 +43,26 @@ pub const ALL_APPS_EVERY: u64 = 10;
 const READ_BYTES: usize = 4 << 20;
 /// How many packs in a row may fail before that is an error.
 const FAILED_IN_A_ROW: u32 = 3;
-/// How long a leader may take to say where its log ends.
-const ENDS_WITHIN: Duration = Duration::from_secs(5);
 /// What a row of a state takes where nothing has counted them.
 const ROW_BYTES: u64 = 100;
 /// A full copy is due this long after the first piece since the last one, in seconds.
-const COPY_EVERY: u64 = 24 * 60 * 60;
+const COPY_EVERY: u64 = 7 * DAY;
+/// The least time between two copies made for another reason than what was written since, in seconds:
+/// one another part of the node asks for, and one after a copy that was never proven.
+const COPY_AGAIN_AFTER: u64 = DAY;
 /// How long a node that began to write for an app waits before its first full copy, in seconds: it
 /// may not keep the app.
 const COPY_AFTER_WRITING_FOR: u64 = 10 * 60;
-/// A copy is due once the pieces since the last are larger than the state, and than ten times it
-/// up to the second of these, and than the first.
+/// A copy is due once the pieces since the last are larger than ten times the state, or than the first
+/// of these where that is more, or than the second where it is less.
 const COPY_FROM_BYTES: u64 = 256 << 20;
 const COPY_AT_MOST_BYTES: u64 = 10 << 30;
-/// How much work of a replay makes one due: with pieces as large as the state, and with any.
+/// How much work of a replay makes one due.
 const COPY_WORK: u64 = 10_000_000 * ENTRY_WORK;
-const COPY_WORK_ANYWAY: u64 = 40_000_000 * ENTRY_WORK;
 /// What an entry counts, where a row it writes counts one.
 const ENTRY_WORK: u64 = 4;
 const HOUR: u64 = 60 * 60;
+const DAY: u64 = 24 * HOUR;
 /// How long an app's newest states may stay unproven before its backup is not good, in seconds.
 const PROVEN_WITHIN: u64 = 10 * 60;
 /// How long a group that goes waits for its last piece.
@@ -74,7 +74,8 @@ type AppGroup = Group<AppMachine>;
 #[derive(Default)]
 pub(crate) struct Pieces {
     state: Mutex<State>,
-    logs: Mutex<Logs>,
+    /// The groups whose log is kept, each from the entry after this index on.
+    held: Mutex<BTreeMap<GroupId, u64>>,
     /// Told after each pass: a full copy may be due.
     copies_due: Arc<tokio::sync::Notify>,
     /// Held while the node writes full copies.
@@ -89,19 +90,44 @@ struct State {
     /// The minute of the last pack with a row of every app.
     all_named: u64,
     failed_in_a_row: u32,
-    mode: Mode,
+    /// `None` before the first pass.
+    mode: Option<Mode>,
+    fault: Option<Fault>,
     /// The apps the last pass failed for.
     failed: BTreeSet<String>,
 }
 
+/// Why the node begins no pieces, or does not know the ones it writes to be taken away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    /// The cluster version does not bring pieces yet.
+    ClusterVersion,
+    /// The node is not told of a program that copies the backups away, or not where to.
+    NoUploader,
+    /// Its state file names another address than the node is told.
+    OtherUrl,
+    /// Its state file does not read, or tells no answer in the last 7 days.
+    UploaderSilent,
+}
+
+impl Fault {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::ClusterVersion => "clusterVersion",
+            Self::NoUploader => "noUploader",
+            Self::OtherUrl => "otherUrl",
+            Self::UploaderSilent => "uploaderSilent",
+        }
+    }
+}
+
 /// What the backups of this node's apps are.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     /// Whole states.
-    #[default]
     States,
     Pieces,
-    /// Pieces, and none is written: nothing takes them away, and the disk is nearly full.
+    /// Pieces, and none is written: the disk is nearly full.
     Stopped,
 }
 
@@ -114,7 +140,7 @@ struct Chain {
     /// What its last row says: where the log ended, and whether nothing was after it.
     told: Option<(LogId, bool)>,
     /// The parts of files the app listed at the mark; `None`: not known since the start.
-    parts: Option<BTreeSet<String>>,
+    parts: Option<BTreeSet<SegmentHash>>,
     /// This node's newest full copy.
     copy: Option<Copied>,
     /// The pieces since, by the hour.
@@ -128,9 +154,22 @@ struct Chain {
     /// Since when there is a state after the newest proven one, Unix seconds.
     unproven_since: Option<u64>,
     /// The segments of the files the state lists.
-    segments: Option<Arc<Vec<String>>>,
+    segments: Option<Arc<[SegmentHash]>>,
     /// The newest state of it that is proven.
     proof: Option<Proof>,
+    /// Why a full copy was asked for since the last.
+    asked: Option<CopyReason>,
+    /// Why the last full copy that was due was not written, one of [`reason`]'s.
+    copy_fault: Option<&'static str>,
+}
+
+/// Why another part of the node asks for a full copy before it is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyReason {
+    /// Its pieces hold packs back that no other app needs any more.
+    HeldBack,
+    /// The backup directory's disk runs low.
+    DiskLow,
 }
 
 /// What is done with each row of a state, its key and its value.
@@ -140,8 +179,13 @@ type EachRow<'a> = dyn FnMut(&[u8], &[u8]) -> eyre::Result<()> + 'a;
 #[derive(Clone, Debug, PartialEq)]
 struct Copied {
     name: String,
+    /// How large its file is.
+    file_bytes: u64,
     /// Whether its proof lies beside it.
     proven: bool,
+    /// Whether its rows were seen to sum to the digest the node kept: only then does a proof on both
+    /// sides of it, which is of kept digests, hold for it. Not known since the start.
+    as_kept: bool,
     last: LogId,
     at: u64,
     digest_version: u32,
@@ -159,35 +203,6 @@ struct Since {
     work: u64,
 }
 
-/// What reading a log's applied entries gives.
-enum LogRead {
-    /// Those after the one asked for, as many as fit; none when it is the last.
-    Entries(Vec<Entry>),
-    /// The log no longer reaches back to it.
-    Cut,
-}
-
-/// What a group's replicas say of its state.
-#[derive(Clone, Debug, PartialEq)]
-enum Outcome {
-    /// A majority of the voters had one state there.
-    Proven(Proof),
-    NotYet,
-    /// They had another state than this node.
-    Differ {
-        index: u64,
-    },
-}
-
-/// The logs of the stand-ins below, up to where each is to be kept, and the groups whose replicas
-/// had another state than this node.
-#[derive(Default)]
-struct Logs {
-    differ: BTreeSet<GroupId>,
-    open: BTreeMap<GroupId, LogStore>,
-    held: BTreeMap<GroupId, u64>,
-}
-
 /// An app's row, ready to be written.
 struct Ready {
     group: Arc<AppGroup>,
@@ -196,6 +211,21 @@ struct Ready {
     complete: bool,
     proof: Option<Proof>,
     new: Option<New>,
+    /// Where the next piece goes on from, when the log did not reach the mark.
+    base: Option<Base>,
+}
+
+/// The last applied entry, where the state here did not come from the entries before it.
+struct Base {
+    at: LogId,
+    gap: bool,
+    new_group: bool,
+}
+
+/// The entries after the mark, or where to go on instead.
+enum Next {
+    New(New),
+    Base(Base),
 }
 
 /// The entries after an app's mark.
@@ -204,7 +234,7 @@ struct New {
     gap: bool,
     /// Whether the log is one that this node led from its start.
     new_group: bool,
-    segments: Arc<Vec<String>>,
+    segments: Arc<[SegmentHash]>,
     /// The work its entries are, once they were read.
     work: Cell<u64>,
     before: Option<LogId>,
@@ -212,7 +242,7 @@ struct New {
     digests: Vec<DigestAt>,
     added: Vec<PartHash>,
     removed: Vec<PartHash>,
-    parts: BTreeSet<String>,
+    parts: BTreeSet<SegmentHash>,
     end: End,
 }
 
@@ -301,20 +331,12 @@ fn read_back(place: &Place<'_>, name: &str) -> eyre::Result<Vec<u64>> {
 /// The newest full copy of that history that `place`'s node wrote.
 fn own_copy(place: &Place<'_>, of: &History) -> Option<Copied> {
     let names = copy::names(&place.root.join(&of.app)).ok()?;
-    let looked = names.iter().rev().filter_map(|name| {
+    names.iter().rev().find_map(|name| {
         let looked = Copy::look(place.root, place.key, &of.app, name, crate::RELEASE_VERSION);
-        looked.ok().flatten().map(|m| (name, m))
-    });
-    let mut own = looked.filter(|(_, m)| m.of == *of && m.node == place.node);
-    let (name, manifest) = own.next()?;
-    let mut copied = Copied::of(name.clone(), &manifest);
-    let copy = Copy {
-        path: place.root.join(&of.app).join(name),
-        name: name.clone(),
-        manifest,
-    };
-    copied.proven = matches!(copy.proof(place.key), Ok(Some(_)));
-    Some(copied)
+        let manifest = looked.ok().flatten()?;
+        let own = manifest.of == *of && manifest.node == place.node;
+        (own.then(|| Copied::of(place.root, place.key, name.clone(), manifest)))?.ok()
+    })
 }
 
 /// Puts `proof` beside a full copy, unless it says the state there was another.
@@ -341,7 +363,7 @@ fn put_proof(
 
 /// How much work of a replay `entry` is.
 fn work_of(entry: &Entry) -> u64 {
-    let openraft::EntryPayload::Normal(command) = &entry.payload else {
+    let EntryPayload::Normal(command) = &entry.payload else {
         return ENTRY_WORK;
     };
     let rows = match decode_entry(&command.0) {
@@ -351,6 +373,17 @@ fn work_of(entry: &Entry) -> u64 {
         _ => 0,
     };
     ENTRY_WORK + rows as u64
+}
+
+/// The segments of the files `g`'s state lists now.
+fn segments_of(g: &AppGroup) -> eyre::Result<Arc<[SegmentHash]>> {
+    let listed = |m: &AppMachine| {
+        m.listed_segments()
+            .cloned()
+            .map(SegmentHash::try_from)
+            .collect()
+    };
+    g.read_local(|m, _| listed(m))
 }
 
 fn open(place: &Place<'_>, name: &str) -> eyre::Result<Pack<BufReader<std::fs::File>>> {
@@ -403,16 +436,42 @@ fn read_chains(place: &Place<'_>) -> eyre::Result<BTreeMap<History, Chain>> {
 }
 
 impl Copied {
-    const fn of(name: String, m: &CopyManifest) -> Self {
-        Self {
+    /// The copy `name` in `root`, as its manifest and its proof say.
+    fn of(root: &Path, key: &[u8; 32], name: String, m: CopyManifest) -> eyre::Result<Self> {
+        let path = root.join(&m.of.app).join(&name);
+        let file_bytes = std::fs::metadata(&path)?.len();
+        let copy = Copy {
+            path,
             name,
-            proven: false,
+            manifest: m,
+        };
+        let proven = matches!(copy.proof(key), Ok(Some(_)));
+        let Copy {
+            name, manifest: m, ..
+        } = copy;
+        Ok(Self {
+            name,
+            file_bytes,
+            proven,
+            as_kept: false,
             last: m.last,
             at: m.at,
             digest_version: m.digest_version,
             bytes: m.state_bytes,
             rows: m.state_rows,
-        }
+        })
+    }
+
+    /// Whether its file or its manifest is gone from `app_dir`, or the file is cut. Damage that keeps
+    /// the size shows only when the copy is read.
+    fn is_gone(&self, app_dir: &Path) -> bool {
+        let len = |name: &str| match std::fs::metadata(app_dir.join(name)) {
+            Ok(m) => Some(m.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_unknown) => Some(self.file_bytes),
+        };
+        let manifest = format!("{}{MANIFEST_SUFFIX}", self.name);
+        len(&self.name) != Some(self.file_bytes) || len(&manifest).is_none()
     }
 }
 
@@ -440,8 +499,11 @@ impl Chain {
             self.digest = Some(piece.end.digest);
             self.at = Some(at);
         }
-        if row.complete && row.committed > self.mark {
-            (self.mark, self.digest) = (row.committed, None);
+        if let Some(end) = row
+            .committed
+            .filter(|c| row.complete && Some(*c) > self.mark)
+        {
+            self.go_on_from(end, at, self.mark.is_some());
         }
         self.judge_proof(proven, at);
     }
@@ -463,7 +525,22 @@ impl Chain {
             self.parts = Some(new.parts);
             self.segments = Some(new.segments);
         }
+        if let Some(base) = ready.base {
+            self.new_group |= base.new_group;
+            self.go_on_from(base.at, at, base.gap);
+        }
         self.judge_proof(proven, at);
+    }
+
+    /// The next piece goes on from `mark`; whether entries before it are missing. Only a full copy
+    /// after it holds the state there.
+    fn go_on_from(&mut self, mark: LogId, at: u64, gap: bool) {
+        if Some(mark) > self.copy.as_ref().map(|c| c.last) {
+            self.count(at, mark, 0, 0);
+            self.gap |= gap;
+        }
+        (self.mark, self.at) = (Some(mark), Some(at));
+        (self.digest, self.parts, self.segments) = (None, None, None);
     }
 
     /// Notes at `at` whether the mark is proven, where the newest proof was of `before`.
@@ -493,36 +570,76 @@ impl Chain {
         }
     }
 
-    /// A full copy was written: what it holds needs no other.
-    fn copied(&mut self, copy: Copied) {
+    /// A full copy was written, by `now`: what it holds needs no other.
+    fn copied(&mut self, copy: Copied, now: u64) {
         self.since.retain(|s| s.last > copy.last.index);
         for hour in &mut self.since {
-            hour.at = hour.at.max(copy.at);
+            // A clock that was ahead dated some later than now.
+            hour.at = hour.at.max(copy.at).min(now);
         }
         self.copy = Some(copy);
+        (self.asked, self.copy_fault) = (None, None);
     }
 
-    /// Whether a full copy is due at `now`, for a state of `state` bytes. Never of an app that wrote
-    /// nothing since the last.
+    /// Its full copy is gone: another is due as for an app that has none, though it stays quiet.
+    fn copy_gone(&mut self, now: u64) {
+        self.copy = None;
+        if let (Some(mark), true) = (self.mark, self.since.is_empty()) {
+            self.count(now, mark, 0, 0);
+        }
+    }
+
+    /// Whether no full copy is one its newest pieces go on from.
+    const fn lacks_copy(&self) -> bool {
+        self.copy.is_none() || self.gap || self.new_group
+    }
+
+    /// Whether a full copy is due at `now`, for a state of `state` bytes. Of an app that wrote nothing
+    /// since the last, only where no digest of this release compares with it.
     fn copy_due(&self, state: u64, now: u64) -> bool {
+        let other_digest = |c: &Copied| c.digest_version != DIGEST_VERSION;
+        if self.copy.as_ref().is_some_and(other_digest) {
+            return true;
+        }
         let Some(first) = self.since.first() else {
             return false;
         };
-        let other_digest = |c: &Copied| c.digest_version != DIGEST_VERSION;
-        if self.gap || self.new_group || self.copy.as_ref().is_some_and(other_digest) {
+        if self.gap || self.new_group {
+            return true;
+        }
+        if self.asked.is_some() || self.never_proven(now) {
             return true;
         }
         let bytes: u64 = self.since.iter().map(|s| s.bytes).sum();
         let work: u64 = self.since.iter().map(|s| s.work).sum();
-        let large = state.saturating_mul(10).min(COPY_AT_MOST_BYTES);
+        let large = state.saturating_mul(10);
         let after = match self.copy {
             Some(_) => COPY_EVERY,
             None => COPY_AFTER_WRITING_FOR,
         };
-        now.saturating_sub(first.at) >= after
-            || bytes > state.max(large).max(COPY_FROM_BYTES)
-            || (work >= COPY_WORK && bytes >= state)
-            || work >= COPY_WORK_ANYWAY
+        is_old(first.at, after, now)
+            || bytes > large.clamp(COPY_FROM_BYTES, COPY_AT_MOST_BYTES)
+            || work >= COPY_WORK
+    }
+
+    /// Whether a state after the last copy is proven and that copy no longer can be: digests reach
+    /// back a few minutes.
+    fn never_proven(&self, now: u64) -> bool {
+        self.copy.as_ref().is_some_and(|c| {
+            !c.proven
+                && self.proven_at() > Some(c.last.index + DIGEST_EVERY)
+                && is_old(c.at, COPY_AGAIN_AFTER, now)
+        })
+    }
+
+    /// Has a full copy be due at `now` for `why`, unless the last is too young. Answers whether.
+    fn ask(&mut self, why: CopyReason, now: u64) -> bool {
+        let young = |c: &Copied| !is_old(c.at, COPY_AGAIN_AFTER, now);
+        let granted = !self.since.is_empty() && !self.copy.as_ref().is_some_and(young);
+        if granted {
+            self.asked = Some(why);
+        }
+        granted
     }
 
     /// The index its newest proof is of.
@@ -540,6 +657,12 @@ impl Chain {
             _ => bytes.div_ceil(ROW_BYTES),
         }
     }
+}
+
+/// Whether what is dated `at` is `age` old at `now`. One of a later date is: the clock was ahead, and
+/// it would be too young until then.
+fn is_old(at: u64, age: u64, now: u64) -> bool {
+    now.checked_sub(at).is_none_or(|since| since >= age)
 }
 
 /// Where a test stops the writer, as a crash there would.
@@ -612,198 +735,57 @@ impl Pieces {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn logs(&self) -> MutexGuard<'_, Logs> {
-        self.logs.lock().unwrap_or_else(PoisonError::into_inner)
+    fn held(&self) -> MutexGuard<'_, BTreeMap<GroupId, u64>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// What the digests of `me` and of the others say of the state: see [`Node::prove_groups`].
-fn judge(
-    me: NodeId,
-    own: &Digests,
-    theirs: &BTreeMap<NodeId, &Digests>,
-    voters: Vec<BTreeSet<NodeId>>,
-    from: Option<u64>,
-) -> Outcome {
-    let known = |d: &Digests| -> BTreeMap<u64, StateDigest> {
-        let all = d.recorded.iter().chain([&d.applied]);
-        all.map(|d| (d.index, d.digest)).collect()
-    };
-    let same_version = theirs.iter().filter(|(_, d)| d.version == own.version);
-    let theirs: Vec<_> = same_version.map(|(n, d)| (*n, known(d))).collect();
-    let most = |of: &BTreeSet<NodeId>| {
-        !voters.is_empty()
-            && voters
-                .iter()
-                .all(|v| 2 * v.intersection(of).count() > v.len())
-    };
-    let within = |index: u64| from.is_none_or(|c| index >= c && index - c <= DIGEST_EVERY);
-    let mut found = Outcome::NotYet;
-    for (index, digest) in known(own).into_iter().filter(|(i, _)| within(*i)) {
-        let mut by = BTreeMap::<[u8; 32], BTreeSet<NodeId>>::new();
-        let _own = by.entry(digest.to_bytes()).or_default().insert(me);
-        for (node, d) in theirs
-            .iter()
-            .filter_map(|(n, d)| Some((*n, d.get(&index)?)))
-        {
-            let _new = by.entry(d.to_bytes()).or_default().insert(node);
+/// Lets go of every log kept for the packs when the writer ends without having done with a pass.
+struct Holds<'a> {
+    node: &'a Node,
+    done: bool,
+}
+
+impl Holds<'_> {
+    /// Keeps the logs until the next pass. Anew: one the engine let go is kept again only then.
+    fn renew(mut self) {
+        self.done = true;
+        for (group, after) in self.node.pieces.held().iter() {
+            self.node.engine.release_log(*group);
+            self.node.engine.hold_log(*group, *after);
         }
-        match by.into_iter().find(|(_, of)| most(of)) {
-            Some((d, _)) if d != digest.to_bytes() => return Outcome::Differ { index },
-            Some((_, agreed)) => {
-                if from.is_some() && found != Outcome::NotYet {
-                    continue;
-                }
-                found = Outcome::Proven(Proof {
-                    at: DigestAt { index, digest },
-                    digest_version: own.version,
-                    agreed,
-                    voters: voters.clone(),
-                });
+    }
+}
+
+impl Drop for Holds<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            for (group, _) in std::mem::take(&mut *self.node.pieces.held()) {
+                self.node.engine.release_log(group);
             }
-            None => {}
         }
     }
-    found
 }
 
-/// What others bring: each body here stands in for a call of theirs.
 impl Node {
-    /// The applied entries of `g` after index `after` (`None`: from its first), up to `max_bytes`
-    /// and at least one.
-    fn applied_entries(
-        &self,
-        g: &AppGroup,
-        after: Option<u64>,
-        max_bytes: usize,
-    ) -> eyre::Result<LogRead> {
-        let first = after.map_or(0, |a| a + 1);
-        let applied = g.read_local(|_, index| index);
-        if first > applied {
-            return Ok(LogRead::Entries(Vec::new()));
-        }
-        let mut log = {
-            let mut logs = self.pieces.logs();
-            match logs.open.get(&g.id()) {
-                Some(log) => log.clone(),
-                None => {
-                    let log = LogStore::open(g.state())?;
-                    logs.open.entry(g.id()).or_insert(log).clone()
-                }
-            }
-        };
-        let end = if max_bytes < READ_BYTES {
-            first
-        } else {
-            applied
-        };
-        let read = log.limited_get_log_entries(first, end + 1).now_or_never();
-        let entries = read.ok_or_else(|| eyre::eyre!("a read of the log waits"))??;
-        if entries.first().is_none_or(|e| e.log_id.index != first) {
-            return Ok(LogRead::Cut);
-        }
-        Ok(LogRead::Entries(entries))
-    }
-
     /// Keeps the log of `group` from the entry after index `after` on.
     fn hold_log(&self, group: GroupId, after: u64) {
-        let _before = self.pieces.logs().held.insert(group, after);
+        let _before = self.pieces.held().insert(group, after);
+        self.engine.hold_log(group, after);
     }
 
     fn release_log(&self, group: GroupId) {
-        let mut logs = self.pieces.logs();
-        let _held = logs.held.remove(&group);
-        let _open = logs.open.remove(&group);
+        let _held = self.pieces.held().remove(&group);
+        self.engine.release_log(group);
     }
 
-    /// Where the log of each of `groups` ends, as its leader says: `None` when none does.
-    async fn ends_of(&self, groups: &[Arc<AppGroup>]) -> BTreeMap<GroupId, Option<LogId>> {
-        let ends = groups.iter().map(|g| async move {
-            let read = g.read_strong(|_, index| index);
-            let index = tokio::time::timeout(ENDS_WITHIN, read).await;
-            let index = index.ok().and_then(Result::ok);
-            (g.id(), index.and_then(|index| self.id_at(g, index)))
-        });
-        futures_util::future::join_all(ends)
-            .await
-            .into_iter()
-            .collect()
-    }
-
-    /// Which state of each of `asks` a majority of its voters had: the newest, or the first from an
-    /// index on that a full copy at it is proven by.
-    async fn prove_groups(&self, asks: &[(GroupId, Option<u64>)]) -> BTreeMap<GroupId, Outcome> {
-        let me = self.config.node_id;
-        let mut groups = Vec::new();
-        let mut peers = BTreeMap::<NodeId, Vec<GroupId>>::new();
-        for (id, from) in asks {
-            let Some(g) = self.app_group(*id) else {
-                continue;
-            };
-            let Some(own) = g.digests() else { continue };
-            let voters = g.voter_sets();
-            for peer in voters.iter().flatten().filter(|n| **n != me) {
-                let of = peers.entry(*peer).or_default();
-                if !of.contains(id) {
-                    of.push(*id);
-                }
-            }
-            groups.push((*id, *from, own, voters));
-        }
-        let asked = peers.into_iter().map(|(peer, groups)| async move {
-            let addr = self.sys(|s| s.fleet.nodes.get(&peer).map(|n| n.addr.clone()));
-            let mut all = BTreeMap::new();
-            let Some(addr) = addr else { return (peer, all) };
-            for groups in groups.chunks(DIGEST_GROUPS_PER_ASK) {
-                let ask = DigestsAsk {
-                    groups: groups.to_vec(),
-                };
-                let answer = self.peer_post(&addr, "internal/digests", &ask);
-                let answer = tokio::time::timeout(ENDS_WITHIN, answer).await;
-                let answer = answer.ok().and_then(Result::ok);
-                let answer = answer.and_then(|a| serde_json::from_value::<DigestsAnswer>(a).ok());
-                all.extend(answer.unwrap_or_default().groups);
-            }
-            (peer, all)
-        });
-        let said: BTreeMap<_, _> = futures_util::future::join_all(asked)
-            .await
-            .into_iter()
-            .collect();
-        let mut outcomes = BTreeMap::new();
-        for (id, from, own, voters) in groups {
-            let theirs = said.iter().filter_map(|(n, of)| Some((*n, of.get(&id)?)));
-            let outcome = judge(me, &own, &theirs.collect(), voters, from);
-            let mut logs = self.pieces.logs();
-            match outcome {
-                Outcome::Proven(_) => _ = logs.differ.remove(&id),
-                Outcome::Differ { .. } => _ = logs.differ.insert(id),
-                Outcome::NotYet => {}
-            }
-            let _one = outcomes.insert(id, outcome);
-        }
-        outcomes
-    }
-
-    /// Whether the replicas of `group` have different states.
-    fn differs(&self, group: GroupId) -> bool {
-        self.pieces.logs().differ.contains(&group)
-    }
-
-    /// What tells this founding of the cluster from another.
-    fn founding_id(&self) -> String {
-        self.config.cluster.clone()
-    }
-}
-
-impl Node {
     /// The id of the applied entry of `g` at `index`.
     fn id_at(&self, g: &AppGroup, index: u64) -> Option<LogId> {
         let m = g.metrics();
         let known = [m.last_applied, m.snapshot, m.purged];
         let known = known.into_iter().flatten().find(|l| l.index == index);
         known.or_else(|| {
-            let read = off_workers(|| self.applied_entries(g, index.checked_sub(1), 1));
+            let read = off_workers(|| self.engine.applied_entries(g.id(), index.checked_sub(1), 1));
             match read {
                 Ok(LogRead::Entries(e)) => e.first().map(|e| e.log_id),
                 _ => None,
@@ -811,37 +793,84 @@ impl Node {
         })
     }
 
-    /// What the backups of apps in `dir` are now: pieces only while a program takes them away, or
-    /// once some are there, for as long as the disk has room.
-    fn mode_in(&self, dir: &Path) -> Mode {
+    /// What the backups of apps in `dir` are now: pieces once a program takes them away, and from then
+    /// on for as long as the disk has room. And what is wrong with that program, if anything.
+    fn mode_in(&self, dir: &Path) -> (Mode, Option<Fault>) {
         if !self.feature_logged(Feature::BackupPieces) {
-            return Mode::States;
+            return (Mode::States, Some(Fault::ClusterVersion));
         }
-        let upload = self.config.backup_upload.as_ref();
-        let state = upload.and_then(|u| uploaded::read(&u.state, &u.url));
-        if state.is_some_and(|s| s.active_lately(self.backup_clock())) {
-            return Mode::Pieces;
-        }
+        let state = self.config.backup_upload_state.as_deref();
+        let upload = state.zip(self.config.backup_upload_url.as_deref());
+        let fault = match upload.map(|(at, url)| uploader(at, url, self.backup_clock())) {
+            None => Some(Fault::NoUploader),
+            Some(Uploader::OtherUrl) => Some(Fault::OtherUrl),
+            Some(Uploader::Silent) => Some(Fault::UploaderSilent),
+            Some(Uploader::Works) => None,
+        };
         let own = |name: &String| {
             parse_pack_name(name).is_some_and(|(_, node)| node == self.config.node_id)
         };
         // Where it does not list, that a pack is there cannot be ruled out.
-        let packs = crate::backup::names(&dir.join(PIECES));
-        match packs.map_or(true, |names| names.iter().any(own)) {
-            false => Mode::States,
-            true if disk_is_low(dir) => Mode::Stopped,
-            true => Mode::Pieces,
+        let begun = || {
+            let packs = crate::backup::names(&dir.join(PIECES));
+            packs.map_or(true, |names| names.iter().any(own))
+        };
+        let mode = if fault.is_some() && !begun() {
+            Mode::States
+        } else if disk_is_low(dir) {
+            Mode::Stopped
+        } else {
+            Mode::Pieces
+        };
+        (mode, fault)
+    }
+
+    /// Notes what the backups of apps are from this pass on, and logs what is wrong with that once.
+    fn begin_mode(&self, dir: &Path) -> Mode {
+        let (mode, fault) = off_workers(|| self.mode_in(dir));
+        let before = {
+            let mut state = self.pieces.state();
+            let before = (state.mode, state.fault);
+            (state.mode, state.fault) = (Some(mode), fault);
+            before
+        };
+        if before == (Some(mode), fault) {
+            return mode;
         }
+        match fault {
+            None | Some(Fault::ClusterVersion) => {}
+            Some(why) if mode == Mode::States => warn!(
+                reason = why.code(),
+                "apps are backed up as whole states, which takes far more storage: set \
+                 --backup-upload-state and --backup-upload-url to the uploader's, and see that it runs"
+            ),
+            Some(why) => warn!(
+                reason = why.code(),
+                "the packs of the apps' entries are not known to be taken away, and no full copy \
+                 follows the first: see that the uploader runs and --backup-upload-url is its address"
+            ),
+        }
+        if mode == Mode::Stopped && before.0 != Some(mode) {
+            error!(
+                "the apps' entries are backed up no more: the backup directory's disk is nearly full"
+            );
+        }
+        mode
     }
 
     /// Whether pieces are the backups of this node's apps, as the last pass found it.
-    pub(super) fn backs_apps_up_in_pieces(&self) -> bool {
-        self.pieces.state().mode != Mode::States
+    pub(crate) fn backs_apps_up_in_pieces(&self) -> bool {
+        matches!(self.pieces.state().mode, Some(Mode::Pieces | Mode::Stopped))
     }
 
     /// Whether no piece is written because the disk is nearly full.
     pub(crate) fn pieces_stopped(&self) -> bool {
-        self.pieces.state().mode == Mode::Stopped
+        self.pieces.state().mode == Some(Mode::Stopped)
+    }
+
+    /// Why the last pass began no pieces, or did not know them to be taken away.
+    pub(crate) fn pieces_fault(&self) -> Option<&'static str> {
+        self.pieces.state().fault.map(Fault::code)
     }
 
     /// The minute's pack in `dir`: what each app of `listed` that this node backs up applied since
@@ -851,16 +880,15 @@ impl Node {
         dir: &Path,
         listed: &[Listed],
     ) -> Vec<(String, eyre::Report)> {
-        let mode = off_workers(|| self.mode_in(dir));
-        let before = std::mem::replace(&mut self.pieces.state().mode, mode);
-        if mode == Mode::Stopped && before != mode {
-            error!(
-                "the apps' entries are backed up no more: nothing takes the packs away, and the \
-                 backup directory's disk is nearly full"
-            );
-        }
+        let mode = self.begin_mode(dir);
         let place = self.packs_in(dir);
+        let holds = Holds {
+            node: self,
+            done: false,
+        };
         if mode != Mode::Pieces {
+            // One lets older files go, and may take less room than the packs keep.
+            self.pieces.copies_due.notify_one();
             self.hold_only(&[]);
             // What there is of each app is still told.
             let known = (mode == Mode::Stopped).then(|| self.know_marks(&place, &[]));
@@ -878,8 +906,10 @@ impl Node {
         let mut failed = Vec::new();
         if let Err(e) = self.know_marks(&place, &apps) {
             self.count_pack(Err(e), None, &mut failed);
+            holds.renew();
             return failed;
         }
+        off_workers(|| self.look_for_copies(&place, &apps));
         let all = place.minute / ALL_APPS_EVERY != self.pieces.state().all_named / ALL_APPS_EVERY;
         let ready = self.ready(apps, all, &mut failed).await;
         let wrote = off_workers(|| self.write_packs(&place, ready, &mut failed));
@@ -887,6 +917,7 @@ impl Node {
         failed.extend(self.prove_copies(dir).await);
         self.pieces.state().failed = failed.iter().map(|(app, _)| app.clone()).collect();
         self.pieces.copies_due.notify_one();
+        holds.renew();
         failed
     }
 
@@ -904,7 +935,7 @@ impl Node {
     /// Writes what `g` applied since the last pack, if this node writes for it: it is about to drop
     /// the group. It gives up after `within`.
     pub async fn write_last_piece(&self, g: &Arc<AppGroup>, within: Duration) {
-        let writes = self.pieces.logs().held.contains_key(&g.id());
+        let writes = self.pieces.held().contains_key(&g.id());
         let Some(dir) = self.config.backup_dir.as_ref().filter(|_| writes) else {
             return;
         };
@@ -935,18 +966,22 @@ impl Node {
         last: Option<&CheckedGroup>,
     ) -> CheckedGroup {
         let of = self.history(app, g);
-        let listed = || Arc::new(g.read_local(|m, _| m.listed_segments()));
+        let listed = segments_of(g);
         let now = self.backup_clock();
         let differs = self.differs(g.id());
+        let listed = match listed {
+            Ok(listed) => listed,
+            Err(_not_a_hash) => return CheckedGroup::default(),
+        };
         let mut state = self.pieces.state();
         let failed = state.failed.contains(app) || state.failed_in_a_row >= FAILED_IN_A_ROW;
         let mode = state.mode;
         let chain = state.chains.entry(of).or_default();
-        let segments = Arc::clone(chain.segments.get_or_insert_with(listed));
+        let segments = Arc::clone(chain.segments.get_or_insert(listed));
         let unproven = |since: u64| now.saturating_sub(since) >= PROVEN_WITHIN;
         let wrong = if g.stopped().is_some() {
             Some(reason::STOPPED)
-        } else if mode == Mode::Stopped {
+        } else if mode == Some(Mode::Stopped) {
             Some(reason::LOW_DISK)
         } else if failed || chain.mark.is_none() {
             Some(reason::FAILED)
@@ -954,6 +989,8 @@ impl Node {
             Some(reason::GAP)
         } else if differs {
             Some(reason::DIFFERS)
+        } else if let Some(fault) = chain.copy_fault {
+            Some(fault)
         } else if chain.unproven_since.is_some_and(unproven) {
             Some(reason::NOT_PROVEN)
         } else {
@@ -970,7 +1007,7 @@ impl Node {
                 copy_written_at: chain.copy.as_ref().map(|c| c.at),
             }),
         };
-        CheckedGroup::of_pieces(g.id(), found, segments.to_vec(), last)
+        CheckedGroup::of_pieces(g.id(), found, segments, last)
     }
 
     /// The backups' clock, Unix seconds.
@@ -995,10 +1032,11 @@ impl Node {
     /// it begins with. One its app moved out of waits for its last piece.
     fn hold_only(&self, apps: &[(String, Arc<AppGroup>)]) {
         let ours: BTreeSet<GroupId> = apps.iter().map(|(_, g)| g.id()).collect();
-        let held: BTreeSet<GroupId> = self.pieces.logs().held.keys().copied().collect();
+        let held: BTreeSet<GroupId> = self.pieces.held().keys().copied().collect();
         let waits = |id: GroupId| {
             let g = self.app_group(id).filter(|g| g.status().is_leader);
-            g.is_some_and(|g| !self.serves_app(&g)) && self.pieces.state().mode == Mode::Pieces
+            g.is_some_and(|g| !self.serves_app(&g))
+                && self.pieces.state().mode == Some(Mode::Pieces)
         };
         for group in held.difference(&ours).filter(|g| !waits(**g)) {
             self.release_log(*group);
@@ -1025,6 +1063,27 @@ impl Node {
         Ok(())
     }
 
+    /// Notes which of the apps' full copies are gone from the directory.
+    fn look_for_copies(&self, place: &Place<'_>, apps: &[(String, Arc<AppGroup>)]) {
+        for (app, g) in apps {
+            let of = self.history(app, g);
+            let known = |state: &State| state.chains.get(&of).and_then(|c| c.copy.clone());
+            let Some(copy) = known(&self.pieces.state()) else {
+                continue;
+            };
+            if !copy.is_gone(&place.root.join(app)) {
+                continue;
+            }
+            warn!(app = %app, copy = %copy.name, "a full copy is gone from the backup directory");
+            let mut state = self.pieces.state();
+            let chain = state.chains.get_mut(&of);
+            // Unless another was written meanwhile.
+            if let Some(chain) = chain.filter(|c| c.copy.as_ref() == Some(&copy)) {
+                chain.copy_gone(place.minute * 60);
+            }
+        }
+    }
+
     /// The rows of the minute's pack: of `all` the apps, or of those with something to say.
     async fn ready(
         &self,
@@ -1043,8 +1102,10 @@ impl Node {
         let unproven = apps
             .iter()
             .filter(|(app, g)| chain(app, g).proven_at() < Some(g.applied()) && g.applied() > 0);
-        let asks: Vec<_> = unproven.map(|(_, g)| (g.id(), None)).collect();
+        let asks = unproven.map(|(app, g)| (g.id(), chain(app, g).proven_at()));
+        let asks: Vec<_> = asks.collect();
         let mut proofs = self.prove_groups(&asks).await;
+        self.note_differences(&proofs);
         let mut due = Vec::new();
         for (app, g) in apps {
             let of = self.history(&app, &g);
@@ -1059,7 +1120,7 @@ impl Node {
                 due.push((of, g, chain, proof));
             }
         }
-        let groups: Vec<_> = due.iter().map(|(_, g, ..)| Arc::clone(g)).collect();
+        let groups: Vec<_> = due.iter().map(|(_, g, ..)| g.id()).collect();
         // Asked before the logs are read: an entry read later is then no surprise.
         let ends = self.ends_of(&groups).await;
         let mut ready = Vec::new();
@@ -1072,6 +1133,7 @@ impl Node {
                     if all
                         || new_proof
                         || r.new.is_some()
+                        || r.base.is_some()
                         || chain.told != Some((r.committed, r.complete)) =>
                 {
                     ready.push(r);
@@ -1093,17 +1155,22 @@ impl Node {
         proof: Option<Proof>,
     ) -> eyre::Result<Ready> {
         // Before the state that is written: a file dropped meanwhile is one of its files.
-        let listed = group.read_local(|m, _| m.listed_segments());
+        let listed = segments_of(&group)?;
         let digests = group
             .digests()
             .ok_or_else(|| eyre::eyre!("an app without a digest"))?;
         let applied = digests.applied.index;
-        let new = if chain.mark.is_some_and(|m| m.index >= applied) {
-            None
+        let (new, base) = if chain.mark.is_some_and(|m| m.index >= applied) {
+            (None, None)
         } else {
-            Some(self.new_of(&of, &group, chain, digests, listed)?)
+            match self.next_of(&of, &group, chain, digests, &listed)? {
+                Next::New(new) => (Some(new), None),
+                Next::Base(base) => (None, Some(base)),
+            }
         };
-        let last = new.as_ref().map(|n| n.last).or(chain.mark);
+        let last = (new.as_ref().map(|n| n.last))
+            .or(base.as_ref().map(|b| b.at))
+            .or(chain.mark);
         let last = last.ok_or_else(|| eyre::eyre!("an app without an entry"))?;
         // One that was given before too: whichever pack is lost, a later one has it.
         let proof = proof.or_else(|| chain.proof.clone());
@@ -1112,58 +1179,66 @@ impl Node {
             group,
             of,
             committed: end.map_or(last, |end| end.max(last)),
+            // Only a majority's word: a leader cut off from it may hold entries that never count.
             complete: end.is_some_and(|end| end <= last),
             new,
+            base,
         })
     }
 
-    fn new_of(
+    fn next_of(
         &self,
         of: &History,
         g: &AppGroup,
         chain: &Chain,
         digests: Digests,
-        mut segments: Vec<String>,
-    ) -> eyre::Result<New> {
+        listed: &[SegmentHash],
+    ) -> eyre::Result<Next> {
         let applied = digests.applied.index;
         let mut before = chain.mark;
         let new_group = before.is_none() && self.is_new(of, g);
         let mut gap = false;
-        if let LogRead::Cut = self.applied_entries(g, before.map(|b| b.index), 1)? {
-            before = g.metrics().purged;
+        let reaches = |from: Option<LogId>| -> eyre::Result<bool> {
+            let read = self
+                .engine
+                .applied_entries(g.id(), from.map(|b| b.index), 1)?;
+            Ok(matches!(read, LogRead::Entries(e) if !e.is_empty()))
+        };
+        if !reaches(before)? {
             gap = chain.mark.is_some();
-            warn!(app = %of.app, "the log no longer reaches back to the last pack");
+            warn!(app = %of.app, "the log does not reach back to the last pack");
+            // Anew: the engine may have let go of this one.
+            self.release_log(g.id());
+            before = g.metrics().purged;
+            if before.is_none() || !reaches(before)? {
+                let at = g.metrics().last_applied;
+                let at = at.ok_or_else(|| eyre::eyre!("an app without an entry"))?;
+                return Ok(Next::Base(Base { at, gap, new_group }));
+            }
         }
         let after = before.map(|b| b.index);
         let last = self.id_at(g, applied);
         let last = last.ok_or_else(|| eyre::eyre!("the last applied entry is not in the log"))?;
-        let parts: BTreeSet<String> = g
-            .read_local(|m, _| m.listed_segments())
-            .into_iter()
-            .collect();
-        segments.extend(parts.iter().cloned());
-        segments.sort_unstable();
-        segments.dedup();
+        let parts: BTreeSet<SegmentHash> = segments_of(g)?.iter().copied().collect();
+        let segments: BTreeSet<SegmentHash> = parts.iter().chain(listed).copied().collect();
+        let segments: Arc<[SegmentHash]> = segments.into_iter().collect();
         if let Some(dir) = &self.config.backup_dir {
             let last = self.backups_checked();
             let last = last.as_ref().and_then(|l| l.groups.get(&of.app));
-            self.hold_for_backup(dir, &of.app, segments.clone(), last)?;
+            self.hold_for_backup(dir, &of.app, segments.to_vec(), last)?;
         }
         let known = chain.parts.clone().unwrap_or_default();
-        let hashes = |of: BTreeSet<&String>| -> eyre::Result<Vec<PartHash>> {
-            let hash = |h: &&String| Ok(<PartHash>::try_from(hex::decode(h)?.as_slice())?);
-            of.iter().map(hash).collect()
-        };
+        let hashes = |of: BTreeSet<&SegmentHash>| of.into_iter().map(|h| h.to_bytes()).collect();
         let state_bytes = self.engine.state_bytes(g.id())?.unwrap_or_default();
-        Ok(New {
+        Ok(Next::New(New {
             gap,
             new_group,
-            segments: Arc::new(segments),
+            segments,
             work: Cell::new(0),
             before,
             last,
-            added: hashes(parts.difference(&known).collect())?,
-            removed: hashes(known.difference(&parts).collect())?,
+            added: hashes(parts.difference(&known).collect()),
+            removed: hashes(known.difference(&parts).collect()),
             parts,
             end: End {
                 digest_before: chain.digest.filter(|_| before == chain.mark),
@@ -1176,7 +1251,7 @@ impl Node {
             digests: (digests.recorded.into_iter())
                 .filter(|d| Some(d.index) > after && d.index <= applied)
                 .collect(),
-        })
+        }))
     }
 
     /// Whether `g`, of which this node wrote nothing yet, is a new group and not one it took over:
@@ -1188,7 +1263,7 @@ impl Node {
         }
         let m = g.metrics();
         // The first is the members a group begins with, which no leader wrote.
-        match self.applied_entries(g, Some(0), 1) {
+        match self.engine.applied_entries(g.id(), Some(0), 1) {
             Ok(LogRead::Entries(e)) => e.first().is_some_and(|e| {
                 e.log_id.leader_id.node_id == self.config.node_id
                     && m.last_applied
@@ -1279,7 +1354,7 @@ impl Node {
                     read: Box::new(|after| {
                         #[cfg(feature = "testing")]
                         crate::testing::read_piece(&r.of.app)?;
-                        self.applied_entries(&r.group, after, READ_BYTES)
+                        self.engine.applied_entries(r.group.id(), after, READ_BYTES)
                     }),
                     after: new.before.map(|b| b.index),
                     last: new.last.index,
@@ -1341,23 +1416,28 @@ impl Node {
 
     /// Puts the proof of each of its full copies that waits for one beside it.
     async fn prove_copies(&self, dir: &Path) -> Vec<(String, eyre::Report)> {
-        let waiting: Vec<(History, Copied)> = {
+        let waiting: Vec<(History, Option<u64>, Copied)> = {
             let state = self.pieces.state();
             let copies = state
                 .chains
                 .iter()
-                .filter_map(|(of, c)| Some((of, c.copy.as_ref()?)));
-            let waiting = copies.filter(|(_, c)| !c.proven && c.digest_version == DIGEST_VERSION);
-            waiting.map(|(of, c)| (of.clone(), c.clone())).collect()
+                .filter_map(|(of, c)| Some((of, c.proven_at(), c.copy.as_ref()?)));
+            let waiting = copies
+                .filter(|(_, _, c)| !c.proven && c.digest_version == DIGEST_VERSION)
+                .filter(|(of, ..)| !self.differs(of.group));
+            let waiting = waiting.map(|(of, after, c)| (of.clone(), after, c.clone()));
+            waiting.collect()
         };
-        let asks = waiting.iter().map(|(of, c)| (of.group, Some(c.last.index)));
-        let mut proofs = self.prove_groups(&asks.collect::<Vec<_>>()).await;
+        let asks = (waiting.iter()).map(|(of, after, c)| (of.group, c.last.index, *after));
+        let mut proofs = self.prove_copies_at(&asks.collect::<Vec<_>>()).await;
+        self.note_differences(&proofs);
         let mut failed = Vec::new();
-        for (of, copied) in waiting {
+        for (of, _, copied) in waiting {
             let Some(Outcome::Proven(proof)) = proofs.remove(&of.group) else {
                 continue;
             };
-            if self.differs(of.group) {
+            let holds = copied.as_kept || proof.at.index == copied.last.index;
+            if !holds || self.differs(of.group) {
                 continue;
             }
             match off_workers(|| put_proof(dir, &self.cluster_key, &of, &copied, &proof)) {
@@ -1374,13 +1454,36 @@ impl Node {
         failed
     }
 
+    /// Keeps what `outcomes` say of replicas with different states until the operator decides.
+    fn note_differences(&self, outcomes: &BTreeMap<GroupId, Outcome>) {
+        for (group, outcome) in outcomes {
+            if let Outcome::Differ { index, digests } = outcome {
+                self.note_difference(*group, *index, digests);
+            }
+        }
+    }
+
+    /// Has the next pass write a full copy of `app` for `why`, at most one a day. Answers whether it
+    /// will: not of an app without a new entry since the last, or that this node writes nothing for,
+    /// and not while the uploader does not work.
+    pub fn ask_for_copy(&self, app: &str, why: CopyReason) -> bool {
+        let Some(g) = self.hosted(app) else {
+            return false;
+        };
+        let (of, now) = (self.history(app, &g), self.backup_clock());
+        let mut state = self.pieces.state();
+        let uploads = state.fault.is_none();
+        uploads && state.chains.get_mut(&of).is_some_and(|c| c.ask(why, now))
+    }
+
     /// Told when a full copy may be due ([`Self::write_due_copies`]).
     pub(crate) fn copies_due(&self) -> Arc<tokio::sync::Notify> {
         Arc::clone(&self.pieces.copies_due)
     }
 
     /// Writes the full copies that are due, one after the other. Answers the apps it failed for,
-    /// which are due again after the next pass.
+    /// which are due again after the next pass. While the uploader does not work only an app without a
+    /// copy its pieces go on from gets one: a longer replay costs less than a full disk.
     pub async fn write_due_copies(&self) -> Vec<(String, eyre::Report)> {
         let mut failed = Vec::new();
         let Some(dir) = self.config.backup_dir.as_ref() else {
@@ -1390,12 +1493,14 @@ impl Node {
         for item in self.backup_groups(false) {
             let Listed::App(app, g) = &item else { continue };
             let of = self.history(app, g);
+            let uploads = self.pieces.state().fault.is_none();
             let due = |c: &Chain| {
                 let state = self.engine.state_bytes(g.id()).ok().flatten();
-                c.copy_due(state.unwrap_or_default(), self.backup_clock())
+                (uploads || c.lacks_copy())
+                    && c.copy_due(state.unwrap_or_default(), self.backup_clock())
             };
             if !self.pieces.state().chains.get(&of).is_some_and(due)
-                || self.pieces.state().mode != Mode::Pieces
+                || !self.backs_apps_up_in_pieces()
                 || !self.still_ours(&item, false)()
             {
                 continue;
@@ -1424,8 +1529,13 @@ impl Node {
         let written = wrote.is_ok();
         if let Some(chain) = self.pieces.state().chains.get_mut(of) {
             match &wrote {
-                Ok(copy) => chain.copied(copy.clone()),
-                Err(_) => {
+                Ok(copy) => chain.copied(copy.clone(), self.backup_clock()),
+                Err(e) => {
+                    chain.copy_fault = Some(if e.is::<NoRoom>() {
+                        reason::LOW_DISK
+                    } else {
+                        reason::FAILED
+                    });
                     chain.gap |= due.0;
                     chain.new_group |= due.1;
                 }
@@ -1448,6 +1558,7 @@ impl Node {
         g: &AppGroup,
         at: u64,
     ) -> eyre::Result<Copied> {
+        off_workers(|| self.room_for_copy(dir, g.id()))?;
         let (index, id, file) = self.fresh_snapshot(g).await?;
         let last = self.id_at(g, index);
         let last = last.ok_or_else(|| eyre::eyre!("the state's last entry is not in the log"))?;
@@ -1462,6 +1573,11 @@ impl Node {
                 digest = digest.plus(StateDigest::of_row(k, v));
                 Ok(())
             })?;
+            let kept = self.engine.kept_digest(g.id(), &id)?;
+            eyre::ensure!(
+                kept.is_none_or(|k| k == digest),
+                "the rows of the state are not those its digest was kept of"
+            );
             let manifest = CopyManifest {
                 format: COPY_FORMAT,
                 merod: crate::RELEASE_VERSION.to_owned(),
@@ -1481,7 +1597,10 @@ impl Node {
             let own = crate::RELEASE_VERSION;
             let wrote = Copy::look(dir, key, &of.app, &name, own)?;
             let wrote = wrote.ok_or_else(|| eyre::eyre!("a full copy is another file"))?;
-            Ok(Copied::of(name, &wrote))
+            Ok(Copied {
+                as_kept: kept.is_some(),
+                ..Copied::of(dir, key, name, wrote)?
+            })
         })
     }
 
@@ -1489,7 +1608,8 @@ impl Node {
     #[cfg(feature = "testing")]
     pub fn forget_pieces(&self) {
         *self.pieces.state() = State::default();
-        *self.pieces.logs() = Logs::default();
+        let held = std::mem::take(&mut *self.pieces.held());
+        held.keys().for_each(|g| self.engine.release_log(*g));
     }
 }
 

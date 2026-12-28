@@ -238,13 +238,14 @@ impl CheckedGroup {
     pub(crate) fn of_pieces(
         group: u64,
         found: GroupBackup,
-        segments: Vec<String>,
+        segments: Arc<[SegmentHash]>,
         last: Option<&Self>,
     ) -> Self {
         let same =
             |l: &Self| l.opened.is_some() && l.group == group && l.found.index == found.index;
         Self {
             group,
+            app: true,
             relisted: !last.is_some_and(same),
             opened: Some(Opened {
                 files: [None, None],
@@ -468,6 +469,10 @@ impl SegmentHash {
     /// `None`: `hash` is not one in hex.
     pub(crate) fn parse(hash: &str) -> Option<Self> {
         parse_hex32(hash).map(Self)
+    }
+
+    pub(crate) const fn to_bytes(self) -> [u8; 32] {
+        self.0
     }
 }
 

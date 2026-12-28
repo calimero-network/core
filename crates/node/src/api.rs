@@ -3123,10 +3123,15 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
             "Groups this node backs up whose newest backup is not good, at its last backup pass (GET /ops/status says why).",
             (groups - good) as u64,
         );
+        gauge(
+            "calimero_backup_pieces_on",
+            "1 while this node backs its apps up as their log entries, 0 while as whole states.",
+            u64::from(node.backs_apps_up_in_pieces()),
+        );
     }
     gauge(
         "calimero_backup_pieces_stopped",
-        "1 while the apps' log entries are backed up no more: nothing takes the packs away, and the backup directory's disk is nearly full.",
+        "1 while the apps' log entries are backed up no more: the backup directory's disk is nearly full.",
         u64::from(node.pieces_stopped()),
     );
     gauge(

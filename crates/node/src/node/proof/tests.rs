@@ -451,3 +451,40 @@ async fn a_voter_is_waited_for_once_however_many_asks_it_takes() {
     assert_eq!(asks.len(), 3);
     assert!(began.elapsed() < DIGEST_WAIT + Duration::from_millis(10));
 }
+
+#[test]
+fn a_copy_is_proven_at_its_index_or_on_both_sides_of_it() {
+    let voters = sets(&[&[1, 2, 3]]);
+    let all = |node| says(node, &[(16, "s"), (32, "s"), (48, "s"), (50, "s")]);
+    let ask = |own: Heard, other: Heard, at| match prove_copy(
+        &own,
+        &[(2, other)].into(),
+        &voters,
+        None,
+        at,
+    ) {
+        Outcome::Proven(p) => Ok(p.at.index),
+        other => Err(other),
+    };
+    assert_eq!(
+        ask(all(1), all(2), 50),
+        Ok(50),
+        "though a later one could be named"
+    );
+    assert_eq!(ask(all(1), all(2), 32), Ok(32));
+    assert_eq!(ask(all(1), all(2), 40), Ok(48), "between two");
+    // Only one side of it.
+    let before = says(2, &[(16, "s"), (32, "s")]);
+    assert_eq!(ask(all(1), before, 40), Err(Outcome::NotYet));
+    let after = says(2, &[(48, "s"), (50, "s")]);
+    assert_eq!(ask(all(1), after.clone(), 40), Err(Outcome::NotYet));
+    // The next one is too far after it.
+    let far = |node| says(node, &[(16, "s"), (64, "s")]);
+    assert_eq!(ask(far(1), far(2), 20), Err(Outcome::NotYet));
+    // Every replica began with nothing.
+    assert_eq!(ask(all(1), all(2), 5), Ok(16));
+    // A difference counts wherever it is.
+    let wrong = says(2, &[(32, "s"), (48, "other")]);
+    let differs = ask(all(1), wrong, 32);
+    assert!(matches!(differs, Err(Outcome::Differ { index: 48, .. })));
+}

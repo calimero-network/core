@@ -451,7 +451,7 @@ is not a source, named or not.
 
 Where a separate program copies the backup directory to a bucket, the node that backs an app up
 writes the entries of the app's log instead of its state: once a minute those since its last pack, of
-all its apps in one file, and once a day a full copy of each app. A build replays them to the end of
+all its apps in one file, and about once a week a full copy of each app. A build replays them to the end of
 a minute (`backup::build`). The system, session and organization groups keep the backups above, and
 so does `POST /ops/backup?all=true` for every group.
 
@@ -459,9 +459,12 @@ so does `POST /ops/backup?all=true` for every group.
 begins with pieces while the program's state file says that the bucket answered in the last 7 days,
 and only once the cluster version brings `backupPieces`
 ([The cluster version](/protocol/upgrades/#the-cluster-version)). Without such a program it makes
-whole states. A node whose directory holds packs of its own goes on with them when the program stops,
-until less than 15 % of the directory's disk is free: then it writes none, says so, and deletes
-nothing. The feature is switched on only together with the clean-up of uploaded packs, since the
+whole states. `--backup-upload-url` is the address the program gets its upload links from, as its state
+file names it, not the bucket's. A node whose directory holds packs of its own goes on with them when the
+program stops, and writes no full copy meanwhile, except for an app without one its packs go on from.
+Below 15 % free on the directory's disk it writes no pack, with or without the program, and says so.
+Once there is room it goes on from the last entry its packs hold. A minute of the pause in which the
+app wrote is not one to build. The feature is switched on only together with the clean-up of uploaded packs, since the
 program stops at too many files ([Limits](/protocol/limits/)).
 
 **A pack** is `pieces/{unix-minute}.{node}.{random}.pack` (`backup::pack`). The node writes it under a
@@ -476,17 +479,23 @@ app counts as quiet when the nearest rows before and after it name the same grou
 committed entry, and both are complete; else a build refuses it.
 
 **A full copy** (`backup::copy`) is `{app}/`'s own file, one at a time on a node, beside the pass. It
-is due 24 hours after the first piece since the last one, or sooner when the pieces are larger than
-the state (and than ten times it up to 10 GiB, and than 256 MiB) or are much work to replay; at once
-after a gap, for a new group and where the digest's version changed. A node that begins to write for
-an app waits 10 minutes with the first. An app that wrote nothing gets none.
+is due 7 days after the first piece since the last one, or sooner when the pieces are larger than ten
+times the state (at least 256 MiB, at most 10 GiB) or are much work to replay; at once after a gap,
+for a new group and where the digest's version changed; and a day after one that was never proven,
+once a later state is. It is begun only where 5 % of the disk stay free after it, as whole states are. A node that begins to write for
+an app waits 10 minutes with the first. An app that wrote nothing gets none, unless its last copy is gone from the directory or of
+another digest version. A copy of a state that has a good one already is not written again.
 
 **A proof** says that a majority of the voters had the same digest of the state at one entry. It
-stands in the app's row of the next pack, or beside a full copy that waits for one. An app whose
-replicas differ gets none, and its pieces go on.
+stands in the app's row of the next pack, or beside a full copy that waits for one: the copy is proven
+at its own index, or at one before and one after it, each at most 16 entries away. An app whose
+replicas differed gets none until the operator decides which was right, and its pieces go on.
+
+A row says that the log was complete only when a majority of the voters confirmed where it ends. A
+leader cut off from them goes on writing, and none of those minutes can be built from its packs.
 
 When the log no longer reaches back to the mark, the app has a gap: the next piece begins at the
-oldest entry there is. A group that the node drops while it writes for it, after a restore, an undo
+oldest entry there is, or after the last applied one when the state did not come from the log. A group that the node drops while it writes for it, after a restore, an undo
 or a move, gets a last piece first, for 30 seconds at most.
 
 `GET /ops/status` tells `index` and `writtenAt` of the app's last piece, and in `backup.pieces` the
@@ -539,8 +548,8 @@ last entry of a minute (a Unix minute: seconds since the epoch, divided by 60), 
 own `--backup-dir`: it loads the newest copy before the minute and replays the entries. The app runs
 on meanwhile, and nothing of it changes.
 
-**It needs these files, and no node writes them yet.** On a cluster whose nodes do not write
-full copies and packs, every build answers `404 BACKUP_NOT_FOUND`: there is nothing to build from.
+**It needs these files.** On a cluster whose nodes do not write
+[full copies and packs](#pieces), every build answers `404 BACKUP_NOT_FOUND`: there is nothing to build from.
 The snapshots a backup pass writes (format 1) are restored as they are, and are not built from.
 
 - **It runs on without its caller.** The request answers once the state is built. `GET` on the same

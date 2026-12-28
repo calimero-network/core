@@ -1254,17 +1254,18 @@ impl Db {
     pub(crate) fn applied_entries(
         &self,
         group: GroupId,
-        after: u64,
+        after: Option<u64>,
         max_bytes: usize,
     ) -> eyre::Result<LogRead> {
+        let first = after.map_or(0, |at| at.saturating_add(1));
         // Asked last: a state put in place meanwhile did not come from the entries before it.
         let built = || {
             let installed = self.get_meta::<Installed>(group, INSTALLED_META)?;
-            eyre::Ok(installed.is_none_or(|from| from.index <= after))
+            eyre::Ok(installed.is_none_or(|from| Some(from.index) <= after))
         };
         let applied = crate::machine::last_applied(self, group)?;
-        let Some(applied) = applied.filter(|at| at.index > after) else {
-            let begins = applied.is_some() || after == 0;
+        let Some(applied) = applied.filter(|at| at.index >= first) else {
+            let begins = applied.is_some() || first <= 1;
             return Ok(if begins && built()? {
                 LogRead::Entries(Vec::new())
             } else {
@@ -1274,8 +1275,8 @@ impl Db {
         // Under a snapshot just installed may lie entries never applied: the log is the applied
         // one only if it holds the last applied entry.
         let last = self.range(group, applied.index, applied.index, 0)?;
-        let entries = self.range(group, after + 1, applied.index, max_bytes)?;
-        let whole = (entries.iter().zip(after + 1..)).all(|(e, at)| e.log_id.index == at);
+        let entries = self.range(group, first, applied.index, max_bytes)?;
+        let whole = (entries.iter().zip(first..)).all(|(e, at)| e.log_id.index == at);
         let follows = !entries.is_empty() && whole && last.iter().any(|e| e.log_id == applied);
         if !follows || !built()? {
             return Ok(LogRead::Cut);
@@ -2703,7 +2704,7 @@ mod append_size {
 
     /// The indexes [`Db::applied_entries`] answers; `None` for a cut.
     fn read(db: &Db, after: u64, max_bytes: usize) -> Option<Vec<u64>> {
-        match db.applied_entries(1, after, max_bytes).unwrap() {
+        match db.applied_entries(1, Some(after), max_bytes).unwrap() {
             LogRead::Entries(e) => Some(e.iter().map(|e| e.log_id.index).collect()),
             LogRead::Cut => None,
         }

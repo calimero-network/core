@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::ops::RangeInclusive;
 
+use calimero_log::digest::DIGEST_EVERY;
 use calimero_log::types::LogId;
 use calimero_log::{DigestAt, GroupId, NodeId, StateDigest};
 use futures_util::StreamExt;
@@ -60,6 +62,40 @@ pub fn prove(
     voters: &[BTreeSet<NodeId>],
     after: Option<u64>,
 ) -> Outcome {
+    prove_within(own, others, voters, after, &(0..=u64::MAX))
+}
+
+/// [`prove`] of the state a full copy has at `at`: at that index, or, as replicas record a digest
+/// every [`DIGEST_EVERY`] entries alone, on both sides of it, and then the one after it.
+fn prove_copy(
+    own: &Heard,
+    others: &BTreeMap<NodeId, Heard>,
+    voters: &[BTreeSet<NodeId>],
+    after: Option<u64>,
+    at: u64,
+) -> Outcome {
+    let within = |range| prove_within(own, others, voters, after, &range);
+    let here = within(at..=at);
+    if here != Outcome::NotYet {
+        return here;
+    }
+    // Every replica began with the same state: none.
+    let begins = at < DIGEST_EVERY;
+    let before = || within(at.saturating_sub(DIGEST_EVERY)..=at.saturating_sub(1));
+    if !begins && !matches!(before(), Outcome::Proven(_)) {
+        return Outcome::NotYet;
+    }
+    within(at + 1..=at.saturating_add(DIGEST_EVERY))
+}
+
+/// [`prove`] of a state at an index in `range` alone; a difference counts wherever it is.
+fn prove_within(
+    own: &Heard,
+    others: &BTreeMap<NodeId, Heard>,
+    voters: &[BTreeSet<NodeId>],
+    after: Option<u64>,
+    range: &RangeInclusive<u64>,
+) -> Outcome {
     let everyone: BTreeSet<NodeId> = voters.iter().flatten().copied().collect();
     let version = own.digests.version;
     let heard: BTreeMap<NodeId, &Heard> = (others.iter().map(|(node, h)| (*node, h)))
@@ -87,7 +123,10 @@ pub fn prove(
         let installed = heard[node].digests.installed;
         installed.is_some_and(|at| at <= after.unwrap_or(0))
     };
-    for (index, digests) in by_index.into_iter().rev() {
+    let in_range = by_index
+        .into_iter()
+        .filter(|(index, _)| range.contains(index));
+    for (index, digests) in in_range.rev() {
         let Some(digest) = digests.get(&own.node).copied() else {
             continue;
         };
@@ -203,6 +242,27 @@ impl Node {
             (*group, outcome)
         };
         groups.iter().map(outcome).collect()
+    }
+
+    /// Whether the full copy each of `groups` has at an index is proven ([`prove_copy`]), given the
+    /// last index of the group proven before.
+    pub(super) async fn prove_copies_at(
+        &self,
+        groups: &[(GroupId, u64, Option<u64>)],
+    ) -> BTreeMap<GroupId, Outcome> {
+        let from = |at: u64| at.saturating_sub(DIGEST_EVERY + 1);
+        let wanted: Vec<_> = (groups.iter().map(|(g, at, _)| (*g, from(*at)))).collect();
+        let own = self.heard_here_of(&wanted).await;
+        let heard = self.ask_voters(&own, &wanted).await;
+        let none = BTreeMap::new();
+        let outcome = |(group, at, after): &(GroupId, u64, Option<u64>)| {
+            let own = own.get(group)?;
+            let others = heard.get(group).unwrap_or(&none);
+            // A replica that took its state over later may repeat what the copy says.
+            let after = after.map(|a| a.min(*at));
+            Some((*group, prove_copy(own, others, &own.voters, after, *at)))
+        };
+        groups.iter().filter_map(outcome).collect()
     }
 
     /// The last committed entry of each of `groups`, `None` where no majority says it. No quiet

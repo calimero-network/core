@@ -1063,7 +1063,10 @@ async fn a_held_log_is_counted_ahead_of_its_turn_and_cut_at_its_limit() {
     (group.snapshot_through(last, Duration::from_secs(5)).await).unwrap();
     engine.db.drop_meta(GROUP, STATE_BYTES_META).unwrap();
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let held = |after| match engine.applied_entries(GROUP, after, usize::MAX).unwrap() {
+    let held = |after| match engine
+        .applied_entries(GROUP, Some(after), usize::MAX)
+        .unwrap()
+    {
         crate::LogRead::Entries(e) => Some(e.len()),
         crate::LogRead::Cut => None,
     };
@@ -1124,7 +1127,7 @@ async fn the_checks_do_not_wait_for_the_count_of_a_held_log() {
         engine.log_bytes(GROUP).unwrap().is_some()
     })
     .await;
-    let read = engine.applied_entries(GROUP, 1, usize::MAX).unwrap();
+    let read = engine.applied_entries(GROUP, Some(1), usize::MAX).unwrap();
     assert!(matches!(read, crate::LogRead::Entries(e) if !e.is_empty()));
     drop(turn);
     engine.shutdown().await;

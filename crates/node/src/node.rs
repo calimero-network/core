@@ -57,7 +57,6 @@ pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
 pub(crate) mod restore;
 mod restore_points;
-pub mod uploaded;
 pub use auto_updates::{AUTO_UPDATE_EVERY, AUTO_UPDATE_RETRY_MAX_SECS, MAX_AUTO_UPDATES_PER_PASS};
 pub use backup_files::SEGMENT_COPY_PER_PASS;
 pub use builds::BUILT_DIR;
@@ -218,15 +217,6 @@ pub struct FamilyHeld {
     pub session_applied: u64,
 }
 
-/// The program that copies the backup directory to a bucket.
-#[derive(Clone, Debug)]
-pub struct BackupUpload {
-    /// The file it keeps its state in.
-    pub state: PathBuf,
-    /// Where it copies to.
-    pub url: String,
-}
-
 /// Node configuration.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -270,7 +260,7 @@ pub struct Config {
     /// The state file of the program that uploads `backup_dir`, if one is set up
     /// (`backup::uploads`).
     pub backup_upload_state: Option<PathBuf>,
-    /// Where that program copies to, as the state file names it.
+    /// The address that program gets its upload links from, as the state file names it.
     pub backup_upload_url: Option<String>,
     /// The recovery disk (`--recovery-dir`), if any: backups sealed to the
     /// key of whoever upgrades each app, which outlive every mero-kms
@@ -10097,6 +10087,8 @@ impl Node {
             };
             if self.is_stopped(item) {
                 fault = Some(reason::STOPPED);
+            } else if item.group().is_some_and(|g| self.differs(g)) {
+                fault = Some(reason::DIFFERS);
             }
             let index = match done {
                 Ok(None) => {
@@ -10132,10 +10124,13 @@ impl Node {
                 Err(e) => {
                     let error_kind = crate::log_safe::kind(e.as_ref());
                     warn!(group = item.group(), error_kind = %error_kind, "a group was not backed up; the backup goes on");
+                    let why = if e.is::<backup_files::NoRoom>() {
+                        reason::LOW_DISK
+                    } else {
+                        reason::FAILED
+                    };
                     failed.push((subject.clone(), e));
-                    fault = fault
-                        .filter(|f| *f == reason::STOPPED)
-                        .or(Some(reason::FAILED));
+                    fault = fault.filter(|f| *f == reason::STOPPED).or(Some(why));
                     None
                 }
             };
@@ -10431,6 +10426,7 @@ impl Node {
         if off_workers(|| self.backups_written.holds(&at, g.id(), applied)) {
             return Ok(Some((applied, false)));
         }
+        off_workers(|| self.room_for_copy(dir, g.id()))?;
         hold()?;
         #[cfg(feature = "testing")]
         crate::testing::backup_listed(&at).await;

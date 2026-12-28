@@ -156,7 +156,9 @@ fn since(bytes: u64, work: u64) -> Chain {
         mark: Some(id(20)),
         copy: Some(Copied {
             name: "a.copy".to_owned(),
+            file_bytes: 1,
             proven: true,
+            as_kept: true,
             last: id(10),
             at: 900,
             digest_version: DIGEST_VERSION,
@@ -175,34 +177,135 @@ fn since(bytes: u64, work: u64) -> Chain {
 
 #[test]
 fn a_full_copy_is_due_by_time_size_and_work() {
-    let day = 24 * 60 * 60;
+    let week = 7 * DAY;
     let small = since(1, 1);
-    assert!(!small.copy_due(1, 1_000 + day - 1));
-    assert!(small.copy_due(1, 1_000 + day));
+    assert!(!small.copy_due(1, 1_000 + week - 1));
+    assert!(small.copy_due(1, 1_000 + week));
     // Nothing written since: never.
     let mut idle = small.clone();
     (idle.since, idle.gap) = (Vec::new(), true);
     assert!(!idle.copy_due(1, u64::MAX));
 
     let due = |bytes, work, state| since(bytes, work).copy_due(state, 1_000);
-    // At least 256 MiB, then ten times the state up to 10 GiB, then the state.
+    // Ten times the state, from 256 MiB up to 10 GiB.
     assert!(!due(256 * MIB, 1, 1) && due(256 * MIB + 1, 1, 1));
     assert!(!due(1_000 * MIB, 1, 100 * MIB) && due(1_000 * MIB + 1, 1, 100 * MIB));
-    assert!(!due(10_240 * MIB, 1, 2_000 * MIB) && due(10_240 * MIB + 1, 1, 2_000 * MIB));
-    assert!(!due(20_000 * MIB, 1, 20_000 * MIB) && due(20_000 * MIB + 1, 1, 20_000 * MIB));
-    let units = |millions: u64| millions * 1_000_000 * 4;
-    assert!(due(5, units(10), 5) && !due(5, units(10) - 1, 5) && !due(4, units(10), 5));
-    assert!(due(0, units(40), 5) && !due(0, units(40) - 1, 5));
+    assert!(!due(10_240 * MIB, 1, 20_000 * MIB) && due(10_240 * MIB + 1, 1, 20_000 * MIB));
+    let units = |millions: u64| millions * 1_000_000 * ENTRY_WORK;
+    assert!(due(0, units(10), 5) && !due(0, units(10) - 1, 5));
 
     let mut chain = small.clone();
     chain.gap = true;
-    assert!(chain.copy_due(1, 1_000), "after a gap, and for a new group");
+    assert!(chain.copy_due(1, 1_000), "after a gap");
     chain.gap = false;
+    chain.new_group = true;
+    assert!(chain.copy_due(1, 1_000), "for a new group");
+    chain.new_group = false;
     chain.copy.as_mut().unwrap().digest_version += 1;
     assert!(chain.copy_due(1, 1_000), "nothing compares with it");
+    let quiet = Chain {
+        since: Vec::new(),
+        ..chain.clone()
+    };
+    assert!(quiet.copy_due(1, 1_000), "though the app is quiet");
     // The first of a node that began to write for the app.
     chain.copy = None;
     assert!(!chain.copy_due(1, 1_000 + 599) && chain.copy_due(1, 1_000 + 600));
+}
+
+/// The copy of [`since`] is at entry 10 and was made at 900.
+#[test]
+fn a_copy_never_proven_is_followed_by_another_a_day_later() {
+    let with = |proven, at| {
+        let mut chain = since(1, 1);
+        chain.copy.as_mut().unwrap().proven = proven;
+        chain.proof = Some(proof_of(at, digest(at)));
+        chain
+    };
+    let later = 10 + DIGEST_EVERY + 1;
+    assert!(with(false, later).copy_due(1, 900 + DAY));
+    assert!(!with(false, later).copy_due(1, 900 + DAY - 1), "one a day");
+    assert!(!with(true, later).copy_due(1, 900 + DAY));
+    // Its own proof may still come.
+    assert!(!with(false, later - 1).copy_due(1, 900 + DAY));
+}
+
+#[test]
+fn a_copy_that_is_asked_for_is_due_at_most_once_a_day() {
+    let mut chain = since(1, 1);
+    assert!(!chain.ask(CopyReason::HeldBack, 900 + DAY - 1));
+    assert!(!chain.copy_due(1, 900 + DAY));
+    assert!(chain.ask(CopyReason::DiskLow, 900 + DAY));
+    assert!(chain.copy_due(1, 900 + DAY));
+    let copy = Copied {
+        last: id(15),
+        at: 900 + DAY,
+        ..chain.copy.clone().unwrap()
+    };
+    chain.copied(copy, 900 + DAY);
+    assert!(!chain.copy_due(1, 900 + DAY), "it was made");
+    chain.since.clear();
+    assert!(
+        !chain.ask(CopyReason::DiskLow, 900 + 9 * DAY),
+        "nothing new"
+    );
+}
+
+/// The clock was ahead when the copy and the pieces after it were written, and is right again at 500.
+#[test]
+fn a_date_to_come_blocks_no_copy() {
+    let mut chain = since(1, 1);
+    assert!(chain.ask(CopyReason::HeldBack, 500));
+    chain.asked = None;
+    assert!(chain.copy_due(1, 500), "its pieces are dated later too");
+    chain.since[0].at = 400;
+    assert!(!chain.copy_due(1, 500));
+    let copy = chain.copy.as_mut().unwrap();
+    copy.proven = false;
+    let later = 10 + DIGEST_EVERY + 1;
+    chain.proof = Some(proof_of(later, digest(later)));
+    assert!(chain.copy_due(1, 500), "it was never proven");
+    // What the next copy leaves is dated now, so no other follows at once.
+    chain.since[0].at = 1_000;
+    let copy = Copied {
+        proven: true,
+        last: id(15),
+        at: 450,
+        ..chain.copy.clone().unwrap()
+    };
+    chain.copied(copy, 500);
+    assert_eq!(chain.since[0].at, 500);
+    assert!(!chain.copy_due(1, 501));
+}
+
+#[test]
+fn an_app_whose_copy_is_gone_is_due_for_one_as_if_it_had_none() {
+    let mut chain = since(1, 1);
+    chain.since.clear();
+    assert!(!chain.lacks_copy());
+    chain.copy_gone(2_000);
+    assert!(chain.lacks_copy());
+    assert!(!chain.copy_due(1, 2_000 + 599) && chain.copy_due(1, 2_000 + 600));
+    let mut gap = since(1, 1);
+    gap.gap = true;
+    assert!(gap.lacks_copy(), "no copy its pieces go on from");
+}
+
+/// A pass found the log cut and took the last applied entry, 20, to go on from.
+#[test]
+fn a_mark_without_a_piece_waits_for_a_copy() {
+    let mut chain = since(1, 1);
+    chain.mark = Some(id(12));
+    chain.go_on_from(id(20), 1_000, true);
+    assert_eq!(
+        (chain.mark, chain.digest, chain.gap),
+        (Some(id(20)), None, true)
+    );
+    assert!(chain.copy_due(1, 1_000));
+    // The first of the app: its copy is due ten minutes later, though nothing more is written.
+    let mut first = Chain::default();
+    first.go_on_from(id(20), 1_000, false);
+    assert!(!first.copy_due(1, 1_599) && first.copy_due(1, 1_600));
 }
 
 #[test]
@@ -219,7 +322,7 @@ fn a_copy_leaves_only_the_pieces_after_it() {
     };
     let (some, all) = (of(35), of(40));
     let mut after = chain.clone();
-    after.copied(some);
+    after.copied(some, at);
     let left = Since {
         at,
         last: 40,
@@ -227,7 +330,7 @@ fn a_copy_leaves_only_the_pieces_after_it() {
         work: 8,
     };
     assert_eq!(after.since, [left]);
-    chain.copied(all);
+    chain.copied(all, at);
     assert_eq!(chain.since, []);
 }
 
@@ -254,57 +357,6 @@ fn the_directory_says_what_a_full_copy_waits_for() {
     let sizes = [9, 10].map(|m| std::fs::metadata(at.join(format!("{m}.1.aa.pack"))).unwrap());
     let files = sizes.iter().map(std::fs::Metadata::len).sum::<u64>();
     assert!(hour.bytes > 0 && hour.bytes + b.since[0].bytes < files);
-}
-
-/// Digests recorded at `indexes`, of a state that `other` tells from the true one.
-fn digests(indexes: &[u64], other: bool) -> Digests {
-    let at = |index: &u64| DigestAt {
-        index: *index,
-        digest: digest(index + u64::from(other) * 1_000),
-    };
-    let (applied, recorded) = indexes.split_last().unwrap();
-    Digests {
-        version: DIGEST_VERSION,
-        applied: at(applied),
-        recorded: recorded.iter().map(at).collect(),
-    }
-}
-
-#[test]
-fn a_state_is_proven_by_more_than_half_of_each_set_of_voters() {
-    let own = digests(&[16, 32, 48, 50], false);
-    let ask = |theirs: &[(NodeId, &Digests)], voters: &[&[NodeId]], from| {
-        let voters = voters.iter().map(|v| v.iter().copied().collect()).collect();
-        judge(1, &own, &theirs.iter().copied().collect(), voters, from)
-    };
-    let at = |o: Outcome| match o {
-        Outcome::Proven(p) => (p.at.index, p.agreed.into_iter().collect::<Vec<_>>()),
-        o => panic!("{o:?}"),
-    };
-    let (behind, wrong) = (digests(&[16, 32, 40], false), digests(&[32, 48], true));
-    let one = [(2, &behind)];
-    assert_eq!(at(ask(&one, &[&[1, 2, 3]], None)), (32, vec![1, 2]));
-    assert_eq!(at(ask(&one, &[&[1, 2, 3]], Some(10))), (16, vec![1, 2]));
-    // A copy at 33 is proven by none before it, and one at 15 by none more than 16 after it.
-    assert_eq!(ask(&one, &[&[1, 2, 3]], Some(33)), Outcome::NotYet);
-    let far = [(2, &digests(&[32, 40], false))];
-    assert_eq!(ask(&far, &[&[1, 2, 3]], Some(15)), Outcome::NotYet);
-    assert_eq!(ask(&one, &[&[1, 2, 3, 4]], None), Outcome::NotYet);
-    assert_eq!(ask(&one, &[&[1, 2, 3], &[3, 4, 5]], None), Outcome::NotYet);
-    assert_eq!(ask(&[], &[&[1, 2, 3]], None), Outcome::NotYet);
-    assert_eq!(at(ask(&[], &[&[1]], None)).0, 50);
-    // One replica alone does not speak against the two others.
-    let two = [(2, &behind), (3, &wrong)];
-    assert_eq!(at(ask(&two, &[&[1, 2, 3]], None)), (32, vec![1, 2]));
-    let both = [(2, &wrong), (3, &wrong)];
-    let differ = Outcome::Differ { index: 32 };
-    assert_eq!(ask(&both, &[&[1, 2, 3]], None), differ);
-    let mut other_version = behind.clone();
-    other_version.version += 1;
-    assert_eq!(
-        ask(&[(2, &other_version)], &[&[1, 2, 3]], None),
-        Outcome::NotYet
-    );
 }
 
 #[test]

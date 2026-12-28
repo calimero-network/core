@@ -71,7 +71,7 @@ pub mod watch;
 
 pub use calimero_control_plane::{proof, stored};
 pub use job_node::{run_job, JobConfig, RunningJob, MAX_JOB_SLOTS, RUNS_PER_JOB_NODE};
-pub use node::{BackupUpload, Config, Node};
+pub use node::{Config, Node};
 
 // The control plane judges compute runs by the app host's own bounds, which it holds a copy
 // of so that it does not build the host.

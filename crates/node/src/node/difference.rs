@@ -450,6 +450,7 @@ mod tests {
     #[test]
     fn the_widest_difference_is_the_latest_most_replicas_recorded() {
         let of = |applied: (u64, u8), recorded: &[(u64, u8)]| Digests {
+            installed: None,
             version: calimero_log::DIGEST_VERSION,
             applied: calimero_log::DigestAt {
                 index: applied.0,

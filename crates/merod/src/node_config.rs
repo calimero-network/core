@@ -271,7 +271,8 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_BACKUP_UPLOAD_STATE")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup_upload_state: Option<PathBuf>,
-    /// Where that program copies to, as its state file names it. While the file says that the
+    /// The address that program gets its upload links from (on Calimero Cloud mdma's), exactly
+    /// as `url` in its state file; not the bucket's. While the file names it and says that the
     /// bucket answered in the last 7 days, the node writes each app's log entries every minute
     /// instead of its whole state.
     #[arg(

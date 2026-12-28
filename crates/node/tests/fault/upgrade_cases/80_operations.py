@@ -444,7 +444,7 @@ class BackupPieces(DeepCase):
 
     def populate(self, w):
         state = Path(w.fleet.workdir) / "uploaded.json"
-        state.write_text(json.dumps({"format": 1, "url": "https://bucket.test/backups",
+        state.write_text(json.dumps({"format": 1, "url": "https://manager.test",
                                      "answeredAt": int(time.time()), "done": {}}))
         s = {"app": person(w, "bertil").deploy(kv_wasm(w, self.since), "backup-pieces"), "writes": 0}
         self._write(w, s)

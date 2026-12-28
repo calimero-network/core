@@ -3460,12 +3460,12 @@ impl Engine {
         self.db.log_bytes(group)
     }
 
-    /// The applied entries of `group` after `after`, as many as fit in `max_bytes`, the first one
-    /// always. Whether or not it runs here. Blocks on the disk.
+    /// The applied entries of `group` after `after` (`None`: from the first of the log), as many as
+    /// fit in `max_bytes`, the first one always. Whether or not it runs here. Blocks on the disk.
     pub fn applied_entries(
         &self,
         group: GroupId,
-        after: u64,
+        after: Option<u64>,
         max_bytes: usize,
     ) -> eyre::Result<LogRead> {
         self.db.applied_entries(group, after, max_bytes)
@@ -3492,6 +3492,12 @@ impl Engine {
         group: GroupId,
     ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
         machine::current_snapshot_file(&self.db, group)
+    }
+
+    /// The digest this node kept, as it applied, of the state in the snapshot `id` of `group`: what
+    /// the rows of its file should sum to. `None` where it is not known, or no longer.
+    pub fn kept_digest(&self, group: GroupId, id: &str) -> eyre::Result<Option<StateDigest>> {
+        machine::kept_digest(&self.db, group, id)
     }
 
     /// From now on, drop `group`'s unsynced writes on this node (its commit
