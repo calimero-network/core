@@ -380,6 +380,7 @@ from .grant_type_4_kind import GrantType4Kind
 from .grant_type_5 import GrantType5
 from .grant_type_5_kind import GrantType5Kind
 from .group_backup import GroupBackup
+from .group_backup_pieces import GroupBackupPieces
 from .group_status import GroupStatus
 from .handover_body import HandoverBody
 from .health import Health
@@ -1204,6 +1205,7 @@ __all__ = (
     "GrantType5",
     "GrantType5Kind",
     "GroupBackup",
+    "GroupBackupPieces",
     "GroupStatus",
     "HandoverBody",
     "Health",

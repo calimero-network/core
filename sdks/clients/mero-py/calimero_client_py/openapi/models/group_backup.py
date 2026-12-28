@@ -6,7 +6,13 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from typing import cast
 from typing import cast, Union
+from typing import Union
+
+if TYPE_CHECKING:
+    from ..models.group_backup_pieces import GroupBackupPieces
+
 
 T = TypeVar("T", bound="GroupBackup")
 
@@ -19,23 +25,32 @@ class GroupBackup:
     not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this
     node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader
     confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear`
-    (the backup written last is not the one at the highest log index) or `keyCopy`. An idle group's backup stays the
-    newest while `index` is what the group applied.
+    (the backup written last is not the one at the highest log index), `keyCopy`, or, of an app whose log entries are
+    backed up, `gap` (entries are in no pack, and no full copy is after them), `differs` (its replicas have different
+    states), `notProven` (no majority of its voters confirmed a state for 10 minutes) or `lowDisk` (the disk has no room
+    for more). An idle group's backup stays the newest while `index` is what the group applied. `pieces` is there while
+    the app's log entries are backed up every minute: `index` and `writtenAt` are then its last piece's, `proven` the
+    index of the newest state a majority of its voters confirmed, `copy` the index of the node's newest full copy and
+    `copyWrittenAt` when that was written (Unix seconds).
 
         Attributes:
             index (Union[None, int]):
             written_at (Union[None, int]):
             good (bool):
             reason (Union[None, str]):
+            pieces (Union[Unset, GroupBackupPieces]):
     """
 
     index: Union[None, int]
     written_at: Union[None, int]
     good: bool
     reason: Union[None, str]
+    pieces: Union[Unset, "GroupBackupPieces"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.group_backup_pieces import GroupBackupPieces
+
         index: Union[None, int]
         index = self.index
 
@@ -47,6 +62,10 @@ class GroupBackup:
         reason: Union[None, str]
         reason = self.reason
 
+        pieces: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.pieces, Unset):
+            pieces = self.pieces.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -57,11 +76,15 @@ class GroupBackup:
                 "reason": reason,
             }
         )
+        if pieces is not UNSET:
+            field_dict["pieces"] = pieces
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.group_backup_pieces import GroupBackupPieces
+
         d = dict(src_dict)
 
         def _parse_index(data: object) -> Union[None, int]:
@@ -87,11 +110,19 @@ class GroupBackup:
 
         reason = _parse_reason(d.pop("reason"))
 
+        _pieces = d.pop("pieces", UNSET)
+        pieces: Union[Unset, GroupBackupPieces]
+        if isinstance(_pieces, Unset):
+            pieces = UNSET
+        else:
+            pieces = GroupBackupPieces.from_dict(_pieces)
+
         group_backup = cls(
             index=index,
             written_at=written_at,
             good=good,
             reason=reason,
+            pieces=pieces,
         )
 
         group_backup.additional_properties = d
