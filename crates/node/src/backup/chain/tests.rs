@@ -4,7 +4,7 @@ use calimero_log::testing::entry;
 use calimero_log::{StateDigest, DIGEST_VERSION};
 
 use super::*;
-use crate::backup::pack::{End, Pack, PackWriter, PieceOf, RowOf};
+use crate::backup::pack::{End, Pack, PackWriter, PieceOf, Proving, RowOf};
 
 const KEY: [u8; 32] = [6; 32];
 const OWN: &str = "1.0.0";
@@ -53,6 +53,8 @@ fn copy(last: LogId, proof: Option<Proof>) -> CopyAt {
             state_bytes: 1,
             state_rows: 1,
             at: 1 << 40, // after every minute here, so that it says nothing of them
+            confirmed_at: None,
+            file_bytes: 0,
             sha256: String::new(),
             needed_to_read: Vec::new(),
         },
@@ -91,7 +93,7 @@ fn says(minute: u64, piece: Option<(u64, u64)>, committed: u64) -> Says {
 
 /// The row as it is read back from a pack that was written and sealed.
 fn row(s: Says) -> RowAt {
-    let pack = format!("{}.{}.pack", s.minute, s.node);
+    let pack = format!("{}.{}.0000000000000000.pack", s.minute, s.node);
     let mut w = PackWriter::new(Vec::new(), &KEY, &pack, s.minute, s.node, OWN).unwrap();
     let (term, before) = s.term;
     let piece = s.piece.map(|(first, last)| PieceOf {
@@ -114,6 +116,12 @@ fn row(s: Says) -> RowAt {
         of: s.of,
         committed: Some(id(term, s.committed)),
         complete: s.complete,
+        at: Some(1),
+        confirmed_at: s.complete.then_some(1),
+        proving: s
+            .proof
+            .as_ref()
+            .map_or(Proving::NotYet, |_| Proving::Proven),
         proof: s.proof,
         piece,
     })
@@ -202,7 +210,7 @@ fn a_minute_is_the_copy_before_it_and_every_piece_up_to_it() {
     assert!(one.proven && one.minute == 4);
     assert_eq!(
         (one.steps[0].pack.as_str(), one.steps[0].piece),
-        ("4.1.pack", 0)
+        ("4.1.0000000000000000.pack", 0)
     );
 
     // The first copy alone gives every minute too.
@@ -354,7 +362,11 @@ fn an_app_that_moved_to_another_log_is_taken_from_the_one_it_ran_in() {
     rows[2].node = 2;
     for _either_first in 0..2 {
         let b = backups(copies.clone(), rows.clone());
-        let e = further("2.2.pack", "2.1.pack", near(Some(1), None));
+        let e = further(
+            "2.2.0000000000000000.pack",
+            "2.1.0000000000000000.pack",
+            near(Some(1), None),
+        );
         assert_eq!(plan(&b, 2).unwrap_err(), e);
         rows.reverse();
     }
@@ -515,7 +527,11 @@ fn a_minute_another_node_saw_go_on_is_not_named() {
         plan(&backups(good(), rows), 2)
     };
     assert!(left(38).is_ok());
-    let e = further("1.1.pack", "2.2.pack", near(None, Some(3)));
+    let e = further(
+        "1.1.0000000000000000.pack",
+        "2.2.0000000000000000.pack",
+        near(None, Some(3)),
+    );
     assert_eq!(left(37).unwrap_err(), e);
     let e = later(|s| s.of.group = 4).unwrap_err();
     assert_eq!(
@@ -534,7 +550,11 @@ fn a_minute_does_not_end_before_an_earlier_one() {
     ahead.node = 2;
     rows.push(ahead);
     let b = backups(good(), rows.clone());
-    let not_named = further("2.1.pack", "3.2.pack", near(Some(1), None));
+    let not_named = further(
+        "2.1.0000000000000000.pack",
+        "3.2.0000000000000000.pack",
+        near(Some(1), None),
+    );
     assert_eq!(plan(&b, 3).unwrap_err(), not_named);
     assert_eq!(unproven(&b, 3).unwrap_err(), not_named);
 
@@ -545,7 +565,11 @@ fn a_minute_does_not_end_before_an_earlier_one() {
     left.of.group = 6;
     rows.push(left);
     let b = backups(good(), rows);
-    let not_named = further("2.2.pack", "3.1.pack", near(Some(1), None));
+    let not_named = further(
+        "2.2.0000000000000000.pack",
+        "3.1.0000000000000000.pack",
+        near(Some(1), None),
+    );
     assert_eq!(plan(&b, 3).unwrap_err(), not_named);
 }
 
@@ -564,7 +588,11 @@ fn a_minute_does_not_end_after_a_later_one() {
     let near_2 = near(Some(1), None);
     assert_eq!(
         plan(&b, 2).unwrap_err(),
-        further("2.2.pack", "3.1.pack", near_2)
+        further(
+            "2.2.0000000000000000.pack",
+            "3.1.0000000000000000.pack",
+            near_2
+        )
     );
     assert_eq!(plan(&b, 3).unwrap_err().nearest(), Some(near_2));
     assert_eq!(plan(&b, 1).unwrap().end.index, 20);
@@ -596,7 +624,11 @@ fn the_minutes_of_a_move_are_refused_and_those_after_it_are_not() {
     copies.push(second);
     let b = backups(copies, rows.clone());
     assert_eq!(told(&plan(&b, 2).unwrap()).2, 35);
-    let e = further("3.2.pack", "4.3.pack", near(Some(2), Some(5)));
+    let e = further(
+        "3.2.0000000000000000.pack",
+        "4.3.0000000000000000.pack",
+        near(Some(2), Some(5)),
+    );
     assert_eq!(plan(&b, 3).unwrap_err(), e);
     assert_eq!(plan(&b, 4).unwrap_err(), e);
     assert!((5..=9).all(|m| told(&plan(&b, m).unwrap()).2 == 7));
@@ -613,7 +645,11 @@ fn the_minutes_of_a_move_are_refused_and_those_after_it_are_not() {
     let mut second = copy(id(1, 8), Some(proof(8)));
     second.manifest.of.group = 6;
     copies.push(second);
-    let e = further("1.2.pack", "2.1.pack", near(Some(0), Some(5)));
+    let e = further(
+        "1.2.0000000000000000.pack",
+        "2.1.0000000000000000.pack",
+        near(Some(0), Some(5)),
+    );
     assert_eq!(plan(&backups(copies, rows), 2).unwrap_err(), e);
 }
 
@@ -638,7 +674,11 @@ fn a_minute_is_not_of_a_newer_log_while_the_one_before_goes_on() {
         for minute in 2..=4 {
             match plan(&b, minute).unwrap_err() {
                 Refusal::FurtherBefore { file, than, near } => {
-                    assert_eq!((&*file, &*than), ("pieces/2.2.pack", by), "{minute}");
+                    assert_eq!(
+                        (&*file, &*than),
+                        ("pieces/2.2.0000000000000000.pack", by),
+                        "{minute}"
+                    );
                     assert_eq!(
                         near,
                         Near {
@@ -653,10 +693,16 @@ fn a_minute_is_not_of_a_newer_log_while_the_one_before_goes_on() {
         assert_eq!(plan(&b, 1).unwrap().end.index, 20);
         assert_eq!(plan(&b, 5).unwrap().end.index, 6);
     };
-    refused(backups(copies.clone(), rows.clone()), "pieces/4.1.pack");
+    refused(
+        backups(copies.clone(), rows.clone()),
+        "pieces/4.1.0000000000000000.pack",
+    );
     // The last of the old log only named, by a row or by a copy.
     rows[3].complete = false;
-    refused(backups(copies.clone(), rows.clone()), "pieces/4.1.pack");
+    refused(
+        backups(copies.clone(), rows.clone()),
+        "pieces/4.1.0000000000000000.pack",
+    );
     // The node whose clock is behind named that entry before, of the old log.
     let mut early = says(1, None, 40);
     early.node = 2;
@@ -717,7 +763,11 @@ fn a_newer_group_named_without_an_entry_counts_later_too() {
     let b = Backups::new(good(), rows, DIGEST_VERSION);
     let near = near(Some(2), None);
     assert_eq!(plan(&b, 3).unwrap_err(), Refusal::NotNamed(near));
-    let e = further("3.2.pack", "4.1.pack", near);
+    let e = further(
+        "3.2.0000000000000000.pack",
+        "4.1.0000000000000000.pack",
+        near,
+    );
     assert_eq!(plan(&b, 4).unwrap_err(), e);
 }
 
@@ -754,7 +804,10 @@ fn a_plan_says_what_is_at_hand_after_its_end() {
         (all.newest, all.hole_after, all.end_at),
         (4, false, Some(1))
     );
-    assert_eq!(all.at_end, [("1.1.pack".into(), at(20).digest)]);
+    assert_eq!(
+        all.at_end,
+        [("1.1.0000000000000000.pack".into(), at(20).digest)]
+    );
     let mut rows = minutes();
     let _lost = rows.remove(1);
     let p = plan(&backups(good(), rows.clone()), 1).unwrap();
@@ -812,12 +865,12 @@ fn a_pack_set_aside_still_names_the_end() {
     let mut b = backups(good(), rows);
     let of = |b: &Backups| told(&plan(b, 2).unwrap());
     assert_eq!(of(&b), (10, vec![20, 38], 38, vec![10, 20, 35, 38]));
-    b.set_aside("2.2.pack");
+    b.set_aside("2.2.0000000000000000.pack");
     // By the pieces of the other node, whose next one holds the end.
     let expected = (10, vec![20, 35, 40], 38, vec![10, 20, 35, 38]);
     assert_eq!(of(&b), expected);
     assert!(plan(&b, 2).unwrap().at_end.is_empty());
-    b.drop_copy("none", &["2.2.pack".into()]);
+    b.drop_copy("none", &["2.2.0000000000000000.pack".into()]);
     assert_eq!(of(&b), (10, vec![20, 38], 38, vec![10, 20, 35, 38]));
 }
 
@@ -994,6 +1047,11 @@ fn copies_are_as_wrong_as_the_pack_of_their_node_or_state_unless_proven() {
         "says what it says",
         "so too, and later proven",
     ];
-    assert_eq!(backups.as_wrong_as("1.1.pack", 15, 23), wrong);
-    assert!(backups.as_wrong_as("2.1.pack", 15, 23).is_empty());
+    assert_eq!(
+        backups.as_wrong_as("1.1.0000000000000000.pack", 15, 23),
+        wrong
+    );
+    assert!(backups
+        .as_wrong_as("2.1.0000000000000000.pack", 15, 23)
+        .is_empty());
 }

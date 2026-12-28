@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::chain::{Backups, CopyAt, Plan, Refusal, RowAt, Step, Want};
 use super::copy::{self, Copy};
-use super::pack::{Content, History, Pack};
+use super::pack::{Content, History, Pack, PACK_SUFFIX};
 use super::{
     file_name, file_sha256, move_backup, open_file, put_file, read_note, stored_id, tag,
     unproven_id, write_as, BackupError, Manifest, FORMAT,
@@ -28,7 +28,6 @@ use crate::app::AppMachine;
 
 /// Where a backup directory keeps its packs.
 pub const PIECES: &str = "pieces";
-pub(super) const PACK_SUFFIX: &str = ".pack";
 /// How the directory a build works in ends, in [`Build::to`].
 pub(crate) const SCRATCH: &str = ".build";
 const MIB: u64 = 1024 * 1024;

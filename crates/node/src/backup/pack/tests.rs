@@ -6,8 +6,10 @@ use super::*;
 use crate::backup::BackupError;
 
 const KEY: [u8; 32] = [6; 32];
-const NAME: &str = "29720000.1.k3.pack";
+const NAME: &str = "29720000.1.0000000000000000.pack";
 const OWN: &str = "1.0.0";
+const APPLIED: u64 = 1_783_200_000;
+const CONFIRMED: u64 = APPLIED + 30;
 
 fn history(app: &str) -> History {
     History {
@@ -28,7 +30,7 @@ fn end(n: u8) -> End {
         digest_version: 1,
         state_bytes: 10,
         state_rows: 2,
-        at: 1_783_200_000,
+        at: APPLIED,
     }
 }
 
@@ -68,6 +70,9 @@ fn app<'a>(name: &str, committed: u64, piece: Option<PieceOf<'a>>) -> RowOf<'a> 
         of: history(name),
         committed: Some(id(committed)),
         complete: true,
+        at: Some(APPLIED),
+        confirmed_at: Some(CONFIRMED),
+        proving: Proving::NotYet,
         proof: None,
         piece,
     }
@@ -100,6 +105,7 @@ fn pack() -> Vec<u8> {
     };
     w.app(app("a", 40, Some(first))).unwrap();
     let idle = RowOf {
+        proving: Proving::Proven,
         proof: Some(proof()),
         ..app("idle", 20, None)
     };
@@ -108,6 +114,8 @@ fn pack() -> Vec<u8> {
     of_b.end.digest_before = Some(digest(3));
     let behind = RowOf {
         complete: false,
+        confirmed_at: None,
+        proving: Proving::Differ,
         ..app("b", 25, Some(of_b))
     };
     w.app(behind).unwrap();
@@ -169,6 +177,11 @@ fn a_pack_gives_back_what_each_app_wrote_and_names_the_idle_ones() {
         .collect();
     assert_eq!(named, [("a", true), ("idle", true), ("b", false)]);
     assert!(p.rows[1].pieces.is_empty());
+    let times: Vec<_> = (p.rows.iter()).map(|r| (r.at, r.confirmed_at)).collect();
+    let (at, whole) = (Some(APPLIED), Some(CONFIRMED));
+    assert_eq!(times, [(at, whole), (at, whole), (at, None)]);
+    let proving = [Proving::NotYet, Proving::Proven, Proving::Differ];
+    assert!(p.rows.iter().map(|r| r.proving).eq(proving));
     let proofs = [None, Some(proof()), None];
     assert!(p.rows.iter().map(|r| &r.proof).eq(proofs.iter()));
     let first = &p.rows[0].pieces[0];
@@ -266,6 +279,9 @@ fn the_names_in_the_table_are_these() {
         of: TheHistory,
         committed: LogId,
         complete: bool,
+        at: u64,
+        confirmedAt: u64,
+        proving: &'static str,
         proof: TheProof,
         neededToRead: [&'static str; 1],
         pieces: [ThePiece; 1],
@@ -274,6 +290,9 @@ fn the_names_in_the_table_are_these() {
         of: history("a"),
         committed: Some(id(20)),
         complete: true,
+        at: Some(APPLIED),
+        confirmed_at: Some(CONFIRMED),
+        proving: Proving::Proven,
         proof: Some(proof()),
         needed_to_read: vec!["x".into()],
         pieces: vec![Piece {
@@ -298,6 +317,9 @@ fn the_names_in_the_table_are_these() {
         },
         committed: id(20),
         complete: true,
+        at: 1_783_200_000,
+        confirmedAt: 1_783_200_030,
+        proving: "proven",
         proof: TheProof {
             at: proof().at,
             digestVersion: 1,
@@ -327,7 +349,7 @@ fn the_names_in_the_table_are_these() {
     assert_eq!(calimero_cbor::to_vec(&of).unwrap(), the);
     assert_eq!(read::<Row>(&the).unwrap(), of);
     let the = calimero_cbor::to_vec(&TheHead {
-        minute: 1,
+        minute: 29_720_000,
         node: 1,
         merod: "1.0.0",
         neededToRead: ["x"],
@@ -382,7 +404,7 @@ fn a_pack_opens_only_under_its_own_name_and_key() {
 #[test]
 fn many_large_entries_are_read_a_frame_at_a_time() {
     let of = entries(0, 30, 300_000);
-    let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 1, 1, OWN).unwrap();
+    let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
     let largest = entries(32, 32, calimero_log::MAX_ENTRY_BYTES);
     let of = [of, entries(31, 31, 1)].concat();
     let of = [of, largest].concat();
@@ -404,7 +426,7 @@ fn many_large_entries_are_read_a_frame_at_a_time() {
 #[test]
 fn a_piece_with_a_hole_or_no_entry_is_not_written() {
     let write = |before, of: &[Entry]| {
-        let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 1, 1, OWN).unwrap();
+        let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
         w.app(app("a", 99, Some(piece(before, of, &[]))))
     };
     let at = |term, index| entry(term, index, None);
@@ -420,7 +442,7 @@ fn a_piece_with_a_hole_or_no_entry_is_not_written() {
         last: id(5),
         ..piece(None, &of, &[])
     };
-    let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 1, 1, OWN).unwrap();
+    let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
     let e = w.app(app("a", 9, Some(short))).unwrap_err().to_string();
     assert!(e.contains("ends elsewhere"), "{e}");
     let none = write(None, &[]).unwrap_err().to_string();
@@ -433,10 +455,11 @@ fn a_piece_with_a_hole_or_no_entry_is_not_written() {
 fn an_end_that_does_not_fit_is_not_written() {
     let of = entries(0, 5, 1);
     let write = |committed: Option<u64>, complete, with: bool| {
-        let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 1, 1, OWN).unwrap();
+        let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
         w.app(RowOf {
             committed: committed.map(id),
             complete,
+            confirmed_at: complete.then_some(CONFIRMED),
             ..app("a", 0, with.then(|| piece(None, &of, &[])))
         })
         .is_ok()
@@ -467,18 +490,88 @@ fn a_proof_without_voters_is_neither_written_nor_read() {
     let three = vec![some.clone(), some.clone(), some.clone()];
     for voters in [vec![], vec![none.clone()], vec![some.clone(), none], three] {
         let proof = Proof { voters, ..proof() };
-        let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 1, 1, OWN).unwrap();
+        let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
         let idle = RowOf {
             proof: Some(proof.clone()),
             ..app("a", 5, None)
         };
         let e = w.app(idle).unwrap_err().to_string();
-        assert!(e.contains("names no voters"), "{e}");
+        assert!(e.contains("missing or names no voters"), "{e}");
         let bytes = by_hand(&[three_entries()], |from, n| {
             vec![head(&[], 1), row(from, n, |r| r.proof = Some(proof))]
         });
-        refused(&bytes, "a proof without voters");
+        refused(&bytes, "missing or without voters");
     }
+}
+
+/// What a row says of its times and of its proof.
+type Said = (bool, Option<u64>, Option<u64>, Proving);
+
+/// The times of a row and its word on the proof fit the rest of it.
+#[test]
+fn times_or_a_proof_that_do_not_fit_are_neither_written_nor_read() {
+    let of = entries(0, 2, 9);
+    let written = |(complete, at, confirmed_at, proving): Said| {
+        let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
+        w.app(RowOf {
+            complete,
+            at,
+            confirmed_at,
+            proving,
+            ..app("a", 9, Some(piece(None, &of, &[])))
+        })
+    };
+    let read = |(complete, at, confirmed_at, proving): Said| {
+        all(&by_hand(&[three_entries()], |from, n| {
+            let said = |r: &mut Row| {
+                (r.complete, r.at, r.confirmed_at, r.proving) =
+                    (complete, at, confirmed_at, proving);
+            };
+            vec![head(&[], 1), row(from, n, said)]
+        }))
+    };
+    let (at, whole, not_yet) = (Some(APPLIED), Some(CONFIRMED), Proving::NotYet);
+    // An entry may come between the time taken and the answer of where the log ends.
+    let before = Some(APPLIED - 1);
+    for fits in [
+        (true, at, whole, not_yet),
+        (true, at, before, Proving::Differ),
+        (false, at, None, not_yet),
+    ] {
+        written(fits).unwrap();
+        let _frames = read(fits).unwrap();
+    }
+    for (said, not_written, not_read) in [
+        ((true, at, None, not_yet), "times do not fit", "the times"),
+        ((false, at, whole, not_yet), "times do not fit", "the times"),
+        (
+            (true, before, whole, not_yet),
+            "times do not fit",
+            "the times",
+        ),
+        (
+            (false, None, None, not_yet),
+            "times do not fit",
+            "the times",
+        ),
+        (
+            (true, at, whole, Proving::Proven),
+            "a proof is missing",
+            "a proof that is missing",
+        ),
+    ] {
+        let e = written(said).unwrap_err().to_string();
+        assert!(e.contains(not_written), "{said:?}: {e}");
+        let e = read(said).unwrap_err().to_string();
+        assert!(e.contains(not_read), "{said:?}: {e}");
+    }
+    // Without a piece too, a log whose end is known has the time of its last entry.
+    let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
+    let idle = RowOf {
+        at: None,
+        ..app("idle", 9, None)
+    };
+    assert!(w.app(idle).is_err());
 }
 
 /// The log of an app fails after its first frame is written. The pack cannot be finished, as no
@@ -495,7 +588,7 @@ fn an_app_that_fails_does_not_spoil_the_pack_of_the_others() {
             ..piece(None, &[], &[])
         }
     };
-    let begin = || PackWriter::new(Vec::new(), &KEY, NAME, 1, 1, OWN).unwrap();
+    let begin = || PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
     let mut w = begin();
     w.app(app("a", 5, Some(piece(None, &healthy, &[]))))
         .unwrap();
@@ -518,7 +611,7 @@ fn an_app_that_fails_does_not_spoil_the_pack_of_the_others() {
 #[test]
 fn a_full_pack_says_so_and_can_still_be_finished_and_read() {
     let of = entries(0, 0, 1);
-    let begin = || PackWriter::new(Vec::new(), &KEY, NAME, 1, 1, OWN).unwrap();
+    let begin = || PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
     let mut w = begin();
     let mut n = 0;
     while !w.full() {
@@ -568,11 +661,14 @@ pub(crate) fn with_a_later_row(key: &[u8; 32], name: &str, of: History) -> Vec<u
         of,
         committed: None,
         complete: false,
+        at: None,
+        confirmed_at: None,
+        proving: Proving::NotYet,
         proof: None,
         needed_to_read: vec!["x".into()],
         pieces: Vec::new(),
     };
-    let items = [head(&[], 1), calimero_cbor::to_vec(&row).unwrap()];
+    let items = [head_of(name, &[], 1), calimero_cbor::to_vec(&row).unwrap()];
     out.frame(TABLE, &context, &list(&items)).unwrap();
     out.finish(&context, Some(at)).unwrap()
 }
@@ -586,9 +682,14 @@ fn list(items: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn head(needed: &[&str], apps: u64) -> Vec<u8> {
+    head_of(NAME, needed, apps)
+}
+
+fn head_of(name: &str, needed: &[&str], apps: u64) -> Vec<u8> {
+    let (minute, node) = parse_name(name).unwrap();
     let head = Head {
-        minute: 1,
-        node: 1,
+        minute,
+        node,
         merod: OWN.into(),
         needed_to_read: needed.iter().map(|n| (*n).to_owned()).collect(),
         apps,
@@ -601,6 +702,9 @@ fn row(from: FrameAt, frames: u64, edit: impl FnOnce(&mut Row)) -> Vec<u8> {
         of: history("a"),
         committed: Some(id(9)),
         complete: true,
+        at: Some(APPLIED),
+        confirmed_at: Some(CONFIRMED),
+        proving: Proving::NotYet,
         proof: None,
         needed_to_read: Vec::new(),
         pieces: vec![Piece {
@@ -655,14 +759,14 @@ fn what_a_later_release_adds_is_passed_over_unless_the_pack_needs_it() {
         unheard_of: u64,
     }
     let later = Later {
-        minute: 1,
+        minute: 29_720_000,
         node: 1,
         merod: OWN,
         apps: 0,
         unheard_of: 7,
     };
     let bytes = by_hand(&[], |_, _| vec![calimero_cbor::to_vec(&later).unwrap()]);
-    assert_eq!(open(&bytes).unwrap().head.minute, 1);
+    assert_eq!(open(&bytes).unwrap().head.minute, 29_720_000);
 }
 
 #[test]
@@ -879,4 +983,62 @@ fn an_app_that_needs_a_later_release_is_refused_alone() {
     });
     let e = open(&bytes).err().unwrap().to_string();
     assert!(e.contains("contradicts itself"), "{e}");
+}
+
+#[test]
+fn a_pack_has_a_name_of_its_own_that_says_its_minute_and_node() {
+    let (one, other) = (new_name(9, 2).unwrap(), new_name(9, 2).unwrap());
+    assert_ne!(one, other, "no name is used twice");
+    assert_eq!(parse_name(&one), Some((9, 2)));
+    let random = one.split('.').nth(2).unwrap();
+    for no_pack in [
+        "9.2.pack".to_owned(),
+        format!("9.2.{}.pack", &random[1..]),
+        format!("9.2.{}G.pack", &random[1..]),
+        format!("09.2.{random}.pack"),
+        format!("9.+2.{random}.pack"),
+        format!("9.2.{random}.x.pack"),
+        format!("9.2.{random}"),
+    ] {
+        assert_eq!(parse_name(&no_pack), None, "{no_pack}");
+    }
+    let begin = |name: &str| PackWriter::new(Vec::new(), &KEY, name, 9, 2, OWN);
+    assert!(begin(&one).is_ok());
+    for not_its_own in [
+        "9.2.pack".to_owned(),
+        new_name(8, 2).unwrap(),
+        new_name(9, 1).unwrap(),
+    ] {
+        assert!(begin(&not_its_own).is_err(), "{not_its_own}");
+    }
+}
+
+/// Whoever wrote it: the reader takes a pack only under such a name.
+#[test]
+fn a_pack_under_another_kind_of_name_is_refused() {
+    let head = |minute| Head {
+        minute,
+        node: 1,
+        merod: OWN.into(),
+        needed_to_read: Vec::new(),
+        apps: 0,
+    };
+    let opened = |name: &str, minute| {
+        let mut out =
+            FrameSink::new(Vec::new(), &KEY, (PACK_FORMAT, PACK), MAX_FRAME_BYTES).unwrap();
+        let (at, context) = (out.at(), of_table(name));
+        let mut list = ListFrames::default();
+        assert!(list
+            .push(&calimero_cbor::to_vec(&head(minute)).unwrap())
+            .unwrap()
+            .is_none());
+        out.frame(TABLE, &context, &list.end().unwrap()).unwrap();
+        let bytes = out.finish(&context, Some(at)).unwrap();
+        Pack::open(Cursor::new(bytes), &KEY, name, OWN).map(|_| ())
+    };
+    opened(NAME, 29_720_000).unwrap();
+    for (name, minute) in [("29720000.1.pack", 29_720_000), (NAME, 1)] {
+        let e = opened(name, minute).unwrap_err().to_string();
+        assert!(e.contains("not a pack's"), "{e}");
+    }
 }

@@ -15,7 +15,7 @@ use calimero_log::{DigestAt, NodeId, Replay, StateDigest, DIGEST_VERSION};
 use calimero_node::app::AppMachine;
 use calimero_node::backup::build::PIECES;
 use calimero_node::backup::copy::{self, Copy, CopyManifest};
-use calimero_node::backup::pack::{End, History, PackWriter, PieceOf, Proof, RowOf};
+use calimero_node::backup::pack::{End, History, PackWriter, PieceOf, Proof, Proving, RowOf};
 use calimero_node::testing;
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -195,6 +195,8 @@ impl Log {
             state_bytes: 0,
             state_rows: 0,
             at: 1,
+            confirmed_at: None,
+            file_bytes: 0,
             sha256: String::new(),
             needed_to_read: Vec::new(),
         };
@@ -215,7 +217,7 @@ impl Log {
     fn pack(&self, dir: &Path, minute: u64, (from, to): (u64, u64), says: Says) {
         let id = |index: u64| self.entries[Self::n(index)].log_id;
         let digest = |index: u64| self.digests[Self::n(index)];
-        let name = format!("{minute}.1.pack");
+        let name = format!("{minute}.1.0000000000000000.pack");
         let merod = says.merod.unwrap_or(calimero_node::RELEASE_VERSION);
         let mut out = PackWriter::new(Vec::new(), &self.key, &name, minute, 1, merod).unwrap();
         let entries = self.entries[Self::n(from)..=Self::n(to)].iter().cloned();
@@ -239,6 +241,13 @@ impl Log {
             of: self.of.clone(),
             committed: Some(id(to)),
             complete: true,
+            at: Some(minute * 60 + 59),
+            confirmed_at: Some(minute * 60 + 59),
+            proving: if says.unproven {
+                Proving::NotYet
+            } else {
+                Proving::Proven
+            },
             proof: (!says.unproven).then(|| self.proof(to)),
             piece: (!says.without).then_some(piece),
         })
@@ -452,9 +461,13 @@ async fn a_minute_that_is_not_to_be_had_is_refused_with_the_nearest() {
     refused(minute(SECOND), 409, "OTHER_DIGEST_VERSION", only()).await;
     w.second(&dir, without(|s| s.merod = Some("99.0.0")));
     refused(minute(SECOND), 409, "BACKUP_FROM_NEWER_RELEASE", only()).await;
-    std::fs::write(dir.join(PIECES).join("11.1.pack"), "x").unwrap();
+    std::fs::write(dir.join(PIECES).join("11.1.0000000000000000.pack"), "x").unwrap();
     let e = build(&ops, &w.app, minute(SECOND)).await.unwrap_err();
-    assert!(e.to_string().contains("pieces/11.1.pack: "), "{e}");
+    assert!(
+        e.to_string()
+            .contains("pieces/11.1.0000000000000000.pack: "),
+        "{e}"
+    );
 
     // Before anything is looked for.
     let e = build(&ops, "none", minute(FIRST)).await.unwrap_err();
@@ -640,7 +653,9 @@ async fn a_build_whose_end_is_not_written_down_did_not_stop() {
 async fn a_node_that_stops_ends_a_build_that_reads_and_not_one_that_writes_its_file() {
     let mut w = backed_up(1).await;
     // A pack whose bytes do not come: the build waits in reading it.
-    let pipe = backups(&w.c, 0).join(PIECES).join("12.1.pack");
+    let pipe = backups(&w.c, 0)
+        .join(PIECES)
+        .join("12.1.0000000000000000.pack");
     let made = std::process::Command::new("mkfifo").arg(&pipe).status();
     assert!(made.unwrap().success());
     let ask = |ops: Client, app: String| {
