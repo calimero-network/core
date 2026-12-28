@@ -283,6 +283,8 @@ pub(crate) struct Probes {
     pub caller_hold: std::sync::Mutex<Option<Hold>>,
     /// Holds the next call this node runs, once it caught up and before it judges the caller.
     pub judge_hold: std::sync::Mutex<Option<Hold>>,
+    /// Where a test stops the next logged call, after its last check and before its proposal.
+    pub propose_hold: std::sync::Mutex<Option<Hold>>,
     /// While set, a development (mock) job node is held to the scratch rule a TDX one is.
     pub strict_job_scratch: std::sync::atomic::AtomicBool,
     /// Organizations this node reads from their tenant group's leader although it holds a
@@ -390,6 +392,7 @@ impl Default for Probes {
             deletion_hold: std::sync::Mutex::new(None),
             caller_hold: std::sync::Mutex::new(None),
             judge_hold: std::sync::Mutex::new(None),
+            propose_hold: std::sync::Mutex::new(None),
             strict_job_scratch: std::sync::atomic::AtomicBool::new(false),
             orgs_read_remotely: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         }
