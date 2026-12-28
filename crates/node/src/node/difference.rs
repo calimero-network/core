@@ -17,12 +17,13 @@
 //! Spec: [State digests](https://calimero-network.github.io/core/protocol/replication/#state-digests)
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering::Relaxed;
 
 use calimero_log::{Comparison, Digests, GroupId, NodeId, StateDigest};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error};
 
-use super::digests::{Compared, DigestsAnswer, DigestsAsk, DIGEST_GROUPS_PER_ASK};
+use super::digests::{Compared, DIGEST_GROUPS_PER_ASK};
 use super::Node;
 use crate::system::{DifferenceDecision, MAX_DIFFERING_NODES};
 
@@ -50,6 +51,12 @@ pub struct Side {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct DifferencesTold {
     pub groups: BTreeMap<GroupId, Difference>,
+}
+
+/// What a comparison reads of the answer to `POST /internal/digests`.
+#[derive(Debug, Deserialize)]
+struct LatestDigests {
+    groups: BTreeMap<GroupId, Digests>,
 }
 
 impl DifferencesTold {
@@ -126,18 +133,25 @@ impl Difference {
 
 /// The differences this node stored, by app group ([`ROW`]).
 #[derive(Debug, Default)]
-pub(crate) struct Differences(std::sync::Mutex<BTreeMap<GroupId, Difference>>);
+pub(crate) struct Differences {
+    kept: std::sync::Mutex<BTreeMap<GroupId, Difference>>,
+    /// Whether the disk did not take `kept` as it is: the next pass writes it again.
+    unsaved: std::sync::atomic::AtomicBool,
+}
 
 impl Differences {
     /// Those `engine`'s store holds.
     pub(crate) fn load(engine: &calimero_log::Engine) -> eyre::Result<Self> {
         let rows = engine.get_node_meta(ROW)?.unwrap_or_default();
-        Ok(Self(std::sync::Mutex::new(rows)))
+        Ok(Self {
+            kept: std::sync::Mutex::new(rows),
+            ..Self::default()
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<GroupId, Difference>> {
         // Each change is one insert or retain, so a holder that panicked left it whole.
-        self.0
+        self.kept
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -191,7 +205,6 @@ impl Node {
                 let _decided = kept.insert(group, noted);
             }
         }
-        // Written at each note, so one the disk did not take is written with the next.
         self.save_differences(&kept);
     }
 
@@ -249,14 +262,13 @@ impl Node {
     ) -> BTreeMap<GroupId, Difference> {
         let groups: Vec<GroupId> = groups.collect();
         let me = self.config.node_id;
-        let ours = self.digests_for(me, &groups).groups;
+        let here = |g: &GroupId| Some((*g, self.group_digests(*g)?.1?));
+        let ours: BTreeMap<GroupId, Digests> = groups.iter().filter_map(here).collect();
         let asks = self.members_of(&groups).into_iter().map(|(peer, groups)| {
             let asked = groups
                 .chunks(DIGEST_GROUPS_PER_ASK)
-                .map(|chunk| DigestsAsk {
-                    groups: chunk.to_vec(),
-                });
-            let asked: Vec<DigestsAsk> = asked.collect();
+                .map(|chunk| serde_json::json!({ "groups": chunk }));
+            let asked: Vec<serde_json::Value> = asked.collect();
             async move { (peer, self.ask_each(peer, "internal/digests", &asked).await) }
         });
         let answers = futures_util::future::join_all(asks).await;
@@ -269,7 +281,7 @@ impl Node {
         }
         for (peer, answers) in answers {
             for answer in answers {
-                let Ok(answer) = serde_json::from_value::<DigestsAnswer>(answer) else {
+                let Ok(answer) = serde_json::from_value::<LatestDigests>(answer) else {
                     continue;
                 };
                 for (group, digests) in answer.groups {
@@ -357,21 +369,33 @@ impl Node {
         }
     }
 
-    /// Let go of the differences a decision covers and those of groups no replica of is here.
+    /// Let go of the differences a decision covers and those of groups no replica of is here, and
+    /// write again what the disk did not take.
     fn drop_settled_differences(&self) {
         let mut kept = self.differences.lock();
         let held = kept.len();
         kept.retain(|group, d| self.stands(*group, d));
-        if kept.len() < held {
+        if kept.len() < held || self.differences.unsaved.load(Relaxed) {
             self.save_differences(&kept);
         }
     }
 
     fn save_differences(&self, kept: &BTreeMap<GroupId, Difference>) {
-        if let Err(e) = self.disk().put_node_meta(ROW, kept) {
+        let written = self.put_differences(kept);
+        self.differences.unsaved.store(written.is_err(), Relaxed);
+        if let Err(e) = written {
             error!(error = %e, "the differences between replicas could not be stored: \
                 a restart before the next comparison forgets them");
         }
+    }
+
+    fn put_differences(&self, kept: &BTreeMap<GroupId, Difference>) -> eyre::Result<()> {
+        #[cfg(feature = "testing")]
+        eyre::ensure!(
+            !crate::testing::differences_fail(&self.config.data_dir),
+            "the test fails this write"
+        );
+        self.disk().put_node_meta(ROW, kept)
     }
 }
 

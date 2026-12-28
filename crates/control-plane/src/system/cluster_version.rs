@@ -170,6 +170,7 @@ pub enum Feature {
     SessionMoves,
     /// The operator's decision on a difference between an app's replicas (`DecideDifference`): an
     /// older node would keep no decision, and its operator would be told of the difference again.
+    /// And the id each founding draws (`SystemState::founding_id`): an older node would not name its logs by it.
     ProvenHistory,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
