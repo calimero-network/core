@@ -443,7 +443,7 @@ class BackupPieces(DeepCase):
     name = "ops-backup-pieces"
     group = "backup-uploads"
     area = "Ops"
-    since = "1.0.0-rc.48"
+    since = "1.0.0-rc.49"
     seeds = "an app with a row, then the state file of a program that copies the backups away"
     verifies = ("the node that backs the app up writes its log entries into a pack, tells the piece and a full copy "
                 "in `GET /ops/status`, and goes on with new pieces after a write")
@@ -973,7 +973,7 @@ DIFFERING = "calimero_apps_differing"
 class DigestDifference(DeepCase):
     name = "digest-difference"
     area = "Ops"
-    since = "1.0.0-rc.48"
+    since = "1.0.0-rc.49"
     seeds = "an app with data on three nodes, whose replicas agree"
     verifies = ("no node reports a difference between the app's replicas (`GET /ops/differences`, "
                 "`calimero_apps_differing`); the operator's decision on one (`POST /ops/apps/{app}/digest-difference`) is "
