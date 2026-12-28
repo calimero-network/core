@@ -5593,8 +5593,8 @@ export interface components {
             groups: number;
             /** Format: int64 */
             good: number;
-            pieces?: boolean;
-            piecesFault?: string | null;
+            pieces: boolean;
+            piecesFault: string | null;
         };
         /** @description The log index an app's replicas had different states at, and the nodes that agreed with each other there with their state digest (hex), the largest side first. */
         AppDifference: {

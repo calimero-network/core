@@ -8,7 +8,6 @@ from ..types import UNSET, Unset
 
 from typing import cast
 from typing import cast, Union
-from typing import Union
 
 if TYPE_CHECKING:
     from ..models.backups_status_key_copy_type_0 import BackupsStatusKeyCopyType0
@@ -33,16 +32,16 @@ class BackupsStatus:
             key_copy (Union['BackupsStatusKeyCopyType0', None]):
             groups (int):
             good (int):
-            pieces (Union[Unset, bool]):
-            pieces_fault (Union[None, Unset, str]):
+            pieces (bool):
+            pieces_fault (Union[None, str]):
     """
 
     checked_at: Union[None, int]
     key_copy: Union["BackupsStatusKeyCopyType0", None]
     groups: int
     good: int
-    pieces: Union[Unset, bool] = UNSET
-    pieces_fault: Union[None, Unset, str] = UNSET
+    pieces: bool
+    pieces_fault: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -63,11 +62,8 @@ class BackupsStatus:
 
         pieces = self.pieces
 
-        pieces_fault: Union[None, Unset, str]
-        if isinstance(self.pieces_fault, Unset):
-            pieces_fault = UNSET
-        else:
-            pieces_fault = self.pieces_fault
+        pieces_fault: Union[None, str]
+        pieces_fault = self.pieces_fault
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -77,12 +73,10 @@ class BackupsStatus:
                 "keyCopy": key_copy,
                 "groups": groups,
                 "good": good,
+                "pieces": pieces,
+                "piecesFault": pieces_fault,
             }
         )
-        if pieces is not UNSET:
-            field_dict["pieces"] = pieces
-        if pieces_fault is not UNSET:
-            field_dict["piecesFault"] = pieces_fault
 
         return field_dict
 
@@ -118,16 +112,14 @@ class BackupsStatus:
 
         good = d.pop("good")
 
-        pieces = d.pop("pieces", UNSET)
+        pieces = d.pop("pieces")
 
-        def _parse_pieces_fault(data: object) -> Union[None, Unset, str]:
+        def _parse_pieces_fault(data: object) -> Union[None, str]:
             if data is None:
                 return data
-            if isinstance(data, Unset):
-                return data
-            return cast(Union[None, Unset, str], data)
+            return cast(Union[None, str], data)
 
-        pieces_fault = _parse_pieces_fault(d.pop("piecesFault", UNSET))
+        pieces_fault = _parse_pieces_fault(d.pop("piecesFault"))
 
         backups_status = cls(
             checked_at=checked_at,

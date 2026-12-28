@@ -1664,15 +1664,9 @@ pub struct BackupsStatus {
     pub key_copy: Option<BackupsStatusKeyCopy>,
     pub groups: u64,
     pub good: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pieces: Option<bool>,
+    pub pieces: bool,
     #[serde(rename = "piecesFault")]
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub pieces_fault: Option<Option<String>>,
+    pub pieces_fault: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

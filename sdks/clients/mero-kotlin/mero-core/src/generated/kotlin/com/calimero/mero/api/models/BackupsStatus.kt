@@ -56,10 +56,10 @@ data class BackupsStatus (
     val good: kotlin.Long,
 
     @SerialName(value = "pieces")
-    val pieces: kotlin.Boolean? = null,
+    val pieces: kotlin.Boolean,
 
     @SerialName(value = "piecesFault")
-    val piecesFault: kotlin.String? = null
+    val piecesFault: kotlin.String?
 
 ) {
 
