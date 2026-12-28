@@ -1094,7 +1094,10 @@ async fn a_held_log_is_counted_ahead_of_its_turn_and_cut_at_its_limit() {
     until("the hold is broken", || held(1).is_none()).await;
     let reasons = group.holds_broken();
     assert_eq!(reasons, [("snapshot", 0), ("follower", 0), ("backup", 1)]);
-    let kept = held(group.metrics().purged.unwrap().index).unwrap();
+    // The metrics tell of a cut a moment after it.
+    let kept = || held(group.metrics().purged.unwrap().index);
+    until("the cut is told", || kept().is_some()).await;
+    let kept = kept().unwrap();
     assert!((95..=105).contains(&kept), "half of them: {kept}");
     drop(turn);
     engine.shutdown().await;
