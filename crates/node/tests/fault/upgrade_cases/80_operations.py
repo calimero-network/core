@@ -437,15 +437,14 @@ class StateOfAMinute(DeepCase):
 class BackupPieces(DeepCase):
     name = "ops-backup-pieces"
     area = "Ops"
-    since = "1.0.8"
+    since = "1.0.0-rc.48"
     seeds = "an app with a row, then the state file of a program that copies the backups away"
     verifies = ("the node that backs the app up writes its log entries into a pack, tells the piece and a full copy "
                 "in `GET /ops/status`, and goes on with new pieces after a write")
 
     def populate(self, w):
-        state = Path(w.fleet.workdir) / "uploaded.json"
-        state.write_text(json.dumps({"format": 1, "url": "https://manager.test",
-                                     "answeredAt": int(time.time()), "done": {}}))
+        w.fleet.upload_state.write_text(json.dumps({"format": 1, "url": "https://manager.test",
+                                                   "answeredAt": int(time.time()), "done": {}}))
         s = {"app": person(w, "bertil").deploy(kv_wasm(w, self.since), "backup-pieces"), "writes": 0}
         self._write(w, s)
         self.check(w, s)
