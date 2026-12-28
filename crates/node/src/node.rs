@@ -55,7 +55,7 @@ pub(crate) mod restore;
 mod restore_points;
 pub use auto_updates::{AUTO_UPDATE_EVERY, AUTO_UPDATE_RETRY_MAX_SECS, MAX_AUTO_UPDATES_PER_PASS};
 pub use backup_files::SEGMENT_COPY_PER_PASS;
-pub(crate) use restore_points::{FilesState, NEVER_STARTED};
+pub(crate) use restore_points::{FilesState, NAMED_POINT_FOR, NEVER_STARTED};
 pub use restore_points::{
     AUTO_RESTORE_POINT_WAIT, KEPT_STATES_DIR, KEPT_STATE_FOR, MAX_RESTORE_POINTS_PER_APP,
     RESTORE_POINTS_DIR, RESTORE_POINT_SWEEP_EVERY, RESTORE_POINT_WAIT,
@@ -9121,6 +9121,8 @@ impl Node {
                 conflict: false,
             });
         }
+        let restore_point = (req.args.get("restorePoint"))
+            .and_then(|point| serde_json::from_value(point.clone()).ok());
         let strict = true;
         let judged_on = match req
             .args
@@ -9146,6 +9148,7 @@ impl Node {
             compute_bundle.as_deref(),
             migrate.as_deref(),
             judged_on.as_ref(),
+            restore_point,
         )
         .await
     }

@@ -1596,6 +1596,7 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         .and_then(|r| state.packages.records.get(&r.package))
         .map(|p| p.signer_id.clone());
     let keeps_point = state.cluster_brings(super::cluster_version::Feature::WholeUndos);
+    let judges_file = state.cluster_brings(super::cluster_version::Feature::NamedRestorePoints);
     let unit = (state.unit_of_member(run.as_deref(), &app_id)).filter(|_| keeps_point);
     if let Some(app) = state.apps.records.get_mut(&app_id) {
         let recorded =
@@ -1628,6 +1629,8 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         // without one, the app keeps none (an undo would skip this upgrade). Recorded a second
         // time, as through two nodes at once, the upgrade keeps the one it has.
         if !(keeps_point && recorded) {
+            // A file of an app whose record names the code already is of the code before that.
+            let same_code = app.bundle == bundle && app.compute_bundle == compute_bundle;
             let point = restore_point.map(|taken| crate::types::RestorePoint {
                 from_bundle: app.bundle.clone(),
                 from_compute: app.compute_bundle.clone(),
@@ -1637,7 +1640,7 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
                 at,
                 by,
                 run: run.clone(),
-                file: taken.file,
+                file: taken.file.filter(|_| !(judges_file && same_code)),
                 undone_at: None,
             });
             app.set_restore_point(point, unit);
