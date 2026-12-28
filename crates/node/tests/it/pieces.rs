@@ -5,14 +5,14 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use calimero_client::Client;
+use calimero_client::{Client, Error};
 use calimero_log::StateDigest;
 use calimero_node::backup::build::{Asked, Build, BuildError, Builds, Built, Room};
 use calimero_node::backup::chain::Want;
 use calimero_node::backup::copy::{self, Copy, CopyManifest};
-use calimero_node::backup::pack::{Content, Pack, Proving, Row};
+use calimero_node::backup::pack::{Content, Doubt, History, Pack, Proving, Row};
 use calimero_node::backup::GroupBackup;
 use calimero_node::node::pieces::{CopyReason, Step};
 use calimero_node::system::cluster_version::Feature;
@@ -369,6 +369,17 @@ fn build_as(
     minute: u64,
     unproven: bool,
 ) -> Result<(Built, Rows), BuildError> {
+    build_knowing(node, app, minute, unproven, &node.doubts_of(app))
+}
+
+/// [`build_as`], with `known` of differences beside what the files say.
+fn build_knowing(
+    node: &Node,
+    app: &str,
+    minute: u64,
+    unproven: bool,
+    known: &[(History, Doubt)],
+) -> Result<(Built, Rows), BuildError> {
     let to = tempfile::tempdir().unwrap();
     let want = Want {
         minute,
@@ -390,6 +401,8 @@ fn build_as(
         node: node.config.node_id,
         to: to.path(),
         stopping: &CancellationToken::new(),
+        until: Instant::now() + EVENTUALLY,
+        known,
     }
     .run(&Builds::default().start(asked).unwrap(), Room::default())?;
     let key = node.cluster_key();
@@ -784,6 +797,74 @@ async fn decide(w: &World, node: &Arc<Node>) {
     });
     let path = format!("ops/apps/{}/digest-difference", w.app);
     let _decided = ops_signed(&ops, &path, body).await.unwrap();
+}
+
+/// The code a request for the app's state in `minute` ends with, `None` once it is built.
+async fn asked(w: &World, node: &Arc<Node>, minute: u64) -> Option<String> {
+    let ops = ops_of(w, node).await;
+    let built = ops.ops().build(&w.app, minute, None, None).await;
+    match built {
+        Ok(b) => {
+            assert!(wire(b)["proven"] == json!(true), "built, and not as proven");
+            None
+        }
+        Err(Error::Api { code, .. }) => Some(code),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// A difference found after its copy was proven takes that proof away, first by root's log alone
+/// and then by the packs alone, until it is decided and the state proven anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_late_difference_takes_the_proof_of_an_earlier_state_away() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let code = |built: Result<_, BuildError>| built.err().map(|e| e.code().to_owned());
+    // A cluster founded from the files alone has no root to ask.
+    let by_files = || code(build_knowing(&node, &w.app, START, false, &[]));
+    w.write(1).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START).await;
+    pass(&node, START + 1).await.unwrap();
+    let refused = Some("NOT_PROVEN".to_owned());
+    assert_eq!((asked(&w, &node, START).await, by_files()), (None, None));
+
+    differ(&w, &node, 1, 0).await;
+    assert_eq!(by_files(), None, "no pack says it yet");
+    assert_eq!(asked(&w, &node, START).await, refused);
+    pass(&node, START + 2).await.unwrap();
+    assert_eq!(by_files(), refused);
+
+    decide(&w, &node).await;
+    assert_eq!(asked(&w, &node, START).await, refused, "proven before it");
+    pass(&node, START + 3).await.unwrap();
+    assert_eq!((asked(&w, &node, START).await, by_files()), (None, None));
+}
+
+/// A build on the node that found a difference counts it before root's log has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_difference_only_this_node_knows_counts_against_its_apps_log() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START).await;
+    pass(&node, START + 1).await.unwrap();
+    let code = || {
+        let built = build(&node, &w.app, START);
+        built.err().map(|e| e.code().to_owned())
+    };
+    assert_eq!(code(), None);
+    node.set_system_outage(true);
+    let digests = [
+        (1, StateDigest::default()),
+        (2, StateDigest::of_row(b"k", b"v")),
+    ];
+    let group = node.hosted(&w.app).unwrap().id();
+    node.note_difference(group, 1, &digests.into());
+    assert_eq!(code().as_deref(), Some("NOT_PROVEN"));
+    assert_eq!(node.doubts_of("another"), []);
+    node.set_system_outage(false);
 }
 
 /// ... also of one only root's log tells of, and no answer from before the decision counts after it.

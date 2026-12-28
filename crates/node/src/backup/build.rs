@@ -8,23 +8,25 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use calimero_log::machine::replay::REPLAY_MEMORY;
 use calimero_log::store::{MemoryBudget, Sealer};
 use calimero_log::types::{Entry, LogId};
-use calimero_log::{DigestAt, Replay, ReplayError, StateDigest, DIGEST_VERSION};
+use calimero_log::{DigestAt, NodeId, Replay, ReplayError, StateDigest, DIGEST_VERSION};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use super::chain::{Backups, CopyAt, Plan, Refusal, RowAt, Step, Want};
 use super::copy::{self, Copy};
-use super::pack::{Content, History, Pack, PACK_SUFFIX};
+use super::pack::{self, Content, History, Pack, PACK_SUFFIX};
 use super::{
     file_name, file_sha256, move_backup, open_file, put_file, read_note, stored_id, tag,
     unproven_id, write_as, BackupError, Manifest, FORMAT,
 };
 use crate::app::AppMachine;
+use crate::log_safe;
 
 /// Where a backup directory keeps its packs.
 pub const PIECES: &str = "pieces";
@@ -40,6 +42,13 @@ const BESIDE: u64 = 200 * MIB;
 /// The caches a replay is tried with, largest first.
 const CACHES: [u64; 3] = [256 * MIB, 128 * MIB, 64 * MIB];
 const NAMED: usize = 20; // files an answer names, of those not used
+/// How long a build may take: no other begins on the node meanwhile.
+pub(crate) const MAX_BUILD_TIME: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// The directory a build of `app` works in.
+pub(crate) fn scratch_of(app: &str) -> String {
+    format!(".{app}{SCRATCH}")
+}
 
 /// Why nothing was built. Nothing was changed either, and nothing is left behind.
 #[derive(Debug, thiserror::Error)]
@@ -82,7 +91,16 @@ pub enum BuildError {
     },
     #[error("the node stopped before the state was built; ask for it again once it runs")]
     Stopping,
-    #[error("{0:#}")]
+    #[error(
+        "the state was not built within {} hours; build it on a faster node, or a minute sooner after \
+         a full copy",
+        MAX_BUILD_TIME.as_secs() / 3600
+    )]
+    TooLong,
+    #[error("a state is not built into the backup directory it is built from")]
+    Inside,
+    /// Its words may name a path on this node.
+    #[error("this node failed while the state was built: {}", log_safe::kind(.0.as_ref()))]
     Other(#[from] eyre::Report),
 }
 
@@ -96,7 +114,8 @@ impl BuildError {
             Self::Newer { .. } => "BACKUP_FROM_NEWER_RELEASE",
             Self::NoOther { .. } | Self::NotTheState { .. } => "BAD_BACKUP",
             Self::Stopping => "NODE_STOPPING",
-            Self::Other(_) => "INTERNAL",
+            Self::TooLong => "BUILD_TOO_LONG",
+            Self::Inside | Self::Other(_) => "INTERNAL",
         }
     }
 
@@ -110,19 +129,21 @@ impl BuildError {
             | Self::TooLarge { .. }
             | Self::NotTheState { .. }
             | Self::Stopping
+            | Self::TooLong
+            | Self::Inside
             | Self::Other(_) => None,
         }
     }
 
     /// The same, naming the files that were not used.
-    fn naming(mut self, files: Vec<Unread>) -> Self {
+    fn naming(mut self, files: Unreads) -> Self {
         match &mut self {
             Self::TooLarge { unread, .. }
             | Self::Refused { unread, .. }
             | Self::Newer { unread, .. }
             | Self::NoOther { unread, .. }
-            | Self::NotTheState { unread, .. } => *unread = files.into(),
-            Self::Busy(_) | Self::Stopping | Self::Other(_) => {}
+            | Self::NotTheState { unread, .. } => *unread = files,
+            Self::Busy(_) | Self::Stopping | Self::TooLong | Self::Inside | Self::Other(_) => {}
         }
         self
     }
@@ -134,7 +155,7 @@ pub struct Unread {
     pub file: String,
     pub why: String,
     newer: bool,
-    /// Only while the state was built: it may say that the state is wrong.
+    /// Only while the state was built, or a whole directory: more than the file itself is in doubt.
     found: bool,
 }
 
@@ -146,12 +167,15 @@ pub struct Unreads {
     pub more: usize,
 }
 
-impl From<Vec<Unread>> for Unreads {
-    fn from(mut files: Vec<Unread>) -> Self {
-        files.sort_by_key(|u| (!u.found, !u.newer, u.file.starts_with(PIECES)));
-        let more = files.len().saturating_sub(NAMED);
-        files.truncate(NAMED);
-        Self { files, more }
+impl Unreads {
+    /// Takes `file`, and lets go of the one that matters least once there are too many.
+    fn push(&mut self, file: Unread) {
+        self.files.push(file);
+        (self.files).sort_by_key(|u| (!u.found, !u.newer, u.file.starts_with(PIECES)));
+        if self.files.len() > NAMED {
+            self.files.truncate(NAMED);
+            self.more += 1;
+        }
     }
 }
 
@@ -186,6 +210,12 @@ fn unread(file: String, why: &eyre::Report) -> Unread {
     }
 }
 
+/// The directory `file` that does not list, as when a file lies where it belongs.
+fn unlisted(file: &str, why: &std::io::Error) -> Unread {
+    let why = format!("its files cannot be listed: {}", why.kind());
+    found(file.to_owned(), why)
+}
+
 fn not_the_state(index: u64, what: &'static str) -> BuildError {
     BuildError::NotTheState {
         index,
@@ -193,10 +223,6 @@ fn not_the_state(index: u64, what: &'static str) -> BuildError {
         others: String::new(),
         unread: Unreads::default(),
     }
-}
-
-fn own_store(e: eyre::Report) -> BuildError {
-    BuildError::Other(e.wrap_err("this node's own store failed while the state was built"))
 }
 
 /// The state that is being built.
@@ -277,16 +303,17 @@ pub(crate) fn last<T: DeserializeOwned>(
     Ok(Some(serde_json::from_slice(&plain)?))
 }
 
-/// A backup file, which reads no further once the node stops.
+/// A backup file, which reads no further once the node stops or the build's time is over.
 struct Stops<'a> {
     file: std::fs::File,
     stopping: &'a CancellationToken,
+    until: Instant,
 }
 
 impl Read for Stops<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.stopping.is_cancelled() {
-            return Err(std::io::Error::other("the node is stopping"));
+        if self.stopping.is_cancelled() || Instant::now() >= self.until {
+            return Err(std::io::Error::other("the build has ended"));
         }
         self.file.read(buf)
     }
@@ -318,7 +345,16 @@ pub struct Build<'a> {
     /// A directory of its own, outside `dir`: what is built is no backup of the cluster's.
     pub to: &'a Path,
     pub stopping: &'a CancellationToken,
+    /// When it is given up: [`MAX_BUILD_TIME`] after it began.
+    pub until: Instant,
+    /// What the cluster itself knows of differences between the app's replicas.
+    pub known: &'a [(History, pack::Doubt)],
 }
+
+/// The backup files of an app that were found, and those not to be used.
+pub(crate) type AtHand = (Backups, Unreads);
+/// The pieces read to their end: of a pack, the number of a row and of a piece of it.
+type Whole = BTreeSet<(String, usize, usize)>;
 
 /// A state that was built.
 #[derive(Clone, Debug)]
@@ -336,6 +372,9 @@ pub struct Built {
     /// The newest minute at hand, and whether later pieces are that none goes on to from `end`.
     pub newest: u64,
     pub hole_after: bool,
+    /// The nodes whose packs of the minute were at hand, and the voters its proof names.
+    pub packs_of: BTreeSet<NodeId>,
+    pub voters: BTreeSet<NodeId>,
     /// Its file below [`Build::to`], as `{app}/{name}`, and that file's SHA-256.
     pub name: String,
     pub sha256: String,
@@ -409,6 +448,16 @@ struct Wrong {
     from: u64,
 }
 
+impl Wrong {
+    fn unreadable(why: &eyre::Report) -> Self {
+        Self {
+            why: format!("{why:#}"),
+            unreadable: true,
+            from: 0,
+        }
+    }
+}
+
 /// A copy not yet seen to be right, and the packs that disagree with it: either may be wrong.
 struct Doubt {
     copy: CopyAt,
@@ -420,7 +469,7 @@ struct Doubt {
 /// What was found not to be good, while a state is built.
 struct Bad<'a> {
     app: &'a str,
-    unread: Vec<Unread>,
+    unread: Unreads,
     /// Tried again, the newest first, once nothing else gives the minute.
     doubted: VecDeque<Doubt>,
     /// The one of them that is being tried.
@@ -520,7 +569,7 @@ impl Bad<'_> {
     /// Names the copy `name` before all else, as only so many files are named.
     fn first(&mut self, name: &str, why: &str) {
         let file = format!("{}/{name}", self.app);
-        self.unread.insert(0, found(file, why.into()));
+        self.unread.files.insert(0, found(file, why.into()));
     }
 }
 
@@ -549,7 +598,7 @@ struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
         if let Err(e) = std::fs::remove_dir_all(&self.0) {
-            tracing::warn!(dir = %self.0.display(), error_kind = ?e.kind(), "a build's files were not removed");
+            tracing::warn!(error_kind = ?e.kind(), "a build's files were not removed");
         }
     }
 }
@@ -557,21 +606,19 @@ impl Drop for Scratch {
 impl Build<'_> {
     /// Builds it. Blocks on the disk, for minutes: the caller gives it a thread.
     pub fn run(&self, _one: &Turn<'_>, room: Room) -> Result<Built, BuildError> {
-        self.build(room).map_err(|e| {
-            if self.stopping.is_cancelled() {
-                BuildError::Stopping
-            } else {
-                e
-            }
-        })
+        if self.to.starts_with(self.dir) {
+            return Err(BuildError::Inside);
+        }
+        let built = self.build(self.at_hand(), room);
+        // What fails once it is to end fails for that.
+        built.map_err(|e| self.go_on().err().unwrap_or(e))
     }
 
-    fn build(&self, room: Room) -> Result<Built, BuildError> {
-        if self.to.starts_with(self.dir) {
-            let why = "a state is not built into the backup directory it is built from";
-            return Err(eyre::eyre!(why).into());
-        }
-        let (mut backups, unread) = self.at_hand()?;
+    pub(crate) fn build(
+        &self,
+        (mut backups, unread): AtHand,
+        room: Room,
+    ) -> Result<Built, BuildError> {
         let mut bad = Bad {
             app: self.app,
             unread,
@@ -582,10 +629,10 @@ impl Build<'_> {
         };
         let built = self.build_from(&mut backups, &mut bad, room);
         match built {
-            Ok(built) => {
-                let unread = bad.unread.into();
-                Ok(Built { unread, ..built })
-            }
+            Ok(built) => Ok(Built {
+                unread: bad.unread,
+                ..built
+            }),
             Err(e) => {
                 bad.doubted.extend(bad.taken.take());
                 bad.doubts();
@@ -602,8 +649,9 @@ impl Build<'_> {
         bad: &mut Bad<'_>,
         room: Room,
     ) -> Result<Built, BuildError> {
-        let at_hand = bad.unread.len();
+        let mut whole = Whole::new();
         loop {
+            self.go_on()?;
             let plan = match backups.plan(self.want, self.stopping) {
                 Ok(plan) => plan,
                 Err(without) => {
@@ -622,10 +670,17 @@ impl Build<'_> {
                         continue;
                     }
                     let unread = Unreads::default();
-                    let newer = bad.unread.iter().find(|u| u.newer).map(|u| u.why.clone());
+                    let newer = bad
+                        .unread
+                        .files
+                        .iter()
+                        .find(|u| u.newer)
+                        .map(|u| u.why.clone());
                     return Err(match newer {
                         // One found bad on the way is a reason of its own.
-                        _ if bad.unread.len() > at_hand => BuildError::NoOther { without, unread },
+                        _ if bad.unread.files.iter().any(|u| u.found) => {
+                            BuildError::NoOther { without, unread }
+                        }
                         Some(why) => BuildError::Newer {
                             why,
                             without,
@@ -639,7 +694,9 @@ impl Build<'_> {
                 }
             };
             let copy = &plan.copy.name;
-            match self.replay(&plan, self.memory(&plan, room)?) {
+            let memory = self.memory(&plan, room)?;
+            let whole = self.check(&plan, &mut whole);
+            match whole.and_then(|()| self.replay(&plan, memory)) {
                 Ok((name, sha256)) => {
                     bad.built(&plan);
                     return Ok(Built {
@@ -650,6 +707,8 @@ impl Build<'_> {
                         proven: plan.proven,
                         newest: plan.newest,
                         hole_after: plan.hole_after,
+                        packs_of: plan.packs_of,
+                        voters: plan.voters,
                         name,
                         sha256,
                         unread: Unreads::default(),
@@ -738,19 +797,52 @@ impl Build<'_> {
         budget(state, room.memory)
     }
 
-    /// Between two steps that read no backup file, and so do not end with the node by themselves.
+    /// Between two steps that read no backup file, and so do not end by themselves.
     fn go_on(&self) -> Result<(), BuildError> {
         if self.stopping.is_cancelled() {
             return Err(BuildError::Stopping);
         }
+        if Instant::now() >= self.until {
+            return Err(BuildError::TooLong);
+        }
         Ok(())
     }
 
+    /// Reads the pieces of `plan` that are not yet known to be `whole`, so that none that is
+    /// damaged costs a replay.
+    fn check(&self, plan: &Plan, whole: &mut Whole) -> Result<(), Failed> {
+        let mut packs = BTreeMap::new();
+        for step in &plan.steps {
+            let piece = (step.pack.clone(), step.number, step.piece);
+            if whole.contains(&piece) {
+                continue;
+            }
+            let read = self.open_step(plan, step);
+            match read.and_then(|mut pack| pack.piece(step.number, step.piece, |_| Ok(()))) {
+                Ok(()) => {
+                    let _new = whole.insert(piece);
+                }
+                Err(e) => {
+                    let _same = packs.insert(step.pack.clone(), Wrong::unreadable(&e));
+                }
+            }
+        }
+        self.go_on()?;
+        if packs.is_empty() {
+            return Ok(());
+        }
+        let settled = None;
+        Err(Failed::Packs { packs, settled })
+    }
+
     /// Every full copy and every row of the app in the directory, and what did not read.
-    fn at_hand(&self) -> Result<(Backups, Vec<Unread>), BuildError> {
-        let (mut copies, mut rows, mut not) = (Vec::new(), Vec::new(), Vec::new());
-        let names = copy::names(&self.dir.join(self.app)).map_err(eyre::Report::from)?;
-        for name in names {
+    pub(crate) fn at_hand(&self) -> AtHand {
+        let (mut copies, mut rows, mut not) = (Vec::new(), Vec::new(), Unreads::default());
+        let copied = copy::names(&self.dir.join(self.app)).unwrap_or_else(|e| {
+            not.push(unlisted(self.app, &e));
+            Vec::new()
+        });
+        for name in copied {
             let looked = Copy::look(self.dir, self.cluster_key, self.app, &name, self.own);
             match looked {
                 Ok(Some(manifest)) => {
@@ -772,35 +864,45 @@ impl Build<'_> {
                 Err(e) => not.push(unread(format!("{}/{name}", self.app), &e.into())),
             }
         }
-        for pack in self.packs()? {
+        for pack in self.packs(&mut not) {
             if let Err(e) = self.rows_of(&pack, &mut rows, &mut not) {
                 not.push(unread(format!("{PIECES}/{pack}"), &e));
             }
         }
-        Ok((Backups::new(copies, rows, DIGEST_VERSION), not))
+        (Backups::new(copies, rows, self.known, DIGEST_VERSION), not)
     }
 
-    fn packs(&self) -> eyre::Result<Vec<String>> {
-        let entries = match std::fs::read_dir(self.dir.join(PIECES)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            entries => entries?,
-        };
-        let mut names = Vec::new();
-        for entry in entries {
-            let name = entry?.file_name().into_string();
-            names.extend(name.ok().filter(|n| {
-                // One being written is not a pack yet.
-                n.ends_with(PACK_SUFFIX) && !n.starts_with('.')
-            }));
+    /// The names of the packs at hand. One that is no pack's is not repeated: it may hold anything.
+    fn packs(&self, not: &mut Unreads) -> Vec<String> {
+        let mut all = super::names(&self.dir.join(PIECES)).unwrap_or_else(|e| {
+            not.push(unlisted(PIECES, &e));
+            Vec::new()
+        });
+        // One being written is not a pack yet.
+        all.retain(|n| n.ends_with(PACK_SUFFIX) && !n.starts_with('.'));
+        let found = all.len();
+        all.retain(|n| pack::parse_name(n).is_some());
+        if all.len() < found {
+            not.push(Unread {
+                file: PIECES.to_owned(),
+                why: format!("{} files in it have no pack's name", found - all.len()),
+                newer: false,
+                found: false,
+            });
         }
-        names.sort();
-        Ok(names)
+        all.sort();
+        all
     }
 
     fn read(&self, path: &Path) -> std::io::Result<BufReader<Stops<'_>>> {
         let file = open_file(path)?;
         let stopping = self.stopping;
-        Ok(BufReader::new(Stops { file, stopping }))
+        let until = self.until;
+        Ok(BufReader::new(Stops {
+            file,
+            stopping,
+            until,
+        }))
     }
 
     fn open(&self, pack: &str) -> eyre::Result<Pack<BufReader<Stops<'_>>>> {
@@ -808,12 +910,18 @@ impl Build<'_> {
         Pack::open(file, self.cluster_key, pack, self.own)
     }
 
-    fn rows_of(
-        &self,
-        pack: &str,
-        rows: &mut Vec<RowAt>,
-        not: &mut Vec<Unread>,
-    ) -> eyre::Result<()> {
+    /// The pack of `step`, once it is seen to hold the piece `plan` was made with: the file may be
+    /// another one by now.
+    fn open_step(&self, plan: &Plan, step: &Step) -> eyre::Result<Pack<BufReader<Stops<'_>>>> {
+        let pack = self.open(&step.pack)?;
+        let row = pack.row(step.number)?;
+        let same =
+            row.of == plan.copy.manifest.of && row.pieces.get(step.piece) == Some(&step.what);
+        eyre::ensure!(same, "it is not the file it was when the build began");
+        Ok(pack)
+    }
+
+    fn rows_of(&self, pack: &str, rows: &mut Vec<RowAt>, not: &mut Unreads) -> eyre::Result<()> {
         let read = self.open(pack)?;
         for number in 0..read.apps() {
             if read.named(number).is_none_or(|of| of.app != self.app) {
@@ -841,7 +949,7 @@ impl Build<'_> {
         let copy = Copy::find_with(self.dir, key, self.app, name, self.own, |p| self.read(p))
             .map_err(|e| Failed::Copy(e.into()))?;
         std::fs::create_dir_all(self.to).map_err(eyre::Report::from)?;
-        let scratch = Scratch(self.to.join(format!(".{}{SCRATCH}", self.app)));
+        let scratch = Scratch(self.to.join(scratch_of(self.app)));
         if scratch.0.exists() {
             // Of a build this node did not live to end: only one runs at a time.
             std::fs::remove_dir_all(&scratch.0).map_err(eyre::Report::from)?;
@@ -852,7 +960,7 @@ impl Build<'_> {
         copy.load_into(&mut replay, self.cluster_key, file)
             .map_err(|e| match e {
                 ReplayError::Given(e) => Failed::Copy(e),
-                ReplayError::Store(e) => own_store(e).into(),
+                ReplayError::Store(e) => BuildError::from(e).into(),
             })?;
 
         let mut way = Way::of(plan, self.others(plan));
@@ -928,7 +1036,7 @@ impl Build<'_> {
             if way.is_done() {
                 break;
             }
-            self.replay_step(step, replay, way, |replay| {
+            self.replay_step(plan, step, replay, way, |replay| {
                 self.write_at_end(plan, replay, written)
             })?;
         }
@@ -960,6 +1068,7 @@ impl Build<'_> {
     /// Replays a piece, stopping wherever `way` has something to compare.
     fn replay_step(
         &self,
+        plan: &Plan,
         step: &Step,
         replay: &mut Replay<AppMachine>,
         way: &mut Way,
@@ -972,7 +1081,7 @@ impl Build<'_> {
                 way.differs(&step.pack, index, "its piece began from another state");
             }
         }
-        let mut pack = match self.open(&step.pack) {
+        let mut pack = match self.open_step(plan, step) {
             Ok(pack) => pack,
             Err(e) => return Err(way.unreadable(&step.pack, &e)),
         };
@@ -992,7 +1101,7 @@ impl Build<'_> {
                                 );
                                 Stop::Pack
                             }
-                            ReplayError::Store(e) => own_store(e).into(),
+                            ReplayError::Store(e) => BuildError::from(e).into(),
                         });
                         entries = rest;
                         failed = applied.and_then(|()| {
@@ -1082,12 +1191,7 @@ impl Way {
     }
 
     fn unreadable(&mut self, pack: &str, why: &eyre::Report) -> Stop {
-        let wrong = Wrong {
-            why: format!("{why:#}"),
-            unreadable: true,
-            from: 0,
-        };
-        let _differs = self.wrong.insert(pack.to_owned(), wrong);
+        let _differs = (self.wrong).insert(pack.to_owned(), Wrong::unreadable(why));
         Stop::Pack
     }
 

@@ -391,7 +391,13 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             minute,
             founding,
             unproven,
-        } => build(client, &context, minute, founding.as_deref(), unproven).await?,
+        } => {
+            let built = build(client, &context, minute, founding.as_deref(), unproven).await?;
+            if let Some(note) = without_packs(&built) {
+                eprintln!("{note}");
+            }
+            built
+        }
         OpsCmd::Restore {
             context,
             recovery_key_file: Some(key_file),
@@ -768,6 +774,21 @@ where
     }
 }
 
+/// Which voters' packs of the minute were not at hand, if any, for a state that was `built`.
+fn without_packs(built: &Value) -> Option<String> {
+    let nodes = |of: &str| built[of].as_array().map(Vec::as_slice).unwrap_or_default();
+    let packs = nodes("packsFrom");
+    let missing = nodes("voters").iter().filter(|node| !packs.contains(node));
+    let missing: Vec<_> = missing.map(ToString::to_string).collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "note: no pack of node {} was at hand for that minute, which may have ended after the \
+             last entry built here",
+            missing.join(", ")
+        )
+    })
+}
+
 /// Why nothing was built, and the nearest minutes to ask for instead.
 fn not_built(why: &str, details: Option<&Value>) -> eyre::Report {
     let near = |side: &str| details?["nearest"][side].as_u64().map(time_of);
@@ -1087,6 +1108,17 @@ mod tests {
         assert_eq!(not_built("X: why", None).to_string(), "X: why");
     }
 
+    #[test]
+    fn the_voters_without_a_pack_at_hand_are_named() {
+        let note = |packs: &[u64], voters: &[u64]| {
+            without_packs(&json!({ "packsFrom": packs, "voters": voters }))
+        };
+        let missing = note(&[1], &[1, 2, 3]).unwrap();
+        assert!(missing.contains("no pack of node 2, 3 was"), "{missing}");
+        assert_eq!(note(&[1, 2, 3], &[1, 2, 3]), None);
+        assert_eq!(note(&[1], &[]), None);
+    }
+
     #[tokio::test]
     async fn a_build_that_got_no_answer_is_asked_after_until_it_ends() {
         let said = |started_at: u64, more: Value| {
@@ -1098,7 +1130,7 @@ mod tests {
         let state = json!({
             "name": "n", "sha256": "s", "minute": 1, "founding": "f", "group": 5, "term": 1,
             "index": 9, "at": null, "proven": true, "newestMinute": 2, "holeAfter": false,
-            "unread": [], "moreUnread": 0,
+            "packsFrom": [1], "voters": [1, 2, 3], "unread": [], "moreUnread": 0,
         });
         let error = json!({
             "status": 409, "error": "BACKUP_GAP", "message": "why",

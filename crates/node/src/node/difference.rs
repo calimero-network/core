@@ -25,7 +25,7 @@ use tracing::{debug, error, warn};
 
 use super::digests::{Compared, DIGEST_GROUPS_PER_ASK};
 use super::Node;
-use crate::backup::pack::Doubt;
+use crate::backup::pack::{Doubt, History};
 use crate::error::ApiError;
 use crate::system::cluster_version::Feature;
 use crate::system::{DifferenceRecord, Sighting, SystemCmd};
@@ -297,6 +297,29 @@ impl Node {
             decided_at: root.as_ref().and_then(|r| r.decided_at),
             open: own.is_some() || root.is_some_and(|r| r.is_open()),
         })
+    }
+
+    /// [`Self::doubt_of`] every log of `app` in the cluster's present founding: root knows of no other.
+    #[must_use]
+    pub fn doubts_of(&self, app: &str) -> Vec<(History, Doubt)> {
+        let Some(founding) = self.founding_id() else {
+            return Vec::new();
+        };
+        let logs = |of: &BTreeMap<GroupId, DifferenceRecord>| -> Vec<GroupId> {
+            let of = of.iter().filter(|(_, r)| r.app == app);
+            of.map(|(group, _)| *group).collect()
+        };
+        let mut groups: BTreeSet<_> = logs(&self.unreported_differences()).into_iter().collect();
+        groups.extend(self.sys(|s| logs(&s.apps.differences)));
+        let doubts = groups.into_iter().filter_map(|group| {
+            let of = History {
+                app: app.to_owned(),
+                group,
+                founding: founding.clone(),
+            };
+            Some((of, self.doubt_of(group)?))
+        });
+        doubts.collect()
     }
 
     /// [`Self::recorded_difference`], and for the group `app` runs on [`Found::NotKnown`] unless

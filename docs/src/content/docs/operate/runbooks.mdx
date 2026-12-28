@@ -536,7 +536,8 @@ build from. Restore a snapshot there, as above.
    ```
 
    The answer's `at` is when the last entry it holds was applied. Where `holeAfter` is true, entries
-   after it are missing. A refusal names the nearest minutes to be had.
+   after it are missing. Where a voter is not in `packsFrom`, its pack of that minute was not at hand,
+   and the minute may have gone on past the last entry: add that pack and build again. A refusal names the nearest minutes to be had.
 
 3. Restore it on the same node, within 24 hours:
 

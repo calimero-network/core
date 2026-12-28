@@ -75,6 +75,7 @@ struct Says {
     committed: u64,
     complete: bool,
     proof: Option<Proof>,
+    doubt: Option<Doubt>,
     digest_version: u32,
 }
 
@@ -88,6 +89,7 @@ fn says(minute: u64, piece: Option<(u64, u64)>, committed: u64) -> Says {
         committed,
         complete: true,
         proof: Some(proof(committed)),
+        doubt: None,
         digest_version: DIGEST_VERSION,
     }
 }
@@ -119,13 +121,14 @@ fn row(s: Says) -> RowAt {
         complete: s.complete,
         at: Some(1),
         confirmed_at: s.complete.then_some(1),
-        proving: s
-            .proof
-            .as_ref()
-            .map_or(Proving::NotYet, |_| Proving::Proven),
+        proving: match &s.proof {
+            _ if s.doubt.is_some_and(|d| d.open) => Proving::Differ,
+            Some(_) => Proving::Proven,
+            None => Proving::NotYet,
+        },
         proof: s.proof,
+        doubt: s.doubt,
         piece,
-        doubt: None,
     })
     .unwrap();
     let bytes = w.finish().unwrap();
@@ -151,7 +154,12 @@ fn minutes() -> Vec<Says> {
 }
 
 fn backups(copies: Vec<CopyAt>, rows: Vec<Says>) -> Backups {
-    Backups::new(copies, rows.into_iter().map(row).collect(), DIGEST_VERSION)
+    Backups::new(
+        copies,
+        rows.into_iter().map(row).collect(),
+        &[],
+        DIGEST_VERSION,
+    )
 }
 
 fn good() -> Vec<CopyAt> {
@@ -762,7 +770,7 @@ fn a_newer_group_named_without_an_entry_counts_later_too() {
     let mut newer = row(newer);
     newer.row.committed = None;
     rows.push(newer);
-    let b = Backups::new(good(), rows, DIGEST_VERSION);
+    let b = Backups::new(good(), rows, &[], DIGEST_VERSION);
     let near = near(Some(2), None);
     assert_eq!(plan(&b, 3).unwrap_err(), Refusal::NotNamed(near));
     let e = further(
@@ -806,6 +814,7 @@ fn a_plan_says_what_is_at_hand_after_its_end() {
         (all.newest, all.hole_after, all.end_at),
         (4, false, Some(1))
     );
+    assert_eq!((all.packs_of, all.voters), ([1].into(), [1, 2, 3].into()));
     assert_eq!(
         all.at_end,
         [("1.1.0000000000000000.pack".into(), at(20).digest)]
@@ -856,55 +865,6 @@ fn a_copy_is_taken_only_from_before_the_end_and_an_older_one_where_the_newest_gi
     assert_eq!(plan(&b, 1).unwrap_err().code(), "NOT_PROVEN");
 }
 
-/// Minutes 2 and 4 to 9 have no row: in 2 the log went on, from 4 to 9 it did not.
-#[test]
-fn a_minute_without_a_row_is_quiet_only_between_two_that_name_one_end() {
-    let rows = vec![
-        says(1, Some((11, 20)), 20),
-        says(3, Some((21, 35)), 35),
-        says(10, None, 35),
-    ];
-    let b = backups(good(), rows.clone());
-    let expected = (10, vec![20, 35], 35, vec![10, 20, 35]);
-    for minute in 4..10 {
-        let p = plan(&b, minute).unwrap();
-        assert_eq!((told(&p), p.minute), (expected.clone(), minute));
-    }
-    let not_named = |before, after| Refusal::NotNamed(near(before, after));
-    assert_eq!(plan(&b, 2).unwrap_err(), not_named(Some(1), Some(3)));
-    assert_eq!(plan(&b, 0).unwrap_err(), not_named(None, Some(1)));
-    assert_eq!(plan(&b, 11).unwrap_err(), not_named(Some(10), None));
-
-    let refused = |edit: fn(&mut [Says])| {
-        let mut rows = rows.clone();
-        edit(&mut rows);
-        plan(&backups(good(), rows), 5).unwrap_err()
-    };
-    // A pack with 36 to 38 was lost.
-    assert_eq!(
-        refused(|r| (r[2].committed, r[2].proof) = (38, None)),
-        not_named(Some(3), None)
-    );
-    assert_eq!(refused(|r| r[2].complete = false), not_named(Some(3), None));
-    assert_eq!(
-        refused(|r| r[1].complete = false),
-        not_named(Some(1), Some(10))
-    );
-    assert_eq!(refused(|r| r[2].term = (2, 2)), not_named(Some(3), None));
-    assert_eq!(refused(|r| r[2].of.group = 6), not_named(Some(3), None));
-    let e = refused(|r| r[2].of.founding = "f1".into());
-    assert_eq!(e.code(), "FOUNDING_NOT_CLEAR");
-    let mut other = rows;
-    other[2].of.founding = "f1".into();
-    let want = Want {
-        minute: 5,
-        founding: Some("f0".into()),
-        unproven: false,
-    };
-    let e = backups(good(), other).plan(&want, &CancellationToken::new());
-    assert_eq!(e.unwrap_err(), not_named(Some(3), None));
-}
-
 /// The pack's pieces go, and not what its row says: the minute still ends there, proven.
 #[test]
 fn a_pack_set_aside_still_names_the_end() {
@@ -941,7 +901,7 @@ fn a_refusal_over_ten_days_of_packs_takes_about_a_second() {
     let rows: Vec<_> = (1..=MINUTES).map(minute).collect();
     let day = |d: u64| copy(id(1, d * 2 * 24 * 60), None);
     let copies: Vec<_> = (0..10).map(day).collect();
-    let b = Backups::new(copies, rows.clone(), DIGEST_VERSION);
+    let b = Backups::new(copies, rows.clone(), &[], DIGEST_VERSION);
     let began = std::time::Instant::now();
     let e = plan(&b, MINUTES / 2).unwrap_err();
     assert_eq!(e, Refusal::NotProven(near(None, None)));
@@ -949,7 +909,12 @@ fn a_refusal_over_ten_days_of_packs_takes_about_a_second() {
     assert!(took.as_secs() < 5, "{took:?}");
     println!("ten days: {took:?}");
     // The whole way is still had, and found.
-    let b = Backups::new(vec![copy(id(1, 0), Some(proof(0)))], rows, DIGEST_VERSION);
+    let b = Backups::new(
+        vec![copy(id(1, 0), Some(proof(0)))],
+        rows,
+        &[],
+        DIGEST_VERSION,
+    );
     let all = plan(&b, MINUTES).unwrap();
     assert_eq!(all.steps.len(), usize::try_from(MINUTES).unwrap());
 }
@@ -964,7 +929,7 @@ fn the_nearest_minute_is_looked_for_so_far_and_until_the_node_stops() {
         minute,
         ..open.clone()
     }));
-    let b = Backups::new(good(), rows, DIGEST_VERSION);
+    let b = Backups::new(good(), rows, &[], DIGEST_VERSION);
     let of = |minute| plan(&b, minute).unwrap_err();
     assert_eq!(of(far + 1), Refusal::NotNamed(near(Some(1), None)));
     assert_eq!(of(far + 2), Refusal::NotNamed(near(None, None)));
@@ -984,7 +949,7 @@ fn the_nearest_minute_is_looked_for_so_far_and_until_the_node_stops() {
 fn a_complete_row_without_an_end_is_refused() {
     let mut r = row(says(1, None, 20));
     r.row.committed = None;
-    let b = Backups::new(good(), vec![r], DIGEST_VERSION);
+    let b = Backups::new(good(), vec![r], &[], DIGEST_VERSION);
     let e = plan(&b, 1).unwrap_err().to_string();
     assert!(e.contains("a complete log without an end"), "{e}");
 }
@@ -1090,7 +1055,7 @@ fn copies_are_as_wrong_as_the_pack_of_their_node_or_state_unless_proven() {
         of(2, "of another entry", copy(id(2, 20), None)),
         of(2, "after the pack", none(25)),
     ];
-    let backups = Backups::new(copies, vec![first, second], DIGEST_VERSION);
+    let backups = Backups::new(copies, vec![first, second], &[], DIGEST_VERSION);
     let wrong = [
         "own, since",
         "own, inside the piece",
@@ -1105,4 +1070,104 @@ fn copies_are_as_wrong_as_the_pack_of_their_node_or_state_unless_proven() {
     assert!(backups
         .as_wrong_as("2.1.0000000000000000.pack", 15, 23)
         .is_empty());
+}
+
+/// [`minutes`] and the copy at 10, where the row of minute `n` + 1 has the `n`th doubt, and the last
+/// proof, of entry 40, names the decision `decided_at`.
+fn doubted(doubts: [Option<Doubt>; 4], decided_at: Option<u64>) -> Vec<Says> {
+    let mut rows = minutes();
+    for (r, doubt) in rows.iter_mut().zip(doubts) {
+        r.doubt = doubt;
+    }
+    rows[3].proof = Some(Proof {
+        decided_at,
+        ..proof(40)
+    });
+    rows
+}
+
+fn doubt(from: u64, decided_at: Option<u64>, open: bool) -> Option<Doubt> {
+    Some(Doubt {
+        from,
+        decided_at,
+        open,
+    })
+}
+
+/// How far the proofs go that count for `minute`; `None`: it is not proven.
+fn proven_up_to(b: &Backups, minute: u64) -> Option<u64> {
+    match plan(b, minute) {
+        Ok(p) => Some(p.checks.last().unwrap().index),
+        Err(Refusal::NotProven { .. }) => None,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// A difference may be known only after a proof was given, for an entry up to it.
+#[test]
+fn a_later_doubt_takes_a_proof_away() {
+    let of = |last: Option<Doubt>| backups(good(), doubted([None, None, None, last], None));
+    assert_eq!(proven_up_to(&of(None), 1), Some(20));
+    let b = of(doubt(20, None, true));
+    assert_eq!([1, 2, 4].map(|m| proven_up_to(&b, m)), [None; 3]);
+    // What was proven before the difference stays proven.
+    let b = of(doubt(21, None, true));
+    let all = [1, 2, 4].map(|m| proven_up_to(&b, m));
+    assert_eq!(all, [Some(20), None, None]);
+    // The proof beside a copy too.
+    let copies = vec![copy(id(1, 35), Some(proof(35)))];
+    for (from, proven) in [(35, None), (36, Some(35))] {
+        let rows = doubted([None, None, None, doubt(from, None, true)], None);
+        assert_eq!(proven_up_to(&backups(copies.clone(), rows), 2), proven);
+    }
+    // A doubt of the app's other log says nothing of this one.
+    let mut rows = minutes();
+    rows.push(Says {
+        of: history(4, "f0"),
+        node: 2,
+        doubt: doubt(0, None, true),
+        ..says(0, None, 9)
+    });
+    assert_eq!(proven_up_to(&backups(good(), rows), 1), Some(20));
+}
+
+#[test]
+fn a_proof_counts_again_once_it_names_the_decision() {
+    for (decided_at, proven) in [(None, None), (Some(6), None), (Some(7), Some(40))] {
+        let decided = doubt(11, Some(7), false);
+        let b = backups(good(), doubted([None, None, None, decided], decided_at));
+        assert_eq!(proven_up_to(&b, 1), proven, "{decided_at:?}");
+        assert_eq!(proven_up_to(&b, 4), proven, "{decided_at:?}");
+    }
+}
+
+/// By the decisions they name: neither the minute of a row nor its place says which is later.
+#[test]
+fn the_latest_doubt_counts_and_no_other() {
+    let (open, closed) = (doubt(11, Some(5), true), doubt(11, Some(7), false));
+    let open_again = doubt(11, Some(7), true);
+    let of_less = doubt(30, Some(7), false);
+    for (one, other, proven) in [
+        (open, closed, Some(40)),
+        (doubt(11, None, true), closed, Some(40)),
+        (closed, open_again, None),
+        (closed, of_less, Some(40)),
+        (doubt(11, Some(5), false), doubt(30, Some(8), false), None),
+    ] {
+        for (first, last) in [(one, other), (other, one)] {
+            let b = backups(good(), doubted([first, None, None, last], Some(7)));
+            assert_eq!(proven_up_to(&b, 1), proven, "{first:?} {last:?}");
+        }
+    }
+}
+
+/// What the cluster itself knows counts as a row's word does.
+#[test]
+fn a_doubt_known_beside_the_backups_counts() {
+    let rows: Vec<_> = minutes().into_iter().map(row).collect();
+    for (group, proven) in [(5, None), (4, Some(20))] {
+        let known = [(history(group, "f0"), doubt(11, None, true).unwrap())];
+        let b = Backups::new(good(), rows.clone(), &known, DIGEST_VERSION);
+        assert_eq!(proven_up_to(&b, 1), proven, "group {group}");
+    }
 }

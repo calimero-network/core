@@ -33,8 +33,10 @@ class BuildStatus:
                 its last, and `at` when that was applied (Unix seconds; `null`: no file says it). `proven`: a majority of the
                 replicas agreed on this state; not that it is the newest. `newestMinute`: the newest Unix minute at hand of the
                 app, by the clock of the node that wrote the pack, also where that pack says it is incomplete. `holeAfter`: the
-                backups show that the log went on after `index`, and the next entries are missing. `unread`: the first of the
-                files that may be of the app and were not used, and why; `moreUnread`: how many more there are.
+                backups show that the log went on after `index`, and the next entries are missing. `packsFrom`: the nodes whose
+                packs of that minute were at hand; `voters`: the nodes that vote, by the proof the state was judged by (empty:
+                there is none). A voter that is not in `packsFrom` may have known of later entries of that minute. `unread`: the
+                first of the files that may be of the app and were not used, and why; `moreUnread`: how many more there are.
             error (Union[Unset, BuildStatusError]):
     """
 

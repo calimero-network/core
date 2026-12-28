@@ -180,7 +180,7 @@ Generated from core's `docs/public/openapi.json`.
 | `apps(cursor=…, limit=…)` | `GET /ops/apps` | What each app runs |
 | `backup(all_=…)` | `POST /ops/backup` | Snapshot the apps this node leads. *Refusals:* `409 BACKUP_IN_PROGRESS` |
 | `backup_key()` | `GET /ops/backup-key` | The operator's backup key |
-| `build(app, minute, founding=…, unproven=…)` | `POST /ops/apps/{app}/build` | Build the state an app had at a minute. *Refusals:* `400 BAD_BACKUP`, `404 BACKUP_NOT_FOUND`, `409 APP_BETWEEN_GROUPS`, `409 BACKUP_FROM_NEWER_RELEASE`, `409 BACKUP_GAP`, `409 BUILD_IN_PROGRESS`, `409 BUILD_TOO_LARGE`, `409 FOUNDING_NOT_CLEAR`, `409 MINUTE_NOT_BACKED_UP`, `409 NOT_PROVEN`, `409 NO_BACKUP_DIR`, `409 OTHER_DIGEST_VERSION`, `415 UNSUPPORTED_MEDIA_TYPE`, `503 NODE_STOPPING` |
+| `build(app, minute, founding=…, unproven=…)` | `POST /ops/apps/{app}/build` | Build the state an app had at a minute. *Refusals:* `400 BAD_BACKUP`, `404 BACKUP_NOT_FOUND`, `409 APP_BETWEEN_GROUPS`, `409 BACKUP_FROM_NEWER_RELEASE`, `409 BACKUP_GAP`, `409 BUILD_IN_PROGRESS`, `409 BUILD_TOO_LARGE`, `409 BUILD_TOO_LONG`, `409 FOUNDING_NOT_CLEAR`, `409 MINUTE_NOT_BACKED_UP`, `409 NOT_PROVEN`, `409 NO_BACKUP_DIR`, `409 OTHER_DIGEST_VERSION`, `415 UNSUPPORTED_MEDIA_TYPE`, `503 NODE_STOPPING` |
 | `build_status(app)` | `GET /ops/apps/{app}/build` | How the last build of an app's state went |
 | `cluster()` | `GET /ops/cluster` | The cluster's identity |
 | `cluster_owner(owner, operator_proof=None)` | `POST /ops/cluster-owner` | Name the cluster's owner. **operator**. *Refusals:* `409 CONFLICT`, `415 UNSUPPORTED_MEDIA_TYPE` |

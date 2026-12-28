@@ -23,8 +23,10 @@ class StateBuilt:
     (Unix seconds; `null`: no file says it). `proven`: a majority of the replicas agreed on this state; not that it is
     the newest. `newestMinute`: the newest Unix minute at hand of the app, by the clock of the node that wrote the pack,
     also where that pack says it is incomplete. `holeAfter`: the backups show that the log went on after `index`, and
-    the next entries are missing. `unread`: the first of the files that may be of the app and were not used, and why;
-    `moreUnread`: how many more there are.
+    the next entries are missing. `packsFrom`: the nodes whose packs of that minute were at hand; `voters`: the nodes
+    that vote, by the proof the state was judged by (empty: there is none). A voter that is not in `packsFrom` may have
+    known of later entries of that minute. `unread`: the first of the files that may be of the app and were not used,
+    and why; `moreUnread`: how many more there are.
 
         Attributes:
             name (str):
@@ -38,6 +40,8 @@ class StateBuilt:
             proven (bool):
             newest_minute (int):
             hole_after (bool):
+            packs_from (list[int]):
+            voters (list[int]):
             unread (list['StateBuiltUnreadItem']):
             more_unread (int):
     """
@@ -53,6 +57,8 @@ class StateBuilt:
     proven: bool
     newest_minute: int
     hole_after: bool
+    packs_from: list[int]
+    voters: list[int]
     unread: list["StateBuiltUnreadItem"]
     more_unread: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -83,6 +89,10 @@ class StateBuilt:
 
         hole_after = self.hole_after
 
+        packs_from = self.packs_from
+
+        voters = self.voters
+
         unread = []
         for unread_item_data in self.unread:
             unread_item = unread_item_data.to_dict()
@@ -105,6 +115,8 @@ class StateBuilt:
                 "proven": proven,
                 "newestMinute": newest_minute,
                 "holeAfter": hole_after,
+                "packsFrom": packs_from,
+                "voters": voters,
                 "unread": unread,
                 "moreUnread": more_unread,
             }
@@ -144,6 +156,10 @@ class StateBuilt:
 
         hole_after = d.pop("holeAfter")
 
+        packs_from = cast(list[int], d.pop("packsFrom"))
+
+        voters = cast(list[int], d.pop("voters"))
+
         unread = []
         _unread = d.pop("unread")
         for unread_item_data in _unread:
@@ -165,6 +181,8 @@ class StateBuilt:
             proven=proven,
             newest_minute=newest_minute,
             hole_after=hole_after,
+            packs_from=packs_from,
+            voters=voters,
             unread=unread,
             more_unread=more_unread,
         )

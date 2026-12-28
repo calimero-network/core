@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::build::PIECES;
 use super::copy::CopyManifest;
-use super::pack::{History, Piece, Proof, Row, PACK_SUFFIX};
+use super::pack::{Doubt, History, Piece, Proof, Row, PACK_SUFFIX};
 use crate::node::proof::majority;
 
 /// How far a copy's proof may stand after it: replicas record a digest every 16 entries.
@@ -71,6 +71,10 @@ pub struct Plan {
     pub at_end: Vec<(String, StateDigest)>,
     /// When the entry at `end` was applied, Unix seconds, if a file at hand says it.
     pub end_at: Option<u64>,
+    /// The nodes whose packs of the minute are at hand and name the app.
+    pub packs_of: BTreeSet<NodeId>,
+    /// The voters named by the proof that `end` is judged by, if there is one.
+    pub voters: BTreeSet<NodeId>,
     /// The newest minute at hand of the app in that founding.
     pub newest: u64,
     /// Whether anything at hand is of the log after `end` and no piece goes on from it: entries
@@ -184,9 +188,29 @@ pub struct Backups {
 }
 
 impl Backups {
-    /// `digest_version`: the one this release takes.
+    /// `known`: what is known of differences beside the rows; the latest word on a log takes away the
+    /// proofs that no longer count. `digest_version`: the one this release takes.
     #[must_use]
-    pub const fn new(copies: Vec<CopyAt>, rows: Vec<RowAt>, digest_version: u32) -> Self {
+    pub fn new(
+        mut copies: Vec<CopyAt>,
+        mut rows: Vec<RowAt>,
+        known: &[(History, Doubt)],
+        digest_version: u32,
+    ) -> Self {
+        let mut doubts = BTreeMap::<History, Doubt>::new();
+        let said = rows.iter().filter_map(|r| Some((&r.row.of, r.row.doubt?)));
+        for (of, doubt) in said.chain(known.iter().map(|(of, d)| (of, *d))) {
+            let latest = doubts.entry(of.clone()).or_insert(doubt);
+            *latest = latest.and(doubt);
+        }
+        let voided =
+            |of: &History, proof: &mut Proof| doubts.get(of).is_some_and(|d| d.voids(proof));
+        for c in &mut copies {
+            let _voided = c.proof.take_if(|p| voided(&c.manifest.of, p));
+        }
+        for RowAt { row, .. } in &mut rows {
+            let _voided = row.proof.take_if(|p| voided(&row.of, p));
+        }
         Self {
             copies,
             rows,
@@ -587,10 +611,19 @@ impl<'a> Founded<'a> {
         let (log, end, copy) = (way.log, way.end, way.chain.copy);
         let steps = way.chain.pieces.iter().take(way.pieces);
         let checked = copy.manifest.last.index..=way.proof.unwrap_or(end.index);
+        let checks = log.proofs.iter().filter(|d| checked.contains(&d.index));
+        let checks: Vec<_> = checks.copied().collect();
         let ends_there = || log.pieces.iter().filter(|p| p.what.last == end);
         let same = |p: &&PieceAt<'_>| p.what.end.digest_version == self.all.digest_version;
         let copies = log.chains.iter().map(|c| &c.copy.manifest);
         let copied_at = copies.filter(|m| m.last == end).map(|m| m.at);
+        let of = &copy.manifest.of;
+        let packs = self.minutes.get(&minute).into_iter().flatten();
+        let rows = self.minutes.values().flatten().filter(|r| r.row.of == *of);
+        let proofs = rows.filter_map(|r| r.row.proof.as_ref());
+        let proofs = proofs.chain(log.chains.iter().filter_map(|c| c.copy.proof.as_ref()));
+        let judged = checks.last().filter(|d| Some(d.index) == way.proof);
+        let voters = proofs.filter(|p| Some(&p.at) == judged);
         Plan {
             minute,
             copy: copy.clone(),
@@ -604,9 +637,9 @@ impl<'a> Founded<'a> {
                 })
                 .collect(),
             end,
-            checks: (log.proofs.iter().copied())
-                .filter(|d| checked.contains(&d.index))
-                .collect(),
+            packs_of: packs.map(|r| r.node).collect(),
+            voters: voters.flat_map(|p| &p.voters).flatten().copied().collect(),
+            checks,
             proven: way.proven,
             proven_at: way.chain.proven_at.filter(|_| way.from_proven),
             at_end: ends_there()
