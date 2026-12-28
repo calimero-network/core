@@ -18,7 +18,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
@@ -31,6 +31,7 @@ use openraft::raft::WriteOption;
 use openraft::{BasicNode, ChangeMembers, Instant as _, Precondition, ServerState};
 use tokio::sync::{watch, Mutex, Semaphore};
 
+mod backup_holds;
 mod cut;
 pub mod digest;
 mod flush;
@@ -49,8 +50,9 @@ pub mod timings;
 pub mod tuning;
 pub mod types;
 
+use backup_holds::{node_most, BackupHolds, Space};
 pub use cut::LogBudget;
-pub use digest::{Comparison, DigestAt, Digests, StateDigest, DIGEST_VERSION};
+pub use digest::{Comparison, DigestAt, Digests, LogEnd, OwnDigests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use leases::SnapshotLease;
 pub use machine::replay::{Replay, ReplayError};
@@ -67,7 +69,7 @@ pub use network::{
 };
 pub use openraft::async_runtime::WatchReceiver;
 use store::{Db, LogStore};
-pub use store::{GroupState, StateTx};
+pub use store::{GroupState, LogRead, StateTx};
 pub use types::{Bytes, GroupId, Metrics, NodeId, Raft};
 
 /// Timing and compaction settings shared by all groups on a node.
@@ -535,8 +537,8 @@ pub struct Status {
     /// group started here (a try that re-applies the failing batch fails too).
     #[serde(skip)]
     pub restarts: u64,
-    /// How many times this node, leading, cut the log past what a follower still needed since
-    /// it outgrew its cap.
+    /// How many times this node cut the log past what a follower or a backup still needed
+    /// ([`Group::holds_broken`] has them by reason).
     #[serde(skip)]
     pub holds_broken: u64,
 }
@@ -559,9 +561,11 @@ struct Reopen {
     config: Arc<openraft::Config>,
     applied_tx: Arc<watch::Sender<u64>>,
     /// Set once the engine stops or removes the group: no restart after that.
-    closed: AtomicBool,
+    closed: Arc<AtomicBool>,
     restarts: AtomicU64,
-    broken_holds: cut::BrokenHolds,
+    /// By [`cut::Reason`].
+    broken_holds: [cut::BrokenHolds; cut::Reason::ALL.len()],
+    backup_holds: Arc<BackupHolds>,
     /// See [`Group::set_read_lease`].
     read_lease: RwLock<ReadLease>,
     /// See [`Group::confirmations`].
@@ -882,12 +886,16 @@ impl<M: Machine> Group<M> {
         // Just after a start openraft has not reported the snapshot it holds.
         let covered = m.snapshot.map(|l| l.index).or(recorded.map(|(at, _)| at));
         let covered = covered.unwrap_or(0);
-        let (Some(bytes), Some(state_bytes)) = (bytes, state_bytes) else {
+        // Unknown, it is under every hold's limit.
+        let log = cut::Extent::of(&m, self.applied(), bytes.unwrap_or(0));
+        let most = budget.held(state_bytes.unwrap_or(0));
+        let backup = self.reopen.backup_holds.of(self.id, most);
+        let (true, Some(state_bytes)) = (bytes.is_some(), state_bytes) else {
             // Being counted, which takes hours for a large state and starts over with the node.
             fresh_from.set(0, within);
-            return Some((purged, cut::decide_uncounted(purged, covered)?));
+            let cut = cut::decide_uncounted(log, covered, backup)?;
+            return Some((purged, cut));
         };
-        let log = cut::Extent::of(&m, self.applied(), bytes);
         let sealed = fresh_from.last_sealed();
         fresh_from.set(cut::fresh_from(log, state_bytes, budget, sealed), within);
         let answers = |id: NodeId| answers_heartbeats(&m, id, within);
@@ -895,14 +903,27 @@ impl<M: Machine> Group<M> {
         let sent = sent.into_iter().map(|after| cut::Hold {
             after,
             fixed: true,
-            why: "it is being sent a snapshot",
+            most,
+            reason: cut::Reason::Snapshot,
         });
         // Every reason to keep the log longer is one more of these.
-        let holds = sent.chain(entries_needed(&m, self.node, within));
+        let holds = (sent.chain(entries_needed(&m, self.node, within, most))).chain(backup);
         let follows = self.state.flags.led_elsewhere.load(Ordering::Acquire);
         let file_bytes = if follows { 0 } else { state_bytes };
         let cut = cut::decide(log, state_bytes, file_bytes, covered, budget, holds)?;
         Some((purged, cut))
+    }
+
+    /// Count a log that a backup holds, soon: a hold's limit is in bytes, and the group's turn in
+    /// [`count_sizes`] may be hours away.
+    fn count_held_log(&self) -> BoxFuture<()> {
+        let (log, closed) = (self.reopen.log.clone(), Arc::clone(&self.reopen.closed));
+        let (group, holds) = (self.id, Arc::clone(&self.reopen.backup_holds));
+        Box::pin(async move {
+            let stop = move || closed.load(Ordering::Acquire);
+            let count = store::off_workers(move || log.count(&stop).map_err(store::io));
+            holds.count(group, count).await;
+        })
     }
 
     /// Why this node's Raft core of the group stopped, while it is stopped.
@@ -1994,11 +2015,9 @@ impl<M: Machine> Group<M> {
             machine::read_applied(&self.shared).unwrap_or_else(std::sync::PoisonError::into_inner);
         Some(Digests {
             version: DIGEST_VERSION,
-            applied: DigestAt {
-                index: st.applied_index(),
-                digest: st.digest,
-            },
-            recorded: st.recorded.iter().copied().collect(),
+            applied: st.digest_at(),
+            recorded: st.recorded.latest(),
+            installed: None,
         })
     }
 
@@ -2109,7 +2128,8 @@ impl<M: Machine> Group<M> {
 
     /// Ask voter `to` to take the lead from this leader now. Asked, not done: a voter that is
     /// down or behind does not take it, and this node can win again ([`Self::transfer_leader`]
-    /// asks one that can). From here on this node holds no read lease in this term.
+    /// asks one that can). From here on this node holds no read lease in this term, nor says what
+    /// is committed ([`Group::log_end`]).
     pub async fn hand_lead_to(&self, to: NodeId) -> Result<(), WriteError> {
         {
             let mut slot = self.lease_slot();
@@ -2171,7 +2191,7 @@ impl<M: Machine> Group<M> {
             learners,
             stopped: self.stopped(),
             restarts: self.reopen.restarts.load(Ordering::Acquire),
-            holds_broken: self.reopen.broken_holds.count(),
+            holds_broken: self.holds_broken().iter().map(|(_, n)| n).sum(),
         }
     }
 
@@ -2180,6 +2200,14 @@ impl<M: Machine> Group<M> {
     pub fn voter_sets(&self) -> Vec<BTreeSet<NodeId>> {
         let m = self.raft().metrics().borrow_watched().clone();
         m.membership_config.membership().get_joint_config().clone()
+    }
+
+    /// How many times this node cut the group's log past what was still needed, since the group
+    /// started here, by who needed it: `snapshot`, `follower` or `backup`.
+    #[must_use]
+    pub fn holds_broken(&self) -> [(&'static str, u64); 3] {
+        let broken = &self.reopen.broken_holds;
+        cut::Reason::ALL.map(|r| (r.label(), broken[r as usize].count()))
     }
 
     /// Add `id` as a learner and wait until it has caught up (its log within openraft's
@@ -2995,18 +3023,27 @@ impl<M: Machine> RpcTarget for Group<M> {
     }
 
     fn cut_log(&self, budget: LogBudget) -> BoxFuture<()> {
+        let holds = &self.reopen.backup_holds;
+        let unknown = || self.reopen.db.log_bytes(self.id).is_ok_and(|b| b.is_none());
+        if holds.holds(self.id) && unknown() && holds.needs_count(self.id) {
+            // The checks of the node's other groups do not wait for it.
+            drop(tokio::spawn(self.count_held_log()));
+        }
         let raft = self.raft();
-        let Some((purged, cut)) = self.next_cut(&raft, budget) else {
+        let next = self.next_cut(&raft, budget);
+        let for_backup = next.as_ref().map_or(0, |(_, cut)| cut.for_backup);
+        holds.note(self.id, for_backup);
+        let Some((purged, cut)) = next else {
             return Box::pin(std::future::ready(()));
         };
-        if let Some(hold) = cut.broken {
-            if self.reopen.broken_holds.note(purged, cut.through) {
+        for hold in cut.broken {
+            if self.reopen.broken_holds[hold.reason as usize].note(purged, cut.through) {
                 tracing::warn!(
                     group = self.id,
                     held_after = hold.after,
                     cut_through = cut.through,
-                    reason = hold.why,
-                    "the log outgrew its cap: it is cut past what a follower still needs, which gets a new snapshot"
+                    reason = hold.reason.label(),
+                    "the log is cut past what is still needed, since more is kept than may be"
                 );
             }
         }
@@ -3277,6 +3314,7 @@ pub struct Engine {
     node: NodeId,
     db: Arc<Db>,
     batcher: Arc<Batcher>,
+    backup_holds: Arc<BackupHolds>,
     /// Shared with [`Batcher`] and the [`heartbeat_ticker`]: the ticker marks
     /// each firing so its idle burst coalesces, while a read-index confirm
     /// between ticks is sent at once.
@@ -3375,6 +3413,7 @@ impl Engine {
             node,
             db,
             batcher: Arc::new(Batcher::new(transport, Arc::clone(&pacing))),
+            backup_holds: Arc::default(),
             pacing,
             quiet: Arc::new(quiet::Quiet::new(node)),
             config,
@@ -3416,6 +3455,31 @@ impl Engine {
     /// The bytes of `group`'s log on this node ([`store::Db::log_bytes`]).
     pub fn log_bytes(&self, group: GroupId) -> eyre::Result<Option<u64>> {
         self.db.log_bytes(group)
+    }
+
+    /// The applied entries of `group` after `after`, or from the log's first on, as many as fit in
+    /// `max_bytes`, the first one always. Whether or not it runs here. Blocks on the disk.
+    pub fn applied_entries(
+        &self,
+        group: GroupId,
+        after: Option<u64>,
+        max_bytes: usize,
+    ) -> eyre::Result<LogRead> {
+        self.db.applied_entries(group, after, max_bytes)
+    }
+
+    /// Keep `group`'s entries after `after` on this node, for [`Engine::applied_entries`], from
+    /// its next cut check on: set again, the hold moves; [`Engine::release_log`] and
+    /// [`Engine::remove_group`] end it, and so does a restart. Not kept at any price: past 256 MiB
+    /// of log, too much in all groups or a low disk they go, and the read answers
+    /// [`LogRead::Cut`]. One let go for the others' sake is kept again only once it was released.
+    pub fn hold_log(&self, group: GroupId, after: u64) {
+        self.backup_holds.set(group, after);
+    }
+
+    /// End [`Engine::hold_log`].
+    pub fn release_log(&self, group: GroupId) {
+        self.backup_holds.release(group);
     }
 
     /// The snapshot `group` serves on this node: its index, id and sealed file, which stays
@@ -3615,6 +3679,8 @@ impl Engine {
                 self.config.snapshot_every,
                 self.config.snapshot_scale_bytes,
                 self.config.log_budget,
+                Arc::clone(&self.backup_holds),
+                self.db.snapshot_dir.clone(),
             )));
         }
         let group = Arc::new(Group {
@@ -3626,9 +3692,10 @@ impl Engine {
                 batcher: Arc::clone(&self.batcher),
                 config,
                 applied_tx,
-                closed: AtomicBool::new(false),
+                closed: Arc::default(),
                 restarts: AtomicU64::new(0),
-                broken_holds: cut::BrokenHolds::default(),
+                broken_holds: Default::default(),
+                backup_holds: Arc::clone(&self.backup_holds),
                 read_lease: RwLock::default(),
                 confirmations: AtomicU64::new(0),
                 log,
@@ -3728,6 +3795,7 @@ impl Engine {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             (groups.remove(&id), self.removals.begin(id))
         };
+        self.backup_holds.release(id);
         if let Some(t) = &target {
             t.shutdown().await;
         }
@@ -4015,15 +4083,17 @@ fn entries_needed(
     m: &types::Metrics,
     node: NodeId,
     within: Duration,
+    most: u64,
 ) -> impl Iterator<Item = cut::Hold> + '_ {
     let followers = m.replication.iter().flatten();
     followers
         .filter(move |(id, _)| **id != node && answers_heartbeats(m, **id, within))
-        .filter_map(|(_, matched)| {
+        .filter_map(move |(_, matched)| {
             Some(cut::Hold {
                 after: matched.as_ref()?.index,
                 fixed: false,
-                why: "it still needs entries",
+                most,
+                reason: cut::Reason::Follower,
             })
         })
 }
@@ -4056,12 +4126,15 @@ const CHECKS_AT_ONCE: usize = 8; // groups
 /// ([`Config::snapshot_scale_bytes`]; openraft's own policy is then `Never`), build a snapshot if
 /// it has applied enough entries here past its last one for the state's size and their log is long
 /// ([`RpcTarget::snapshot_if_due`]); then have it cut its log if that outgrew its budget
-/// ([`RpcTarget::cut_log`]). Spawned once; ends when the engine drops.
+/// ([`RpcTarget::cut_log`]). What is kept for backups has limits of the node's, on the disk of
+/// `dir`. Spawned once; ends when the engine drops.
 async fn snapshot_supervisor(
     groups: Weak<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
     every: u64,
     scale: Option<u64>,
     budget: LogBudget,
+    backup_holds: Arc<BackupHolds>,
+    dir: PathBuf,
 ) {
     let mut tick = tokio::time::interval(SNAPSHOT_CHECK_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -4077,6 +4150,13 @@ async fn snapshot_supervisor(
             .cloned()
             .collect();
         drop(groups);
+        let mut disk = None;
+        if backup_holds.needs_disk() {
+            let dir = dir.clone();
+            let asked = tokio::task::spawn_blocking(move || Space::for_holds(&dir)).await;
+            disk = asked.ok().flatten();
+        }
+        backup_holds.check_disk(disk);
         // A few at once: a group whose file is slow to go holds up few others, and a change of
         // many leaders leaves the blocking pool to applies.
         let checks = futures_util::stream::iter(targets);
@@ -4088,6 +4168,7 @@ async fn snapshot_supervisor(
             t.cut_log(budget).await;
         };
         checks.for_each_concurrent(CHECKS_AT_ONCE, check).await;
+        backup_holds.limit(node_most(disk));
     }
 }
 

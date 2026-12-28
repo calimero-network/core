@@ -50,6 +50,7 @@ pub(crate) mod org_read;
 pub(crate) mod peers;
 pub(crate) mod present_secrets;
 pub(crate) use present_secrets::KEPT_SECRETS_FOR;
+pub mod proof;
 pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
 pub(crate) mod restore;

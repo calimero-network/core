@@ -12,7 +12,8 @@
 crates/log/src/lib.rs | "this node's Raft core of the group stopped | openraft's fatal error; a StateTx::fail reason in it is node-named (the decode sites use log_safe::serde)
 crates/log/src/lib.rs | "the group's Raft core could not restart | RocksDB and openraft errors: paths, ids, errno
 crates/log/src/lib.rs | "the snapshot file was not let go | RocksDB errors and a snapshot record of the node's own format: paths and errno
-crates/log/src/lib.rs | "the log outgrew its cap | one of two fixed texts
+crates/log/src/lib.rs | "the log is cut past what is still needed | one of three fixed texts
+crates/log/src/backup_holds.rs | "the log kept for a backup could not be counted | RocksDB read errors: paths and errno; only the entries' lengths are read
 crates/log/src/lib.rs | "the entries to cut could not be measured" | RocksDB read errors: paths and errno; only the entries' lengths are read
 crates/log/src/machine.rs | "the machine could not serialize its state | serde_json serialize errors never quote a value
 crates/log/src/machine.rs | "the group's snapshot record does not read | a snapshot record of the node's own format; the error names a file the node chose

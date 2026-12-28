@@ -225,12 +225,16 @@ same index hold the same digest exactly when they hold the same rows.
 - **Kept as entries apply.** A write moves the digest by the row it writes less
   the row it replaces (one read of that row, never a scan); a read that fails
   fails the batch. The digest after every entry whose index is a multiple of
-  `DIGEST_EVERY` (16) is recorded, the last `DIGEST_KEPT` (16) of them, so
-  replicas that batched differently meet at the same indexes.
+  `DIGEST_EVERY` (16) is recorded in memory, so replicas that batched
+  differently meet at the same indexes: those of the last 3 minutes
+  (`DIGEST_KEPT_FOR`), at least 16 (`DIGEST_KEPT`) and at most 4,096
+  (`DIGEST_KEPT_MOST`) a group.
 - **Stored with the applied index** (the group's meta row `digest`), in the same
   batch. A start whose stored digest is not at the applied index (rows changed
   outside the log, `StateTx::commit`) takes it again from the rows. A snapshot
-  install and a backup restore take it from the rows they write.
+  install and a backup restore take it from the rows they write, and record from
+  which index on the entries lead to it (`installed`): that of the snapshot, or the next one after a
+  restore put its state in place. Up to there the state repeats another replica's.
 - **Compared by the leader.** Every minute (`DIGEST_COMPARE_EVERY`), the leader
   of each app group asks the other replicas for their digests
   (`POST /internal/digests`, only of groups the caller is a member of, at most
@@ -238,6 +242,14 @@ same index hold the same digest exactly when they hold the same rows.
   recorded. A difference is logged with the group, the peer and the index, and
   shows in `calimero_group_diverged` ([Observability](/operate/observability/),
   [runbook](/operate/runbooks/#a-replicas-state-differs)).
+- **Proven by a majority.** A state is proven at an index when a majority of the
+  voters, the node that asks included (during a change of members a majority of
+  both sets), had the same digest there and no voter that answered had another at
+  any index. A learner does not count. Nor does a replica whose state came from a
+  snapshot, unless every voter answered with the same digest, or the state of the
+  node that asks was proven at that snapshot's index or later. Each node keeps the
+  last index its own state was proven at, and forgets it once another state takes
+  its place (a snapshot, a restore).
 - **Across releases**: replicas compare only digests of the same
   `DIGEST_VERSION`, raised with any change to a row's stored shape; a peer on a
   release before digests answers `404` and is not compared.
@@ -279,6 +291,7 @@ alike: their state is rows too ([The system group's tables](/protocol/storage/#t
 | Regular snapshot | on the leader, after 1000 applied entries, more for a state over 16 MiB, and once the log since the last takes over twice its budget (`cut::is_long_after`) |
 | Log kept (its budget) | a fifth of the state, from 4 to 256 MiB (`cut::STATE_PER_LOG`, `LOG_BUDGET_MIN`, `LOG_BUDGET_MAX`); on the leader up to the state's size while no newer snapshot is due |
 | Log kept for a follower that needs it | at most twice the budget, so 8 to 512 MiB (`cut::HELD_BUDGETS`) |
+| Log kept for a backup that reads it | up to 256 MiB, or what a follower may have if that is more (`backup_holds::GROUP_MOST`); on a node, 4 GiB or 5 % of its disk if that is less |
 | Snapshot chunk on the wire | 1 MiB (`SNAPSHOT_CHUNK_BYTES`) |
 | Snapshot install timeout | 10 s per chunk RPC |
 
@@ -381,8 +394,16 @@ The node may then need another snapshot after each install, for as long as write
 The entries before a file being sent are let go first, so only those after it count.
 Both hold the log only until it takes twice its budget.
 Then the leader cuts it all the same, logs that once with the group and the reason, counts it in `calimero_group_log_holds_broken_total`, and the follower gets a new snapshot.
+Any replica keeps entries longer for a third reason: a backup that reads the log (`Engine::hold_log`) and has not read them yet.
+That hold has limits of its own, and one hold that is broken leaves the others as they are.
+It lasts until the log takes 256 MiB, or what a follower may have if that is more.
+Once a node keeps more than 4 GiB of log for backups alone, or 5 % of its disk if that is less, the groups that keep the most let go first, until less than three quarters of that is left.
+Such a group's log is kept again only once its reader has released it.
+While less than 15 % of the disk is free nothing is kept for backups, until 20 % is free again.
+A backup whose entries are gone is told so when it reads them.
 A follower that is down, or hangs, holds nothing: back soon, it gets the entries it missed; back after a cut, one snapshot and the entries since.
 A log whose size is still being counted (after an upgrade from a release that did not keep it) is cut up to 100 entries behind its last snapshot, as those releases cut it, until the size is known.
+Only what a backup still reads is kept longer, up to the same limits: the size of a log that a backup holds is counted before anything else.
 Where a cut lands is worked out from the average entry, so a log of very uneven entries is cut a little early or late.
 A follower cuts by its own budget without knowing what others need, so after a change of leader a follower that lags may need a snapshot the old leader would have spared it.
 
@@ -804,3 +825,17 @@ Root keeps one `system::DifferenceRecord` for each app group (`differences`, `sy
 
 `Node::recorded_difference` answers what root's log and this node's own row have of a group, on any node, as of an index of root's log.
 `Node::difference_state` also needs that this node leads the group and compared itself with each voter in its term; else it is not known.
+
+`Node::prove_groups` (`node/proof.rs`) asks each other voter of the groups it is given once, with the
+index after which it wants digests (`after`, by group).
+Such a group's answer has every recorded digest after it, `installed`, the voters, the last entry of
+the replica's own log and, from a leader a majority answered within the shortest election timeout, the
+last committed one.
+An answer is at most 4 MiB: `rest` names the groups that did not fit, which are asked for again.
+`Node::ends_of` asks the same route where a group's log ends: the leader's last committed entry or,
+where no leader hears from a majority (a quiet group), an applied entry that a majority of the voters
+each have last in their log.
+The voters are those named in the logs that end there.
+A leader that asked another node to take the lead no longer says what is committed in that term.
+It wakes no group.
+A release before these fields answers the latest digests alone, and the rest reads as not known.
