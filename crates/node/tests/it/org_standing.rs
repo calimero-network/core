@@ -1382,10 +1382,20 @@ async fn a_stuck_group_holds_up_no_other_group_of_its_leader() {
         }
     });
     until(EVENTUALLY, "the group committed the write", || {
-        let s = p.node(through).tenant_status(&p.org).unwrap();
-        s.last_log.unwrap_or(0) > s.applied
+        calimero_log::testing::apply_waiting(&p.node(through).config.data_dir, tenant)
     })
     .await;
+    // Another leader would answer: it has applied the write.
+    for i in (0..3).filter(|i| *i != through) {
+        let copy = p.node(i).tenant_copy(&p.org).unwrap();
+        copy.raft().runtime_config().elect(false);
+    }
+    let led = || {
+        let of = p.node(through).tenant_status(&p.org).unwrap();
+        (of.leader, of.term)
+    };
+    let held_leader = led();
+    assert!(p.node(through).leads_org(&p.org), "{held_leader:?}");
     let set = json!({ "key": "k", "value": "v" });
     let mut answers = Vec::new();
     for _ in 0..4 {
@@ -1400,8 +1410,12 @@ async fn a_stuck_group_holds_up_no_other_group_of_its_leader() {
         };
         tokio::select! {
             read = read => answers.push(read),
-            called = stuck => panic!("answered while its group was stuck: {called:?}"),
+            called = stuck => panic!(
+                "answered while its group was stuck: {called:?}, leader and term {:?}, held {held_leader:?}",
+                led()
+            ),
         }
+        assert_eq!(led(), held_leader, "its group's leader and term");
     }
     drop(held);
     write.await.unwrap();
