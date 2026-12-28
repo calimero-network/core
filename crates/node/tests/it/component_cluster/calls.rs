@@ -5,6 +5,8 @@ use calimero_node::app::Status;
 use calimero_node::error::ApiError;
 use calimero_node::node::{CallRequest, ViewRequest};
 
+use crate::harness::poll::{self, EVENTUALLY};
+
 use super::joining::{account, create, node, shared_node, signed_in};
 use super::*;
 
@@ -1219,4 +1221,48 @@ async fn what_a_node_not_attested_yet_passes_on_is_answered_once_it_is() {
     let (ran, read) = answered.await.unwrap().unwrap();
     assert_eq!(ran.status, Status::Ok, "{:?}", ran.error);
     assert_eq!(read.result, json!("v"));
+}
+
+/// A write that names no file is proposed while an apply holds the app's state, as it is built on
+/// the state ahead of the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_without_files_is_proposed_while_an_apply_holds_the_state() {
+    let (c, clients, _pk) = signed_in(3).await;
+    let app = create(&clients[0], json!({})).await;
+    set(&clients[0], &app, "before").await.unwrap();
+    let at = shared_node(&c, c.app_leader(&app).unwrap());
+    let g = at.hosted(&app).unwrap();
+    let caller = account(&clients[0]).await;
+    let write = |value: &str| {
+        let args = json!({ "key": "k", "value": value });
+        let req = CallRequest::new(app.clone(), "set".into(), args, caller.clone());
+        let n = Arc::clone(&at);
+        tokio::spawn(async move { n.call_component(&req).await })
+    };
+    let last = || g.status().last_log;
+
+    let (reached, resume) = at.hold_next_judgment();
+    let second = write("second");
+    reached.notified().await;
+    let dir = &at.config.data_dir;
+    calimero_log::testing::hold_apply(dir, g.id());
+    let before = last();
+    let first = write("first");
+    poll::until(EVENTUALLY, "the first write is proposed", || {
+        last() > before
+    })
+    .await;
+
+    let before = last();
+    let applying = g.hold_apply();
+    resume.notify_one();
+    poll::until(EVENTUALLY, "the second write is proposed too", || {
+        last() > before
+    })
+    .await;
+    drop(applying);
+    calimero_log::testing::release_apply(dir, g.id());
+    for call in [first, second] {
+        assert_eq!(call.await.unwrap().unwrap().status, Status::Ok);
+    }
 }

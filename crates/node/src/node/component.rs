@@ -571,9 +571,13 @@ fn unlisted<'b>(
     g: &Group<AppMachine>,
     bodies: impl IntoIterator<Item = &'b CallBody>,
 ) -> Vec<String> {
+    let mut segments = bodies.into_iter().flat_map(|b| &b.mark.segments).peekable();
+    // A call without files does not wait for an apply to let the state go.
+    if segments.peek().is_none() {
+        return Vec::new();
+    }
     g.read_local(|m, _| {
-        (bodies.into_iter())
-            .flat_map(|b| &b.mark.segments)
+        segments
             .filter(|hash| !m.holds_segment(hash))
             .cloned()
             .collect()
@@ -2807,7 +2811,7 @@ impl Node {
                     }
                     // The voters changed since the push: tried again, which pushes outside this lock.
                     let segments = unlisted(g, req.body.iter().chain(&req.refs));
-                    if !self.is_placed(&req.app_id, &segments) {
+                    if !segments.is_empty() && !self.is_placed(&req.app_id, &segments) {
                         return Staged::Done(run_again(applied));
                     }
                     let ran = if starts_action {
