@@ -1268,3 +1268,34 @@ async fn a_write_without_files_is_proposed_while_an_apply_holds_the_state() {
         assert_eq!(call.await.unwrap().unwrap().status, Status::Ok);
     }
 }
+
+/// A write whose app is deleted after it was judged is refused, not written to the app's old log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_whose_app_is_deleted_before_it_is_proposed_is_refused() {
+    let (c, clients, _pk) = signed_in(3).await;
+    let app = create(&clients[0], json!({})).await;
+    set(&clients[0], &app, "before").await.unwrap();
+    let at = shared_node(&c, c.app_leader(&app).unwrap());
+    let g = at.hosted(&app).unwrap();
+    let args = json!({ "key": "k", "value": "after" });
+    let caller = account(&clients[0]).await;
+    let req = CallRequest::new(app.clone(), "set".into(), args, caller);
+
+    let (reached, resume) = at.hold_next_judgment();
+    let write = tokio::spawn({
+        let n = Arc::clone(&at);
+        async move { n.call_component(&req).await }
+    });
+    reached.notified().await;
+    let before = g.status().last_log;
+    let _gone = clients[0].apps().delete(&app).await.unwrap();
+    poll::until(EVENTUALLY, "the leader knows the app is gone", || {
+        at.hosted(&app).is_none()
+    })
+    .await;
+    resume.notify_one();
+    let refused = write.await.unwrap().unwrap_err();
+    assert_eq!((refused.status, refused.code.as_str()), (403, "FORBIDDEN"));
+    assert!(refused.message.contains("no such app"), "{refused}");
+    assert_eq!(g.status().last_log, before, "nothing was proposed");
+}

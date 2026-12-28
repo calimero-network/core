@@ -2811,7 +2811,7 @@ impl Node {
                     }
                     // The voters changed since the push: tried again, which pushes outside this lock.
                     let segments = unlisted(g, req.body.iter().chain(&req.refs));
-                    if !segments.is_empty() && !self.is_placed(&req.app_id, &segments) {
+                    if !self.is_placed(&req.app_id, &segments) {
                         return Staged::Done(run_again(applied));
                     }
                     let ran = if starts_action {
