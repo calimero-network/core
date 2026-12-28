@@ -21,8 +21,8 @@ use super::chain::{Backups, CopyAt, Plan, Refusal, RowAt, Step, Want};
 use super::copy::{self, Copy};
 use super::pack::{Content, History, Pack};
 use super::{
-    file_name, file_sha256, move_backup, put_file, read_note, stored_id, tag, unproven_id,
-    write_as, BackupError, Manifest, FORMAT,
+    file_name, file_sha256, move_backup, open_file, put_file, read_note, stored_id, tag,
+    unproven_id, write_as, BackupError, Manifest, FORMAT,
 };
 use crate::app::AppMachine;
 
@@ -799,7 +799,7 @@ impl Build<'_> {
     }
 
     fn read(&self, path: &Path) -> std::io::Result<BufReader<Stops<'_>>> {
-        let file = std::fs::File::open(path)?;
+        let file = open_file(path)?;
         let stopping = self.stopping;
         Ok(BufReader::new(Stops { file, stopping }))
     }

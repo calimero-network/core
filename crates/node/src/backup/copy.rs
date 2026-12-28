@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use super::pack::{History, Proof};
 use super::{
     bad, check_release, file_name, file_sha256, manifest_aad, manifest_path, not_the_one,
-    open_plain, parse_name, put_file, read_at_most, sha256_of, sync_dir, tag, BackupError,
-    MANIFEST_MAGIC, MANIFEST_SUFFIX, MAX_MANIFEST_BYTES,
+    open_file, open_plain, parse_name, put_file, read_at_most, sha256_of, sync_dir, tag,
+    BackupError, MANIFEST_MAGIC, MANIFEST_SUFFIX, MAX_MANIFEST_BYTES,
 };
 
 /// What the name of a copy's proof ends with, beside its file's.
@@ -187,7 +187,7 @@ fn read_rows(
     manifest: &CopyManifest,
     each: impl FnMut(&[u8], Vec<u8>) -> eyre::Result<()>,
 ) -> eyre::Result<Rows> {
-    let from = BufReader::new(std::fs::File::open(path)?);
+    let from = BufReader::new(open_file(path)?);
     read_copy(from, cluster_key, &manifest.context()?, each)
 }
 
@@ -241,9 +241,7 @@ impl Copy {
         name: &str,
         own: &str,
     ) -> Result<Self, BackupError> {
-        Self::find_with(dir, cluster_key, app, name, own, |path| {
-            std::fs::File::open(path)
-        })
+        Self::find_with(dir, cluster_key, app, name, own, open_file)
     }
 
     /// [`Self::find`], its file read through what `open` gives.

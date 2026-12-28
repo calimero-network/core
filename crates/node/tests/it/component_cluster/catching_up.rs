@@ -259,7 +259,10 @@ async fn a_restoring_apps_old_segments_stay_on_every_recovery_disk() {
     }
     let ops = c.client(seed);
     ops.use_api_key("ops-secret").await;
-    let restored = ops.ops().restore(&restoring, None, None, None, sign).await;
+    let restored = ops
+        .ops()
+        .restore(&restoring, Default::default(), sign)
+        .await;
     let _stopped = restored.expect_err("the restore ended");
     poll::until(EVENTUALLY, "the restore is known here", || {
         here.sys(|s| s.apps.records[&restoring].restore.is_some())

@@ -500,17 +500,32 @@ async fn a_build_is_answered_by_the_node_reached_also_without_a_copy() {
 /// Who approves releases decides where an app's state is opened, and so where it is built.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_node_on_a_release_the_app_did_not_approve_builds_nothing() {
-    let c = Cluster::start_with(2, |config| {
-        config.tee_release = Some(format!("{}.0.0", config.node_id));
+    let c = Cluster::start_with(3, |config| {
+        let release = if config.node_id == 3 {
+            "2.0.0"
+        } else {
+            "1.0.0"
+        };
+        config.tee_release = Some(release.into());
     })
     .await;
-    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let app = deploy(&alice, "kv").await;
-    for (i, expected) in [(0, (404, "BACKUP_NOT_FOUND")), (1, (403, "FORBIDDEN"))] {
+    for (i, expected) in [(0, (404, "BACKUP_NOT_FOUND")), (2, (403, "FORBIDDEN"))] {
         let ops = ops_at(&c, i).await;
         let e = build(&ops, &app, json!({ "minute": 1 })).await.unwrap_err();
         assert_eq!(said(&e), expected, "node {i}: {e}");
     }
+
+    // Approved in the organization's own group, which root's mirror does not show yet.
+    let org = c.node(0).sys(|s| s.apps.records[&app].org.clone());
+    testing::hold_mirror(&org, true);
+    let approved = (alice.orgs()).release_approval(&org, "2.0.0", Some(true), Some(&mut pk));
+    let _approved = approved.await.unwrap();
+    let ops = ops_at(&c, 2).await;
+    let e = build(&ops, &app, json!({ "minute": 1 })).await.unwrap_err();
+    testing::hold_mirror(&org, false);
+    assert_eq!(said(&e), (404, "BACKUP_NOT_FOUND"), "{e}");
 }
 
 /// What nothing proves is built for who asks for it, under a name that says so.
@@ -881,26 +896,21 @@ async fn the_files_of_a_built_state_come_from_the_backup_directory() {
     );
     assert_eq!(node.hosted(&w.app).unwrap().id(), group, "nothing changed");
 
-    // Nothing built for the app goes while a restore looks for its files, however old.
-    std::fs::create_dir(&segments).unwrap();
-    let writer = {
-        let pipe = segments.join(&missing[0]);
-        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
-        assert!(made.unwrap().success());
-        // Opens once the restore has it open too.
-        let open = move || std::fs::OpenOptions::new().write(true).open(pipe).unwrap();
-        tokio::task::spawn_blocking(open)
-    };
-    let sweep = async {
-        let writer = writer.await.unwrap();
-        node.sweep_built(SystemTime::now() + Duration::from_secs(3 * 86_400));
-        drop(writer);
-    };
-    let (e, ()) = tokio::join!(restore(&w.c, at, &w.app, body.clone()), sweep);
-    assert_eq!(said(&e.unwrap_err()).1, "RECOVERY_SEGMENTS_MISSING");
-    std::fs::remove_dir_all(&segments).unwrap();
     std::fs::rename(&away, &segments).unwrap();
-    let _restored = restore(&w.c, at, &w.app, body).await.unwrap();
+
+    // Nothing built for the app goes while a restore is under way, however old.
+    let data = data_dir(&w.c, at).to_owned();
+    testing::hold_undos(&data, Some(testing::UndoStep::Write));
+    let sweep = async {
+        until(EVENTUALLY, "the restore is to be logged", || {
+            testing::undo_waits(&data)
+        })
+        .await;
+        node.sweep_built(SystemTime::now() + Duration::from_secs(3 * 86_400));
+        testing::hold_undos(&data, None);
+    };
+    let (restored, ()) = tokio::join!(restore(&w.c, at, &w.app, body), sweep);
+    let _restored = restored.unwrap();
     let on_node = w.c.client(at);
     on_node.use_session(w.alice.session().await.unwrap()).await;
     assert_eq!(stream(&w, &on_node).await.unwrap(), file_bytes());

@@ -365,11 +365,7 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         .ops()
         .restore(
             &kv,
-            None,
-            None,
-            None,
-            Some(typed(opened(&disk_at, &app_file, &secret))),
-            None,
+            typed(json!({ "recovery": opened(&disk_at, &app_file, &secret) })),
             Some(&operator_sign),
         )
         .await
@@ -1297,7 +1293,7 @@ async fn a_restored_app_stays_on_the_recovery_disk_at_its_new_groups_index() {
     let restored = ops(&c.urls[at])
         .await
         .ops()
-        .restore(&kv, None, None, None, Some(&operator_sign))
+        .restore(&kv, Default::default(), Some(&operator_sign))
         .await
         .map(wire)
         .unwrap();

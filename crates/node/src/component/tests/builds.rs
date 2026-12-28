@@ -559,6 +559,26 @@ fn a_file_that_does_not_read_is_named_and_never_passed_over_in_silence() {
         .is_empty());
 }
 
+/// A pipe with no writer would keep the build waiting for as long as the node runs.
+#[test]
+fn a_pipe_where_a_backup_should_be_is_named_and_not_waited_for() {
+    let ran = ran();
+    let dir = backed_up(&ran);
+    let file = format!("{PIECES}/2.1.pack");
+    let path = dir.path().join(&file);
+    std::fs::remove_file(&path).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    assert!(made.unwrap().success());
+    let to = tempfile::tempdir().unwrap();
+    let built = build_in(dir.path(), to.path(), 1, Room::default()).unwrap();
+    assert_eq!(built.unread.files.len(), 1);
+    let unread = &built.unread.files[0];
+    assert_eq!(
+        (&*unread.file, &*unread.why),
+        (&*file, "it is not a plain file")
+    );
+}
+
 /// A copy whose proof is damaged is still a copy: only who accepts an unproven state gets one.
 #[test]
 fn a_damaged_proof_costs_the_proof_and_not_the_copy() {

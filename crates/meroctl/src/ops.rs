@@ -14,7 +14,7 @@ use std::time::Duration;
 use calimero_client::types::{
     BuildStatus, OpsOrgUpgradeRequest, OpsPoolsSetRequestPoolsValue, OpsPricesSetRequestTable,
     OpsQuotasSetRequest, OpsRecoverRequestCodeItem, OpsRecoverRequestSystem,
-    OpsRegisterNodeRequestRole, OpsRestoreRequestRecovery, OpsUpgradeRequest,
+    OpsRegisterNodeRequestRole, OpsRestoreRequest, OpsRestoreRequestRecovery, OpsUpgradeRequest,
 };
 use calimero_client::{Client, OperatorSigner};
 use clap::{Subcommand, ValueEnum};
@@ -385,11 +385,11 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             decided(
                 ops.restore(
                     &context,
-                    None,
-                    Some(recovery),
-                    backups,
-                    None,
-                    None,
+                    OpsRestoreRequest {
+                        recovery: Some(recovery),
+                        use_backup_secrets: backups,
+                        ..Default::default()
+                    },
                     operator,
                 )
                 .await,
@@ -403,13 +403,14 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             unproven,
             ..
         } => {
-            let backups = use_backup_secrets.then_some(true);
-            let unproven = unproven.then_some(true);
-            let (backup, built) = (backup.as_deref(), built.as_deref());
-            decided(
-                ops.restore(&context, backup, None, backups, built, unproven, operator)
-                    .await,
-            )?
+            let restore = OpsRestoreRequest {
+                backup,
+                built,
+                unproven: unproven.then_some(true),
+                use_backup_secrets: use_backup_secrets.then_some(true),
+                ..Default::default()
+            };
+            decided(ops.restore(&context, restore, operator).await)?
         }
         OpsCmd::BackupKey { public_key: None } => to_json(&ops.backup_key().await?)?,
         OpsCmd::BackupKey {
