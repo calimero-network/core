@@ -376,8 +376,21 @@ pub(crate) struct AtHand {
     pub backups: Backups,
     /// Those not to be used.
     pub unread: Unreads,
-    /// The newest minute a pack is named for, whether or not it was opened.
+    /// The newest minute of a pack that opened.
     pub newest: u64,
+    pub named: Named,
+}
+
+/// The last minute in which each node's packs name a log.
+type Named = BTreeMap<History, BTreeMap<NodeId, u64>>;
+
+/// The latest word on differences in a log.
+pub(crate) struct Doubts {
+    pub known: Vec<(History, Option<pack::Doubt>)>,
+    /// The newest minute of a pack that opened.
+    pub newest: u64,
+    /// The last minute in which each node's packs name the log.
+    pub named: BTreeMap<NodeId, u64>,
 }
 
 /// The full copies of an app, and why others are not among them.
@@ -402,8 +415,10 @@ pub struct Built {
     /// Whether the replicas agreed on it; if not, the caller accepted that. It says nothing of
     /// whether it is the newest there was.
     pub proven: bool,
-    /// The newest minute at hand, and whether later pieces are that none goes on to from `end`.
+    /// The newest minute of a pack that opened, and the last in which each node's name this log.
     pub newest: u64,
+    pub named: BTreeMap<NodeId, u64>,
+    /// Whether later pieces are that none goes on to from `end`.
     pub hole_after: bool,
     /// The nodes whose packs of the minute were at hand, and the voters its proof names.
     pub packs_of: BTreeSet<NodeId>,
@@ -642,36 +657,45 @@ impl Build<'_> {
         if self.to.starts_with(self.dir) {
             return Err(BuildError::Inside);
         }
-        let built = self.build_near(turn, room);
-        let built = built.unwrap_or_else(|| self.build(turn.searching(|| self.at_hand()), room));
+        let built = self.build_near(turn, room).and_then(|built| match built {
+            Some(built) => Ok(built),
+            None => self.build(turn.searching(|| self.at_hand())?, room),
+        });
         // What fails once it is to end fails for that.
         built.map_err(|e| self.go_on().err().unwrap_or(e))
     }
 
     /// Builds it from the packs between the newest proven copy before the minute and a while after
     /// it. `None`: they do not give a proven state, so every pack counts.
-    fn build_near(&self, turn: &Turn<'_>, room: Room) -> Option<Result<Built, BuildError>> {
-        let copies = self.copies();
-        let until = self.want.minute.checked_add(1)?.checked_mul(60)?;
+    fn build_near(&self, turn: &Turn<'_>, room: Room) -> Result<Option<Built>, BuildError> {
+        let copies = self.copies()?;
+        let until = self.want.minute.saturating_add(1).saturating_mul(60);
         let before = copies.0.iter().filter(|c| c.proof.is_some());
         let before = before.map(|c| &c.manifest).filter(|m| m.at < until);
-        let copy = before.max_by_key(|m| m.at)?;
+        let Some(copy) = before.max_by_key(|m| m.at) else {
+            return Ok(None);
+        };
         let (of, from) = (copy.of.clone(), (copy.at / 60).saturating_sub(1));
         let to = self.want.minute.saturating_add(PROVEN_WITHIN);
         let (copies, mut unread) = copies;
         let wanted = |minute| (from..=to).contains(&minute);
         let near = turn.searching(|| {
-            let known = self.latest_doubts(&of, &mut unread, wanted);
-            self.with_packs((copies, unread), &known, wanted)
-        });
+            let doubts = self.latest_doubts(&of, &mut unread, wanted)?;
+            let mut near = self.with_packs((copies, unread), &doubts.known, wanted)?;
+            near.newest = doubts.newest;
+            let _in_those = near.named.insert(of.clone(), doubts.named);
+            Ok::<_, BuildError>(near)
+        })?;
         let plan = near.backups.plan(self.want, self.stopping);
         if !plan.is_ok_and(|plan| plan.proven && plan.copy.manifest.of == of) {
-            return None;
+            return Ok(None);
         }
-        let built = self.build(near, room);
-        let other_may_do =
-            |e: &BuildError| e.refusal().is_some() || matches!(e, BuildError::NotTheState { .. });
-        (!built.as_ref().is_err_and(other_may_do)).then_some(built)
+        match self.build(near, room) {
+            Err(e) if e.refusal().is_some() || matches!(e, BuildError::NotTheState { .. }) => {
+                Ok(None)
+            }
+            built => built.map(Some),
+        }
     }
 
     pub(crate) fn build(&self, at_hand: AtHand, room: Room) -> Result<Built, BuildError> {
@@ -679,6 +703,7 @@ impl Build<'_> {
             mut backups,
             unread,
             newest,
+            mut named,
         } = at_hand;
         let mut bad = Bad {
             app: self.app,
@@ -693,6 +718,7 @@ impl Build<'_> {
             Ok(built) => Ok(Built {
                 unread: bad.unread,
                 newest,
+                named: named.remove(&built.of).unwrap_or_default(),
                 ..built
             }),
             Err(e) => {
@@ -771,6 +797,7 @@ impl Build<'_> {
                         not_proven: plan.not_proven,
                         proven: plan.proven,
                         newest: plan.newest,
+                        named: BTreeMap::new(),
                         hole_after: plan.hole_after,
                         packs_of: plan.packs_of,
                         voters: plan.voters,
@@ -901,17 +928,18 @@ impl Build<'_> {
     }
 
     /// Every full copy and every row of the app in the directory, and what did not read.
-    pub(crate) fn at_hand(&self) -> AtHand {
-        self.with_packs(self.copies(), &self.known(), |_| true)
+    pub(crate) fn at_hand(&self) -> Result<AtHand, BuildError> {
+        self.with_packs(self.copies()?, &self.known(), |_| true)
     }
 
-    fn copies(&self) -> Copies {
+    fn copies(&self) -> Result<Copies, BuildError> {
         let (mut copies, mut not) = (Vec::new(), Unreads::default());
         let copied = copy::names(&self.dir.join(self.app)).unwrap_or_else(|e| {
             not.push(unlisted(self.app, &e));
             Vec::new()
         });
         for name in copied {
+            self.go_on()?;
             let looked = Copy::look(self.dir, self.cluster_key, self.app, &name, self.own);
             match looked {
                 Ok(Some(manifest)) => {
@@ -933,7 +961,7 @@ impl Build<'_> {
                 Err(e) => not.push(unread(format!("{}/{name}", self.app), &e.into())),
             }
         }
-        (copies, not)
+        Ok((copies, not))
     }
 
     /// `copies` beside the app's rows of the packs `wanted` takes, by the minute in their names.
@@ -942,22 +970,30 @@ impl Build<'_> {
         (copies, mut not): Copies,
         known: &[(History, Option<pack::Doubt>)],
         wanted: impl Fn(u64) -> bool,
-    ) -> AtHand {
+    ) -> Result<AtHand, BuildError> {
         let (mut rows, mut newest) = (Vec::new(), 0);
         for (minute, pack) in self.packs(&mut not) {
-            newest = minute.max(newest);
+            self.go_on()?;
             if !wanted(minute) {
                 continue;
             }
-            if let Err(e) = self.rows_of(&pack, &mut rows, &mut not) {
-                not.push(unread(format!("{PIECES}/{pack}"), &e));
+            match self.rows_of(&pack, &mut rows, &mut not) {
+                Ok(()) => newest = minute.max(newest),
+                Err(e) => not.push(unread(format!("{PIECES}/{pack}"), &e)),
             }
         }
-        AtHand {
+        let mut named = Named::new();
+        for r in &rows {
+            let last = named.entry(r.row.of.clone()).or_default();
+            let last = last.entry(r.node).or_default();
+            *last = r.minute.max(*last);
+        }
+        Ok(AtHand {
             backups: Backups::new(copies, rows, known, DIGEST_VERSION),
             unread: not,
             newest,
-        }
+            named,
+        })
     }
 
     fn known(&self) -> Vec<(History, Option<pack::Doubt>)> {
@@ -970,15 +1006,16 @@ impl Build<'_> {
     /// The latest word on differences in the log `of`: each node's in the last minute in which it
     /// names that log, however far back, and what the cluster knows. A pack that is not `wanted` too
     /// is named in `not` if it does not read.
-    fn latest_doubts(
+    pub(crate) fn latest_doubts(
         &self,
         of: &History,
         not: &mut Unreads,
         wanted: impl Fn(u64) -> bool,
-    ) -> Vec<(History, Option<pack::Doubt>)> {
+    ) -> Result<Doubts, BuildError> {
         let mut named = BTreeMap::<NodeId, u64>::new();
-        let mut known = self.known();
+        let (mut known, mut newest) = (self.known(), 0);
         for (minute, name) in self.packs(&mut Unreads::default()).into_iter().rev() {
+            self.go_on()?;
             let Some((_, node)) = pack::parse_name(&name) else {
                 continue;
             };
@@ -986,8 +1023,9 @@ impl Build<'_> {
                 continue;
             }
             let (mut rows, mut unread_rows) = (Vec::new(), Unreads::default());
-            if let Err(e) = self.rows_of(&name, &mut rows, &mut unread_rows) {
-                unread_rows.push(unread(format!("{PIECES}/{name}"), &e));
+            match self.rows_of(&name, &mut rows, &mut unread_rows) {
+                Ok(()) => newest = minute.max(newest),
+                Err(e) => unread_rows.push(unread(format!("{PIECES}/{name}"), &e)),
             }
             if !wanted(minute) {
                 unread_rows.files.into_iter().for_each(|f| not.push(f));
@@ -997,7 +1035,11 @@ impl Build<'_> {
                 known.push((row.of, row.doubt));
             }
         }
-        known
+        Ok(Doubts {
+            known,
+            newest,
+            named,
+        })
     }
 
     /// The packs at hand, each with the minute in its name. A name that is no pack's is not repeated:

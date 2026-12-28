@@ -24,6 +24,9 @@ const NEAR_TRIED: usize = 14 * 24 * 60;
 /// How much of the time up to a minute's end may be unaccounted for, in seconds: that of the pack of
 /// the minute itself, and of one before it.
 const MAY_LACK: u64 = 120;
+/// How far apart the clocks of two nodes may be, in seconds. Within it the later of two times of an
+/// entry counts, so that a state is rather older than asked, and never newer.
+const CLOCKS: u64 = 60;
 
 /// A full copy at hand.
 #[derive(Clone, Debug)]
@@ -248,6 +251,7 @@ impl Backups {
         for RowAt { row, .. } in &mut rows {
             if row.proof.take_if(|p| voided(&row.of, p)).is_some() {
                 row.proving = Proving::Differ;
+                row.doubt = doubts.get(&row.of).copied().flatten();
             }
         }
         Self {
@@ -435,13 +439,27 @@ type Named<'a> = (u64, u64, bool, Option<LogId>, &'a str);
 /// What the files at hand say of an entry a log, or a piece or copy of it, ended with.
 #[derive(Default)]
 struct Known<'a> {
-    /// When it was applied: the latest any of them says, so that it counts for no minute too early.
+    /// When it was applied, from those below.
     at: u64,
+    /// The earliest time any of them says: the entry was applied by then.
+    first: Option<u64>,
+    /// The times of those that know.
+    knows: BTreeSet<u64>,
     /// The latest time up to which nothing came after it.
     confirmed: Option<u64>,
     /// The minutes of those that name it, and of those that call it the end, each with a file.
     named: BTreeMap<u64, &'a str>,
     said: BTreeMap<u64, &'a str>,
+}
+
+impl Known<'_> {
+    /// The latest time known that the clocks may explain. One long after the first is of a replica
+    /// that was down while the others applied the entry.
+    fn applied(&self) -> Option<u64> {
+        let first = self.first?;
+        let mut known = self.knows.range(..=first.saturating_add(CLOCKS));
+        Some(known.next_back().copied().unwrap_or(first))
+    }
 }
 
 /// The entries of one log that are known as such an end.
@@ -450,21 +468,23 @@ struct Ends<'a> {
     all: BTreeMap<LogId, Known<'a>>,
     /// The confirmed ones by the time they were applied, each later than all before it.
     confirmed: Vec<(u64, LogId)>,
-    /// The index of any of them, in the same way.
+    /// The index of any of them by the earliest time a file gives it, in the same way.
     applied: Vec<(u64, u64)>,
     /// The index an incomplete row calls committed, by its minute, in the same way.
     open: Vec<(u64, u64)>,
-    /// The last index a row names whose writer found that the replicas differ.
-    differ: Option<u64>,
+    /// The first and last index of each row whose writer found that the replicas differ.
+    differ: Vec<(u64, u64)>,
 }
 
 impl<'a> Ends<'a> {
-    fn name(&mut self, end: LogId, at: u64, minute: u64, file: &'a str) -> &mut Known<'a> {
+    fn name(&mut self, end: LogId, (at, guessed): (u64, bool), minute: u64, file: &'a str) {
         let known = self.all.entry(end).or_default();
-        known.at = known.at.max(at);
+        if !guessed {
+            let _new = known.knows.insert(at);
+        }
+        known.first = Some(known.first.map_or(at, |first| first.min(at)));
         let by = known.named.entry(minute).or_insert(file);
         *by = (*by).max(file);
-        known
     }
 
     fn say(&mut self, end: LogId, confirmed: u64, minute: u64, file: &'a str) {
@@ -476,27 +496,32 @@ impl<'a> Ends<'a> {
 
     fn add(&mut self, r: &'a RowAt) {
         for p in &r.row.pieces {
-            let _known = self.name(p.last, p.end.at, r.minute, &r.pack);
+            self.name(p.last, (p.end.at, p.end.guessed), r.minute, &r.pack);
         }
         let Some(committed) = r.row.committed else {
             return;
         };
         match (r.row.at, r.row.confirmed_at) {
             (Some(at), Some(confirmed)) if r.row.complete => {
-                let _known = self.name(committed, at, r.minute, &r.pack);
+                self.name(committed, (at, r.row.guessed), r.minute, &r.pack);
                 self.say(committed, confirmed, r.minute, &r.pack);
             }
             _ => self.open.push((r.minute, committed.index)),
         }
         if r.row.proving == Proving::Differ {
-            self.differ = self.differ.max(Some(committed.index));
+            let from = r.row.doubt.map_or(0, |d| d.from);
+            self.differ.push((from, committed.index));
         }
     }
 
     fn sort(&mut self) {
+        (self.all.values_mut()).for_each(|k| k.at = k.applied().unwrap_or_default());
         let confirmed = self.all.iter().filter(|(_, k)| k.confirmed.is_some());
         self.confirmed = rising(confirmed.map(|(end, k)| (k.at, *end)).collect());
-        let applied = self.all.iter().map(|(end, k)| (k.at, end.index));
+        let applied = self
+            .all
+            .iter()
+            .filter_map(|(end, k)| Some((k.first?, end.index)));
         self.applied = rising(applied.collect());
         self.open = rising(std::mem::take(&mut self.open));
     }
@@ -589,9 +614,9 @@ impl<'a> Founded<'a> {
                 &copy.manifest,
                 all_ends.entry(&copy.manifest.of).or_default(),
             );
-            let _known = ends.name(m.last, m.at, m.at / 60, &copy.name);
-            if let Some(at) = m.confirmed_at {
-                ends.say(m.last, at, at / 60, &copy.name);
+            ends.name(m.last, (m.at, m.guessed), m.at / 60, &copy.name);
+            if let Some(confirmed) = m.confirmed_at {
+                ends.say(m.last, confirmed, confirmed / 60, &copy.name);
             }
             log.proofs.extend(copy.proof.as_ref().and_then(proof));
             log.chains.push(Chain {
@@ -727,7 +752,8 @@ impl<'a> Founded<'a> {
     }
 
     fn unproven(&self, of: &History, end: LogId) -> Unproven {
-        if self.ends[of].differ >= Some(end.index) {
+        let differ = &self.ends[of].differ;
+        if (differ.iter()).any(|(from, to)| (*from..=*to).contains(&end.index)) {
             Unproven::ReplicasDiffer
         } else if self.all.rows.iter().any(|r| r.row.of == *of) {
             Unproven::TooFew

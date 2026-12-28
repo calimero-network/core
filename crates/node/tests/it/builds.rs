@@ -1,5 +1,5 @@
-//! `/ops/apps/{app}/build` over the log and the digests of a running cluster. No node writes full
-//! copies and packs, so the tests write them.
+//! `/ops/apps/{app}/build` over the log and the digests of a running cluster. The tests
+//! write the full copies and packs, so that they say what each needs.
 
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
@@ -230,6 +230,7 @@ fn write_copy(
         state_bytes: 0,
         state_rows: 0,
         at,
+        guessed: false,
         confirmed_at: None,
         file_bytes: 0,
         sha256: String::new(),
@@ -275,6 +276,7 @@ fn write_pack(
             state_bytes: 1_000,
             state_rows: 1,
             at: minute * 60 + 59,
+            guessed: false,
         },
     };
     out.app(RowOf {
@@ -282,6 +284,7 @@ fn write_pack(
         committed: Some(last),
         complete: true,
         at: Some(minute * 60 + 59),
+        guessed: false,
         confirmed_at: Some(minute * 60 + 59),
         proving: if says.unproven {
             Proving::NotYet
@@ -523,7 +526,7 @@ async fn a_minute_is_built_with_the_rows_the_app_had() {
             "name": built["name"], "sha256": built["sha256"],
             "minute": minute, "founding": FOUNDING, "group": w.log.of.group,
             "term": term, "index": w.ends[n], "at": minute * 60 + 59, "asOf": minute * 60 + 59,
-            "proven": true, "newestMinute": SECOND, "holeAfter": false,
+            "proven": true, "newestMinute": SECOND, "namedUntil": { "1": SECOND }, "holeAfter": false,
             "packsFrom": [1], "voters": [1, 2, 3], "unread": [], "moreUnread": 0,
             "missingSegments": [], "moreMissing": 0,
         });
@@ -956,7 +959,7 @@ async fn an_unproven_state_is_restored_when_the_request_says_so() {
     assert_eq!(restored["backup"]["name"], built["name"]);
 }
 
-/// The seed has no room for the state: nothing is signed, logged or changed.
+/// The seed has no room for the state: nothing is logged or changed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restore_onto_a_full_disk_is_refused_before_it_begins() {
     let w = backed_up(1).await;

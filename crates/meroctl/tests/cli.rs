@@ -1237,7 +1237,7 @@ fn operator_and_deployments(scene: &Scene) {
         "{unknown}"
     );
 
-    // No node writes the files a minute is built from, and nothing was built here.
+    // This node is told of no uploader, so it has nothing to build a minute from.
     let refused = |args: &[&str]| {
         let mut all = vec!["--ops-token", "ops-token", "ops"];
         all.extend_from_slice(args);
