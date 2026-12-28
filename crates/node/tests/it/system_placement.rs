@@ -1507,6 +1507,12 @@ async fn a_voter_root_does_not_name_answers_through_a_holder_while_its_copy_has_
     made_a_voter_as_it_drops_its_copy(Then::LeaderGone).await;
 }
 
+/// ... and a request it confirmed its copy for goes on reading that copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_voter_root_does_not_name_keeps_reading_the_copy_it_confirmed() {
+    made_a_voter_as_it_drops_its_copy(Then::LeaderGoneOnceConfirmed).await;
+}
+
 /// `node`, a voter that its root does not name, goes on reading its own copy of `org` for as long
 /// as a request reads after confirming it, whenever the copy loses its leader. Leaves it without one.
 async fn keeps_its_copy_once_confirmed(node: &Arc<calimero_node::Node>, org: &str) {
@@ -1673,6 +1679,7 @@ async fn an_app_is_read_where_its_organization_was() {
 #[derive(PartialEq)]
 enum Then {
     LeaderGone,
+    LeaderGoneOnceConfirmed,
     Synced,
     DiskFails,
     VotedOut,
@@ -1833,6 +1840,10 @@ async fn made_a_voter_as_it_drops_its_copy(then: Then) {
         assert_eq!(read["metadata"]["at"], "a holder", "{read}");
         assert_eq!(learner.relayed_requests(), passed_on + 2);
         assert!(leaderless() && now.counted_voters().contains(&id));
+    }
+    if then == Then::LeaderGoneOnceConfirmed {
+        let told = json!({ "at": "a holder" });
+        let _ok = alice.orgs().metadata(&org, told).await.unwrap();
         keeps_its_copy_once_confirmed(&learner, &org).await;
     }
     testing::silence_raft(&url, group, false);
