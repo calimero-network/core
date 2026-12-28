@@ -268,6 +268,7 @@ fn write_pack(
         entries: Box::new(entries[1..].iter().cloned().map(Ok)),
         added: &[],
         removed: &[],
+        whole_parts: false,
         digests: &[],
         end: End {
             digest_before: Some(digest_before),
