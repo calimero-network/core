@@ -186,11 +186,11 @@ fn an_upgrade_run_covers_what_its_consent_covers_and_moves_each_app_once() {
     );
 }
 
-/// From cluster version 1.0.8 a failure of a run noted for an app that run moved already changes
+/// From `Feature::CarriedStandings` on a failure of a run noted for an app that run moved already changes
 /// neither the run nor the app's last upgrade; one of an app it did not move is noted.
 #[test]
 fn a_run_that_moved_an_app_notes_no_later_failure_of_it() {
-    for (version, keeps) in [("1.0.7", false), ("1.0.8", true)] {
+    for (version, keeps) in [("1.0.13", false), ("1.0.14", true)] {
         let (mut m, _alice) = org_with_package_apps();
         *m.state.cluster_version = Some(version.into());
         let run: crate::types::UpgradeRun = serde_json::from_value(json!({
@@ -432,6 +432,7 @@ fn a_guest_reaches_one_instance_while_its_release_and_its_organization_allow() {
         settings: OrgSettings {
             allow_guests: Some(allow),
             allow_public_links: None,
+            allow_embedding: None,
         },
         actor: actor.into(),
         consent,
@@ -684,6 +685,7 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
         settings: OrgSettings {
             allow_guests: None,
             allow_public_links: Some(allow),
+            allow_embedding: None,
         },
         actor: "alice".into(),
         consent: Value::Null,
@@ -1984,7 +1986,6 @@ fn a_move_begins_only_on_the_record_it_read() {
 #[test]
 fn a_move_begins_only_in_the_organization_it_read_the_app_in() {
     let epoch = |m: &SystemMachine| m.state.apps.records["oa"].replicas_epoch;
-    let bring = || move_app("oa", "new", "alice", true, Value::Null);
     let begin = |org: &str, epoch| SystemCmd::SetReplicas {
         app_id: "oa".into(),
         replicas: vec![1, 2, 3],
@@ -1994,9 +1995,11 @@ fn a_move_begins_only_in_the_organization_it_read_the_app_in() {
         }),
         proof: signed("oa", "__set_replicas", &json!({ "replicas": [2] })),
     };
-    let (mut m, ..) = moving();
-    *m.state.cluster_version = Some("1.0.9".into());
-    let _ok = m.run_unproven(bring()).unwrap();
+    let mut s = shards();
+    let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
+    let _ok = s.source.run_unproven(release(&judged, "new")).unwrap();
+    let _landed = land(&mut s.target, "new", VISIT, true);
+    let mut m = s.target;
     assert_eq!(epoch(&m), 1);
     for (org, epoch) in [("org", 1), ("new", 0)] {
         let late = m.run(begin(org, epoch)).unwrap_err();
@@ -2006,8 +2009,9 @@ fn a_move_begins_only_in_the_organization_it_read_the_app_in() {
     assert_eq!(epoch(&m), 2);
 
     let (mut m, ..) = moving();
-    *m.state.cluster_version = Some("1.0.3".into());
-    let _ok = m.run_unproven(bring()).unwrap();
+    *m.state.cluster_version = Some("1.0.13".into());
+    let bring = move_app("oa", "new", "alice", true, Value::Null);
+    let _ok = m.run_unproven(bring).unwrap();
     let end = SystemCmd::SetReplicas {
         app_id: "oa".into(),
         replicas: vec![2],
@@ -3583,6 +3587,102 @@ fn an_app_is_attached_with_its_managers_consent_and_detached_with_it() {
         m.state.apps.records["oa"].links["kv"], "ob",
         "a member's link stays"
     );
+}
+
+fn set_embed_sites(app: &str, actor: &str, sites: &[String], consent: Value) -> SystemCmd {
+    SystemCmd::SetEmbedSites {
+        app_id: app.into(),
+        sites: sites.to_vec(),
+        actor: actor.into(),
+        consent,
+    }
+}
+
+/// The websites that may frame an instance's marked pages are named by its owner or an admin
+/// of its organization, with their passkey over the whole list, and by nobody else; a list the
+/// API refuses (too long, not an origin, `*` alone, a port, `http`, one twice) is refused at
+/// apply too, and an emptied list leaves the record as one from before
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+#[test]
+fn an_instances_embed_sites_are_named_by_its_managers_with_their_consent() {
+    let (mut m, mut alice, mut bob) = moving();
+    let sites = vec![
+        "https://shop.example.com".to_owned(),
+        "https://*.example.org".to_owned(),
+    ];
+    // alice is an admin of `oa`'s organization; bob owns it.
+    needs_consent(
+        &mut m,
+        &mut alice,
+        ("oa", "__set_embed_sites"),
+        &crate::system::embed_sites_args(&sites),
+        &crate::system::embed_sites_args(&sites[..1]),
+        |c| set_embed_sites("oa", "alice", &sites, c),
+    );
+    assert_eq!(m.state.apps.records["oa"].embed_sites, sites);
+    let c = consent(
+        &mut bob,
+        "oa",
+        "__set_embed_sites",
+        &crate::system::embed_sites_args(&[]),
+    );
+    m.run(set_embed_sites("oa", "bob", &[], c)).unwrap();
+    let record = serde_json::to_value(&m.state.apps.records["oa"]).unwrap();
+    assert!(record.get("embedSites").is_none(), "{record}");
+
+    // bob manages no instance of `new`, which he is not a member of.
+    let _prev = m.state.apps.records.insert(
+        "nc".into(),
+        serde_json::from_value(json!({
+            "appId": "nc", "name": "nc", "group": 6, "bundle": "b1", "owner": "alice",
+            "org": "new", "grants": [{ "kind": "org" }], "replicas": [1, 2, 3], "createdAt": 0
+        }))
+        .unwrap(),
+    );
+    let c = consent(
+        &mut bob,
+        "nc",
+        "__set_embed_sites",
+        &crate::system::embed_sites_args(&sites),
+    );
+    assert!(m.run(set_embed_sites("nc", "bob", &sites, c)).is_err());
+    assert!(m.state.apps.records["nc"].embed_sites.is_empty());
+
+    let too_many: Vec<String> = (0..=crate::system::MAX_EMBED_SITES)
+        .map(|i| format!("https://s{i}.example.com"))
+        .collect();
+    let refused = [
+        (too_many.clone(), "TOO_MANY_EMBED_SITES"),
+        (vec!["*".to_owned()], "BAD_EMBED_SITE"),
+        (vec!["https://*".to_owned()], "BAD_EMBED_SITE"),
+        (vec!["http://shop.example.com".to_owned()], "BAD_EMBED_SITE"),
+        (
+            vec!["https://shop.example.com:8443".to_owned()],
+            "BAD_EMBED_SITE",
+        ),
+        (
+            vec!["https://shop.example.com/page".to_owned()],
+            "BAD_EMBED_SITE",
+        ),
+        (vec![sites[0].clone(), sites[0].clone()], "BAD_EMBED_SITE"),
+    ];
+    for (list, code) in refused {
+        let why = crate::system::embed_sites_refusal(&list).map(|r| r.code());
+        assert_eq!(why, Some(code), "{list:?}");
+        let c = consent(
+            &mut alice,
+            "oa",
+            "__set_embed_sites",
+            &crate::system::embed_sites_args(&list),
+        );
+        assert!(
+            m.run(set_embed_sites("oa", "alice", &list, c)).is_err(),
+            "{list:?}"
+        );
+    }
+    assert!(m.state.apps.records["oa"].embed_sites.is_empty());
+    let most = &too_many[..crate::system::MAX_EMBED_SITES];
+    assert_eq!(crate::system::embed_sites_refusal(most), None);
 }
 
 /// A member an upgrade adds joins its instance in the entry that creates it: same org and owner,
@@ -5223,14 +5323,14 @@ fn a_source_keeps_the_note_of_every_app_it_let_go() {
 #[test]
 fn a_move_waits_from_its_cluster_version_on() {
     let mut s = shards();
-    *s.target.state.cluster_version = Some("1.0.9".into());
+    *s.target.state.cluster_version = Some("1.0.13".into());
     let early = judge(&s.source, &mut s.target, VISIT).unwrap_err();
     let mut cmd = move_app("oa", "new", "alice", true, Value::Null);
     if let SystemCmd::MoveApp { app, source, .. } = &mut cmd {
         *app = Some(Box::new(s.source.state.apps.records["oa"].clone()));
         *source = Some(Box::new(s.source.state.orgs.records["org"].clone()));
     }
-    *s.target.state.cluster_version = Some("1.0.10".into());
+    *s.target.state.cluster_version = Some("1.0.14".into());
     let late = s.target.run_unproven(cmd).unwrap_err();
     assert_eq!(early, late);
     assert!(!s.target.state.apps.records.contains_key("oa"));

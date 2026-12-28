@@ -35,7 +35,7 @@ pub(super) fn at(c: &Cluster, id: u64) -> Arc<Node> {
 }
 
 /// The newest cluster version below the one that brings `Feature::RepeatedRemovals`.
-const BEFORE_REPEATED_REMOVALS: &str = "1.0.4";
+const BEFORE_REPEATED_REMOVALS: &str = "1.0.13";
 
 /// 3 voters and a learner, and the leader's id.
 pub(super) async fn three_voters_and_a_learner() -> (Cluster, u64) {

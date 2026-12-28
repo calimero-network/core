@@ -34,6 +34,7 @@ import kotlinx.serialization.Contextual
  *
  * @param allowGuests 
  * @param allowPublicLinks 
+ * @param allowEmbedding 
  * @param confirm 
  */
 @Serializable
@@ -45,6 +46,9 @@ data class OrgSettingsBody (
 
     @SerialName(value = "allowPublicLinks")
     val allowPublicLinks: kotlin.Boolean? = null,
+
+    @SerialName(value = "allowEmbedding")
+    val allowEmbedding: kotlin.Boolean? = null,
 
     @SerialName(value = "confirm")
     val confirm: Confirm? = null

@@ -98,6 +98,8 @@ from .openapi.api.apps import app_xcalls as _app_xcalls
 from .openapi.api.apps import bytes_egress_log as _bytes_egress_log
 from .openapi.api.apps import bytes_egress_read as _bytes_egress_read
 from .openapi.api.apps import bytes_egress_set as _bytes_egress_set
+from .openapi.api.apps import embed_sites_get as _embed_sites_get
+from .openapi.api.apps import embed_sites_set as _embed_sites_set
 from .openapi.api.apps import export_app as _export_app
 from .openapi.api.apps import export_log as _export_log
 from .openapi.api.apps import export_ref as _export_ref
@@ -379,6 +381,7 @@ from .openapi.models import DeploymentSecretBody
 from .openapi.models import DeploymentSignUpBody
 from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
+from .openapi.models import EmbedSitesSetBody
 from .openapi.models import HandoverBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
@@ -532,6 +535,19 @@ _APP_EGRESS = Operation(
     "app_egress",
     body="none",
     answer="json",
+)
+_EMBED_SITES_GET = Operation(
+    _embed_sites_get,
+    "embed_sites_get",
+    body="none",
+    answer="json",
+)
+_EMBED_SITES_SET = Operation(
+    _embed_sites_set,
+    "embed_sites_set",
+    body=EmbedSitesSetBody,
+    answer="json",
+    confirm=True,
 )
 _EXPORT_APP = Operation(
     _export_app, "export_app", body=AppExport, answer="bytes", confirm=True
@@ -1093,6 +1109,38 @@ class Apps(Group):
         Returns: EgressView
         """
         return self._run(_APP_EGRESS, (app,), {}, None)
+
+    def embed_sites_get(self, *, app):
+        """The websites that may frame an instance's pages (`GET /apps/{app}/embed-sites`, `embed_sites_get`).
+
+        For whoever manages the instance (its owner or an admin of its organization): the websites they named (`sites`, in the order given) and whether its organization allows embedding (`allowEmbedding`). A page is framed by one of them only where the release the instance runs marks it (`frontend.embed`) and only on the instance's route, `/app/{app}/{path}` of the package's frontend host.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            app: path
+
+        Returns: EmbedSites
+        """
+        return self._run(_EMBED_SITES_GET, (app,), {}, None)
+
+    def embed_sites_set(self, *, app, sites, confirm=None):
+        """Name the websites that may frame an instance's pages (`PUT /apps/{app}/embed-sites`, `embed_sites_set`).
+
+        The whole list, replacing the one before; empty: no website frames the instance. Each is an origin as `frontend.connect` writes one: `https://` and a lowercase DNS name of two labels or more, its leftmost label optionally `*` (every subdomain), with no port or path; at most 16 (a wildcard counts as one), none twice (`400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`, before the step-up). The pages the instance's release marks (`frontend.embed`) are then served on its route, `/app/{app}/{path}` of the package's frontend host, with `frame-ancestors 'self'` and these websites, while its organization allows embedding (`allowEmbedding`). Whoever manages the instance (its owner or an admin of its organization); needs a cluster version that brings `embedSites`. `412` first.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            sites: body `sites`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: EmbedSites
+        """
+        return self._run(
+            _EMBED_SITES_SET, (app,), {}, {"sites": sites}, confirm=confirm
+        )
 
     def export_app(self, *, app, joint_account=UNSET, to=UNSET, confirm=None):
         """Export the whole app (`POST /apps/{app}/export`, `export_app`).
@@ -6485,11 +6533,17 @@ class Orgs(Group):
         )
 
     def settings(
-        self, *, org, allow_guests=UNSET, allow_public_links=UNSET, confirm=None
+        self,
+        *,
+        org,
+        allow_guests=UNSET,
+        allow_public_links=UNSET,
+        allow_embedding=UNSET,
+        confirm=None,
     ):
         """Change the organization's settings (`POST /orgs/{org}/settings`, `org_settings`).
 
-        `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first.
+        `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. `allowEmbedding` (default on): whether other websites may frame its instances' pages, where the instance's release marks them and its owner named the websites (`PUT /apps/{app}/embed-sites`); off, every page is served with `frame-ancestors 'self'` from the next request; it needs a cluster version that brings `embedSites` (`409 FEATURE_NOT_ACTIVE`, before the step-up). A setting left out is kept; none is `400`. The owner or an admin; `412` first.
 
         **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -6497,6 +6551,7 @@ class Orgs(Group):
             org: path
             allow_guests: body `allowGuests`
             allow_public_links: body `allowPublicLinks`
+            allow_embedding: body `allowEmbedding`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: OrgSettingsSet
@@ -6505,7 +6560,11 @@ class Orgs(Group):
             _ORG_SETTINGS,
             (org,),
             {},
-            {"allowGuests": allow_guests, "allowPublicLinks": allow_public_links},
+            {
+                "allowGuests": allow_guests,
+                "allowPublicLinks": allow_public_links,
+                "allowEmbedding": allow_embedding,
+            },
             confirm=confirm,
         )
 

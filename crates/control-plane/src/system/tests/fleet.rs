@@ -386,7 +386,7 @@ fn a_removed_node_is_removed_again_on_a_signature_of_its_own() {
     };
     let (first, second) = (sign(), sign());
     m.run(remove(&first)).unwrap();
-    *m.state.cluster_version = Some("1.0.4".into());
+    *m.state.cluster_version = Some("1.0.13".into());
     assert_eq!(m.run(remove(&second)).unwrap_err(), "no such node");
 
     *m.state.cluster_version = Some(
@@ -431,7 +431,7 @@ fn a_removal_checked_before_the_fleet_changed_is_refused() {
     for id in [5, 6, 7, 8] {
         register(&mut m, id, "replica");
     }
-    *m.state.cluster_version = Some("1.0.4".into());
+    *m.state.cluster_version = Some("1.0.13".into());
     m.run(remove(5, None)).unwrap();
     m.run(remove(6, None)).unwrap();
 
@@ -470,7 +470,7 @@ fn a_node_stays_until_the_groups_founded_with_it_are_formed() {
     for id in [5, 6, 7] {
         register(&mut m, id, "replica");
     }
-    *m.state.cluster_version = Some("1.0.4".into());
+    *m.state.cluster_version = Some("1.0.13".into());
     m.run_unproven(found(session(0), 5)).unwrap();
     m.run(remove(5, None)).unwrap();
     m.run_unproven(found(session(1), 5)).unwrap();

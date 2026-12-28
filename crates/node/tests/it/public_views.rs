@@ -6,6 +6,7 @@
 
 use calimero_client::Request;
 use calimero_node::proof::{OperatorProof, Statement};
+use calimero_node::system::cluster_version::Feature;
 use calimero_node::system::{MoveStep, SystemCmd};
 use futures_util::StreamExt;
 use reqwest::header::HeaderMap;
@@ -972,11 +973,12 @@ async fn an_app_leader_without_the_organization_does_not_judge_the_switch_in(lag
         org: w.org.clone(),
         epoch: s.apps.records[&w.app].replicas_epoch,
     });
+    let steps = at.sys(|s| s.cluster_brings(Feature::ReplicaMoveSteps));
     for (step, replicas) in [(begins, vec![1, 2, 3]), (MoveStep::Finish, others)] {
         let leaves = SystemCmd::SetReplicas {
             app_id: w.app.clone(),
             replicas,
-            step: Some(step),
+            step: steps.then_some(step),
             proof: json!(signed),
         };
         let _ok = at.sys_write(&leaves).await.unwrap();

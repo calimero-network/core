@@ -165,6 +165,12 @@ pub enum Feature {
     /// organization's pending approval)
     /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
     EmbedPages,
+    /// The websites that may frame an instance's marked pages: `SetEmbedSites`, a command an
+    /// older node does not know, a `SetOrgSettings` carrying `allowEmbedding`, a field it
+    /// refuses to decode, and an `ImportHolder` whose slice carries an instance's websites or
+    /// an organization's switch off, which it drops
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    EmbedSites,
     /// `MoveSession`: a session only root holds after a founding from backups moves into its
     /// session group whole, once. Below it the refresh that would move it answers `503`.
     SessionMoves,
@@ -210,6 +216,8 @@ pub const FEATURES: &[Feature] = &[
     Feature::AppNames,
     Feature::OpenApps,
     Feature::SecretLimitsPerOrg,
+    Feature::EmbedPages,
+    Feature::EmbedSites,
     Feature::EventByteBudget,
     Feature::CallUnits,
     Feature::RepeatedRemovals,
@@ -219,7 +227,6 @@ pub const FEATURES: &[Feature] = &[
     Feature::WaitingMoves,
     Feature::WholeUndos,
     Feature::PresentSecrets,
-    Feature::EmbedPages,
     Feature::SessionMoves,
     Feature::NamedRestorePoints,
     Feature::ProvenHistory,
@@ -271,6 +278,7 @@ impl Feature {
             Self::WholeUndos => "wholeUndos",
             Self::PresentSecrets => "presentSecrets",
             Self::EmbedPages => "embedPages",
+            Self::EmbedSites => "embedSites",
             Self::SessionMoves => "sessionMoves",
             Self::NamedRestorePoints => "namedRestorePoints",
             Self::ProvenHistory => "provenHistory",
@@ -311,27 +319,18 @@ impl Feature {
             | Self::AppNames
             | Self::OpenApps
             | Self::SecretLimitsPerOrg => "1.0.3",
-            // Above 1.0.3, which builds with `RingReplayEvents` alone advertise.
-            Self::EventByteBudget | Self::CallUnits => "1.0.4",
-            // Above 1.0.4, which builds without `RepeatedRemovals` advertise.
-            Self::RepeatedRemovals => "1.0.5",
-            // Above 1.0.5, which builds without `TenantLeaderBackups` advertise.
-            Self::TenantLeaderBackups => "1.0.6",
-            // Above 1.0.7, which builds without `CarriedStandings` advertise.
-            Self::CarriedStandings => "1.0.8",
-            // Above 1.0.8, which builds whose first step names no record advertise.
-            Self::ReplicaMoveSteps => "1.0.9",
-            // Above 1.0.9, which builds without `WaitingMoves` advertise.
-            Self::WaitingMoves => "1.0.10",
-            // Above 1.0.10, which builds without `WholeUndos` advertise.
-            Self::WholeUndos => "1.0.11",
-            // Above 1.0.11, which builds without `PresentSecrets` advertise.
-            Self::PresentSecrets => "1.0.12",
-            // Above 1.0.12, the newest version a feature built beside it already takes, so
-            // no two features share a version that some builds advertise with one alone.
-            Self::EmbedPages => "1.0.13",
-            // Above 1.0.13, which builds without `SessionMoves` advertise.
-            Self::SessionMoves => "1.0.14",
+            Self::EmbedPages | Self::EmbedSites => "1.0.13",
+            // Above 1.0.13, which rc.48 already advertises.
+            Self::EventByteBudget
+            | Self::CallUnits
+            | Self::RepeatedRemovals
+            | Self::ReplicaMoveSteps
+            | Self::TenantLeaderBackups
+            | Self::CarriedStandings
+            | Self::WaitingMoves
+            | Self::WholeUndos
+            | Self::PresentSecrets
+            | Self::SessionMoves => "1.0.14",
             // Above 1.0.14, which builds without `NamedRestorePoints` advertise.
             Self::NamedRestorePoints => "1.0.15",
             // Above 1.0.15, which builds without `ProvenHistory` advertise.
@@ -599,6 +598,9 @@ impl SystemCmd {
                 if frames_pages(slice) {
                     out.push(Feature::EmbedPages);
                 }
+                if names_sites(slice) {
+                    out.push(Feature::EmbedSites);
+                }
                 out
             }
             Self::SetReplicas { step: Some(_), .. } => vec![Feature::ReplicaMoveSteps],
@@ -714,6 +716,10 @@ impl SystemCmd {
                 vec![Feature::VisitorBodies]
             }
             Self::SetPublicLinkBodies { .. } => vec![Feature::VisitorBodies],
+            Self::SetEmbedSites { .. } => vec![Feature::EmbedSites],
+            Self::SetOrgSettings { settings, .. } if settings.allow_embedding.is_some() => {
+                vec![Feature::EmbedSites]
+            }
             Self::CreateJointAccount { .. }
             | Self::AcceptJointAccount { .. }
             | Self::ApproveJointAction { .. }
@@ -763,6 +769,14 @@ fn frames_pages(slice: &super::HolderSlice) -> bool {
             .any(|p| added(&p.class.reasons))
 }
 
+/// Whether an imported `slice` carries what [`Feature::EmbedSites`] brings: an app whose
+/// owner named websites that may frame its pages, or an organization that switched
+/// embedding off. An older node drops both.
+fn names_sites(slice: &super::HolderSlice) -> bool {
+    slice.apps.values().any(|a| !a.embed_sites.is_empty())
+        || slice.org.as_ref().is_some_and(|o| !o.allow_embedding)
+}
+
 /// Whether a node advertising `advertised` may join the system group at the
 /// logged cluster version: one below it (or that does not say) would skip
 /// entries every other node applies. Before any version is logged, every
@@ -785,11 +799,10 @@ mod tests {
     const V1_0: &str = "1.0.0";
     const V1_1: &str = "1.1.0";
     const V1_2: &str = "1.2.0";
-    // The newest cluster version a published release advertises, and the features it knows.
-    const NEWEST_SHIPPED: &str = "1.0.2";
-    const KNOWN_TO_IT: usize = 16;
+    const NEWEST_RELEASE: &str = "1.0.0-rc.48";
+    const NEWEST_SHIPPED: &str = "1.0.13"; // what it advertises as `clusterVersion`
     const BEFORE_1_0_2: &str = "1.0.1"; // refuses the features 1.0.2 brings
-    const BEFORE_PRESENT_SECRETS: &str = Feature::WholeUndos.since();
+    const BEFORE_1_0_13: &str = "1.0.12"; // refuses the features 1.0.13 brings
 
     /// `cmd` uses exactly `feature`: refused `409 FEATURE_NOT_ACTIVE` naming it at the
     /// cluster version before 1.0.2, and let through at the one this build supports.
@@ -930,7 +943,7 @@ mod tests {
         let added = json!([{ "code": "embedAdded", "member": null, "package": "p", "patterns": ["widget/*"] }]);
         for cmd in [install(json!(["widget/*"])), approval(added)] {
             assert_gated(&cmd, Feature::EmbedPages);
-            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            let refused = check(Some(BEFORE_1_0_13), &cmd.features()).unwrap_err();
             assert_eq!(refused.details()["needs"], "1.0.13");
         }
         assert!(install(json!([])).features().is_empty());
@@ -947,6 +960,36 @@ mod tests {
         };
         assert_gated(&cmd, Feature::SessionMoves);
         assert!(check(Some(Feature::EmbedPages.since()), &cmd.features()).is_err());
+    }
+
+    /// An instance's embed sites (`SetEmbedSites`, a command an older node does not know)
+    /// and an organization's `allowEmbedding` (a field its `OrgSettings` refuses to decode)
+    /// are refused below the version that brings `embedSites`; the organization's other
+    /// settings need nothing.
+    #[test]
+    fn embed_sites_and_the_organizations_switch_need_embed_sites() {
+        let settings = |embedding: Option<bool>| SystemCmd::SetOrgSettings {
+            org: "o".into(),
+            settings: crate::system::OrgSettings {
+                allow_guests: Some(false),
+                allow_public_links: None,
+                allow_embedding: embedding,
+            },
+            actor: "alice".into(),
+            consent: Value::Null,
+        };
+        let sites = SystemCmd::SetEmbedSites {
+            app_id: "kv".into(),
+            sites: vec!["https://shop.example.com".into()],
+            actor: "alice".into(),
+            consent: Value::Null,
+        };
+        for cmd in [sites, settings(Some(true)), settings(Some(false))] {
+            assert_gated(&cmd, Feature::EmbedSites);
+            let refused = check(Some(BEFORE_1_0_13), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["needs"], "1.0.13");
+        }
+        assert!(settings(None).features().is_empty());
     }
 
     /// A deployment's instance cap and the place an install holds under it are refused
@@ -1046,7 +1089,7 @@ mod tests {
         };
         for cmd in [create(1 << 20), set] {
             assert_gated(&cmd, Feature::VisitorBodies);
-            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            let refused = check(Some(BEFORE_1_0_2), &cmd.features()).unwrap_err();
             assert_eq!(refused.details()["needs"], "1.0.3");
         }
         assert!(create(0).features().is_empty());
@@ -1225,7 +1268,7 @@ mod tests {
             entry["args"][field] = value;
             let chosen: SystemCmd = serde_json::from_value(entry).unwrap();
             let at = |version| admit(Some(version), Some(version), &chosen.features());
-            let Admission::Refused(refused) = at(BEFORE_PRESENT_SECRETS) else {
+            let Admission::Refused(refused) = at(NEWEST_SHIPPED) else {
                 panic!("{op} is let through below its version");
             };
             assert_eq!(refused.feature, Feature::PresentSecrets, "{op}");
@@ -1486,11 +1529,12 @@ mod tests {
         );
     }
 
-    /// What the newest shipped release (`git show <tag>:` this file) advertises: any other feature
-    /// must need more, or a node of that release passes the gate and stops on an entry it cannot decode.
+    /// A feature the newest published release lacks (`git show <tag>:` this file) needs more than
+    /// that release advertises: else its nodes pass the gate, and stop on the entry or apply it
+    /// otherwise.
     #[test]
     fn features_outside_the_shipped_list_need_more_than_it_advertises() {
-        const SHIPPED: [&str; 16] = [
+        const SHIPPED: [&str; 26] = [
             "clusterVersion",
             "foundingUntilVoters",
             "operatorSecretLimits",
@@ -1507,16 +1551,37 @@ mod tests {
             "changeWaits",
             "deploymentSignUp",
             "unitJoin",
+            "ringReplayEvents",
+            "jointAccounts",
+            "visitorPresence",
+            "visitorEvents",
+            "visitorBodies",
+            "appNames",
+            "openApps",
+            "secretLimitsPerOrg",
+            "embedPages",
+            "embedSites",
         ];
-        for &f in FEATURES.iter().filter(|f| !SHIPPED.contains(&f.name())) {
+        for &f in FEATURES {
+            let above = check(Some(NEWEST_SHIPPED), &[f]).is_err();
             assert_eq!(
-                compare_versions(f.since(), NEWEST_SHIPPED),
-                std::cmp::Ordering::Greater,
-                "{f:?} needs {} and a shipped node advertises {NEWEST_SHIPPED}",
+                above,
+                !SHIPPED.contains(&f.name()),
+                "{f:?} needs {} and a node of {NEWEST_RELEASE} advertises {NEWEST_SHIPPED}",
                 f.since()
             );
-            assert!(check(Some(NEWEST_SHIPPED), &[f]).is_err(), "{f:?}");
         }
+    }
+
+    /// The release pin moves with each cut: the shipped list above moves with it.
+    #[test]
+    fn the_shipped_list_is_the_pinned_releases() {
+        let pin = include_str!("../../../../.github/upgrade-from");
+        let pinned = pin.lines().find(|l| !l.is_empty() && !l.starts_with('#'));
+        assert!(
+            pinned.is_some_and(|p| p == NEWEST_RELEASE || p.starts_with("hard-cutover:")),
+            "{pinned:?} is pinned: set NEWEST_RELEASE, NEWEST_SHIPPED and SHIPPED to that release's"
+        );
     }
 
     /// This build supports every feature it knows and its own release.
@@ -1536,21 +1601,6 @@ mod tests {
         );
         let names: std::collections::BTreeSet<&str> = FEATURES.iter().map(|f| f.name()).collect();
         assert_eq!(names.len(), FEATURES.len());
-    }
-
-    /// A feature the newest published release does not implement is gated above what that
-    /// release advertises: otherwise its nodes log the version and never apply the feature.
-    #[test]
-    fn a_new_feature_needs_more_than_the_newest_shipped_release_advertises() {
-        for f in &FEATURES[KNOWN_TO_IT..] {
-            assert_eq!(
-                compare_versions(f.since(), NEWEST_SHIPPED),
-                std::cmp::Ordering::Greater,
-                "{} is gated at {}, which a shipped release advertises",
-                f.name(),
-                f.since()
-            );
-        }
     }
 
     /// Logging the version that brings `DeploymentQuotaPayer` counts a deployment

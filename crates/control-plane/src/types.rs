@@ -615,6 +615,14 @@ pub struct AppRecord {
     /// took them as of then (Unix seconds): one changed since may have its older value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets_as_of: Option<u64>,
+    /// The websites its owner or an admin named that may frame the pages its release marks
+    /// (`PackageVersion::frontend_embed`), on the instance's own route, while its
+    /// organization allows embedding ([`Org::allow_embedding`]); each an origin as
+    /// `frontend.connect` writes one (`SystemCmd::SetEmbedSites`). Left out when empty
+    /// (nothing frames it), so a record from before reads as none and writes as it did
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embed_sites: Vec<String>,
 }
 
 impl AppRecord {
@@ -1728,6 +1736,14 @@ pub struct Org {
     /// `true` (the default).
     #[serde(default = "allowed", skip_serializing_if = "is_allowed")]
     pub allow_public_links: bool,
+    /// Whether other websites may frame its instances' pages: the organization's switch,
+    /// beside each release's marked pages and each instance's named websites
+    /// ([`AppRecord::embed_sites`]); off, every page is served with
+    /// `frame-ancestors 'self'` from the next request. Set like [`Self::allow_guests`];
+    /// left out when `true` (the default), so an organization from before reads as on
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    #[serde(default = "allowed", skip_serializing_if = "is_allowed")]
+    pub allow_embedding: bool,
     /// Egress off for every app of it: no outbound request leaves the cluster for any of
     /// them, whatever their releases declare, and over every outbound approval, which it
     /// also refuses to add (`SystemCmd::SetEgress`; `calimero_outbound::EGRESS_OFF`). The
@@ -2126,6 +2142,7 @@ impl Org {
             personal: self.personal,
             allow_guests: self.allow_guests,
             allow_public_links: self.allow_public_links,
+            allow_embedding: self.allow_embedding,
             egress_off: false,
             upgrade_policy: None,
             app_upgrade_policies: BTreeMap::new(),

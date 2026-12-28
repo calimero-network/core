@@ -19,6 +19,13 @@ export interface CreateWorkspaceLabels {
   selfLabel?: string;
   selfPlaceholder?: string;
   next?: string;
+  /**
+   * What works without signing in, in one sentence ("Website visitors can read
+   * published help articles"). The review shows it in place of a line for each
+   * public method, and keeps that list under "Show details". Ignored for a
+   * release with no public methods; without it every method has its line.
+   */
+  publicAccess?: string;
 }
 
 const NOUN = 'workspace';
@@ -156,6 +163,7 @@ function Dialog({ open, onClose, release, onCreated, returnTo, labels, defaultSe
         cluster={where}
         local={!!node && clusterName(node) === 'merod local'}
         noun={text.noun}
+        publicAccess={text.publicAccess}
         release={release}
         creating={flow.phase === 'creating'}
         disabled={!flow.ready}

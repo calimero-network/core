@@ -23,12 +23,14 @@ class OrgSettingsBody:
     Attributes:
         allow_guests (Union[Unset, bool]):
         allow_public_links (Union[Unset, bool]):
+        allow_embedding (Union[Unset, bool]):
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
     """
 
     allow_guests: Union[Unset, bool] = UNSET
     allow_public_links: Union[Unset, bool] = UNSET
+    allow_embedding: Union[Unset, bool] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -37,6 +39,8 @@ class OrgSettingsBody:
         allow_guests = self.allow_guests
 
         allow_public_links = self.allow_public_links
+
+        allow_embedding = self.allow_embedding
 
         confirm: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.confirm, Unset):
@@ -49,6 +53,8 @@ class OrgSettingsBody:
             field_dict["allowGuests"] = allow_guests
         if allow_public_links is not UNSET:
             field_dict["allowPublicLinks"] = allow_public_links
+        if allow_embedding is not UNSET:
+            field_dict["allowEmbedding"] = allow_embedding
         if confirm is not UNSET:
             field_dict["confirm"] = confirm
 
@@ -63,6 +69,8 @@ class OrgSettingsBody:
 
         allow_public_links = d.pop("allowPublicLinks", UNSET)
 
+        allow_embedding = d.pop("allowEmbedding", UNSET)
+
         _confirm = d.pop("confirm", UNSET)
         confirm: Union[Unset, Confirm]
         if isinstance(_confirm, Unset):
@@ -73,6 +81,7 @@ class OrgSettingsBody:
         org_settings_body = cls(
             allow_guests=allow_guests,
             allow_public_links=allow_public_links,
+            allow_embedding=allow_embedding,
             confirm=confirm,
         )
 

@@ -88,7 +88,7 @@ async fn world_of(nodes: u64, configure: impl Fn(&mut calimero_node::Config)) ->
     w
 }
 
-const BEFORE_PRESENT_SECRETS: &str = Feature::WholeUndos.since();
+const BEFORE_PRESENT_SECRETS: &str = "1.0.13";
 
 fn before_the_choice(config: &mut calimero_node::Config) {
     let version = Some(BEFORE_PRESENT_SECRETS);

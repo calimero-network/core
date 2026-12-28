@@ -1178,7 +1178,7 @@ async fn an_app_on_its_way_answers_nobody() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_moves_once_every_node_makes_its_source_decide() {
     let c = Cluster::start_with(3, |cfg| {
-        testing::advertise_cluster_version(&cfg.public_url, Some("1.0.9"));
+        testing::advertise_cluster_version(&cfg.public_url, Some("1.0.13"));
     })
     .await;
     let mut m = mover(&c).await;

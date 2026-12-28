@@ -69,8 +69,9 @@ fn organization_answers_write_their_old_bytes() {
             org: org_id.clone(),
             allow_guests: false,
             allow_public_links: true,
+            allow_embedding: false,
         },
-        &json!({ "org": org_id, "allowGuests": false, "allowPublicLinks": true }),
+        &json!({ "org": org_id, "allowGuests": false, "allowPublicLinks": true, "allowEmbedding": false }),
     );
     same(
         &PublisherBound { generation: 3 },

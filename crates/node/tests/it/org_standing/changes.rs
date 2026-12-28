@@ -9,8 +9,8 @@ use calimero_node::system::{encode_cmd, output, SystemCmd};
 use super::*;
 
 /// The cluster version before [`Feature::CarriedStandings`].
-const NO_STANDINGS: Option<&str> = Some("1.0.3");
-const BEFORE_STANDINGS: &str = "1.0.7"; // the last one before it
+const NO_STANDINGS: Option<&str> = Some(BEFORE_STANDINGS);
+const BEFORE_STANDINGS: &str = "1.0.13"; // the last one before it
 
 /// The three releases: 0.3.0 runs the code of 0.2.0, as a release that changes only its
 /// frontend or its declarations does.
@@ -82,7 +82,7 @@ async fn carol(p: &Placed, i: usize) -> (Client, SoftAuthenticator, String) {
 /// the cluster version of whole undos one undone meanwhile runs the release's code again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_moves_an_app_undone_before_its_turn_again() {
-    run_over_an_app_undone_before_its_turn("1.0.9", true).await;
+    run_over_an_app_undone_before_its_turn("1.0.13", true).await;
 }
 
 /// ... and from it one undone meanwhile stays on its old code, and failed in the run.
@@ -1096,12 +1096,12 @@ async fn a_publishers_upgrade_sent_again_is_done_before_carried_standings() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_runs_upgrade_sent_again_is_done_with_carried_standings() {
-    a_runs_upgrade_sent_again_is_done("1.0.8", false).await;
+    a_runs_upgrade_sent_again_is_done(Feature::CarriedStandings.since(), false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_publishers_upgrade_sent_again_is_done_with_carried_standings() {
-    a_runs_upgrade_sent_again_is_done("1.0.8", true).await;
+    a_runs_upgrade_sent_again_is_done(Feature::CarriedStandings.since(), true).await;
 }
 
 /// Root's record of `publisher` as `before`, written to organization `org`'s group by its `leader`

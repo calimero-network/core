@@ -126,6 +126,23 @@ export function createRoutes(api: RouteClient) {
       egress: (args: operations['app_egress']['parameters']['path'], options?: MethodOptions): Promise<operations['app_egress']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/egress","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_egress']['responses'][200]['content']['application/json']>,
       /**
+       * The websites that may frame an instance's pages.
+       *
+       * `GET /apps/{app}/embed-sites` (`embed_sites_get`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      embedSitesGet: (args: operations['embed_sites_get']['parameters']['path'], options?: MethodOptions): Promise<operations['embed_sites_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/embed-sites","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['embed_sites_get']['responses'][200]['content']['application/json']>,
+      /**
+       * Name the websites that may frame an instance's pages.
+       *
+       * `PUT /apps/{app}/embed-sites` (`embed_sites_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      embedSitesSet: (args: operations['embed_sites_set']['parameters']['path'] & operations['embed_sites_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['embed_sites_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/apps/{app}/embed-sites","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['embed_sites_set']['responses'][200]['content']['application/json']>,
+      /**
        * Export the whole app.
        *
        * `POST /apps/{app}/export` (`export_app`). **Who:** an account holder (a passkey session not bound to an app's frontend).

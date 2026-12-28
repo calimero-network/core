@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use calimero_app_host::{Budget, Engine, InvocationKind, TrapKind};
 
-use crate::common::{assert_ok, assert_trap, host};
-use crate::fixture::Fixture;
+use crate::common::{assert_ok, assert_trap, host, trap_kind};
+use crate::fixture::{heavy, Fixture};
 
 #[test]
 fn outgoing_http_traps_in_views_and_is_recorded_in_calls() {
@@ -42,4 +42,25 @@ fn an_undrained_http_body_cannot_wedge_a_node_thread() {
             started.elapsed()
         );
     }
+}
+
+/// Each kind of value a run hands `wasi:http` has a limit, and going past it ends the run.
+#[test]
+fn a_run_has_limits_on_its_http_values() {
+    let fx = Fixture::new();
+    let app = fx.prepare("clock_reader");
+    for method in ["http_clones", "http_paths", "http_bodies"] {
+        let out = fx
+            .engine
+            .invoke(&app, host(InvocationKind::View, method, b""), heavy());
+        assert_eq!(trap_kind(&out), Some(TrapKind::HostDenied), "{method}");
+    }
+    // Refused before any value is kept, not cut to the header count.
+    let out = fx.engine.invoke(
+        &app,
+        host(InvocationKind::View, "http_values", b""),
+        heavy(),
+    );
+    assert_ok(&out);
+    assert_eq!(out.result, b"0");
 }

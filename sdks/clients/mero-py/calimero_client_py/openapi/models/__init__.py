@@ -357,6 +357,8 @@ from .egress_view import EgressView
 from .egress_view_egress import EgressViewEgress
 from .egress_view_members import EgressViewMembers
 from .egress_view_off_by import EgressViewOffBy
+from .embed_sites import EmbedSites
+from .embed_sites_set_body import EmbedSitesSetBody
 from .error import Error
 from .feature_not_active import FeatureNotActive
 from .follow_up_failed import FollowUpFailed
@@ -1191,6 +1193,8 @@ __all__ = (
     "EgressViewEgress",
     "EgressViewMembers",
     "EgressViewOffBy",
+    "EmbedSites",
+    "EmbedSitesSetBody",
     "Error",
     "FeatureNotActive",
     "FollowUpFailed",
