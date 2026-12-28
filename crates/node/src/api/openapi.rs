@@ -4777,6 +4777,33 @@ mod tests {
         );
     }
 
+    /// `known_peer` checks a caller as the route's own handler does: the routes of `peer` in its
+    /// table, those of `raft_sender` the two it names, every other `request_peer`.
+    #[test]
+    fn a_peer_route_is_checked_before_its_body_as_its_handler_checks() {
+        let (mut peers, mut raft, mut seen) = (BTreeSet::new(), BTreeSet::new(), 0);
+        for (_, route, name) in routes() {
+            if !route.starts_with("/internal/") || route == "/internal/cluster-key" {
+                continue;
+            }
+            let (_, body) = handler(&name);
+            seen += 1;
+            if body.contains("raft_sender(") {
+                let _new = raft.insert(route);
+            } else if body.contains(" peer(&node") {
+                let _new = peers.insert(route);
+            } else {
+                let asks = body.contains("request_peer(") || body.contains("internal_upload(");
+                assert!(asks, "{route} ({name}) does not check its caller");
+            }
+        }
+        assert!(seen > 30, "{seen}");
+        let table = super::super::internal::PEER_ROUTES.map(str::to_owned);
+        assert_eq!(peers, BTreeSet::from(table));
+        let two = ["/internal/raft", "/internal/raft-batch"].map(str::to_owned);
+        assert_eq!(raft, BTreeSet::from(two));
+    }
+
     #[test]
     fn each_entry_names_what_its_handler_extracts() {
         let mut wrong = Vec::new();

@@ -133,7 +133,7 @@ pub(crate) async fn request_peer(
 }
 
 /// The routes [`known_peer`] holds to [`peer`], as their handlers do.
-const PEER_ROUTES: [&str; 9] = [
+pub(super) const PEER_ROUTES: [&str; 9] = [
     "/internal/app-members",
     "/internal/blob/delete",
     "/internal/clock",
