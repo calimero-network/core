@@ -31,11 +31,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), the Unix minute asked for, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went).
+ * `GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it still looks through the backup files for what it needs (`searching`), the Unix minute asked for, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went).
  *
  * @param running 
  * @param minute 
  * @param startedAt 
+ * @param searching 
  * @param endedAt 
  * @param built 
  * @param error 
@@ -52,6 +53,9 @@ data class BuildStatus (
 
     @SerialName(value = "startedAt")
     val startedAt: kotlin.Long,
+
+    @SerialName(value = "searching")
+    val searching: kotlin.Boolean? = null,
 
     @SerialName(value = "endedAt")
     val endedAt: kotlin.Long? = null,

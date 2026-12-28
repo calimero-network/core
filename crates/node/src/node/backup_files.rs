@@ -216,6 +216,11 @@ fn space(at: &Path) -> Option<(u64, u64)> {
 #[error("a full copy would leave less than {COPY_LEAVES_PERCENT} % of the disk free")]
 pub(super) struct NoRoom;
 
+/// The bytes free on the disk `at` lies on.
+pub(super) fn bytes_free(at: &Path) -> Option<u64> {
+    space(at).map(|(free, _)| free)
+}
+
 /// The bytes that can be written to the disk `at` lies on before it is low ([`LOW_DISK_PERCENT`]).
 #[allow(clippy::useless_conversion, reason = "u32 on macOS")]
 pub(super) fn bytes_until_low(at: &Path) -> Option<u64> {

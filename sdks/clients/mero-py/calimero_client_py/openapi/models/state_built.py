@@ -6,8 +6,9 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..models.state_built_not_proven import StateBuiltNotProven
 from typing import cast
-from typing import cast, Union
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.state_built_unread_item import StateBuiltUnreadItem
@@ -19,14 +20,21 @@ T = TypeVar("T", bound="StateBuilt")
 @_attrs_define
 class StateBuilt:
     """`POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore names, on the same node; `sha256` is
-    of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied
-    (Unix seconds; `null`: no file says it). `proven`: a majority of the replicas agreed on this state; not that it is
-    the newest. `newestMinute`: the newest Unix minute at hand of the app, by the clock of the node that wrote the pack,
-    also where that pack says it is incomplete. `holeAfter`: the backups show that the log went on after `index`, and
-    the next entries are missing. `packsFrom`: the nodes whose packs of that minute were at hand; `voters`: the nodes
-    that vote, by the proof the state was judged by (empty: there is none). A voter that is not in `packsFrom` may have
-    known of later entries of that minute. `unread`: the first of the files that may be of the app and were not used,
-    and why; `moreUnread`: how many more there are.
+    of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied,
+    by the latest of the files that say it (Unix seconds). `asOf`: up to when the state holds every entry (Unix
+    seconds), at most the end of the minute: where it is before that, later entries of the minute may be missing.
+    `laterIndex`: the last entry the files show to have come before the end of the minute, where the state lacks it.
+    `proven`: a majority of the replicas agreed on this state; not that it is the newest. `notProven`: why it is not:
+    too few replicas confirmed it (`tooFew`), they are known to have had different states (`replicasDiffer`), or no pack
+    at hand names the app's log, so whether they differed is not known (`noPack`). `newestMinute`: the newest Unix
+    minute a pack at hand is named for, by the clock of the node that wrote it. `holeAfter`: the backups show that the
+    log went on after `index`, and the next entries are missing. `packsFrom`: the nodes whose packs of that minute were
+    at hand; `voters`: the nodes that vote, by the proof the state was judged by (empty: there is none). A voter that is
+    not in `packsFrom` may have known of later entries of that minute. `unread`: the first of the files that may be of
+    the app and were not used, and why; `moreUnread`: how many more there are. `missingSegments`: the first of the
+    segments of the state's files that are neither in this node's store nor in its backup directory, by their names in
+    `segments/`; `moreMissing`: how many more there are. A restore asks the other nodes for them, and is refused while
+    one is not to be had.
 
         Attributes:
             name (str):
@@ -36,7 +44,8 @@ class StateBuilt:
             group (int):
             term (int):
             index (int):
-            at (Union[None, int]):
+            at (int):
+            as_of (int):
             proven (bool):
             newest_minute (int):
             hole_after (bool):
@@ -44,6 +53,10 @@ class StateBuilt:
             voters (list[int]):
             unread (list['StateBuiltUnreadItem']):
             more_unread (int):
+            missing_segments (list[str]):
+            more_missing (int):
+            later_index (Union[Unset, int]):
+            not_proven (Union[Unset, StateBuiltNotProven]):
     """
 
     name: str
@@ -53,7 +66,8 @@ class StateBuilt:
     group: int
     term: int
     index: int
-    at: Union[None, int]
+    at: int
+    as_of: int
     proven: bool
     newest_minute: int
     hole_after: bool
@@ -61,6 +75,10 @@ class StateBuilt:
     voters: list[int]
     unread: list["StateBuiltUnreadItem"]
     more_unread: int
+    missing_segments: list[str]
+    more_missing: int
+    later_index: Union[Unset, int] = UNSET
+    not_proven: Union[Unset, StateBuiltNotProven] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -80,8 +98,9 @@ class StateBuilt:
 
         index = self.index
 
-        at: Union[None, int]
         at = self.at
+
+        as_of = self.as_of
 
         proven = self.proven
 
@@ -100,6 +119,16 @@ class StateBuilt:
 
         more_unread = self.more_unread
 
+        missing_segments = self.missing_segments
+
+        more_missing = self.more_missing
+
+        later_index = self.later_index
+
+        not_proven: Union[Unset, str] = UNSET
+        if not isinstance(self.not_proven, Unset):
+            not_proven = self.not_proven.value
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -112,6 +141,7 @@ class StateBuilt:
                 "term": term,
                 "index": index,
                 "at": at,
+                "asOf": as_of,
                 "proven": proven,
                 "newestMinute": newest_minute,
                 "holeAfter": hole_after,
@@ -119,8 +149,14 @@ class StateBuilt:
                 "voters": voters,
                 "unread": unread,
                 "moreUnread": more_unread,
+                "missingSegments": missing_segments,
+                "moreMissing": more_missing,
             }
         )
+        if later_index is not UNSET:
+            field_dict["laterIndex"] = later_index
+        if not_proven is not UNSET:
+            field_dict["notProven"] = not_proven
 
         return field_dict
 
@@ -143,12 +179,9 @@ class StateBuilt:
 
         index = d.pop("index")
 
-        def _parse_at(data: object) -> Union[None, int]:
-            if data is None:
-                return data
-            return cast(Union[None, int], data)
+        at = d.pop("at")
 
-        at = _parse_at(d.pop("at"))
+        as_of = d.pop("asOf")
 
         proven = d.pop("proven")
 
@@ -169,6 +202,19 @@ class StateBuilt:
 
         more_unread = d.pop("moreUnread")
 
+        missing_segments = cast(list[str], d.pop("missingSegments"))
+
+        more_missing = d.pop("moreMissing")
+
+        later_index = d.pop("laterIndex", UNSET)
+
+        _not_proven = d.pop("notProven", UNSET)
+        not_proven: Union[Unset, StateBuiltNotProven]
+        if isinstance(_not_proven, Unset):
+            not_proven = UNSET
+        else:
+            not_proven = StateBuiltNotProven(_not_proven)
+
         state_built = cls(
             name=name,
             sha256=sha256,
@@ -178,6 +224,7 @@ class StateBuilt:
             term=term,
             index=index,
             at=at,
+            as_of=as_of,
             proven=proven,
             newest_minute=newest_minute,
             hole_after=hole_after,
@@ -185,6 +232,10 @@ class StateBuilt:
             voters=voters,
             unread=unread,
             more_unread=more_unread,
+            missing_segments=missing_segments,
+            more_missing=more_missing,
+            later_index=later_index,
+            not_proven=not_proven,
         )
 
         state_built.additional_properties = d

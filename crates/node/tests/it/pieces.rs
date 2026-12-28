@@ -390,6 +390,7 @@ fn build_knowing(
         app: app.to_owned(),
         minute,
         since: 0,
+        searching: false,
     };
     let built = Build {
         dir: node.config.backup_dir.as_ref().unwrap(),
