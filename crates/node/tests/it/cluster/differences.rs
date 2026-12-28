@@ -566,7 +566,9 @@ async fn a_difference_is_recorded_from_its_cluster_version_on() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_leader_knows_of_no_difference_only_after_comparing_with_every_voter() {
     let s = Setup::new(|_| {}).await;
-    let ([a, b], l) = (s.followers, s.leader);
+    let mut l = s.leader;
+    let root = system_leader(&s.c).await;
+    let b = s.followers.into_iter().find(|i| *i != root).unwrap();
     assert_eq!(s.state(l).await, Found::NotKnown, "not compared yet");
     assert_eq!(s.recorded(l).await, Found::Never);
     testing::freeze(&s.c.urls[b], true);
@@ -588,9 +590,16 @@ async fn a_leader_knows_of_no_difference_only_after_comparing_with_every_voter()
         "not for an hour"
     );
     testing::freeze(&s.c.urls[b], false);
-    s.compared(a, false).await;
-    s.compared(b, false).await;
-    assert_eq!(s.state(l).await, Found::Never);
+    // Another may lead by now: the frozen node missed the leader's heartbeats.
+    eventually(EVENTUALLY, "the leader compared every voter", || async {
+        let leader = s.c.app_leader(&s.app).ok_or(None)?;
+        let _compared = s.node(leader).compare_digests().await;
+        let found = s.state(leader).await;
+        (found == Found::Never).then_some(()).ok_or(Some(found))
+    })
+    .await;
+    l = s.c.app_leader(&s.app).unwrap();
+    let a = s.on().into_iter().find(|i| *i != l).unwrap();
     assert!(s.node(l).apps_not_compared().is_empty());
     assert_eq!(
         s.state(a).await,

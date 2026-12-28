@@ -1184,7 +1184,14 @@ export function createRoutes(api: RouteClient) {
       deploymentsGranted: (args: Partial<NonNullable<operations['ops_deployments_granted']['requestBody']>['content']['application/json']> = {}, options?: MethodOptions): Promise<operations['ops_deployments_granted']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/deployments/granted","pathParams":[],"query":[],"body":"fields","optionalBody":true,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_deployments_granted']['responses'][200]['content']['application/json']>,
       /**
-       * Decide which of an app's differing replicas is right.
+       * The differences between apps' replicas.
+       *
+       * `GET /ops/differences` (`ops_differences`). **Who:** the ops token.
+       */
+      differences: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_differences']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/differences","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_differences']['responses'][200]['content']['application/json']>,
+      /**
+       * Decide which state was right where an app's replicas differed.
        *
        * `POST /ops/apps/{app}/digest-difference` (`ops_digest_difference`). **Who:** the ops token.
        * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).

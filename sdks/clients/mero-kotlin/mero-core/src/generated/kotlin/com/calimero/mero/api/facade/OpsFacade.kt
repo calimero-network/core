@@ -221,9 +221,23 @@ class OpsFacade internal constructor(
         api(null, operator, emptySet()).ops.opsDeploymentsGranted()
 
     /**
-     * Decide which of an app's differing replicas is right
+     * The differences between apps' replicas
      *
-     * Signed over `<app> / __digest_difference / { right }`: `right` is a voter of the app whose digest is known where the replicas' states differed (`difference` in `GET /ops/status`). Every node lets go of the difference it stored. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIGEST_UNKNOWN` also once the app was moved off every node the difference names: restore the app from a backup, into a new group, or delete it. A node that knows of no difference names the app group's leader (`421`).
+     * What waits for the operator's decision, though the replicas agree again and also for a group the app left. Every node shows what root's log has; what only the node that found it has yet (`logged: false`) and `notCompared` are the answering node's own.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/differences` (`ops_differences`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun differences(): OpsDifferences =
+        api(null, null, emptySet()).ops.opsDifferences()
+
+    /**
+     * Decide which state was right where an app's replicas differed
+     *
+     * Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more, so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group, so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its voters had that state. `503` while nobody can say who votes.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -235,10 +249,13 @@ class OpsFacade internal constructor(
      */
     suspend fun digestDifference(
         app: kotlin.String,
-        right: kotlin.Long,
+        group: kotlin.Long,
+        seen: kotlin.String,
+        index: kotlin.Long? = null,
+        right: kotlin.String? = null,
         operator: DeviceSigner? = null,
     ): DifferenceDecided =
-        api(null, operator, emptySet()).ops.opsDigestDifference(app = app, opsDigestDifferenceRequest = OpsDigestDifferenceRequest(right = right))
+        api(null, operator, emptySet()).ops.opsDigestDifference(app = app, opsDigestDifferenceRequest = OpsDigestDifferenceRequest(group = group, seen = seen, index = index, right = right))
 
     /**
      * The control-plane groups on this node

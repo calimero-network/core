@@ -31,21 +31,31 @@ import kotlinx.serialization.Contextual
 /**
  * 
  *
- * @param digest 
- * @param nodes 
+ * @param node 
+ * @param why 
  */
 @Serializable
 
-data class AppDifferenceSidesInner (
+data class AppNotComparedMissingInner (
 
-    @SerialName(value = "digest")
-    val digest: kotlin.String,
+    @SerialName(value = "node")
+    val node: kotlin.Long,
 
-    @SerialName(value = "nodes")
-    val nodes: kotlin.collections.List<kotlin.Long>
+    @SerialName(value = "why")
+    val why: AppNotComparedMissingInner.Why
 
 ) {
 
+    /**
+     * 
+     *
+     * Values: NO_DIGESTS,NOT_COMPARABLE
+     */
+    @Serializable
+    enum class Why(val value: kotlin.String) {
+        @SerialName(value = "noDigests") NO_DIGESTS("noDigests"),
+        @SerialName(value = "notComparable") NOT_COMPARABLE("notComparable");
+    }
 
 }
 

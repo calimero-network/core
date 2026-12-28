@@ -32,6 +32,9 @@ import kotlinx.serialization.Contextual
 /**
  * 
  *
+ * @param group 
+ * @param seen 
+ * @param index 
  * @param right 
  * @param operatorProof 
  */
@@ -39,8 +42,17 @@ import kotlinx.serialization.Contextual
 
 data class OpsDigestDifferenceRequest (
 
+    @SerialName(value = "group")
+    val group: kotlin.Long,
+
+    @SerialName(value = "seen")
+    val seen: kotlin.String,
+
+    @SerialName(value = "index")
+    val index: kotlin.Long? = null,
+
     @SerialName(value = "right")
-    val right: kotlin.Long,
+    val right: kotlin.String? = null,
 
     @SerialName(value = "operatorProof")
     val operatorProof: OperatorProof? = null
