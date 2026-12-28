@@ -27,18 +27,21 @@ OLD, NEW = [1, 2, 3], 4
 AT_ONCE_S = 2.0  # an election after a leader is gone takes about 4 s
 
 
-def leads_on(fleet, app, node):
-    """Wait until `node` leads `app`: another leader is paused until it lost the lead."""
-    deadline = time.time() + 120
-    while (leader := wait("the app is led", lambda: fleet.app_leader(app))) != node:
-        assert time.time() < deadline, f"node {node} never led {app}"
-        fleet.pause(leader)
-        try:
-            wait("another replica leads", lambda: any(
-                (fleet.app_status(i, app) or {}).get("is_leader") for i in fleet.members if i != leader))
-        finally:
-            fleet.resume(leader)
-        time.sleep(1)
+def hand_lead(fleet, owner, app, replicas, node):
+    """Have `node` lead `app`. While its leader is paused only `node` can be elected: the third replica
+    was stopped before the last entry, and nobody votes for one that lacks it."""
+    leader = wait("the app is led", lambda: fleet.app_leader(app))
+    if leader == node:
+        return
+    behind = next(i for i in replicas if i not in (leader, node))
+    fleet.kill(behind)
+    put(owner, app, node, "ahead", "kept")
+    fleet.pause(leader)
+    try:
+        fleet.start_node(behind)
+        wait(f"node {node} leads {app}", lambda: (fleet.app_status(node, app) or {}).get("is_leader"))
+    finally:
+        fleet.resume(leader)
 
 
 def main():
@@ -66,7 +69,7 @@ def main():
         app, replicas = owner.deploy(wd / "kv.wasm", "stops"), [1, 2, NEW]
         fleet.operate("move", app, "--replicas", ",".join(map(str, replicas)))
         wait(f"{app} on {replicas}", lambda: rollout._placed(fleet, app, replicas))
-        leads_on(fleet, app, NEW)
+        hand_lead(fleet, owner, app, replicas, NEW)
         put(owner, app, 1, "first", "kept")
         stopping, asked = fleet.procs[NEW], time.time()
         stopping.send_signal(getattr(signal, f"SIG{args.signal}"))
