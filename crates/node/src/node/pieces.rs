@@ -975,7 +975,7 @@ impl Node {
         let of = self.history(app, g);
         let listed = segments_of(g);
         let now = self.backup_clock();
-        let differs = self.differs(g.id());
+        let differs = self.may_differ(g.id());
         let listed = match listed {
             Ok(listed) => listed,
             Err(_not_a_hash) => return CheckedGroup::default(),
@@ -1192,7 +1192,7 @@ impl Node {
         // One that was given before too: whichever pack is lost, a later one has it.
         let proof = proof.or_else(|| chain.proof.clone());
         Ok(Ready {
-            proof: proof.filter(|_| !self.differs(group.id())),
+            proof: proof.filter(|_| !self.may_differ(group.id())),
             group,
             of,
             committed: end.map_or(last, |end| end.max(last)),
@@ -1441,7 +1441,7 @@ impl Node {
                 .filter_map(|(of, c)| Some((of, c.proven_at(), c.copy.as_ref()?)));
             let waiting = copies
                 .filter(|(_, _, c)| !c.proven && c.digest_version == DIGEST_VERSION)
-                .filter(|(of, ..)| !self.differs(of.group));
+                .filter(|(of, ..)| !self.may_differ(of.group));
             let waiting = waiting.map(|(of, after, c)| (of.clone(), after, c.clone()));
             waiting.collect()
         };
@@ -1469,7 +1469,7 @@ impl Node {
         proof: &Proof,
     ) -> eyre::Result<()> {
         let holds = copied.as_kept || proof.at.index == copied.last.index;
-        if !holds || self.differs(of.group) {
+        if !holds || self.may_differ(of.group) {
             return Ok(());
         }
         off_workers(|| put_proof(dir, &self.cluster_key, of, copied, proof))?;
@@ -1479,6 +1479,12 @@ impl Node {
             copy.proven = true;
         }
         Ok(())
+    }
+
+    /// Whether the replicas' states differ and nobody decided which is right. While they may, no
+    /// state is proven and no copy counts as good.
+    fn may_differ(&self, group: GroupId) -> bool {
+        self.differs(group)
     }
 
     /// Keeps what `outcomes` say of replicas with different states until the operator decides.
