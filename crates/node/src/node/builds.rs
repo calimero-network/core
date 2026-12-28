@@ -4,14 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
+use super::restore::MISSING_NAMED;
 use super::{backup_files, off_workers, Node};
-use crate::backup::build::{self, Asked, Build, BuildError, Built, Room};
-use crate::backup::chain::{Near, Refusal, Want};
+use crate::backup::build::{self, Asked, Build, BuildError, Built, Room, MAX_BUILD_TIME};
+use crate::backup::chain::{Near, Refusal, Unproven, Want};
 use crate::backup::{BackupError, Found};
 use crate::error::ApiError;
 use crate::types::now_secs;
@@ -34,12 +35,27 @@ pub(crate) struct StateBuilt {
     term: u64,
     index: u64,
     /// When the last entry it holds was applied, Unix seconds.
-    at: Option<u64>,
+    at: u64,
+    /// Up to when it holds every entry, Unix seconds: at most the end of the minute.
+    as_of: u64,
+    /// The last entry known to have come before the end of the minute, where the state lacks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    later_index: Option<u64>,
     proven: bool,
+    /// Why it is not proven, if it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    not_proven: Option<Unproven>,
     newest_minute: u64,
     hole_after: bool,
+    /// The nodes whose packs of the minute were at hand, and the voters its proof names.
+    packs_from: BTreeSet<u64>,
+    voters: BTreeSet<u64>,
     unread: Vec<NotUsed>,
     more_unread: usize,
+    /// The first of the segments of the state's files that are neither in this node's store nor in
+    /// its backup directory, and how many more are.
+    missing_segments: Vec<String>,
+    more_missing: usize,
 }
 
 /// A backup file that could not be used, and why.
@@ -61,9 +77,14 @@ impl From<Built> for StateBuilt {
             term: b.end.committed_leader_id().term,
             index: b.end.index,
             at: b.end_at,
+            as_of: b.as_of,
+            later_index: b.later,
             proven: b.proven,
+            not_proven: b.not_proven,
             newest_minute: b.newest,
             hole_after: b.hole_after,
+            packs_from: b.packs_of,
+            voters: b.voters,
             unread: files
                 .map(|u| NotUsed {
                     file: u.file,
@@ -71,6 +92,8 @@ impl From<Built> for StateBuilt {
                 })
                 .collect(),
             more_unread: b.unread.more,
+            missing_segments: Vec::new(),
+            more_missing: 0,
         }
     }
 }
@@ -80,6 +103,8 @@ impl From<Built> for StateBuilt {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BuildStatus {
     running: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    searching: bool,
     /// The minute asked for.
     minute: u64,
     started_at: u64,
@@ -95,6 +120,7 @@ impl From<&Asked> for BuildStatus {
     fn from(asked: &Asked) -> Self {
         Self {
             running: true,
+            searching: asked.searching,
             minute: asked.minute,
             started_at: asked.since,
             ended_at: None,
@@ -197,6 +223,7 @@ impl Node {
             app: app.to_owned(),
             minute: want.minute,
             since: now_secs(),
+            searching: false,
         };
         let mut status = BuildStatus::from(&asked);
         let turn = self.builds.start(asked)?;
@@ -214,9 +241,15 @@ impl Node {
             node: self.config.node_id,
             to: &to,
             stopping: &self.stopping,
+            until: Instant::now() + MAX_BUILD_TIME,
+            known: &[], // what root's own record says of differences, once it keeps one
         };
         let built = build.run(&turn, room(&to));
+        if let Err(BuildError::Other(e)) = &built {
+            debug!(app, "a build failed on this node: {e:#}");
+        }
         let built = built.map(StateBuilt::from).map_err(ApiError::from);
+        let built = built.and_then(|built| self.with_missing(app, built, build.until));
         match &built {
             Ok(b) => {
                 info!(
@@ -245,6 +278,27 @@ impl Node {
         built
     }
 
+    /// `built`, with the segments a restore of it would have to ask other nodes for.
+    fn with_missing(
+        &self,
+        app: &str,
+        mut built: StateBuilt,
+        until: Instant,
+    ) -> Result<StateBuilt, ApiError> {
+        let found = (self.built_state(app, &built.name))
+            .map_err(|e| BuildError::from(eyre::Report::from(e)))?;
+        let go_on = || match () {
+            () if self.stopping.is_cancelled() => Err(BuildError::Stopping.into()),
+            () if Instant::now() >= until => Err(BuildError::TooLong.into()),
+            () => Ok(()),
+        };
+        let mut missing = self.segments_not_here(app, &found, go_on)?;
+        built.more_missing = missing.len().saturating_sub(MISSING_NAMED);
+        missing.truncate(MISSING_NAMED);
+        built.missing_segments = missing;
+        Ok(built)
+    }
+
     /// How the last build of `app` on this node went; `None`: none was asked for in the last day.
     pub(crate) fn build_status(&self, app: &str) -> eyre::Result<Option<BuildStatus>> {
         let now = self.builds.now();
@@ -269,17 +323,23 @@ impl Node {
     }
 
     /// Removes what was built more than a day before `now`, but nothing of an app that is being
-    /// restored or moved, and what a build left that this node did not live to end.
+    /// built, restored or moved, and what a build left that this node did not live to end.
     pub fn sweep_built(&self, now: SystemTime) {
         let running = self.builds.now();
         let Ok(found) = std::fs::read_dir(self.built_dir()) else {
             return;
         };
-        if running.is_some() {
-            return;
-        }
+        let own = running
+            .as_ref()
+            .map(|a| (a.app.clone(), build::scratch_of(&a.app)));
         for dir in found.flatten() {
             let name = dir.file_name().to_string_lossy().into_owned();
+            if own
+                .as_ref()
+                .is_some_and(|(app, scratch)| [app, scratch].contains(&&name))
+            {
+                continue;
+            }
             if name.starts_with('.') && name.ends_with(build::SCRATCH) {
                 if let Err(e) = std::fs::remove_dir_all(dir.path()) {
                     warn!(error_kind = ?e.kind(), "what a build left was not removed");
@@ -353,13 +413,16 @@ pub(crate) fn refusals() -> Vec<ApiError> {
         Refusal::Foundings(foundings),
         Refusal::NotNamed(near),
         Refusal::FurtherBefore {
-            file: "pieces/3.2.pack".into(),
-            than: "pieces/4.1.pack".into(),
+            file: "pieces/3.2.x.pack".into(),
+            than: "pieces/4.1.x.pack".into(),
             near,
         },
         Refusal::BetweenGroups(near),
         Refusal::Gap { after: 9, near },
-        Refusal::NotProven(near),
+        Refusal::NotProven {
+            why: Unproven::ReplicasDiffer,
+            near,
+        },
         Refusal::OtherDigestVersion { version: 9, near },
         Refusal::Contradiction { what: "x", near },
     ];
@@ -391,6 +454,8 @@ pub(crate) fn refusals() -> Vec<ApiError> {
             unread: unread(),
         },
         BuildError::Stopping,
+        BuildError::TooLong,
+        BuildError::Inside,
         BuildError::Other(eyre::eyre!("x")),
     ];
     refused.chain(others).map(ApiError::from).collect()
@@ -429,6 +494,8 @@ mod tests {
                 (400, "BAD_BACKUP", &near),
                 (400, "BAD_BACKUP", &none),
                 (503, "NODE_STOPPING", &none),
+                (409, "BUILD_TOO_LONG", &none),
+                (500, "INTERNAL", &none),
                 (500, "INTERNAL", &none),
             ]
         );

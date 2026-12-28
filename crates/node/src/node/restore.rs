@@ -97,7 +97,10 @@ pub const APP_RESTORING: &str = "APP_RESTORING";
 /// leader takes it up again ([`Node::resume_restore`]).
 pub const RESUME_AFTER: Duration = Duration::from_secs(30);
 /// How many of the segments a restore lacks its refusal names.
-const MISSING_NAMED: usize = 20;
+pub(super) const MISSING_NAMED: usize = 20;
+/// How many times a state's file its restore may take of the disk: its rows, and those the store
+/// has yet to merge.
+const RESTORE_TAKES: u64 = 2;
 
 /// The restores under way on this node, by app: `None` while one is seeding, else when the last
 /// try ended or the restore was first seen, so a stopped one is taken up again after
@@ -1215,6 +1218,54 @@ impl Node {
             dirs.reverse();
         }
         dirs
+    }
+
+    /// Refuses a restore from the file `from` before anything changes, where this node, its seed, has
+    /// no room for the state in it.
+    pub(crate) fn require_room_for(&self, from: &Path) -> Result<(), ApiError> {
+        let free = super::off_workers(|| super::backup_files::bytes_free(&self.config.data_dir));
+        let need = std::fs::metadata(from).map_or(0, |m| m.len().saturating_mul(RESTORE_TAKES));
+        if free.is_none_or(|free| need <= free) {
+            return Ok(());
+        }
+        Err(ApiError::new(
+            409,
+            "NO_DISK_SPACE",
+            &format!(
+                "the restored state needs about {} MiB on this node's data disk, and {} MiB are \
+                 free, so nothing was changed; free some, or restore on another node",
+                need.div_ceil(1 << 20),
+                free.unwrap_or_default() >> 20
+            ),
+        ))
+    }
+
+    /// The segments of the files the state `found` lists that lie neither in this node's store nor
+    /// in its backup directory, by their names there. The caller gives it a thread.
+    pub(super) fn segments_not_here(
+        &self,
+        app_id: &str,
+        found: &Found,
+        go_on: impl Fn() -> Result<(), ApiError>,
+    ) -> Result<Vec<String>, ApiError> {
+        let file_key = crate::backup::file_key(&self.cluster_key, app_id);
+        let beside = (self.config.backup_dir.as_ref()).map(|dir| dir.join(app_id));
+        let files = self.files_of_backup(found)?;
+        let all: std::collections::BTreeSet<&String> = files.iter().flatten().collect();
+        let here = |hash: &str| {
+            self.engine.has_segment(hash).unwrap_or(false)
+                || (beside.as_ref())
+                    .is_some_and(|dir| crate::backup::kept_segment(dir, &file_key, hash).is_some())
+        };
+        let mut missing = Vec::new();
+        for hash in all {
+            go_on()?;
+            if !here(hash) {
+                missing.push(crate::backup::segment_name(&file_key, hash));
+            }
+        }
+        missing.sort();
+        Ok(missing)
     }
 
     /// Before a restore from `found` is logged: put every segment the backup's files list

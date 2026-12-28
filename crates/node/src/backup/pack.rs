@@ -12,6 +12,7 @@ use calimero_log::sealed_file::{
 };
 use calimero_log::types::{command_of, Entry, LogId};
 use calimero_log::{DigestAt, NodeId, StateDigest};
+use ring::rand::SecureRandom as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +20,8 @@ use super::check_release;
 use crate::component::ComponentCmd;
 pub use crate::node::proof::Proof;
 
+/// How a pack's name ends.
+pub(super) const PACK_SUFFIX: &str = ".pack";
 /// Raised by a change an older reader must not pass over that [`Head::needed_to_read`] cannot say.
 pub const PACK_FORMAT: u32 = 1;
 const PACK: u8 = 2; // the kind of file
@@ -89,6 +92,49 @@ pub struct End {
     pub at: u64,
 }
 
+/// How the last attempt to prove an app's state ended, when the row was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Proving {
+    /// [`Row::proof`] is of it.
+    Proven,
+    /// Too few voters confirmed a state, or it is not known whether an earlier difference stands.
+    NotYet,
+    /// The voters have different states, or a difference between them is still open.
+    Differ,
+}
+
+/// What is known of the differences between an app's replicas, by root's log and the writer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Doubt {
+    /// The lowest index there was one at.
+    pub from: u64,
+    /// The operator's last decision, by the time root's log gives it: each later one has a later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<u64>,
+    /// Whether one waits for a decision.
+    pub open: bool,
+}
+
+impl Doubt {
+    /// Whether `proof` says nothing any more: the difference is open, or it was decided since.
+    pub fn voids(&self, proof: &Proof) -> bool {
+        proof.at.index >= self.from && (self.open || proof.decided_at < self.decided_at)
+    }
+
+    /// What this and `other`, of the same log, say together.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        let (decided_at, open) = (self.decided_at, self.open).max((other.decided_at, other.open));
+        Self {
+            from: self.from.min(other.from),
+            decided_at,
+            open,
+        }
+    }
+}
+
 /// What the table says of an app.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,10 +147,22 @@ pub struct Row {
     pub committed: Option<LogId>,
     /// Only once a majority confirmed it: a node cut off from the others may not know of more.
     pub complete: bool,
+    /// When the writer's replica applied the last entry it has, by the writer's clock, Unix seconds.
+    /// A writer that does not know, as after a start, says when it read: too late, never too early.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    /// Up to when nothing came after `committed`, by the same clock: taken before the writer asked
+    /// for the log's end, so it may be before `at`. Only a complete row has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<u64>,
+    pub proving: Proving,
     /// The newest state of it that is proven, of this pack's piece or of one before: an app that
     /// went idle is proven later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<Proof>,
+    /// What stands against its proofs, of this pack or another; the latest holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doubt: Option<Doubt>,
     /// What a reader has to know to read this row and its pieces. It refuses those, and reads the
     /// others'. A row is decoded before these are looked at: a field that changes its type needs
     /// [`Head::needed_to_read`] instead, or another [`PACK_FORMAT`].
@@ -117,7 +175,7 @@ pub struct Row {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Head {
-    /// The minute it was written for, in Unix minutes: the file's name may say another.
+    /// The minute it was written for, in Unix minutes, and by whom: as in the file's name.
     pub minute: u64,
     pub node: NodeId,
     /// The `merod` version that wrote it: an older one does not read it.
@@ -126,6 +184,29 @@ pub struct Head {
     #[serde(default)]
     pub needed_to_read: Vec<String>,
     apps: u64,
+}
+
+/// A name for a new pack: `{minute}.{node}.{random}.pack`. A table is bound to its file's name, so
+/// no name is ever used again: a node may write several packs for one minute, as after a restart.
+pub fn new_name(minute: u64, node: NodeId) -> eyre::Result<String> {
+    let mut random = [0_u8; 8];
+    (ring::rand::SystemRandom::new().fill(&mut random))
+        .map_err(|_| eyre::eyre!("no random bytes for a pack's name"))?;
+    Ok(name_of(minute, node, &hex::encode(random)))
+}
+
+fn name_of(minute: u64, node: NodeId, random: &str) -> String {
+    format!("{minute}.{node}.{random}{PACK_SUFFIX}")
+}
+
+/// The minute and the node a pack's name says; `None`: `name` is not one [`new_name`] gives.
+pub(super) fn parse_name(name: &str) -> Option<(u64, NodeId)> {
+    let mut parts = name.strip_suffix(PACK_SUFFIX)?.splitn(3, '.');
+    let (minute, node, random) = (parts.next()?, parts.next()?, parts.next()?);
+    let (minute, node) = (minute.parse().ok()?, node.parse().ok()?);
+    let is_hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    let whole = random.len() == 16 && random.bytes().all(is_hex);
+    (whole && name_of(minute, node, random) == name).then_some((minute, node))
 }
 
 /// The bytes a piece's frames are bound to. A part's length comes before it, so two never read alike.
@@ -168,6 +249,26 @@ fn ends_well(committed: Option<LogId>, complete: bool, last: Option<LogId>) -> b
     (!complete || committed.is_some()) && last.is_none_or(|l| is_committed(l, committed))
 }
 
+/// Whether a row's times fit the rest of it, for a last piece whose end was applied at `piece`.
+fn times_fit(
+    complete: bool,
+    (at, confirmed_at): (Option<u64>, Option<u64>),
+    piece: Option<u64>,
+) -> bool {
+    complete == confirmed_at.is_some()
+        && (!complete || at.is_some())
+        && (piece.is_none() || piece == at)
+}
+
+/// Whether `proof` names voters, and is there when the state is said to be proven.
+fn proof_fits(proving: Proving, proof: Option<&Proof>) -> bool {
+    proof.map_or(proving != Proving::Proven, Proof::names_voters)
+}
+
+fn doubt_fits(proving: Proving, doubt: Option<Doubt>) -> bool {
+    proving == Proving::Differ || !doubt.is_some_and(|d| d.open)
+}
+
 /// A pack being written. Its bytes are the caller's to sync and to name.
 pub struct PackWriter<W> {
     out: FrameSink<W>,
@@ -184,7 +285,7 @@ pub struct PackWriter<W> {
 }
 
 impl<W: Write> PackWriter<W> {
-    /// `name` is the one the file will have: its table opens under no other.
+    /// `name` is the one the file will have, from [`new_name`]: its table opens under no other.
     pub fn new(
         out: W,
         cluster_key: &[u8; 32],
@@ -193,6 +294,10 @@ impl<W: Write> PackWriter<W> {
         node: NodeId,
         merod: &str,
     ) -> eyre::Result<Self> {
+        eyre::ensure!(
+            parse_name(name) == Some((minute, node)),
+            "a pack is written under a name of its own"
+        );
         Ok(Self {
             out: FrameSink::new(out, cluster_key, (PACK_FORMAT, PACK), MAX_FRAME_BYTES)?,
             name: name.to_owned(),
@@ -233,7 +338,11 @@ impl<W: Write> PackWriter<W> {
             of,
             committed,
             complete,
+            at,
+            confirmed_at,
+            proving,
             proof,
+            doubt,
             piece,
         } = row;
         eyre::ensure!(!self.full(), "a pack holds no more apps");
@@ -248,14 +357,30 @@ impl<W: Write> PackWriter<W> {
             "an app's log does not end where it is said to"
         );
         eyre::ensure!(
-            proof.as_ref().is_none_or(Proof::names_voters),
-            "a proof names no voters"
+            times_fit(
+                complete,
+                (at, confirmed_at),
+                pieces.last().map(|p| p.end.at)
+            ),
+            "an app's times do not fit its log"
+        );
+        eyre::ensure!(
+            proof_fits(proving, proof.as_ref()),
+            "a proof is missing or names no voters"
+        );
+        eyre::ensure!(
+            doubt_fits(proving, doubt),
+            "an app's replicas are not said to differ"
         );
         let row = calimero_cbor::to_vec(&Row {
             of,
             committed,
             complete,
+            at,
+            confirmed_at,
+            proving,
             proof,
+            doubt,
             needed_to_read: Vec::new(),
             pieces,
         })?;
@@ -358,7 +483,11 @@ pub struct RowOf<'a> {
     pub of: History,
     pub committed: Option<LogId>,
     pub complete: bool,
+    pub at: Option<u64>,
+    pub confirmed_at: Option<u64>,
+    pub proving: Proving,
     pub proof: Option<Proof>,
+    pub doubt: Option<Doubt>,
     pub piece: Option<PieceOf<'a>>,
 }
 
@@ -423,6 +552,10 @@ impl<R: Read + Seek> Pack<R> {
             }
         }
         let head = head.ok_or_else(|| damaged("a pack has no table"))?;
+        eyre::ensure!(
+            parse_name(name) == Some((head.minute, head.node)),
+            damaged("a pack under a name that is not a pack's")
+        );
         eyre::ensure!(
             head.apps == rows.len() as u64,
             damaged("a pack's table is not whole")
@@ -543,13 +676,22 @@ fn check(rows: &[Row], from: FrameAt, to: FrameAt) -> eyre::Result<()> {
     eyre::ensure!(apps.len() == rows.len(), bad("an app twice"));
     for r in rows.iter().filter(|r| known(&r.needed_to_read).is_ok()) {
         eyre::ensure!(
-            r.proof.as_ref().is_none_or(Proof::names_voters),
-            bad("a proof without voters")
+            proof_fits(r.proving, r.proof.as_ref()),
+            bad("a proof that is missing or without voters")
+        );
+        eyre::ensure!(
+            doubt_fits(r.proving, r.doubt),
+            bad("an open difference between replicas that do not differ")
         );
         let last = r.pieces.last().map(|p| p.last);
         eyre::ensure!(
             ends_well(r.committed, r.complete, last),
             bad("the end of a log")
+        );
+        let applied = r.pieces.last().map(|p| p.end.at);
+        eyre::ensure!(
+            times_fit(r.complete, (r.at, r.confirmed_at), applied),
+            bad("the times of a log")
         );
         let joined = |two: &[Piece]| two[1].before == Some(two[0].last);
         eyre::ensure!(

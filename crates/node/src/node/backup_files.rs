@@ -191,6 +191,17 @@ fn free_percent(at: &Path) -> Option<u64> {
     (u64::from(found.f_bavail) * 100).checked_div(u64::from(found.f_blocks))
 }
 
+/// The bytes free on the disk `at` lies on.
+#[allow(clippy::useless_conversion, reason = "u32 on macOS")]
+pub(super) fn bytes_free(at: &Path) -> Option<u64> {
+    #[cfg(feature = "testing")]
+    if crate::testing::disk_low(at) == Some(true) {
+        return Some(0);
+    }
+    let found = disk_of(at)?;
+    u64::from(found.f_bavail).checked_mul(u64::from(found.f_frsize))
+}
+
 /// The bytes that can be written to the disk `at` lies on before it is low ([`LOW_DISK_PERCENT`]).
 #[allow(clippy::useless_conversion, reason = "u32 on macOS")]
 pub(super) fn bytes_until_low(at: &Path) -> Option<u64> {

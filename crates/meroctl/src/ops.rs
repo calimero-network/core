@@ -340,7 +340,16 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             minute,
             founding,
             unproven,
-        } => build(client, &context, minute, founding.as_deref(), unproven).await?,
+        } => {
+            let built = build(client, &context, minute, founding.as_deref(), unproven).await?;
+            for note in [not_whole(&built), without_packs(&built)]
+                .into_iter()
+                .flatten()
+            {
+                eprintln!("{note}");
+            }
+            built
+        }
         OpsCmd::Restore {
             context,
             recovery_key_file: Some(key_file),
@@ -623,7 +632,10 @@ fn minute_of(time: &str) -> Result<u64, String> {
 
 /// `minute` as `--minute` takes it.
 fn time_of(minute: u64) -> String {
-    let seconds = minute.saturating_mul(60);
+    second_of(minute.saturating_mul(60))
+}
+
+fn second_of(seconds: u64) -> String {
     let at = i64::try_from(seconds).ok();
     at.and_then(|at| OffsetDateTime::from_unix_timestamp(at).ok())
         .and_then(|at| at.format(&Rfc3339).ok())
@@ -715,6 +727,37 @@ where
         }
         tokio::time::sleep(every).await;
     }
+}
+
+/// What a state that was `built` may lack of its minute, if anything.
+fn not_whole(built: &Value) -> Option<String> {
+    let as_of = built["asOf"].as_u64()?;
+    let whole = as_of / 60 > built["minute"].as_u64()?;
+    let later = built["laterIndex"].as_u64();
+    let later = later.map(|last| format!("; the app had entry {last} by then, and it lacks that"));
+    (!whole || later.is_some()).then(|| {
+        format!(
+            "note: the state holds everything up to {}, and may lack what came after that in the \
+             minute{}",
+            second_of(as_of),
+            later.unwrap_or_default()
+        )
+    })
+}
+
+/// Which voters' packs of the minute were not at hand, if any, for a state that was `built`.
+fn without_packs(built: &Value) -> Option<String> {
+    let nodes = |of: &str| built[of].as_array().map(Vec::as_slice).unwrap_or_default();
+    let packs = nodes("packsFrom");
+    let missing = nodes("voters").iter().filter(|node| !packs.contains(node));
+    let missing: Vec<_> = missing.map(ToString::to_string).collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "note: no pack of node {} was at hand for that minute, which may have ended after the \
+             last entry built here",
+            missing.join(", ")
+        )
+    })
 }
 
 /// Why nothing was built, and the nearest minutes to ask for instead.
@@ -811,6 +854,34 @@ mod tests {
         assert_eq!(not_built("X: why", None).to_string(), "X: why");
     }
 
+    #[test]
+    fn a_state_that_may_lack_the_end_of_its_minute_says_so() {
+        let note = |as_of: u64, later: Option<u64>| {
+            not_whole(&json!({ "minute": 29_968_950, "asOf": as_of, "laterIndex": later }))
+        };
+        let end = 29_968_951 * 60;
+        assert_eq!(note(end, None), None);
+        let short = note(end - 1, None).unwrap();
+        assert!(
+            short.contains("up to 2026-12-24T18:30:59Z, and may lack"),
+            "{short}"
+        );
+        assert!(note(end - 9, Some(20))
+            .unwrap()
+            .contains("had entry 20 by then"));
+    }
+
+    #[test]
+    fn the_voters_without_a_pack_at_hand_are_named() {
+        let note = |packs: &[u64], voters: &[u64]| {
+            without_packs(&json!({ "packsFrom": packs, "voters": voters }))
+        };
+        let missing = note(&[1], &[1, 2, 3]).unwrap();
+        assert!(missing.contains("no pack of node 2, 3 was"), "{missing}");
+        assert_eq!(note(&[1, 2, 3], &[1, 2, 3]), None);
+        assert_eq!(note(&[1], &[]), None);
+    }
+
     #[tokio::test]
     async fn a_build_that_got_no_answer_is_asked_after_until_it_ends() {
         let said = |started_at: u64, more: Value| {
@@ -821,8 +892,9 @@ mod tests {
         };
         let state = json!({
             "name": "n", "sha256": "s", "minute": 1, "founding": "f", "group": 5, "term": 1,
-            "index": 9, "at": null, "proven": true, "newestMinute": 2, "holeAfter": false,
-            "unread": [], "moreUnread": 0,
+            "index": 9, "at": 70, "asOf": 100, "proven": true, "newestMinute": 2, "holeAfter": false,
+            "packsFrom": [1], "voters": [1, 2, 3], "unread": [], "moreUnread": 0,
+            "missingSegments": [], "moreMissing": 0,
         });
         let error = json!({
             "status": 409, "error": "BACKUP_GAP", "message": "why",

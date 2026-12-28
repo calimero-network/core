@@ -71,8 +71,15 @@ pub struct CopyManifest {
     pub digest_version: u32,
     pub state_bytes: u64,
     pub state_rows: u64,
-    /// When the state was this one, not when the copy was done: Unix seconds.
+    /// When the writer's replica applied `last`, by its own clock, Unix seconds; when it does not
+    /// know, as after a start, when it read the state: too late, never too early.
     pub at: u64,
+    /// Up to when nothing came after `last`, by the same clock: taken before the writer asked for
+    /// the log's end. `None`: it did not learn whether `last` was the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<u64>,
+    /// Of its file.
+    pub file_bytes: u64,
     pub sha256: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needed_to_read: Vec<String>,
@@ -158,6 +165,7 @@ pub fn write(
             "the rows written are not the state they are said to be"
         );
         (manifest.state_rows, manifest.state_bytes) = (wrote.count, wrote.bytes);
+        manifest.file_bytes = tmp.metadata()?.len();
         manifest.sha256 = file_sha256(&tmp)?;
         let read = read_rows(&tmp, cluster_key, &manifest, |_, _| Ok(()))?;
         eyre::ensure!(read == wrote, "a copy does not read back as it was written");
@@ -257,6 +265,11 @@ impl Copy {
         let path = app_dir.join(name);
         if !path.is_file() {
             return Err(BackupError::NotFound(format!("of {app} named {name}")));
+        }
+        // Before its hash: a file of another size is not read.
+        let bytes = path.metadata().map_err(|e| bad(&file, e))?.len();
+        if bytes != manifest.file_bytes {
+            return Err(not_the_one(&file));
         }
         let read = open(&path).map_err(|e| bad(&file, e))?;
         if sha256_of(read).map_err(|e| bad(&file, e))? != manifest.sha256 {
@@ -368,7 +381,9 @@ pub(crate) fn write_proof_file(dir: &Path, key: &[u8; 32], name: &str, json: &se
 pub(crate) fn reseal(dir: &Path, key: &[u8; 32], name: &str, edit: impl FnOnce(&mut CopyManifest)) {
     let looked = Copy::look(dir, key, "app", name, "99.0.0").unwrap();
     let mut m = looked.unwrap();
-    m.sha256 = file_sha256(&dir.join("app").join(name)).unwrap();
+    let file = dir.join("app").join(name);
+    m.file_bytes = file.metadata().unwrap().len();
+    m.sha256 = file_sha256(&file).unwrap();
     edit(&mut m);
     let at = manifest_path(&dir.join("app"), name);
     std::fs::write(at, m.seal(key, name).unwrap()).unwrap();
@@ -412,6 +427,8 @@ mod tests {
             state_bytes: 0,
             state_rows: 0,
             at: 9,
+            confirmed_at: Some(8),
+            file_bytes: 0,
             sha256: String::new(),
             needed_to_read: Vec::new(),
         }
@@ -504,6 +521,7 @@ mod tests {
         let expected = CopyManifest {
             state_rows: 3_000,
             state_bytes: 3_000 * 904,
+            file_bytes: copy.path.metadata().unwrap().len(),
             sha256: copy.manifest.sha256.clone(),
             ..manifest(&rows)
         };
@@ -691,6 +709,22 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_another_size_than_the_copy_s_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = state();
+        let name = write_rows(dir.path(), manifest(&rows), &rows).unwrap();
+        let file = dir.path().join("app").join(&name);
+        let file = std::fs::File::options().write(true).open(file).unwrap();
+        let whole = file.metadata().unwrap().len();
+        for bytes in [whole + 1, whole - 1] {
+            file.set_len(bytes).unwrap();
+            let read = |_: &Path| -> std::io::Result<&[u8]> { panic!("it was read") };
+            let found = Copy::find_with(dir.path(), &KEY, "app", &name, "1.0.0", read);
+            refused(found, "not the one its manifest names");
+        }
+    }
+
+    #[test]
     fn a_proof_is_kept_beside_its_copy_alone() {
         let dir = tempfile::tempdir().unwrap();
         let rows = state();
@@ -707,6 +741,7 @@ mod tests {
             digest_version: DIGEST_VERSION,
             agreed: [1, 2].into(),
             voters: vec![[1, 2, 3].into()],
+            decided_at: None,
         };
         copy.put_proof(&KEY, &proof).unwrap();
         assert_eq!(copy.proof(&KEY).unwrap(), Some(proof));
@@ -785,6 +820,7 @@ mod tests {
             digest_version: DIGEST_VERSION,
             agreed: [1, 3].into(),
             voters: vec![[1, 2, 3].into(), [1, 3, 4].into()],
+            decided_at: None,
         }
     }
 
@@ -807,6 +843,7 @@ mod tests {
         let expected = CopyManifest {
             state_rows: 3,
             state_bytes: 304,
+            file_bytes: copy.path.metadata().unwrap().len(),
             sha256: copy.manifest.sha256.clone(),
             ..manifest(&kept_state())
         };

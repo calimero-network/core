@@ -398,7 +398,8 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    release reads its format (`409 UNKNOWN_BACKUP_FORMAT`), a `merod` no newer
    than this node's wrote it (`409 BACKUP_FROM_NEWER_RELEASE`), the bundle its
    state runs is still installed (`409 BUNDLE_GONE`: install that release
-   again), and every node runs this release (`409 UPGRADE_PENDING`).
+   again), its own data disk has room for the state (`409 NO_DISK_SPACE`), and every node runs this
+   release (`409 UPGRADE_PENDING`).
 
 4. The node puts every segment the backup's files list in its own store, from
    `segments/` beside the backup, else from the nodes hosting the app now, so any node that holds the backup can
@@ -442,6 +443,7 @@ On a node with an uploader, look first whether the backup is still in the direct
 timed out, a clean-up may have come before the restore was known here. Bring it back from the uploads.
 Without a name it takes the same backup again, on a node that holds it; name another
 (`--backup <name>`) to restore from that one.
+The state the app had before the restore is dropped on every node, also while the new group is not filled yet: keep the backup until the restore has ended.
 One move or restore of an app runs at a time (`409 MOVE_IN_PROGRESS`).
 If the restore waits for a node that does not come back,
 [move the app](#move-an-apps-replicas) onto running nodes, the seed among them:
@@ -495,7 +497,8 @@ build from. Restore a snapshot there, as above.
    ```
 
    The answer's `at` is when the last entry it holds was applied. Where `holeAfter` is true, entries
-   after it are missing. A refusal names the nearest minutes to be had.
+   after it are missing. Where a voter is not in `packsFrom`, its pack of that minute was not at hand,
+   and the minute may have gone on past the last entry: add that pack and build again. A refusal names the nearest minutes to be had.
 
 3. Restore it on the same node, within 24 hours:
 
