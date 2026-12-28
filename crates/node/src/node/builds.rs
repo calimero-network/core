@@ -1,0 +1,449 @@
+//! States an app had at a minute, built for the operator to restore:
+//! [The state of a minute](https://calimero-network.github.io/core/protocol/operator/#the-state-of-a-minute).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
+
+use super::{backup_files, off_workers, Node};
+use crate::backup::build::{self, Asked, Build, BuildError, Built, Room};
+use crate::backup::chain::{Near, Refusal, Want};
+use crate::backup::{BackupError, Found};
+use crate::error::ApiError;
+use crate::types::now_secs;
+
+/// Where built states go, under the node's data directory.
+pub const BUILT_DIR: &str = "built";
+/// How long one is kept.
+const BUILT_KEPT: Duration = Duration::from_secs(86_400);
+
+/// A state that was built: what to name in the restore, and what is known of it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StateBuilt {
+    name: String,
+    sha256: String,
+    /// In Unix minutes, as `newest_minute` is.
+    minute: u64,
+    founding: String,
+    group: u64,
+    term: u64,
+    index: u64,
+    /// When the last entry it holds was applied, Unix seconds.
+    at: Option<u64>,
+    proven: bool,
+    newest_minute: u64,
+    hole_after: bool,
+    unread: Vec<NotUsed>,
+    more_unread: usize,
+}
+
+/// A backup file that could not be used, and why.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct NotUsed {
+    file: String,
+    why: String,
+}
+
+impl From<Built> for StateBuilt {
+    fn from(b: Built) -> Self {
+        let files = b.unread.files.into_iter();
+        Self {
+            name: b.name,
+            sha256: b.sha256,
+            minute: b.minute,
+            founding: b.of.founding,
+            group: b.of.group,
+            term: b.end.committed_leader_id().term,
+            index: b.end.index,
+            at: b.end_at,
+            proven: b.proven,
+            newest_minute: b.newest,
+            hole_after: b.hole_after,
+            unread: files
+                .map(|u| NotUsed {
+                    file: u.file,
+                    why: u.why,
+                })
+                .collect(),
+            more_unread: b.unread.more,
+        }
+    }
+}
+
+/// How the last build of an app's state on this node went, or that it runs.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BuildStatus {
+    running: bool,
+    /// The minute asked for.
+    minute: u64,
+    started_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    built: Option<StateBuilt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<ApiError>,
+}
+
+impl From<&Asked> for BuildStatus {
+    fn from(asked: &Asked) -> Self {
+        Self {
+            running: true,
+            minute: asked.minute,
+            started_at: asked.since,
+            ended_at: None,
+            built: None,
+            error: None,
+        }
+    }
+}
+
+/// `details` of a refused build: what can be had instead.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct BuildRefused {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nearest: Option<Nearest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    foundings: Option<BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    building: Option<String>,
+}
+
+/// The nearest minutes that can be had, in Unix minutes.
+#[derive(Debug, Serialize, Deserialize)]
+struct Nearest {
+    before: Option<u64>,
+    after: Option<u64>,
+}
+
+impl From<BuildError> for ApiError {
+    fn from(e: BuildError) -> Self {
+        let status = match e.code() {
+            "BACKUP_NOT_FOUND" => 404,
+            "BAD_BACKUP" => 400,
+            "NODE_STOPPING" => 503,
+            "INTERNAL" => 500,
+            _ => 409,
+        };
+        let refused = Self::new(status, e.code(), &e.to_string());
+        let nearest = e.refusal().and_then(Refusal::nearest);
+        let details = BuildRefused {
+            nearest: nearest.map(|Near { before, after }| Nearest { before, after }),
+            foundings: match e.refusal() {
+                Some(Refusal::Foundings(all)) => Some(all.clone()),
+                _ => None,
+            },
+            building: match e {
+                BuildError::Busy(app) => Some(app),
+                _ => None,
+            },
+        };
+        match serde_json::to_value(details) {
+            Ok(serde_json::Value::Object(d)) if !d.is_empty() => refused.with_details(d.into()),
+            _ => refused,
+        }
+    }
+}
+
+/// The memory this machine has free.
+fn free_memory() -> Option<u64> {
+    let said = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let free = said.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+    let kib: u64 = free.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    kib.checked_mul(1024)
+}
+
+/// What a build may take: the memory free, and the disk where `to` lies, on which the node's own
+/// groups write too.
+fn room(to: &Path) -> Room {
+    Room {
+        memory: free_memory(),
+        disk: backup_files::bytes_until_low(to),
+    }
+}
+
+impl Node {
+    pub(crate) fn built_dir(&self) -> PathBuf {
+        self.config.data_dir.join(BUILT_DIR)
+    }
+
+    /// The state of `app_id` that was built here as `name`.
+    pub(crate) fn built_state(&self, app_id: &str, name: &str) -> Result<Found, BackupError> {
+        let found =
+            off_workers(|| crate::backup::find(&self.built_dir(), &self.cluster_key, app_id, name));
+        found.map_err(|e| match e {
+            BackupError::NotFound(of) => BackupError::NotFound(format!(
+                "{of} among the states built on this node, which are kept for a day; build it again"
+            )),
+            e => e,
+        })
+    }
+
+    /// Builds the state `app` had at the minute wanted, from the files in `dir`. Blocks, for
+    /// minutes: the caller gives it a thread, which the node's stop ends unless it writes the file.
+    pub(crate) fn build_state(
+        &self,
+        dir: &Path,
+        app: &str,
+        want: &Want,
+    ) -> Result<StateBuilt, ApiError> {
+        let asked = Asked {
+            app: app.to_owned(),
+            minute: want.minute,
+            since: now_secs(),
+        };
+        let mut status = BuildStatus::from(&asked);
+        let turn = self.builds.start(asked)?;
+        let to = self.built_dir();
+        // One that this node does not live to end is found as one that runs, and does not.
+        build::keep_last(&to, &self.cluster_key, app, &status).map_err(BuildError::from)?;
+        let release = self.own_release();
+        let build = Build {
+            dir,
+            cluster_key: &self.cluster_key,
+            app,
+            want,
+            own: crate::RELEASE_VERSION,
+            release: &release,
+            node: self.config.node_id,
+            to: &to,
+            stopping: &self.stopping,
+        };
+        let built = build.run(&turn, room(&to));
+        let built = built.map(StateBuilt::from).map_err(ApiError::from);
+        match &built {
+            Ok(b) => {
+                info!(
+                    app,
+                    group = b.group,
+                    index = b.index,
+                    proven = b.proven,
+                    "built the state an app had at a minute"
+                );
+            }
+            Err(e) => warn!(app, code = %e.code, "the state an app had at a minute was not built"),
+        }
+        status.running = false;
+        status.ended_at = Some(now_secs());
+        status.built = built.as_ref().ok().cloned();
+        status.error = built.as_ref().err().cloned();
+        let kept = build::keep_last(&to, &self.cluster_key, app, &status);
+        if let Err(e) = kept {
+            let _before = self.unkept_builds().insert(app.to_owned(), status);
+            let error_kind = e.downcast_ref::<std::io::Error>().map(std::io::Error::kind);
+            warn!(app, ?error_kind, "how a build went was not kept");
+        } else {
+            let _before = self.unkept_builds().remove(app);
+        }
+        drop(turn);
+        built
+    }
+
+    /// How the last build of `app` on this node went; `None`: none was asked for in the last day.
+    pub(crate) fn build_status(&self, app: &str) -> eyre::Result<Option<BuildStatus>> {
+        let now = self.builds.now();
+        if let Some(asked) = now.as_ref().filter(|a| a.app == app) {
+            return Ok(Some(asked.into()));
+        }
+        if let Some(status) = self.unkept_builds().get(app) {
+            return Ok(Some(status.clone()));
+        }
+        let last: Option<BuildStatus> = build::last(&self.built_dir(), &self.cluster_key, app)?;
+        Ok(last.map(|mut last| {
+            if last.running {
+                last.running = false;
+                last.error = Some(BuildError::Stopping.into());
+            }
+            last
+        }))
+    }
+
+    fn unkept_builds(&self) -> MutexGuard<'_, BTreeMap<String, BuildStatus>> {
+        (self.unkept_builds.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Removes what was built more than a day before `now`, but nothing of an app that is being
+    /// restored or moved, and what a build left that this node did not live to end.
+    pub fn sweep_built(&self, now: SystemTime) {
+        let running = self.builds.now();
+        let Ok(found) = std::fs::read_dir(self.built_dir()) else {
+            return;
+        };
+        if running.is_some() {
+            return;
+        }
+        for dir in found.flatten() {
+            let name = dir.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') && name.ends_with(build::SCRATCH) {
+                if let Err(e) = std::fs::remove_dir_all(dir.path()) {
+                    warn!(error_kind = ?e.kind(), "what a build left was not removed");
+                }
+                continue;
+            }
+            let aside = self
+                .built_dir()
+                .join(format!(".{name}.old{}", build::SCRATCH));
+            // Held so that no restore begins between the look and the renames. Deleting a large
+            // file takes long, and others wait for this.
+            let moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
+            if !moving.contains(&name) && !self.is_moved_or_restored(&name) {
+                set_older_aside(&dir.path(), &aside, &name, now);
+            }
+            drop(moving);
+            if let Err(e) = std::fs::remove_dir_all(&aside) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    warn!(app = %name, error_kind = ?e.kind(), "a built state was not removed");
+                }
+            }
+        }
+    }
+
+    fn is_moved_or_restored(&self, app: &str) -> bool {
+        let record = self.tenant_app(app);
+        let record = record.or_else(|| self.sys(|s| s.apps.records.get(app).cloned()));
+        record.is_some_and(|a| {
+            a.moving.is_some() || a.restore.is_some_and(|restore| !restore.awaits_backup())
+        })
+    }
+}
+
+/// Moves the files in `dir`, of `app`, that are older than [`BUILT_KEPT`] to `aside`, and removes
+/// `dir` without any.
+fn set_older_aside(dir: &Path, aside: &Path, app: &str, now: SystemTime) {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut left = false;
+    for file in files.flatten() {
+        let written = file.metadata().and_then(|m| m.modified()).ok();
+        let age = written.and_then(|at| now.duration_since(at).ok());
+        if age.is_none_or(|age| age < BUILT_KEPT) {
+            left = true;
+        } else if let Err(e) = std::fs::create_dir_all(aside)
+            .and_then(|()| std::fs::rename(file.path(), aside.join(file.file_name())))
+        {
+            left = true;
+            warn!(app, error_kind = ?e.kind(), "a built state was not removed");
+        }
+    }
+    if !left {
+        let _gone = std::fs::remove_dir(dir);
+    }
+}
+
+/// A refusal of each code a build ends with.
+#[cfg(test)]
+pub(crate) fn refusals() -> Vec<ApiError> {
+    use crate::backup::build::Unreads;
+
+    let near = Near {
+        before: Some(3),
+        after: None,
+    };
+    let unread = Unreads::default;
+    let foundings = ["f0".to_owned(), "f1".to_owned()].into();
+    let refused = [
+        Refusal::None,
+        Refusal::Foundings(foundings),
+        Refusal::NotNamed(near),
+        Refusal::FurtherBefore {
+            file: "pieces/3.2.pack".into(),
+            than: "pieces/4.1.pack".into(),
+            near,
+        },
+        Refusal::BetweenGroups(near),
+        Refusal::Gap { after: 9, near },
+        Refusal::NotProven(near),
+        Refusal::OtherDigestVersion { version: 9, near },
+        Refusal::Contradiction { what: "x", near },
+    ];
+    let refused = refused.into_iter().map(|why| BuildError::Refused {
+        why,
+        unread: unread(),
+    });
+    let others = [
+        BuildError::Busy("app".into()),
+        BuildError::TooLarge {
+            what: "memory",
+            need: 2,
+            room: 1,
+            unread: unread(),
+        },
+        BuildError::Newer {
+            why: "x".into(),
+            without: Refusal::Gap { after: 9, near },
+            unread: unread(),
+        },
+        BuildError::NoOther {
+            without: Refusal::NotNamed(near),
+            unread: unread(),
+        },
+        BuildError::NotTheState {
+            index: 9,
+            what: "x",
+            others: String::new(),
+            unread: unread(),
+        },
+        BuildError::Stopping,
+        BuildError::Other(eyre::eyre!("x")),
+    ];
+    refused.chain(others).map(ApiError::from).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn each_refusal_has_its_status_and_names_what_can_be_had_instead() {
+        let near = json!({ "nearest": { "before": 3, "after": null } });
+        let none = json!(null);
+        let foundings = json!({ "foundings": ["f0", "f1"] });
+        let all = refusals();
+        let said: Vec<_> = (all.iter())
+            .map(|e| (e.status, e.code.as_str(), &*e.details))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (404, "BACKUP_NOT_FOUND", &none),
+                (409, "FOUNDING_NOT_CLEAR", &foundings),
+                (409, "MINUTE_NOT_BACKED_UP", &near),
+                (409, "MINUTE_NOT_BACKED_UP", &near),
+                (409, "APP_BETWEEN_GROUPS", &near),
+                (409, "BACKUP_GAP", &near),
+                (409, "NOT_PROVEN", &near),
+                (409, "OTHER_DIGEST_VERSION", &near),
+                (400, "BAD_BACKUP", &near),
+                (409, "BUILD_IN_PROGRESS", &json!({ "building": "app" })),
+                (409, "BUILD_TOO_LARGE", &none),
+                (409, "BACKUP_FROM_NEWER_RELEASE", &near),
+                (400, "BAD_BACKUP", &near),
+                (400, "BAD_BACKUP", &none),
+                (503, "NODE_STOPPING", &none),
+                (500, "INTERNAL", &none),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_build_knows_the_disk_it_writes_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let room = |at: &Path| room(at).disk;
+        assert!(room(dir.path()).is_some() && room(&dir.path().join("none")).is_none());
+    }
+
+    #[test]
+    fn the_free_memory_of_this_machine_is_known() {
+        assert_eq!(free_memory().is_some(), cfg!(target_os = "linux"));
+        assert!(free_memory().is_none_or(|free| free > 1024 * 1024));
+    }
+}

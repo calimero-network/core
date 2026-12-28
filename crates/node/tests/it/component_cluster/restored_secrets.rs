@@ -942,7 +942,7 @@ async fn a_restore_from_a_recovery_file_keeps_the_present_secrets() {
     let recovery = json!({ "file": name, "key": hex::encode(*key) });
     let restored = ops.ops();
     let sign: &calimero_client::OperatorSigner<'_> = &common::operator_sign;
-    let restored = restored.restore(&w.app, None, Some(typed(recovery)), None, Some(sign));
+    let restored = restored.restore(&w.app, typed(json!({ "recovery": recovery })), Some(sign));
     let _restored = restored.await.unwrap();
     let present = [("ADDED", "added"), ("KEPT", "kept"), ("REPLACED", "newest")];
     w.holds("later", &present).await;
