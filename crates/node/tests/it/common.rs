@@ -792,11 +792,45 @@ fn a_free_port_is_below_the_range_the_os_gives_outgoing_connections() {
     }
 }
 
+// A cluster's later nodes bind their ports seconds after `free_port` chose them, and a
+// node that restarts frees its port for a while: a port handed out stays handed out.
+// (`restore::each_node_of_a_cluster_founded_again_holds_the_founders_state` lost node 2's
+// port to another test this way: `Address already in use`.)
 #[test]
-fn a_free_port_is_handed_out_once() {
-    let ports: std::collections::BTreeSet<_> =
-        (0..1_000).map(|_| crate::harness::free_port()).collect();
-    assert_eq!(ports.len(), 1_000);
+fn a_process_never_hands_out_one_port_twice() {
+    let ports: Vec<u16> = (0..500)
+        .map(|_| crate::harness::free_port_in(Some(3)))
+        .collect();
+    let distinct: std::collections::BTreeSet<u16> = ports.iter().copied().collect();
+    assert_eq!(distinct.len(), ports.len(), "a port was handed out twice");
+}
+
+// nextest runs each test in a process of its own, numbered by its slot: two slots never
+// choose among the same ports, so no other test's process can take one meanwhile.
+#[test]
+fn two_tests_running_at_once_choose_among_different_ports() {
+    use crate::harness::{free_port_in, ports_of, PORTS_FROM};
+    for slot in 0..20 {
+        let ports = ports_of(Some(slot));
+        assert!(
+            PORTS_FROM <= ports.start && ports.end <= 32_768,
+            "{slot}: {ports:?}"
+        );
+        for other in 0..slot {
+            let theirs = ports_of(Some(other));
+            assert!(
+                ports.end <= theirs.start || theirs.end <= ports.start,
+                "{slot} and {other}"
+            );
+        }
+        for _ in 0..10 {
+            let port = free_port_in(Some(slot));
+            assert!(
+                ports.contains(&port),
+                "slot {slot} was handed {port}, outside {ports:?}"
+            );
+        }
+    }
 }
 
 /// The node's refusal as `(status, code)`.

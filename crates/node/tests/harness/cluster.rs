@@ -2,9 +2,8 @@
 //! share: `n` nodes on loopback ports, mock attestation, sealed channels, the
 //! kv fixture (`apps/fixture-kv`, a `calimero:app` component).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use calimero_client::{Client, Policy};
@@ -127,19 +126,56 @@ pub fn operator_sign(message: &[u8]) -> Vec<u8> {
 }
 
 /// A port nothing is bound to, from below the range the OS gives outgoing connections
-/// (Linux starts it at 32768, macOS at 49152). A port handed out here may stay unbound
-/// for seconds, or be freed by a node that restarts on it, and another test's client
-/// socket takes a port from that range in the meantime. No port is handed out twice in a process.
+/// (Linux starts it at 32768, macOS at 49152), that no other test running at the same
+/// time is handed. A port handed out here may stay unbound for seconds (a cluster's
+/// later nodes start after its first has seeded), or be freed by a node that restarts on
+/// it, so being unbound now is not enough:
+///
+/// - nextest runs each test in its own process and numbers the tests running at once
+///   (`NEXTEST_TEST_GLOBAL_SLOT`, the lowest number no running test holds); each slot
+///   takes its ports from a block of `PORTS_PER_SLOT` of its own, so two processes never
+///   choose the same port;
+/// - one process never hands the same port out twice (`cargo test` runs a binary's
+///   tests as threads of one process, and one test restarts a node on its port while
+///   asking for more).
 pub fn free_port() -> u16 {
-    static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
-    let start = u16::from_le_bytes(calimero_identity::random::<2>()) % PORTS_SPAN;
-    (0..PORTS_SPAN)
-        .map(|i| PORTS_FROM + (start + i) % PORTS_SPAN)
+    let slot = std::env::var("NEXTEST_TEST_GLOBAL_SLOT")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok());
+    free_port_in(slot)
+}
+
+/// How many ports each of nextest's slots chooses among: a test starts at most a few
+/// clusters, of up to a dozen nodes.
+const PORTS_PER_SLOT: u16 = 1_000;
+
+/// The ports nextest's `slot` chooses among (`None`: the whole range, for `cargo test`).
+/// Slots below `PORTS_SPAN / PORTS_PER_SLOT` (20) never share one.
+pub fn ports_of(slot: Option<u64>) -> std::ops::Range<u16> {
+    let (from, span) = slot.map_or((PORTS_FROM, PORTS_SPAN), |slot| {
+        let blocks = u64::from(PORTS_SPAN / PORTS_PER_SLOT);
+        let block = u16::try_from(slot % blocks).expect("fewer blocks than u16::MAX");
+        (PORTS_FROM + block * PORTS_PER_SLOT, PORTS_PER_SLOT)
+    });
+    from..from + span
+}
+
+/// [`free_port`] for nextest's `slot`, from [`ports_of`] it.
+pub fn free_port_in(slot: Option<u64>) -> u16 {
+    static HANDED_OUT: std::sync::Mutex<std::collections::BTreeSet<u16>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let ports = ports_of(slot);
+    let (from, span) = (ports.start, ports.end - ports.start);
+    let mut handed_out = HANDED_OUT.lock().unwrap_or_else(|e| e.into_inner());
+    let start = u16::from_le_bytes(calimero_identity::random::<2>()) % span;
+    let port = (0..span)
+        .map(|i| from + (start + i) % span)
         .find(|port| {
-            std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok()
-                && HANDED_OUT.lock().unwrap().insert(*port)
+            !handed_out.contains(port) && std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok()
         })
-        .expect("a free port below the OS's outgoing range")
+        .expect("a free port below the OS's outgoing range");
+    handed_out.insert(port);
+    port
 }
 
 /// Node `id`'s configuration in a test cluster of `peers`, stored in `dir`.

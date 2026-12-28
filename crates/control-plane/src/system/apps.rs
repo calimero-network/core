@@ -309,6 +309,11 @@ const ONLY_MANAGERS_SET_LINK_BODIES: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "only whoever may change the instance's access sets what its public links take",
 );
+/// What `SetEmbedSites` answers to someone who does not manage the instance.
+const ONLY_MANAGERS_SET_EMBED_SITES: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "only the instance's owner or an admin of its organization names the websites that may frame its pages",
+);
 /// A public link's label that is too long or not one line.
 const BAD_LINK_LABEL: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -546,6 +551,17 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             let (statement, used) = proofs.fresh(proofs.consent_of(actor, consent)?)?;
             let args = link_app_args(name, target.as_deref());
             proofs.states(&statement, app_id, "__link", &|a| *a == args)?;
+            Ok(Some(used))
+        }
+        SystemCmd::SetEmbedSites {
+            app_id,
+            sites,
+            actor,
+            consent,
+        } => {
+            let (statement, used) = proofs.fresh(proofs.consent_of(actor, consent)?)?;
+            let args = super::embed_sites_args(sites);
+            proofs.states(&statement, app_id, "__set_embed_sites", &|a| *a == args)?;
             Ok(Some(used))
         }
         SystemCmd::SetReplicas {
@@ -1135,6 +1151,12 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             actor,
             ..
         } => link_app(state, app_id, name, target, actor),
+        SystemCmd::SetEmbedSites {
+            app_id,
+            sites,
+            actor,
+            ..
+        } => set_embed_sites(state, &app_id, sites, &actor),
         SystemCmd::SetAppMetadata {
             app_id,
             metadata,
@@ -2476,6 +2498,27 @@ fn link_app(
         None => {
             let _was = app.attached.remove(&name);
         }
+    }
+    Ok(Value::Null)
+}
+
+/// Name the websites that may frame the instance's marked pages, by its owner or an admin
+/// of its organization: the whole list, replacing the one before.
+fn set_embed_sites(
+    state: &mut SystemState,
+    app_id: &str,
+    sites: Vec<String>,
+    actor: &str,
+) -> Result<Value, Rejection> {
+    let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
+    if !state.manages_app_self(app, actor) {
+        return Err(ONLY_MANAGERS_SET_EMBED_SITES);
+    }
+    if let Some(refused) = super::embed_sites_refusal(&sites) {
+        return Err(Rejection::with(RejectionKind::Rejected, refused.message()));
+    }
+    if let Some(app) = state.apps.records.get_mut(app_id) {
+        app.embed_sites = sites;
     }
     Ok(Value::Null)
 }

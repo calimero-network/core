@@ -42,7 +42,8 @@ class App:
     declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST
     /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned`
     pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to
-    releases of that package, never one older than `floor`.
+    releases of that package, never one older than `floor`; `embedSites`: the websites its owner or an admin named that
+    may frame the pages its release marks (`PUT /apps/{app}/embed-sites`), absent while none.
 
         Attributes:
             app_id (str):
@@ -84,6 +85,7 @@ class App:
             egress_epoch (Union[Unset, int]):
             egress_off (Union[Unset, bool]):
             lineage (Union[Unset, AppLineage]):
+            embed_sites (Union[Unset, list[str]]):
             moving (Union[Unset, str]):
             replicas_epoch (Union[Unset, int]):
             secrets_as_of (Union[Unset, int]):
@@ -124,6 +126,7 @@ class App:
     egress_epoch: Union[Unset, int] = UNSET
     egress_off: Union[Unset, bool] = UNSET
     lineage: Union[Unset, "AppLineage"] = UNSET
+    embed_sites: Union[Unset, list[str]] = UNSET
     moving: Union[Unset, str] = UNSET
     replicas_epoch: Union[Unset, int] = UNSET
     secrets_as_of: Union[Unset, int] = UNSET
@@ -231,6 +234,10 @@ class App:
         if not isinstance(self.lineage, Unset):
             lineage = self.lineage.to_dict()
 
+        embed_sites: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.embed_sites, Unset):
+            embed_sites = self.embed_sites
+
         moving = self.moving
 
         replicas_epoch = self.replicas_epoch
@@ -284,6 +291,8 @@ class App:
             field_dict["egressOff"] = egress_off
         if lineage is not UNSET:
             field_dict["lineage"] = lineage
+        if embed_sites is not UNSET:
+            field_dict["embedSites"] = embed_sites
         if moving is not UNSET:
             field_dict["moving"] = moving
         if replicas_epoch is not UNSET:
@@ -474,6 +483,8 @@ class App:
         else:
             lineage = AppLineage.from_dict(_lineage)
 
+        embed_sites = cast(list[str], d.pop("embedSites", UNSET))
+
         moving = d.pop("moving", UNSET)
 
         replicas_epoch = d.pop("replicasEpoch", UNSET)
@@ -507,6 +518,7 @@ class App:
             egress_epoch=egress_epoch,
             egress_off=egress_off,
             lineage=lineage,
+            embed_sites=embed_sites,
             moving=moving,
             replicas_epoch=replicas_epoch,
             secrets_as_of=secrets_as_of,

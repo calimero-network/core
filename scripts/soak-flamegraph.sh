@@ -77,7 +77,10 @@ status=0
 wait "$runner" || status=$?
 cat "$out/suite.log"
 
-"$perf" script -i "$out/perf.data" 2>/dev/null | inferno-collapse-perf >"$out/merod.folded"
+# Without --no-inline, perf asks addr2line which functions were inlined at every
+# address, which takes longer than the job has on merod's debug info. An inlined
+# function's time is drawn under the function it was compiled into.
+"$perf" script --no-inline -i "$out/perf.data" 2>/dev/null | inferno-collapse-perf >"$out/merod.folded"
 inferno-flamegraph --title "merod node $node, kv-store soak, ${seconds}s" \
   <"$out/merod.folded" >"$out/merod-flamegraph.svg"
 # perf.data is large and names this machine's paths; the folded stacks carry it.

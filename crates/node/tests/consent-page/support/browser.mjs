@@ -9,7 +9,14 @@ const MAX_PROMPT_DELAY_MS = 1000; // later than this after its click, a browser 
 // Chromium's Local Network Access check would stop a `<label>.localhost` page from calling the node.
 const FLAGS =
   '--disable-features=LocalNetworkAccessChecks,PrivateNetworkAccessForNavigations,BlockInsecurePrivateNetworkRequests';
-export const launch = () => chromium.launch({ headless: true, args: [FLAGS] });
+// `CONSENT_CHROMIUM` names a Chromium of its own, for a machine whose browser is not the one
+// this Playwright release downloads.
+export const launch = () =>
+  chromium.launch({
+    headless: true,
+    args: [FLAGS],
+    ...(process.env.CONSENT_CHROMIUM ? { executablePath: process.env.CONSENT_CHROMIUM } : {}),
+  });
 
 const scripts = () =>
   fs.readFileSync(path.join(runDir(), 'mero.iife.js'), 'utf8') +

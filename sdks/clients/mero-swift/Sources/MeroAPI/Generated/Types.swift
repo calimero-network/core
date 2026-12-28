@@ -177,6 +177,24 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /apps/{app}/egress/bytes/log`.
     /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/log/get(bytes_egress_log)`.
     func bytesEgressLog(_ input: Operations.BytesEgressLog.Input) async throws -> Operations.BytesEgressLog.Output
+    /// The websites that may frame an instance's pages
+    ///
+    /// For whoever manages the instance (its owner or an admin of its organization): the websites they named (`sites`, in the order given) and whether its organization allows embedding (`allowEmbedding`). A page is framed by one of them only where the release the instance runs marks it (`frontend.embed`) and only on the instance's route, `/app/{app}/{path}` of the package's frontend host.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/embed-sites`.
+    /// - Remark: Generated from `#/paths//apps/{app}/embed-sites/get(embed_sites_get)`.
+    func embedSitesGet(_ input: Operations.EmbedSitesGet.Input) async throws -> Operations.EmbedSitesGet.Output
+    /// Name the websites that may frame an instance's pages
+    ///
+    /// The whole list, replacing the one before; empty: no website frames the instance. Each is an origin as `frontend.connect` writes one: `https://` and a lowercase DNS name of two labels or more, its leftmost label optionally `*` (every subdomain), with no port or path; at most 16 (a wildcard counts as one), none twice (`400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`, before the step-up). The pages the instance's release marks (`frontend.embed`) are then served on its route, `/app/{app}/{path}` of the package's frontend host, with `frame-ancestors 'self'` and these websites, while its organization allows embedding (`allowEmbedding`). Whoever manages the instance (its owner or an admin of its organization); needs a cluster version that brings `embedSites`. `412` first.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/embed-sites`.
+    /// - Remark: Generated from `#/paths//apps/{app}/embed-sites/put(embed_sites_set)`.
+    func embedSitesSet(_ input: Operations.EmbedSitesSet.Input) async throws -> Operations.EmbedSitesSet.Output
     /// An app's events as server-sent events
     ///
     /// Committed events from index `from`, then live ones, each to its audience. `from` = 2^53 - 1 asks for live events only; a lower one past the app's newest entry is an index of the log from before a restore, and the stream starts with `events-reset`. When the node may no longer have an event the stream has yet to send, a frame says `event: events-reset` (`{}`, no id) ahead of what follows: read the state again. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again. A public link's visitor opens it where the instance's release declares `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes one token of the link's rate.
@@ -1452,7 +1470,7 @@ public protocol APIProtocol: Sendable {
     func orgReleaseApproval(_ input: Operations.OrgReleaseApproval.Input) async throws -> Operations.OrgReleaseApproval.Output
     /// Change the organization's settings
     ///
-    /// `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first.
+    /// `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. `allowEmbedding` (default on): whether other websites may frame its instances' pages, where the instance's release marks them and its owner named the websites (`PUT /apps/{app}/embed-sites`); off, every page is served with `frame-ancestors 'self'` from the next request; it needs a cluster version that brings `embedSites` (`409 FEATURE_NOT_ACTIVE`, before the step-up). A setting left out is kept; none is `400`. The owner or an admin; `412` first.
     ///
     /// **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2086,6 +2104,42 @@ extension APIProtocol {
             path: path,
             query: query,
             headers: headers
+        ))
+    }
+    /// The websites that may frame an instance's pages
+    ///
+    /// For whoever manages the instance (its owner or an admin of its organization): the websites they named (`sites`, in the order given) and whether its organization allows embedding (`allowEmbedding`). A page is framed by one of them only where the release the instance runs marks it (`frontend.embed`) and only on the instance's route, `/app/{app}/{path}` of the package's frontend host.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/embed-sites`.
+    /// - Remark: Generated from `#/paths//apps/{app}/embed-sites/get(embed_sites_get)`.
+    public func embedSitesGet(
+        path: Operations.EmbedSitesGet.Input.Path,
+        headers: Operations.EmbedSitesGet.Input.Headers = .init()
+    ) async throws -> Operations.EmbedSitesGet.Output {
+        try await embedSitesGet(Operations.EmbedSitesGet.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Name the websites that may frame an instance's pages
+    ///
+    /// The whole list, replacing the one before; empty: no website frames the instance. Each is an origin as `frontend.connect` writes one: `https://` and a lowercase DNS name of two labels or more, its leftmost label optionally `*` (every subdomain), with no port or path; at most 16 (a wildcard counts as one), none twice (`400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`, before the step-up). The pages the instance's release marks (`frontend.embed`) are then served on its route, `/app/{app}/{path}` of the package's frontend host, with `frame-ancestors 'self'` and these websites, while its organization allows embedding (`allowEmbedding`). Whoever manages the instance (its owner or an admin of its organization); needs a cluster version that brings `embedSites`. `412` first.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/embed-sites`.
+    /// - Remark: Generated from `#/paths//apps/{app}/embed-sites/put(embed_sites_set)`.
+    public func embedSitesSet(
+        path: Operations.EmbedSitesSet.Input.Path,
+        headers: Operations.EmbedSitesSet.Input.Headers = .init(),
+        body: Operations.EmbedSitesSet.Input.Body
+    ) async throws -> Operations.EmbedSitesSet.Output {
+        try await embedSitesSet(Operations.EmbedSitesSet.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// An app's events as server-sent events
@@ -4651,7 +4705,7 @@ extension APIProtocol {
     }
     /// Change the organization's settings
     ///
-    /// `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first.
+    /// `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. `allowEmbedding` (default on): whether other websites may frame its instances' pages, where the instance's release marks them and its owner named the websites (`PUT /apps/{app}/embed-sites`); off, every page is served with `frame-ancestors 'self'` from the next request; it needs a cluster version that brings `embedSites` (`409 FEATURE_NOT_ACTIVE`, before the step-up). A setting left out is kept; none is `400`. The owner or an admin; `412` first.
     ///
     /// **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -5980,6 +6034,8 @@ public enum Components {
             public var allowGuests: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/OrgSettingsBody/allowPublicLinks`.
             public var allowPublicLinks: Swift.Bool?
+            /// - Remark: Generated from `#/components/schemas/OrgSettingsBody/allowEmbedding`.
+            public var allowEmbedding: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/OrgSettingsBody/confirm`.
             public var confirm: Components.Schemas.Confirm?
             /// Creates a new `OrgSettingsBody`.
@@ -5987,19 +6043,23 @@ public enum Components {
             /// - Parameters:
             ///   - allowGuests:
             ///   - allowPublicLinks:
+            ///   - allowEmbedding:
             ///   - confirm:
             public init(
                 allowGuests: Swift.Bool? = nil,
                 allowPublicLinks: Swift.Bool? = nil,
+                allowEmbedding: Swift.Bool? = nil,
                 confirm: Components.Schemas.Confirm? = nil
             ) {
                 self.allowGuests = allowGuests
                 self.allowPublicLinks = allowPublicLinks
+                self.allowEmbedding = allowEmbedding
                 self.confirm = confirm
             }
             public enum CodingKeys: String, CodingKey {
                 case allowGuests
                 case allowPublicLinks
+                case allowEmbedding
                 case confirm
             }
             public init(from decoder: any Decoder) throws {
@@ -6012,6 +6072,10 @@ public enum Components {
                     Swift.Bool.self,
                     forKey: .allowPublicLinks
                 )
+                self.allowEmbedding = try container.decodeIfPresent(
+                    Swift.Bool.self,
+                    forKey: .allowEmbedding
+                )
                 self.confirm = try container.decodeIfPresent(
                     Components.Schemas.Confirm.self,
                     forKey: .confirm
@@ -6019,6 +6083,7 @@ public enum Components {
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
                     "allowGuests",
                     "allowPublicLinks",
+                    "allowEmbedding",
                     "confirm"
                 ])
             }
@@ -8368,6 +8433,31 @@ public enum Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case present
+            }
+        }
+        /// `GET` and `PUT /apps/{app}/embed-sites`: the websites the instance's managers named that may frame its marked pages, and whether its organization allows embedding.
+        ///
+        /// - Remark: Generated from `#/components/schemas/EmbedSites`.
+        public struct EmbedSites: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/EmbedSites/sites`.
+            public var sites: [Swift.String]
+            /// - Remark: Generated from `#/components/schemas/EmbedSites/allowEmbedding`.
+            public var allowEmbedding: Swift.Bool
+            /// Creates a new `EmbedSites`.
+            ///
+            /// - Parameters:
+            ///   - sites:
+            ///   - allowEmbedding:
+            public init(
+                sites: [Swift.String],
+                allowEmbedding: Swift.Bool
+            ) {
+                self.sites = sites
+                self.allowEmbedding = allowEmbedding
+            }
+            public enum CodingKeys: String, CodingKey {
+                case sites
+                case allowEmbedding
             }
         }
         /// `POST /apps/{app}/public-links`: the link's key and, this once, its token.
@@ -12195,25 +12285,31 @@ public enum Components {
             public var allowGuests: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/OrgSettingsSet/allowPublicLinks`.
             public var allowPublicLinks: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/OrgSettingsSet/allowEmbedding`.
+            public var allowEmbedding: Swift.Bool
             /// Creates a new `OrgSettingsSet`.
             ///
             /// - Parameters:
             ///   - org:
             ///   - allowGuests:
             ///   - allowPublicLinks:
+            ///   - allowEmbedding:
             public init(
                 org: Swift.String,
                 allowGuests: Swift.Bool,
-                allowPublicLinks: Swift.Bool
+                allowPublicLinks: Swift.Bool,
+                allowEmbedding: Swift.Bool
             ) {
                 self.org = org
                 self.allowGuests = allowGuests
                 self.allowPublicLinks = allowPublicLinks
+                self.allowEmbedding = allowEmbedding
             }
             public enum CodingKeys: String, CodingKey {
                 case org
                 case allowGuests
                 case allowPublicLinks
+                case allowEmbedding
             }
         }
         /// `GET /orgs/{org}/updates`: a page of its apps with an update or a pending approval, each as `GET /apps/{app}/update` shows it with its `name`, and the organization's policy.
@@ -16519,7 +16615,7 @@ public enum Components {
                 case next
             }
         }
-        /// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.
+        /// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`; `embedSites`: the websites its owner or an admin named that may frame the pages its release marks (`PUT /apps/{app}/embed-sites`), absent while none.
         ///
         /// - Remark: Generated from `#/components/schemas/App`.
         public struct App: Codable, Hashable, Sendable {
@@ -16717,6 +16813,8 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/App/lineage`.
             public var lineage: Components.Schemas.App.LineagePayload?
+            /// - Remark: Generated from `#/components/schemas/App/embedSites`.
+            public var embedSites: [Swift.String]?
             /// - Remark: Generated from `#/components/schemas/App/moving`.
             public var moving: Swift.String?
             /// - Remark: Generated from `#/components/schemas/App/replicasEpoch`.
@@ -16752,6 +16850,7 @@ public enum Components {
             ///   - egressEpoch:
             ///   - egressOff:
             ///   - lineage:
+            ///   - embedSites:
             ///   - moving:
             ///   - replicasEpoch:
             ///   - secretsAsOf:
@@ -16782,6 +16881,7 @@ public enum Components {
                 egressEpoch: Swift.Int64? = nil,
                 egressOff: Swift.Bool? = nil,
                 lineage: Components.Schemas.App.LineagePayload? = nil,
+                embedSites: [Swift.String]? = nil,
                 moving: Swift.String? = nil,
                 replicasEpoch: Swift.Int64? = nil,
                 secretsAsOf: Swift.Int64? = nil
@@ -16812,6 +16912,7 @@ public enum Components {
                 self.egressEpoch = egressEpoch
                 self.egressOff = egressOff
                 self.lineage = lineage
+                self.embedSites = embedSites
                 self.moving = moving
                 self.replicasEpoch = replicasEpoch
                 self.secretsAsOf = secretsAsOf
@@ -16843,6 +16944,7 @@ public enum Components {
                 case egressEpoch
                 case egressOff
                 case lineage
+                case embedSites
                 case moving
                 case replicasEpoch
                 case secretsAsOf
@@ -17442,7 +17544,7 @@ public enum Components {
                 case pipelines
             }
         }
-        /// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
+        /// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests, `allowPublicLinks` whether their public links admit visitors and `allowEmbedding` whether other websites may frame their marked pages (its owner or an admin sets them, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
         ///
         /// - Remark: Generated from `#/components/schemas/Org`.
         public struct Org: Codable, Hashable, Sendable {
@@ -17646,6 +17748,8 @@ public enum Components {
             public var allowGuests: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/Org/allowPublicLinks`.
             public var allowPublicLinks: Swift.Bool?
+            /// - Remark: Generated from `#/components/schemas/Org/allowEmbedding`.
+            public var allowEmbedding: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/Org/egressOff`.
             public var egressOff: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/Org/upgradePolicy`.
@@ -17864,6 +17968,7 @@ public enum Components {
             ///   - personal:
             ///   - allowGuests:
             ///   - allowPublicLinks:
+            ///   - allowEmbedding:
             ///   - egressOff:
             ///   - upgradePolicy:
             ///   - appUpgradePolicies:
@@ -17890,6 +17995,7 @@ public enum Components {
                 personal: Swift.Bool? = nil,
                 allowGuests: Swift.Bool? = nil,
                 allowPublicLinks: Swift.Bool? = nil,
+                allowEmbedding: Swift.Bool? = nil,
                 egressOff: Swift.Bool? = nil,
                 upgradePolicy: Components.Schemas.UpgradePolicy? = nil,
                 appUpgradePolicies: Components.Schemas.Org.AppUpgradePoliciesPayload? = nil,
@@ -17916,6 +18022,7 @@ public enum Components {
                 self.personal = personal
                 self.allowGuests = allowGuests
                 self.allowPublicLinks = allowPublicLinks
+                self.allowEmbedding = allowEmbedding
                 self.egressOff = egressOff
                 self.upgradePolicy = upgradePolicy
                 self.appUpgradePolicies = appUpgradePolicies
@@ -17943,6 +18050,7 @@ public enum Components {
                 case personal
                 case allowGuests
                 case allowPublicLinks
+                case allowEmbedding
                 case egressOff
                 case upgradePolicy
                 case appUpgradePolicies
@@ -24974,6 +25082,317 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.BytesEgressLog.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// The websites that may frame an instance's pages
+    ///
+    /// For whoever manages the instance (its owner or an admin of its organization): the websites they named (`sites`, in the order given) and whether its organization allows embedding (`allowEmbedding`). A page is framed by one of them only where the release the instance runs marks it (`frontend.embed`) and only on the instance's route, `/app/{app}/{path}` of the package's frontend host.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/embed-sites`.
+    /// - Remark: Generated from `#/paths//apps/{app}/embed-sites/get(embed_sites_get)`.
+    public enum EmbedSitesGet {
+        public static let id: Swift.String = "embed_sites_get"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/GET/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.EmbedSitesGet.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.EmbedSitesGet.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.EmbedSitesGet.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.EmbedSitesGet.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.EmbedSitesGet.Input.Path,
+                headers: Operations.EmbedSitesGet.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.EmbedSites)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.EmbedSites {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.EmbedSitesGet.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.EmbedSitesGet.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/embed-sites/get(embed_sites_get)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.EmbedSitesGet.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.EmbedSitesGet.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Name the websites that may frame an instance's pages
+    ///
+    /// The whole list, replacing the one before; empty: no website frames the instance. Each is an origin as `frontend.connect` writes one: `https://` and a lowercase DNS name of two labels or more, its leftmost label optionally `*` (every subdomain), with no port or path; at most 16 (a wildcard counts as one), none twice (`400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`, before the step-up). The pages the instance's release marks (`frontend.embed`) are then served on its route, `/app/{app}/{path}` of the package's frontend host, with `frame-ancestors 'self'` and these websites, while its organization allows embedding (`allowEmbedding`). Whoever manages the instance (its owner or an admin of its organization); needs a cluster version that brings `embedSites`. `412` first.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `PUT /apps/{app}/embed-sites`.
+    /// - Remark: Generated from `#/paths//apps/{app}/embed-sites/put(embed_sites_set)`.
+    public enum EmbedSitesSet {
+        public static let id: Swift.String = "embed_sites_set"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/PUT/path/app`.
+                public var app: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                public init(app: Swift.String) {
+                    self.app = app
+                }
+            }
+            public var path: Operations.EmbedSitesSet.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.EmbedSitesSet.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.EmbedSitesSet.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.EmbedSitesSet.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/PUT/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/PUT/requestBody/json/sites`.
+                    public var sites: [Swift.String]
+                    /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/PUT/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - sites:
+                    ///   - confirm:
+                    public init(
+                        sites: [Swift.String],
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.sites = sites
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case sites
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.sites = try container.decode(
+                            [Swift.String].self,
+                            forKey: .sites
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "sites",
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/PUT/requestBody/content/application\/json`.
+                case json(Operations.EmbedSitesSet.Input.Body.JsonPayload)
+            }
+            public var body: Operations.EmbedSitesSet.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.EmbedSitesSet.Input.Path,
+                headers: Operations.EmbedSitesSet.Input.Headers = .init(),
+                body: Operations.EmbedSitesSet.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/embed-sites/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.EmbedSites)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.EmbedSites {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.EmbedSitesSet.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.EmbedSitesSet.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/embed-sites/put(embed_sites_set)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.EmbedSitesSet.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.EmbedSitesSet.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):
@@ -47341,7 +47760,7 @@ public enum Operations {
     }
     /// Change the organization's settings
     ///
-    /// `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first.
+    /// `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. `allowEmbedding` (default on): whether other websites may frame its instances' pages, where the instance's release marks them and its owner named the websites (`PUT /apps/{app}/embed-sites`); off, every page is served with `frame-ancestors 'self'` from the next request; it needs a cluster version that brings `embedSites` (`409 FEATURE_NOT_ACTIVE`, before the step-up). A setting left out is kept; none is `400`. The owner or an admin; `412` first.
     ///
     /// **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///

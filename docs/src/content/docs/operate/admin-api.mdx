@@ -113,7 +113,7 @@ field or variant, bytes that are no JSON) or a query or path parameter that does
 | 410 | `UNSUPPORTED_ENGINE` | The app is an SDK 0.12 (wasmer) app: listed and deletable, nothing runs. |
 | 412 | `CONFIRM_REQUIRED` | A passkey assertion is needed; `details` carries the challenge. |
 | 428 | `OPERATOR_SIGNATURE_REQUIRED` | An operator decision: `details` names the statement and a nonce; send the request again with `operatorProof`, the operator key's signature over them. |
-| 413 | `TOO_LARGE` | Over a size limit (a bundle over 16 MiB, a log entry over 1 MiB, a JSON body over 4 MiB, any body over 64 MiB). |
+| 413 | `TOO_LARGE` | Over a size limit (a bundle over 16 MiB, a log entry over 1 MiB, a JSON body over 4 MiB or 16,384 values, any body over 64 MiB). |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | A route that reads a JSON body was sent one without `Content-Type: application/json`. |
 | 421 | `NOT_LEADER` | Send it to the leader named in `details.leaderUrl`. |
 | 422 | `INIT_FAILED`, `APP_ERROR`, `UPGRADE_FAILED` | The app's code refused. |
@@ -287,7 +287,7 @@ node's receipt key over `(app, index, SHA-256(JCS(result)), node)`.
 | `POST /orgs/{org}/invites` | account holder | `{ role, teams, ttlSecs?, uses?, allApps?, confirm? }` → a token. `412` first; `allApps: true` (owner or admin, `403` below) also gives whoever redeems it every app added later | `org invite` |
 | `GET /orgs/{org}/invites` | session | `{ items: [{ inviteKey, role, teams, usesLeft, expiresAt, expired, createdBy, createdAt, allApps }], next }`: the invites the caller may see, never a token | |
 | `DELETE /orgs/{org}/invites/{key}` | session | Revoke an invite by its key; `412` first | |
-| `POST /orgs/{org}/settings` | account holder | `{ allowGuests?, allowPublicLinks?, confirm? }` → `{ org, allowGuests, allowPublicLinks }`: the owner or an admin; `412` first ([Guests](/protocol/organizations/#guests)) | |
+| `POST /orgs/{org}/settings` | account holder | `{ allowGuests?, allowPublicLinks?, allowEmbedding?, confirm? }` → `{ org, allowGuests, allowPublicLinks, allowEmbedding }`: the owner or an admin; `allowEmbedding` needs `embedSites` (`409 FEATURE_NOT_ACTIVE`); `412` first ([Guests](/protocol/organizations/#guests), [Embedding](/protocol/organizations/#embedding)) | |
 | `POST /apps/{app}/invites` | account holder | `{ ttlSecs?, uses?, scope?, confirm? }` → a token whose redeemer is named on the instance (a guest, or a named member), with `scope` on the grant; any instance, whatever its guest switches (a guest's redemption is refused `409 GUESTS_NOT_ALLOWED` while they forbid guests); whoever may change its access; `412` first | |
 | `GET /apps/{app}/invites` | session | `{ items: [{ inviteKey, usesLeft, expiresAt, expired, createdBy, createdAt, scope }], next }`, never a token | |
 | `DELETE /apps/{app}/invites/{key}` | account holder | Revoke an instance invite; `412` first | |
@@ -295,6 +295,8 @@ node's receipt key over `(app, index, SHA-256(JCS(result)), node)`.
 | `GET /apps/{app}/public-links` | session | `{ items: [{ link, label, expiresAt, expired, ratePerMinute, maxBodyBytes, createdBy, createdAt }], next }`, never a token | |
 | `POST /apps/{app}/public-links/{link}` | account holder | `{ maxBodyBytes, confirm? }`: the largest byte body a visitor's call may send through the link (0: none); whoever may change the instance's access; needs `visitorBodies` (`409 FEATURE_NOT_ACTIVE`); `412` first ([Bodies from visitors](/protocol/blobs/#bodies-from-visitors)) | |
 | `DELETE /apps/{app}/public-links/{link}` | account holder | Revoke a public link; `412` first | |
+| `GET /apps/{app}/embed-sites` | account holder | `{ sites, allowEmbedding }`: the websites the instance's managers named that may frame its marked pages, and the organization's switch; its owner or an admin of its organization | |
+| `PUT /apps/{app}/embed-sites` | account holder | `{ sites, confirm? }` → `{ sites, allowEmbedding }`: the whole list (empty: none), each `https://` and a DNS name (leftmost label optionally `*`), at most 16, none twice (`400 BAD_EMBED_SITE`, `400 TOO_MANY_EMBED_SITES`); its owner or an admin of its organization; needs `embedSites` (`409 FEATURE_NOT_ACTIVE`); `412` first ([Pages other websites may frame](/build/guides/frontends/#pages-other-websites-may-frame)) | |
 | `POST /invites/{token}/redeem` | account holder | Join (no passkey prompt: the node signs with the token's key): an organization invite answers `{ org }`, an instance invite `{ app, org, member }` (named on that app: a guest, or a member when `member`) | `org join` |
 | `POST /orgs/{org}/recovery` | account holder | `{ publicKey, confirm? }`: set, rotate or (`null`) remove the recovery key (owner; `412` first); cancels a recovery under way | - |
 | `POST /orgs/{org}/recovery/start` | account holder | `{ nonce, signature }`: the seed's signature handing the org to the caller → `{ startedAt, readyAt }`. `403 WRONG_RECOVERY_KEY`, `409 RECOVERY_PENDING` | - |

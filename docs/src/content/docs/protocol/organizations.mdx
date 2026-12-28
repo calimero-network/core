@@ -711,6 +711,23 @@ default 60, at most 600), besides a method's own `rate`
 built before sees `Caller::Public`), so it can tell visitors apart and count
 one answer per visitor; it has no org role, and the SDK's guards refuse it.
 
+## Embedding
+
+A page of an instance's frontend is framed by another website only when three
+parties agree: the publisher marked it in the signed release
+(`frontend.embed`), the instance's owner or an admin of its organization named
+the website (`PUT /apps/{app}/embed-sites`), and the organization allows
+embedding ([Pages other websites may frame](/build/guides/frontends/#pages-other-websites-may-frame)).
+The organization's owner or an admin turns it off with `POST /orgs/{org}/settings
+{ allowEmbedding: false }`: from the next request every page of its instances
+is served with `frame-ancestors 'self'`, whatever the releases mark and the
+owners named, which stay as they are (`allowEmbedding` in `GET /orgs/{org}`).
+It is on by default, as `allowPublicLinks` is, and an organization made before
+the setting reads as on: nothing is framed until a publisher marks a page and an
+owner names a website, so the switch only takes away what those two gave.
+Setting it needs the cluster version that brings `embedSites`
+(`409 FEATURE_NOT_ACTIVE` below it).
+
 ## Recovery
 
 An organization may hold a **recovery key** (`Org::recovery`): an Ed25519 key

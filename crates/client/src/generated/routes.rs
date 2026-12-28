@@ -270,6 +270,39 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// The websites that may frame an instance's pages.
+    ///
+    /// `GET /apps/{app}/embed-sites` (`embed_sites_get`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn embed_sites_get(self, app: &str) -> Result<EmbedSites> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/embed-sites", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Name the websites that may frame an instance's pages.
+    ///
+    /// `PUT /apps/{app}/embed-sites` (`embed_sites_set`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn embed_sites_set(
+        self,
+        app: &str,
+        sites: Vec<String>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<EmbedSites> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "sites", &sites)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::PUT,
+            format!("apps/{}/embed-sites", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// Export the whole app.
     ///
     /// `POST /apps/{app}/export` (`export_app`). Who: an account holder (a passkey session not bound to an app's frontend).
@@ -4130,11 +4163,13 @@ impl Orgs<'_> {
         org: &str,
         allow_guests: Option<bool>,
         allow_public_links: Option<bool>,
+        allow_embedding: Option<bool>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<OrgSettingsSet> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "allowGuests", allow_guests)?;
         route::put_some(&mut fields, "allowPublicLinks", allow_public_links)?;
+        route::put_some(&mut fields, "allowEmbedding", allow_embedding)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

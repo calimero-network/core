@@ -440,6 +440,10 @@ async fn app_create(
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     use axum::response::IntoResponse as _;
+    // Read whatever its content type, so held here to what `cap_json_body` holds JSON to.
+    if let Err(refusal) = json_fits(&body) {
+        return refusal.into_response();
+    }
     let chosen = match super::relay::chosen_org(&node, &headers, key).await {
         Ok(chosen) => chosen,
         Err(e) => return e.into_response(),
@@ -791,6 +795,7 @@ async fn create_instance(
                 lineage: None,
                 moving: None,
                 replicas_epoch: 0,
+                embed_sites: Vec::new(),
             }),
             org: baked_org,
             unit_offer: body.unit_offer,
@@ -1107,6 +1112,8 @@ fn candidate_record(
         restore_point: None,
         moved_with: None,
         lineage: None,
+        // The instance's owner named websites for its own pages, not for a member's.
+        embed_sites: Vec::new(),
         ..instance.clone()
     })
 }

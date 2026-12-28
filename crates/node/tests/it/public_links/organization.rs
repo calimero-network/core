@@ -78,7 +78,7 @@ impl Forms {
 
     async fn links_in(&mut self, org: &str, allowed: bool) {
         let orgs = self.alice.orgs();
-        let set = orgs.settings(org, None, Some(allowed), Some(&mut self.pk));
+        let set = orgs.settings(org, None, Some(allowed), None, Some(&mut self.pk));
         let _set = set.await.unwrap();
     }
 

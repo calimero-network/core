@@ -85,7 +85,7 @@ async fn an_apps_frontend_makes_and_revokes_a_public_link_on_the_page() {
     let mut alice_here = SoftAuthenticator::with_key(&alice_in_app, "localhost", ORIGIN);
     let _off = alice
         .orgs()
-        .settings(&org, None, Some(false), Some(&mut alice_here))
+        .settings(&org, None, Some(false), None, Some(&mut alice_here))
         .await
         .unwrap();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -102,7 +102,7 @@ async fn an_apps_frontend_makes_and_revokes_a_public_link_on_the_page() {
     );
     let _on = alice
         .orgs()
-        .settings(&org, None, Some(true), Some(&mut alice_here))
+        .settings(&org, None, Some(true), None, Some(&mut alice_here))
         .await
         .unwrap();
 
@@ -226,7 +226,7 @@ async fn an_apps_frontend_makes_a_link_that_takes_visitors_bodies_on_the_page() 
         .to_owned();
     let _on = alice
         .orgs()
-        .settings(&org, None, Some(true), Some(&mut alice_key))
+        .settings(&org, None, Some(true), None, Some(&mut alice_key))
         .await
         .unwrap();
 
@@ -349,7 +349,7 @@ async fn members_who_may_not_make_links_get_no_page_and_no_link() {
         .to_owned();
     let _on = alice
         .orgs()
-        .settings(&org, None, Some(true), Some(&mut alice_key))
+        .settings(&org, None, Some(true), None, Some(&mut alice_key))
         .await
         .unwrap();
     let link = alice
