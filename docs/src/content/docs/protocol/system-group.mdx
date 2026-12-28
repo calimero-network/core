@@ -27,6 +27,7 @@ not one app's own data:
 | `pools`, `price_table`, `compute`, `released_runs`, `run_served`, … | The compute queue: pools of job nodes, prices, each app's run slots, and the fairness counters ([Compute actions](/protocol/compute-actions/)) |
 | `app_file_bytes`, `payer_file_bytes` | Sealed-file bytes charged per app and per payer |
 | `difference_decisions` | The operator's decision on which of an app's replicas is right where their states differed ([State digests](/protocol/replication/#state-digests)) |
+| `founding_id` | What tells this founding of the cluster from its others, drawn as it is founded again; absent in a cluster never founded again ([The founding id](/protocol/storage/#the-founding-id)) |
 | `governance` | Who holds which decision, fixed at genesis ([Deployment governance](/protocol/governance/)) |
 | `operator_releases`, `operator_outbound` | The operator's approvals, where governance gives it those decisions |
 | `release_deadlines` | The operator's end-of-new-work deadline per mero-tee release ([Release deadlines](/protocol/governance/#release-deadlines)) |

@@ -170,6 +170,7 @@ pub enum Feature {
     SessionMoves,
     /// The operator's decision on a difference between an app's replicas (`DecideDifference`): an
     /// older node would keep no decision, and its operator would be told of the difference again.
+    /// And the id each founding draws (`SystemState::founding_id`): an older node would not name its logs by it.
     ProvenHistory,
     /// The node that backs an app up writes its log entries every minute and a full copy about once
     /// a week, which an older node does not read. Nothing is refused for it. Only together with the

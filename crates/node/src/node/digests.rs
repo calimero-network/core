@@ -193,7 +193,7 @@ impl Node {
     }
 
     /// [`Self::every_groups_digests`] of one group.
-    fn group_digests(&self, group: GroupId) -> Option<GroupDigests> {
+    pub(super) fn group_digests(&self, group: GroupId) -> Option<GroupDigests> {
         if let Some(g) = self.app_group(group) {
             return Some((g.status(), app_digests(&g)));
         }

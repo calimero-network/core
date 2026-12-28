@@ -612,6 +612,16 @@ impl Node {
         Ok(())
     }
 
+    /// Which founding of the cluster this one is, as a backed-up log names it: the id drawn when it
+    /// was founded again from its backups or recovery files, else its first founding's. Below the
+    /// cluster version that brings ids it is the first one's.
+    #[must_use]
+    pub fn founding_id(&self) -> String {
+        let feature = crate::system::cluster_version::Feature::ProvenHistory;
+        self.sys(|s| s.founding_id.clone().filter(|_| s.cluster_brings(feature)))
+            .unwrap_or_else(|| crate::backup::first_founding(&self.cluster_key))
+    }
+
     /// Seed the system group, which this founder is the only member of, with
     /// `state` made the state of this fleet (`system::refound`), and make
     /// that the only way the other nodes catch up. Answers how many apps and
@@ -635,7 +645,8 @@ impl Node {
                 slots: 0,
             })
             .collect();
-        crate::system::refound(&mut state, &founders, self.config.replicas);
+        let founding_id = hex::encode(calimero_identity::random::<16>());
+        crate::system::refound(&mut state, &founders, self.config.replicas, founding_id);
         for group in restores {
             let _placed = state.founding.insert(*group, vec![self.config.node_id]);
         }

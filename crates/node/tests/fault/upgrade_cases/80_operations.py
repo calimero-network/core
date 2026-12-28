@@ -961,6 +961,49 @@ class ReplicaMoves(DeepCase):
         self.check(w, s)
 
 
+DIFFERING = "calimero_apps_differing"
+
+
+@case
+class DigestDifference(DeepCase):
+    name = "digest-difference"
+    area = "Ops"
+    since = "1.0.0-rc.48"
+    seeds = "an app with data on three nodes, whose replicas agree"
+    verifies = ("no node reports a difference between the app's replicas (`difference` in `GET /ops/status`, "
+                "`calimero_apps_differing`); the operator's decision on one (`POST /ops/apps/{app}/digest-difference`) is "
+                "answered `NO_DIFFERENCE` by the app's leader, which the other nodes name and `meroctl ops "
+                "digest-difference` follows; the app keeps its data")
+
+    def populate(self, w):
+        dex = person(w, "dex")
+        app = dex.deploy(kv_wasm(w), "agreeing")
+        dex.call(app, "set", {"key": "kept", "value": "v"})
+        return {"app": app}
+
+    def check(self, w, s):
+        app, right = s["app"], host(w, s["app"])
+        ours = [n for n in w.members() if DIFFERING in ops_text(w, "ops/metrics", n)]
+        for node in ours:
+            check(f"\n{DIFFERING} 0\n" in ops_text(w, "ops/metrics", node), f"node {node} reports a difference")
+            shown = [i["app"] for i in ops(w, "GET", "ops/status", node=node)["items"] if "difference" in i]
+            eq(shown, [], f"the apps node {node} reports a difference of")
+
+        def answers():
+            path = f"ops/apps/{app}/digest-difference"
+            got = [refused(("NO_DIFFERENCE", "NOT_LEADER"), lambda n=n: ops(w, "POST", path, {"right": right}, n),
+                           f"a decision on no difference at node {n}") for n in ours]
+            check("NO_DIFFERENCE" in got, f"no node answered as the app's leader: {got}")
+
+        if ours:
+            until("the app's leader answers", answers, 30)
+        if w.phase != "mixed":  # the app's leader may be a node without the route until then
+            until("meroctl asks the leader", lambda: refused(
+                "NO_DIFFERENCE", lambda: w.fleet.operate("digest-difference", app, "--right", str(right)),
+                "meroctl's decision on no difference"), 30)
+        eq(person(w, "dex").result(app, "get", {"key": "kept"}), "v", "what the app holds")
+
+
 INVITE_DAYS = 30
 
 
@@ -1228,11 +1271,11 @@ not_covered("Ops", "A replica move with steps (`MoveStep`) after a roll of three
             "it needs a fourth node, which only the path with five has: `replica-moves` moves its app there. "
             "`component_files/replica_moves.rs` covers the steps, a restart at each and the files on one build")
 
-not_covered("Ops", "The operator's decision on a difference between an app's replicas "
-            "(`POST /ops/apps/{app}/digest-difference`, `Feature::ProvenHistory`)",
-            "replicas of a healthy build never differ, and the suite does not write to a node's store: `state-digests` "
-            "holds that none is found across the roll. `cluster/differences.rs` covers a difference kept, told, decided "
-            "and refused below its cluster version on one build")
+not_covered("Ops", "A decision that was recorded on a difference between an app's replicas (`DecideDifference`)",
+            "replicas of a healthy build never differ, and no case makes them: a node's store is not written from "
+            "outside, and only a node of the cluster may report a difference. `digest-difference` covers the route, its "
+            "refusals and what every node reports; `cluster/differences.rs` a decision recorded, kept and refused below "
+            "its cluster version on one build")
 
 not_covered("Ops", "A granted run receiving the operator's secret value across the roll (`AppIdentity::operator`)",
             "a value is seen only in a run's outbound request, and the process suite's nodes run without an outbound "

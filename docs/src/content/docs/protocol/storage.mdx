@@ -206,6 +206,23 @@ returns its index and rows. A restore writes a backup's rows into a new group
 and a hidden key is hidden again under it.
 The app's events are left out: the new group's ring starts empty ([Events](/protocol/reads/#events)).
 
+## The founding id
+
+A cluster founded again starts its logs again at a low index under the same group
+ids and cluster key, so a stored log names the founding it belongs to
+(`Node::founding_id`):
+
+- A cluster never founded again: the first 16 bytes, in hex, of
+  `HMAC-SHA256(K_c, calimero.backup.first-founding.v1)`, so every node has it
+  without a log entry.
+- A cluster founded again, from its backups or from recovery files: 16 random
+  bytes, in hex, which the founder draws and writes with the state it seeds the
+  root group with (`founding_id`), so two foundings from one backup differ. The
+  other nodes and every restart read it there. Below cluster version 1.0.16 such a
+  cluster still answers the first founding's id.
+
+An app's restore changes its group, never this id.
+
 ## Recovery files
 
 The recovery disk (`--recovery-dir`, [merod](/operate/merod/#node-flags)) holds

@@ -289,3 +289,54 @@ async fn a_difference_is_of_an_apps_own_replicas() {
     .await;
     assert!(!s.node(a).differs(s.group));
 }
+
+/// A difference the disk did not take is written by the next pass, though the replicas agree by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_difference_the_disk_did_not_take_is_written_again() {
+    let mut s = Setup::new(|_| {}).await;
+    let node = s.node(s.leader);
+    let data = node.config.data_dir.clone();
+    let two = digests(&[(s.leader, 1), (s.followers[0], 9)]);
+    calimero_node::testing::fail_differences(&data, true);
+    node.note_difference(s.group, 5, &two);
+    assert!(node.differs(s.group), "it is known until a restart");
+    assert!(s.stored(s.leader).is_empty());
+    calimero_node::testing::fail_differences(&data, false);
+    let _agree = node.compare_digests().await;
+    assert_eq!(s.stored(s.leader)[&s.group].digests, two);
+    drop(node);
+    s.c.stop(s.leader).await;
+    s.c.start_again(s.leader).await;
+    assert!(s.node(s.leader).differs(s.group), "it outlasts a restart");
+}
+
+/// The organization's group moved the app to another log, which root's mirror does not show yet: a
+/// difference in the one it left is not decided any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_decision_is_judged_on_the_app_as_its_organization_has_it() {
+    use calimero_node::testing::hold_mirror;
+    let s = Setup::new(|_| {}).await;
+    let org = s.alice.sole_org().await.unwrap();
+    let ops = ops_at(&s.c, s.leader).await;
+    let _backed_up = ops.ops().backup(Some(true)).await.unwrap();
+    let two = digests(&[(s.leader, 1), (s.followers[0], 9)]);
+    let node = s.node(s.leader);
+    node.note_difference(s.group, 5, &two);
+    hold_mirror(&org, true);
+    let path = format!("ops/apps/{}/restore", s.app);
+    let restore = tokio::spawn(async move { ops_signed(&ops, &path, json!({})).await });
+    crate::harness::poll::until(
+        Duration::from_secs(30),
+        "the organization's group names the app's new log",
+        || node.sys_org(&org, |o| o.apps.records[&s.app].group) != s.group,
+    )
+    .await;
+    assert!(node.differs(s.group), "root's mirror is held");
+    let decided = s.decide(s.leader, id(s.leader)).await;
+    let logged = node.sys(|r| r.apps.difference_decisions.contains_key(&s.app));
+    hold_mirror(&org, false);
+    let _restored = restore.await.unwrap().unwrap();
+    let refused = decided.unwrap_err();
+    assert_eq!(refused.code(), Some("NOT_LEADER"), "{refused}");
+    assert!(!logged);
+}

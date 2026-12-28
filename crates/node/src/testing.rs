@@ -1221,6 +1221,19 @@ pub(crate) fn files_hidden(data_dir: &std::path::Path) -> bool {
     is_on(&HIDDEN_FILES, data_dir)
 }
 
+/// Data directories whose node cannot write its row of differences between replicas.
+static UNWRITTEN_DIFFERENCES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Have each write of the differences between replicas fail on the node whose data directory is
+/// `data_dir`, or not.
+pub fn fail_differences(data_dir: &std::path::Path, on: bool) {
+    toggle(&UNWRITTEN_DIFFERENCES, data_dir, on);
+}
+
+pub(crate) fn differences_fail(data_dir: &std::path::Path) -> bool {
+    is_on(&UNWRITTEN_DIFFERENCES, data_dir)
+}
+
 /// Backup directories where a backup's rename is not made durable.
 static UNSYNCED_BACKUPS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
