@@ -103,6 +103,37 @@ pub enum Proving {
     Differ,
 }
 
+/// What is known of the differences between an app's replicas, by root's log and the writer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Doubt {
+    /// The lowest index there was one at.
+    pub from: u64,
+    /// The operator's last decision, by the time root's log gives it: each later one has a later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<u64>,
+    /// Whether one waits for a decision.
+    pub open: bool,
+}
+
+impl Doubt {
+    /// Whether `proof` says nothing any more: the difference is open, or it was decided since.
+    pub fn voids(&self, proof: &Proof) -> bool {
+        proof.at.index >= self.from && (self.open || proof.decided_at < self.decided_at)
+    }
+
+    /// What this and `other`, of the same log, say together.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        let (decided_at, open) = (self.decided_at, self.open).max((other.decided_at, other.open));
+        Self {
+            from: self.from.min(other.from),
+            decided_at,
+            open,
+        }
+    }
+}
+
 /// What the table says of an app.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,6 +159,9 @@ pub struct Row {
     /// went idle is proven later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<Proof>,
+    /// What stands against its proofs, of this pack or another; the latest holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doubt: Option<Doubt>,
     /// What a reader has to know to read this row and its pieces. It refuses those, and reads the
     /// others'. A row is decoded before these are looked at: a field that changes its type needs
     /// [`Head::needed_to_read`] instead, or another [`PACK_FORMAT`].
@@ -230,6 +264,10 @@ fn proof_fits(proving: Proving, proof: Option<&Proof>) -> bool {
     proof.map_or(proving != Proving::Proven, Proof::names_voters)
 }
 
+fn doubt_fits(proving: Proving, doubt: Option<Doubt>) -> bool {
+    proving == Proving::Differ || !doubt.is_some_and(|d| d.open)
+}
+
 /// A pack being written. Its bytes are the caller's to sync and to name.
 pub struct PackWriter<W> {
     out: FrameSink<W>,
@@ -303,6 +341,7 @@ impl<W: Write> PackWriter<W> {
             confirmed_at,
             proving,
             proof,
+            doubt,
             piece,
         } = row;
         eyre::ensure!(!self.full(), "a pack holds no more apps");
@@ -328,6 +367,10 @@ impl<W: Write> PackWriter<W> {
             proof_fits(proving, proof.as_ref()),
             "a proof is missing or names no voters"
         );
+        eyre::ensure!(
+            doubt_fits(proving, doubt),
+            "an app's replicas are not said to differ"
+        );
         let row = calimero_cbor::to_vec(&Row {
             of,
             committed,
@@ -336,6 +379,7 @@ impl<W: Write> PackWriter<W> {
             confirmed_at,
             proving,
             proof,
+            doubt,
             needed_to_read: Vec::new(),
             pieces,
         })?;
@@ -440,6 +484,7 @@ pub struct RowOf<'a> {
     pub confirmed_at: Option<u64>,
     pub proving: Proving,
     pub proof: Option<Proof>,
+    pub doubt: Option<Doubt>,
     pub piece: Option<PieceOf<'a>>,
 }
 
@@ -630,6 +675,10 @@ fn check(rows: &[Row], from: FrameAt, to: FrameAt) -> eyre::Result<()> {
         eyre::ensure!(
             proof_fits(r.proving, r.proof.as_ref()),
             bad("a proof that is missing or without voters")
+        );
+        eyre::ensure!(
+            doubt_fits(r.proving, r.doubt),
+            bad("an open difference between replicas that do not differ")
         );
         let last = r.pieces.last().map(|p| p.last);
         eyre::ensure!(

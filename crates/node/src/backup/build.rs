@@ -347,6 +347,8 @@ pub struct Build<'a> {
     pub stopping: &'a CancellationToken,
     /// When it is given up: [`MAX_BUILD_TIME`] after it began.
     pub until: Instant,
+    /// What the cluster itself knows of differences between the app's replicas.
+    pub known: &'a [(History, pack::Doubt)],
 }
 
 /// The backup files of an app that were found, and those not to be used.
@@ -867,7 +869,7 @@ impl Build<'_> {
                 not.push(unread(format!("{PIECES}/{pack}"), &e));
             }
         }
-        (Backups::new(copies, rows, DIGEST_VERSION), not)
+        (Backups::new(copies, rows, self.known, DIGEST_VERSION), not)
     }
 
     /// The names of the packs at hand. One that is no pack's is not repeated: it may hold anything.

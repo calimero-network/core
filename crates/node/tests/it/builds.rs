@@ -176,6 +176,7 @@ impl Log {
                 .iter()
                 .map(|(node, _)| *node)
                 .collect::<BTreeSet<_>>()],
+            decided_at: None,
         }
     }
 
@@ -250,6 +251,7 @@ impl Log {
             },
             proof: (!says.unproven).then(|| self.proof(to)),
             piece: (!says.without).then_some(piece),
+            doubt: None,
         })
         .unwrap();
         std::fs::create_dir_all(dir.join(PIECES)).unwrap();

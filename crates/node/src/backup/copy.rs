@@ -677,6 +677,7 @@ mod tests {
             digest_version: DIGEST_VERSION,
             agreed: [1, 2].into(),
             voters: vec![[1, 2, 3].into()],
+            decided_at: None,
         };
         copy.put_proof(&KEY, &proof).unwrap();
         assert_eq!(copy.proof(&KEY).unwrap(), Some(proof));
@@ -755,6 +756,7 @@ mod tests {
             digest_version: DIGEST_VERSION,
             agreed: [1, 3].into(),
             voters: vec![[1, 2, 3].into(), [1, 3, 4].into()],
+            decided_at: None,
         }
     }
 

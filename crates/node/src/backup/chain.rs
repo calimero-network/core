@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::build::PIECES;
 use super::copy::CopyManifest;
-use super::pack::{History, Piece, Proof, Row, PACK_SUFFIX};
+use super::pack::{Doubt, History, Piece, Proof, Row, PACK_SUFFIX};
 use crate::node::proof::majority;
 
 /// How far a copy's proof may stand after it: replicas record a digest every 16 entries.
@@ -188,9 +188,29 @@ pub struct Backups {
 }
 
 impl Backups {
-    /// `digest_version`: the one this release takes.
+    /// `known`: what is known of differences beside the rows; the latest word on a log takes away the
+    /// proofs that no longer count. `digest_version`: the one this release takes.
     #[must_use]
-    pub const fn new(copies: Vec<CopyAt>, rows: Vec<RowAt>, digest_version: u32) -> Self {
+    pub fn new(
+        mut copies: Vec<CopyAt>,
+        mut rows: Vec<RowAt>,
+        known: &[(History, Doubt)],
+        digest_version: u32,
+    ) -> Self {
+        let mut doubts = BTreeMap::<History, Doubt>::new();
+        let said = rows.iter().filter_map(|r| Some((&r.row.of, r.row.doubt?)));
+        for (of, doubt) in said.chain(known.iter().map(|(of, d)| (of, *d))) {
+            let latest = doubts.entry(of.clone()).or_insert(doubt);
+            *latest = latest.and(doubt);
+        }
+        let voided =
+            |of: &History, proof: &mut Proof| doubts.get(of).is_some_and(|d| d.voids(proof));
+        for c in &mut copies {
+            let _voided = c.proof.take_if(|p| voided(&c.manifest.of, p));
+        }
+        for RowAt { row, .. } in &mut rows {
+            let _voided = row.proof.take_if(|p| voided(&row.of, p));
+        }
         Self {
             copies,
             rows,

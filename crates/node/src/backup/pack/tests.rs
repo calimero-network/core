@@ -45,6 +45,7 @@ fn proof() -> Proof {
         digest_version: 1,
         agreed: [1, 3, 4].into(),
         voters: vec![[1, 2, 3].into(), [3, 4, 5].into()],
+        decided_at: None,
     }
 }
 
@@ -75,6 +76,7 @@ fn app<'a>(name: &str, committed: u64, piece: Option<PieceOf<'a>>) -> RowOf<'a> 
         proving: Proving::NotYet,
         proof: None,
         piece,
+        doubt: None,
     }
 }
 
@@ -251,6 +253,14 @@ fn the_names_in_the_table_are_these() {
         digestVersion: u32,
         agreed: [u64; 3],
         voters: [[u64; 3]; 2],
+        decidedAt: u64,
+    }
+    #[derive(Serialize)]
+    #[allow(non_snake_case, reason = "the names are the file's")]
+    struct TheDoubt {
+        from: u64,
+        decidedAt: u64,
+        open: bool,
     }
     #[derive(Serialize)]
     #[allow(non_snake_case, reason = "the names are the file's")]
@@ -283,6 +293,7 @@ fn the_names_in_the_table_are_these() {
         confirmedAt: u64,
         proving: &'static str,
         proof: TheProof,
+        doubt: TheDoubt,
         neededToRead: [&'static str; 1],
         pieces: [ThePiece; 1],
     }
@@ -293,7 +304,10 @@ fn the_names_in_the_table_are_these() {
         at: Some(APPLIED),
         confirmed_at: Some(CONFIRMED),
         proving: Proving::Proven,
-        proof: Some(proof()),
+        proof: Some(Proof {
+            decided_at: Some(7),
+            ..proof()
+        }),
         needed_to_read: vec!["x".into()],
         pieces: vec![Piece {
             offset: 48,
@@ -308,6 +322,11 @@ fn the_names_in_the_table_are_these() {
                 ..end(1)
             },
         }],
+        doubt: Some(Doubt {
+            from: 12,
+            decided_at: Some(7),
+            open: false,
+        }),
     };
     let the = TheRow {
         of: TheHistory {
@@ -325,6 +344,12 @@ fn the_names_in_the_table_are_these() {
             digestVersion: 1,
             agreed: [1, 3, 4],
             voters: [[1, 2, 3], [3, 4, 5]],
+            decidedAt: 7,
+        },
+        doubt: TheDoubt {
+            from: 12,
+            decidedAt: 7,
+            open: false,
         },
         neededToRead: ["x"],
         pieces: [ThePiece {
@@ -574,6 +599,104 @@ fn times_or_a_proof_that_do_not_fit_are_neither_written_nor_read() {
     assert!(w.app(idle).is_err());
 }
 
+#[test]
+fn a_proof_counts_before_a_difference_and_after_its_decision() {
+    let doubt = |decided_at, open| Doubt {
+        from: 16,
+        decided_at,
+        open,
+    };
+    let of = |index, decided_at| Proof {
+        at: DigestAt {
+            index,
+            ..proof().at
+        },
+        decided_at,
+        ..proof()
+    };
+    for (index, decided_at, open, voids) in [
+        (15, None, true, false),
+        (16, None, true, true),
+        (16, Some(4), true, true),
+        (15, None, false, false),
+        (16, None, false, true),
+        (16, Some(3), false, true),
+        (16, Some(4), false, false),
+        (99, Some(5), false, false),
+    ] {
+        let doubt = doubt(Some(4), open);
+        assert_eq!(
+            doubt.voids(&of(index, decided_at)),
+            voids,
+            "{index} {decided_at:?} {open}"
+        );
+    }
+    // The later decision holds, an open one beside the same, and the lowest index of both.
+    for (a, b, both) in [
+        (
+            doubt(None, true),
+            doubt(Some(4), false),
+            doubt(Some(4), false),
+        ),
+        (
+            doubt(Some(4), false),
+            doubt(Some(4), true),
+            doubt(Some(4), true),
+        ),
+        (
+            doubt(Some(4), true),
+            doubt(Some(5), false),
+            doubt(Some(5), false),
+        ),
+        (
+            doubt(Some(5), false),
+            Doubt {
+                from: 9,
+                ..doubt(Some(4), true)
+            },
+            Doubt {
+                from: 9,
+                ..doubt(Some(5), false)
+            },
+        ),
+    ] {
+        assert_eq!((a.and(b), b.and(a)), (both, both));
+    }
+}
+
+#[test]
+fn an_open_difference_is_neither_written_nor_read_of_replicas_that_do_not_differ() {
+    let doubt = |open| {
+        Some(Doubt {
+            from: 2,
+            decided_at: None,
+            open,
+        })
+    };
+    for (proving, open, fits) in [
+        (Proving::NotYet, true, false),
+        (Proving::NotYet, false, true),
+        (Proving::Differ, true, true),
+    ] {
+        let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
+        let wrote = w.app(RowOf {
+            proving,
+            doubt: doubt(open),
+            ..app("a", 9, None)
+        });
+        assert_eq!(wrote.is_ok(), fits, "{proving:?} {open}");
+        let bytes = by_hand(&[three_entries()], |from, n| {
+            let said = |r: &mut Row| (r.proving, r.doubt) = (proving, doubt(open));
+            vec![head(&[], 1), row(from, n, said)]
+        });
+        if fits {
+            let _frames = all(&bytes).unwrap();
+        } else {
+            refused(&bytes, "do not differ");
+        }
+    }
+}
+
 /// The log of an app fails after its first frame is written. The pack cannot be finished, as no
 /// row would name that frame; one begun again without the app holds the others.
 #[test]
@@ -667,6 +790,7 @@ pub(crate) fn with_a_later_row(key: &[u8; 32], name: &str, of: History) -> Vec<u
         proof: None,
         needed_to_read: vec!["x".into()],
         pieces: Vec::new(),
+        doubt: None,
     };
     let items = [head_of(name, &[], 1), calimero_cbor::to_vec(&row).unwrap()];
     out.frame(TABLE, &context, &list(&items)).unwrap();
@@ -717,6 +841,7 @@ fn row(from: FrameAt, frames: u64, edit: impl FnOnce(&mut Row)) -> Vec<u8> {
             last: id(2),
             end: end(1),
         }],
+        doubt: None,
     };
     edit(&mut row);
     calimero_cbor::to_vec(&row).unwrap()

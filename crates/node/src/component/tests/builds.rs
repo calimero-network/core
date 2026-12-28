@@ -98,6 +98,7 @@ impl Ran {
             digest_version: DIGEST_VERSION,
             agreed: [1, 2].into(),
             voters: vec![[1, 2, 3].into()],
+            decided_at: None,
         }
     }
 
@@ -192,6 +193,7 @@ impl Ran {
             proving: Proving::Proven,
             proof: Some(proof),
             piece,
+            doubt: None,
         })
         .unwrap();
         // Another app in the same pack is none of this one's business.
@@ -208,6 +210,7 @@ impl Ran {
             proving: Proving::NotYet,
             proof: None,
             piece: None,
+            doubt: None,
         })
         .unwrap();
         std::fs::write(dir.join(PIECES).join(&name), out.finish().unwrap()).unwrap();
@@ -282,6 +285,7 @@ fn build_as(dir: &Path, to: &Path, want: &Want, room: Room) -> Result<Built, Bui
         to,
         stopping: &CancellationToken::new(),
         until: later(),
+        known: &[],
     }
     .run(&Builds::default().start(asked()).unwrap(), room)
 }
@@ -478,6 +482,7 @@ fn an_unproven_state_is_compared_with_what_its_writer_recorded() {
             to: to.path(),
             stopping: &CancellationToken::new(),
             until: later(),
+            known: &[],
         };
         let built = build.run(&Builds::default().start(asked()).unwrap(), Room::default());
         assert_eq!(built.as_ref().is_ok_and(|b| !b.proven), good, "{built:?}");
@@ -651,6 +656,7 @@ fn a_damaged_proof_costs_the_proof_and_not_the_copy() {
         to: to.path(),
         stopping: &CancellationToken::new(),
         until: later(),
+        known: &[],
     };
     let built = build
         .run(&Builds::default().start(asked()).unwrap(), Room::default())
@@ -751,6 +757,7 @@ fn one_state_is_built_at_a_time_and_what_a_crash_left_is_cleared() {
         to: to.path(),
         stopping: &CancellationToken::new(),
         until: later(),
+        known: &[],
     };
     let builds = Builds::default();
     let results: Vec<_> = std::thread::scope(|s| {
@@ -834,6 +841,7 @@ fn a_build_ends_with_the_node() {
         to: to.path(),
         stopping: &stopping,
         until: later(),
+        known: &[],
     };
     let e = build.run(&Builds::default().start(asked()).unwrap(), Room::default());
     assert_eq!(e.unwrap_err().code(), "NODE_STOPPING");
@@ -994,6 +1002,7 @@ fn an_unproven_copy_that_nothing_agrees_with_gives_way_to_an_older_one() {
             to,
             stopping: &CancellationToken::new(),
             until: later(),
+            known: &[],
         };
         build.run(&Builds::default().start(asked()).unwrap(), Room::default())
     };
@@ -1122,6 +1131,7 @@ fn a_build_under_way_ends_with_the_node() {
         to: to.path(),
         stopping: &stopping,
         until: later(),
+        known: &[],
     };
     let e = std::thread::scope(|s| {
         let _stops = s.spawn(|| {
@@ -2006,6 +2016,7 @@ fn a_pack_exchanged_while_a_state_is_built_is_not_used() {
         to: to.path(),
         stopping: &CancellationToken::new(),
         until: later(),
+        known: &[],
     };
     let other = |of: History, first: usize| {
         let mut out = PackWriter::new(Vec::new(), &KEY, PACK_2, 2, 1, OWN).unwrap();
@@ -2033,6 +2044,7 @@ fn a_pack_exchanged_while_a_state_is_built_is_not_used() {
                     at: 1,
                 },
             }),
+            doubt: None,
         })
         .unwrap();
         out.finish().unwrap()
@@ -2108,6 +2120,7 @@ fn a_build_ends_once_its_time_is_over() {
         to: to.path(),
         stopping: &CancellationToken::new(),
         until: Instant::now(),
+        known: &[],
     };
     let e = build.run(&Builds::default().start(asked()).unwrap(), Room::default());
     let e = e.unwrap_err();
