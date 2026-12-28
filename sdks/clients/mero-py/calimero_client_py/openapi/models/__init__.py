@@ -140,6 +140,10 @@ from .backup_key_body import BackupKeyBody
 from .backup_written import BackupWritten
 from .backups_status import BackupsStatus
 from .backups_status_key_copy_type_0 import BackupsStatusKeyCopyType0
+from .build_refused import BuildRefused
+from .build_refused_nearest import BuildRefusedNearest
+from .build_status import BuildStatus
+from .build_status_error import BuildStatusError
 from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
 from .bytes_egress import BytesEgress
@@ -380,6 +384,7 @@ from .grant_type_4_kind import GrantType4Kind
 from .grant_type_5 import GrantType5
 from .grant_type_5_kind import GrantType5Kind
 from .group_backup import GroupBackup
+from .group_backup_pieces import GroupBackupPieces
 from .group_status import GroupStatus
 from .handover_body import HandoverBody
 from .health import Health
@@ -465,6 +470,7 @@ from .operator_signature_required import OperatorSignatureRequired
 from .ops_app_names_set_body import OpsAppNamesSetBody
 from .ops_app_names_set_body_names import OpsAppNamesSetBodyNames
 from .ops_apps import OpsApps
+from .ops_build_body import OpsBuildBody
 from .ops_cluster_owner_body import OpsClusterOwnerBody
 from .ops_deployment import OpsDeployment
 from .ops_deployment_owner import OpsDeploymentOwner
@@ -740,6 +746,10 @@ from .sign_up_set import SignUpSet
 from .sign_up_set_body import SignUpSetBody
 from .sign_up_state import SignUpState
 from .signed_job_receipt import SignedJobReceipt
+from .state_built import StateBuilt
+from .state_built_named_until import StateBuiltNamedUntil
+from .state_built_not_proven import StateBuiltNotProven
+from .state_built_unread_item import StateBuiltUnreadItem
 from .system_recovered import SystemRecovered
 from .team import Team
 from .team_body import TeamBody
@@ -988,6 +998,10 @@ __all__ = (
     "BackupsStatus",
     "BackupsStatusKeyCopyType0",
     "BackupWritten",
+    "BuildRefused",
+    "BuildRefusedNearest",
+    "BuildStatus",
+    "BuildStatusError",
     "BundleRelease",
     "BundleStored",
     "BytesEgress",
@@ -1204,6 +1218,7 @@ __all__ = (
     "GrantType5",
     "GrantType5Kind",
     "GroupBackup",
+    "GroupBackupPieces",
     "GroupStatus",
     "HandoverBody",
     "Health",
@@ -1287,6 +1302,7 @@ __all__ = (
     "OpsAppNamesSetBody",
     "OpsAppNamesSetBodyNames",
     "OpsApps",
+    "OpsBuildBody",
     "OpsClusterOwnerBody",
     "OpsDeployment",
     "OpsDeploymentOwner",
@@ -1544,6 +1560,10 @@ __all__ = (
     "SignUpSet",
     "SignUpSetBody",
     "SignUpState",
+    "StateBuilt",
+    "StateBuiltNamedUntil",
+    "StateBuiltNotProven",
+    "StateBuiltUnreadItem",
     "SystemRecovered",
     "Team",
     "TeamBody",

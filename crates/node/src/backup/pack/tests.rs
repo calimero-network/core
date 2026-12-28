@@ -90,6 +90,7 @@ fn piece<'a>(before: Option<LogId>, of: &'a [Entry], parts: &'a [PartHash]) -> P
         entries: Box::new(of.iter().cloned().map(Ok)),
         added: parts,
         removed: &[],
+        whole_parts: false,
         digests: &[],
         end: end(1),
     }
@@ -118,6 +119,7 @@ fn pack() -> Vec<u8> {
     let mut of_b = piece(Some(id(16)), &two, &[]);
     of_b.end.digest_before = Some(digest(3));
     of_b.end.guessed = true;
+    of_b.whole_parts = true;
     let behind = RowOf {
         complete: false,
         guessed: true,
@@ -330,6 +332,7 @@ fn the_names_in_the_table_are_these() {
         guessed: bool,
     }
     #[derive(Serialize)]
+    #[allow(non_snake_case, reason = "the names are the file's")]
     struct ThePiece {
         offset: u64,
         position: u64,
@@ -338,6 +341,7 @@ fn the_names_in_the_table_are_these() {
         before: LogId,
         first: LogId,
         last: LogId,
+        wholeParts: bool,
         end: TheEnd,
     }
     #[derive(Serialize)]
@@ -376,6 +380,7 @@ fn the_names_in_the_table_are_these() {
             before: Some(id(16)),
             first: id(17),
             last: id(20),
+            whole_parts: true,
             end: End {
                 digest_before: Some(digest(3)),
                 guessed: true,
@@ -421,6 +426,7 @@ fn the_names_in_the_table_are_these() {
             before: id(16),
             first: id(17),
             last: id(20),
+            wholeParts: true,
             end: TheEnd {
                 digestBefore: digest(3),
                 digest: digest(1),
@@ -545,6 +551,14 @@ fn a_piece_with_a_hole_or_no_entry_is_not_written() {
     let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
     let e = w.app(app("a", 9, Some(short))).unwrap_err().to_string();
     assert!(e.contains("ends elsewhere"), "{e}");
+    let whole = PieceOf {
+        removed: &[[8; 32]],
+        whole_parts: true,
+        ..piece(None, &of, &[])
+    };
+    let mut w = PackWriter::new(Vec::new(), &KEY, NAME, 29_720_000, 1, OWN).unwrap();
+    let e = w.app(app("a", 9, Some(whole))).unwrap_err().to_string();
+    assert!(e.contains("takes none away"), "{e}");
     let none = write(None, &[]).unwrap_err().to_string();
     assert!(none.contains("has entries"), "{none}");
     write(Some(at(0, 4).log_id), &[at(1, 5)]).unwrap();
@@ -935,6 +949,7 @@ fn row(from: FrameAt, frames: u64, edit: impl FnOnce(&mut Row)) -> Vec<u8> {
             before: None,
             first: id(0),
             last: id(2),
+            whole_parts: false,
             end: end(1),
         }],
         doubt: None,

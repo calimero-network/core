@@ -1486,7 +1486,10 @@ async fn a_copy_of_a_busy_app_is_proven_at_its_own_entry() {
             value += 1;
         }
     };
+    let g = node.hosted(&w.app).unwrap();
+    let before = g.applied();
     let copy = async {
+        until(EVENTUALLY, "it is written to", || g.applied() > before).await;
         let failed = node.write_due_copies().await;
         done.cancel();
         failed
@@ -2008,8 +2011,9 @@ async fn an_app_without_a_full_copy_comes_before_one_that_has_one() {
     assert_eq!(tried, [other, w.app.clone()]);
 }
 
-/// How many parts of files each of the app's pieces adds and removes, by minute.
-fn parts_of(node: &Node, app: &str) -> Vec<(u64, usize, usize)> {
+/// How many parts of files each of the app's pieces adds and removes, and whether it says that it
+/// adds all there are, by minute.
+fn parts_of(node: &Node, app: &str) -> Vec<(u64, usize, usize, bool)> {
     let mut of = Vec::new();
     for name in files(node) {
         let file = std::fs::File::open(packs_of(node).join(&name)).unwrap();
@@ -2019,6 +2023,7 @@ fn parts_of(node: &Node, app: &str) -> Vec<(u64, usize, usize)> {
             if row.of.app != app || row.pieces.is_empty() {
                 continue;
             }
+            let whole = row.pieces[0].whole_parts;
             let (mut added, mut removed) = (0, 0);
             let each = |c: Content| {
                 match c {
@@ -2029,7 +2034,7 @@ fn parts_of(node: &Node, app: &str) -> Vec<(u64, usize, usize)> {
                 Ok(())
             };
             pack.piece(n, 0, each).unwrap();
-            of.push((pack.head.minute, added, removed));
+            of.push((pack.head.minute, added, removed, whole));
         }
     }
     of.sort_unstable();
@@ -2056,7 +2061,8 @@ async fn a_piece_after_a_start_or_a_gap_lists_every_part_of_the_files() {
     let of = parts_of(&node, &w.app);
     let all = of[0].1;
     assert_ne!(all, 0);
-    let expected = [all, 0, all, all].into_iter().zip(START..);
-    let expected: Vec<_> = expected.map(|(added, minute)| (minute, added, 0)).collect();
+    let expected = [(all, true), (0, false), (all, true), (all, true)];
+    let expected = expected.into_iter().zip(START..);
+    let expected: Vec<_> = expected.map(|((n, whole), at)| (at, n, 0, whole)).collect();
     assert_eq!(of, expected);
 }

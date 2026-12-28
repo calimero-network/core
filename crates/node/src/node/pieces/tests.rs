@@ -48,6 +48,7 @@ fn pack(dir: &Path, name: &str, rows: &[Said]) {
             entries: Box::new((first..=last).map(|i| Ok(entry(1, i, None)))),
             added: &[],
             removed: &[],
+            whole_parts: false,
             digests: &[],
             end: End {
                 digest_before: None,

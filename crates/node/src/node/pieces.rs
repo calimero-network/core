@@ -273,6 +273,8 @@ struct New {
     digests: Vec<DigestAt>,
     added: Vec<PartHash>,
     removed: Vec<PartHash>,
+    /// Whether `added` lists every part the state has.
+    whole_parts: bool,
     parts: BTreeSet<SegmentHash>,
     end: End,
 }
@@ -1427,6 +1429,7 @@ impl Node {
         }
         // Not known since the start, or of a mark this piece does not go on from: it lists them all.
         let known = chain.parts.clone().filter(|_| before == chain.mark);
+        let whole_parts = known.is_none();
         let known = known.unwrap_or_default();
         let hashes = |of: BTreeSet<&SegmentHash>| of.into_iter().map(|h| h.to_bytes()).collect();
         let state_bytes = self.engine.state_bytes(g.id())?.unwrap_or_default();
@@ -1438,6 +1441,7 @@ impl Node {
             before,
             last,
             added: hashes(parts.difference(&known).collect()),
+            whole_parts,
             removed: hashes(known.difference(&parts).collect()),
             parts,
             end: End {
@@ -1545,6 +1549,7 @@ impl Node {
                 }),
                 added: &new.added,
                 removed: &new.removed,
+                whole_parts: new.whole_parts,
                 digests: &new.digests,
                 end: new.end.clone(),
             });

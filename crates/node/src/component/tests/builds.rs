@@ -193,6 +193,7 @@ impl Ran {
             entries: Box::new(self.entries[range(from)].iter().cloned().map(Ok)),
             added: &[],
             removed: &[],
+            whole_parts: false,
             digests: &says.digests,
             end: End {
                 digest_before: says.before.or(Some(self.at(from - 1).digest)),
@@ -2115,6 +2116,7 @@ fn a_pack_exchanged_while_a_state_is_built_is_not_used() {
                 entries: Box::new(ran.entries[first..=29].iter().cloned().map(Ok)),
                 added: &[],
                 removed: &[],
+                whole_parts: false,
                 digests: &[],
                 end: End {
                     digest_before: Some(ran.digests[first - 1]),

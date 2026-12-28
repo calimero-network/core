@@ -126,6 +126,7 @@ fn row(s: Says) -> RowAt {
         entries: Box::new((first..=last).map(move |i| Ok(entry(term, i, None)))),
         added: &[],
         removed: &[],
+        whole_parts: false,
         digests: &[],
         end: End {
             digest_before: None,
