@@ -10,13 +10,14 @@ use std::io::{Read, Seek, Write};
 use calimero_log::sealed_file::{
     damaged, list_items, FileError, Frame, FrameAt, FrameSink, FrameSource, ListFrames,
 };
-use calimero_log::types::{Entry, LogId};
+use calimero_log::types::{command_of, Entry, LogId};
 use calimero_log::{DigestAt, NodeId, StateDigest};
 use ring::rand::SecureRandom as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::check_release;
+use crate::component::ComponentCmd;
 pub use crate::node::proof::Proof;
 
 /// How a pack's name ends.
@@ -399,17 +400,19 @@ impl<W: Write> PackWriter<W> {
         let context = of_piece(of, self.pieces, first)?;
         let (mut last, mut count) = (p.before, 0);
         let mut list = ListFrames::default();
+        let mut secret = false; // whether an entry not written yet holds one
         for entry in std::iter::once(Ok(head)).chain(entries) {
             let entry = entry?;
             eyre::ensure!(follows(last, entry.log_id), "a piece's entries have a hole");
             last = Some(entry.log_id);
             count += 1;
+            secret |= command_of(&entry).is_some_and(ComponentCmd::sets_secret);
             if let Some(frame) = list.push(&calimero_cbor::to_vec(&entry)?)? {
-                self.out.frame(ENTRIES, &context, &frame)?;
+                (self.out).frame_with(ENTRIES, &context, &frame, std::mem::take(&mut secret))?;
             }
         }
         if let Some(frame) = list.end() {
-            self.out.frame(ENTRIES, &context, &frame)?;
+            (self.out).frame_with(ENTRIES, &context, &frame, secret)?;
         }
         eyre::ensure!(
             last == Some(p.last),

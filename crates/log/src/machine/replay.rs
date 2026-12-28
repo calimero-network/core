@@ -106,13 +106,14 @@ impl<M: Machine> Replay<M> {
         Ok(())
     }
 
-    /// Start from the full copy `from`, bound to `context`: the group's state once `last` was
-    /// applied, whose digest was `digest`.
+    /// Start from the full copy `from` of `bytes` of rows, bound to `context`: the group's state once
+    /// `last` was applied, whose digest was `digest`.
     pub fn load_copy(
         &mut self,
         from: impl Read + Seek,
         storage_key: &[u8; 32],
         context: &[u8],
+        bytes: u64,
         last: LogId,
         digest: StateDigest,
     ) -> Result<(), ReplayError> {
@@ -125,7 +126,7 @@ impl<M: Machine> Replay<M> {
         let (mut unwritten, mut unread) = (false, false);
         let replaced = replace_state_with(&self.sm.state, &shared, |put| {
             let each = |k: &[u8], v| put(k, v).inspect_err(|_| unwritten = true);
-            let read = read_copy(from, storage_key, context, each);
+            let read = read_copy(from, storage_key, context, bytes, each);
             let read = read.and_then(|rows| {
                 eyre::ensure!(rows.count > 0, "the copy holds no state");
                 Ok(())
@@ -367,7 +368,8 @@ mod tests {
         let Scratch(_live, mut live) = scratch();
         live.apply(entries(0..=9)).unwrap();
         let (last, digest) = live.stands_at().unwrap();
-        let mut copy = crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9").unwrap();
+        let mut copy =
+            crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9", |_| false).unwrap();
         for (k, v) in rows(&live) {
             copy.row(&k, &v).unwrap();
         }
@@ -376,10 +378,15 @@ mod tests {
         let load = |context: &[u8], digest| {
             let Scratch(dir, mut replay) = scratch();
             let from = std::io::Cursor::new(&copy);
-            replay.load_copy(from, &KEY, context, last.unwrap(), digest)?;
+            replay.load_copy(from, &KEY, context, wrote.bytes, last.unwrap(), digest)?;
             eyre::Ok(Scratch(dir, replay))
         };
         assert!(load(b"at 8", digest).is_err());
+        let Scratch(_short, mut short) = scratch();
+        let (from, less) = (std::io::Cursor::new(&copy), wrote.bytes - 1);
+        let e = short.load_copy(from, &KEY, b"at 9", less, last.unwrap(), digest);
+        let e = e.unwrap_err().to_string();
+        assert!(e.contains("more than it is said to"), "{e}");
         let other = load(b"at 9", StateDigest::default()).err().unwrap();
         assert!(other.to_string().contains("said to be"), "{other}");
 
@@ -390,7 +397,7 @@ mod tests {
         assert_eq!(replay.stands_at().unwrap(), live.stands_at().unwrap());
         assert_eq!(rows(&replay), rows(&live));
         let again = std::io::Cursor::new(&copy);
-        let e = replay.load_copy(again, &KEY, b"at 9", last.unwrap(), digest);
+        let e = replay.load_copy(again, &KEY, b"at 9", wrote.bytes, last.unwrap(), digest);
         assert!(e.unwrap_err().to_string().contains("begun already"));
     }
 
@@ -400,13 +407,15 @@ mod tests {
         let Scratch(_live, mut live) = scratch();
         live.apply(entries(0..=9)).unwrap();
         let (last, digest) = live.stands_at().unwrap();
-        let mut copy = crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9").unwrap();
+        let mut copy =
+            crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9", |_| false).unwrap();
         for (k, v) in rows(&live) {
             copy.row(&k, &v).unwrap();
         }
         let (copy, _) = copy.finish().unwrap();
         let cut = &copy[..copy.len() - 1];
-        let empty = crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9").unwrap();
+        let empty =
+            crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9", |_| false).unwrap();
         let (empty, _) = empty.finish().unwrap();
         for (bytes, digest, fails, given) in [
             (&copy[..], digest, true, false),
@@ -418,7 +427,7 @@ mod tests {
                 crate::testing::fail_replace(dir.path(), GROUP);
             }
             let from = std::io::Cursor::new(bytes);
-            let e = replay.load_copy(from, &KEY, b"at 9", last.unwrap(), digest);
+            let e = replay.load_copy(from, &KEY, b"at 9", u64::MAX, last.unwrap(), digest);
             let e = e.unwrap_err();
             assert_eq!(matches!(e, ReplayError::Given(_)), given, "{e}");
         }
@@ -494,10 +503,10 @@ mod tests {
         let Scratch(_c, mut copied) = scratch();
         let none = || std::io::Cursor::new(&[][..]);
         let _e = copied
-            .load_copy(none(), &KEY, b"at 8", last, digest)
+            .load_copy(none(), &KEY, b"at 8", 0, last, digest)
             .unwrap_err();
         for replay in [&mut loaded, &mut other, &mut applied, &mut copied] {
-            let copy = replay.load_copy(none(), &KEY, b"at 8", last, digest);
+            let copy = replay.load_copy(none(), &KEY, b"at 8", 0, last, digest);
             let said = [
                 replay.load(&id, &file, last, digest).err(),
                 copy.err().map(Into::into),

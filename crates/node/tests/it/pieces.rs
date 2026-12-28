@@ -800,6 +800,41 @@ async fn decide(w: &World, node: &Arc<Node>) {
     let _decided = ops_signed(&ops, &path, body).await.unwrap();
 }
 
+/// The whole way, over the operator's routes: packs each minute and a full copy, the state of an
+/// earlier minute built from them and restored, and the app has what it had then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_earlier_minute_is_built_from_what_was_written_and_restored() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let mut had = Vec::new();
+    for minute in START..START + 4 {
+        for value in 0..6 {
+            w.write(minute * 10 + value).await;
+        }
+        applied_everywhere(&w).await;
+        pass_and_copies(&node, minute).await;
+        had.push(live_rows(&node, &w.app));
+    }
+    pass_and_copies(&node, START + 4).await;
+    assert_eq!(copies(&node, &w.app).len(), 1);
+    let group = node.hosted(&w.app).unwrap().id();
+
+    let ops = ops_of(&w, &node).await;
+    let built = ops.ops().build(&w.app, START + 1, None, None).await;
+    let built = wire(built.unwrap());
+    assert_eq!(built["proven"], json!(true), "{built}");
+    let body = json!({ "built": built["name"] });
+    let path = format!("ops/apps/{}/restore", w.app);
+    let _restored = ops_signed(&ops, &path, body).await.unwrap();
+    let now = w.leader().await;
+    assert_ne!(now.hosted(&w.app).unwrap().id(), group);
+    let rows = live_rows(&now, &w.app);
+    let given = crate::builds::given_back;
+    assert!(given(&rows) == given(&had[1]), "not as it was");
+    assert!(given(&rows) != given(&had[3]), "it went on since");
+    w.write(1).await;
+}
+
 /// The code a request for the app's state in `minute` ends with, `None` once it is built.
 async fn asked(w: &World, node: &Arc<Node>, minute: u64) -> Option<String> {
     let ops = ops_of(w, node).await;
