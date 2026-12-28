@@ -14,8 +14,8 @@
 //! it, and any taken in the last [`RESTORE_POINT_GRACE`]; everything else goes in the sweep, as does
 //! a file past the undo window, so storage stays bounded at about one copy of each
 //! app's state. That copy counts as the app's storage, billed with the rest of its unit.
-//! A node that cannot confirm its group's last switch (cut off from the leader, or installing a
-//! snapshot) keeps each file for as long as one that switch names.
+//! A node that cannot confirm the app's record and its group's last switch (cut off from a leader, or
+//! installing a snapshot) keeps each file for as long as one that switch names.
 //!
 //! An undo is seeded by the node that holds the file (`seed_undo`); if that node is
 //! gone, so is the undo (`409 RESTORE_POINT_UNAVAILABLE`, asked before any passkey), and so
@@ -397,7 +397,7 @@ impl Node {
     /// Drop `app_id`'s files in `app_dir` beyond [`MAX_RESTORE_POINTS_PER_APP`],
     /// oldest first, never `taken`, the one its record names nor [`Self::unrecorded_point`].
     fn keep_newest_restore_points(&self, app_dir: &std::path::Path, app_id: &str, taken: &str) {
-        let app = self.sys(|s| s.apps.records.get(app_id).cloned());
+        let app = self.app_here(app_id);
         let recorded =
             |a: &AppRecord| Some(a.restore_point.as_ref()?.file.as_ref()?.source.name.clone());
         let named = [
@@ -1078,7 +1078,10 @@ impl Node {
             .retain(|_, c| c.runs() || c.until > Instant::now());
         let unsure = off_workers(|| self.sweep_points(&HashMap::new()));
         let confirmed: HashMap<_, _> = futures_util::stream::iter(unsure)
-            .map(|app| async move { Some((app.app_id.clone(), self.confirmed_point(&app).await?)) })
+            .map(|app_id| async move {
+                let confirmed = self.confirmed_point(&app_id).await?;
+                Some((app_id, confirmed))
+            })
             .buffer_unordered(CONFIRMED_AT_ONCE)
             .filter_map(std::future::ready)
             .collect()
@@ -1091,20 +1094,30 @@ impl Node {
         });
     }
 
-    /// [`Self::unrecorded_point`] once this node applied all that the group of `app` committed;
-    /// `None` where it cannot confirm that.
-    async fn confirmed_point(&self, app: &AppRecord) -> Option<Option<String>> {
-        let group = self.hosted(&app.app_id)?;
-        let applied = self.applied_confirmed(&group, &app.app_id).await;
-        applied.then(|| self.unrecorded_point(app, &group))
+    /// The record of `app_id` as its organization's group confirms it, and [`Self::unrecorded_point`]
+    /// once this node applied all that the app's group committed; `None` where either is not to be
+    /// had.
+    async fn confirmed_point(&self, app_id: &str) -> Option<(AppRecord, Option<String>)> {
+        let app = self.app_now(app_id, &[]).await.ok()?.0;
+        let group = self.hosted(app_id).filter(|g| g.id() == app.group)?;
+        if !self.applied_confirmed(&group, app_id).await {
+            return None;
+        }
+        let unrecorded = self.unrecorded_point(&app, &group);
+        Some((app, unrecorded))
     }
 
     /// Sweeps the restore points by `confirmed`, the [`Self::confirmed_point`] of each app. Answers
     /// the apps missing there, whose files it kept as if their groups' last switches named them.
-    fn sweep_points(&self, confirmed: &HashMap<String, Option<String>>) -> Vec<AppRecord> {
-        let mut unsure = HashMap::new();
+    fn sweep_points(
+        &self,
+        confirmed: &HashMap<String, (AppRecord, Option<String>)>,
+    ) -> HashSet<String> {
+        let mut unsure = HashSet::new();
         let now = crate::types::now_secs();
-        self.sweep_states(&self.restore_points_dir(), |app, name| {
+        self.sweep_states(&self.restore_points_dir(), |here, name| {
+            let known = here.and_then(|a| confirmed.get(&a.app_id));
+            let app = known.map(|(now, _)| now).or(here);
             let recorded = app.and_then(|a| a.restore_point.as_ref()).filter(|p| {
                 let named =
                     |f: &RestorePointFile| f.node == self.config.node_id && f.source.name == name;
@@ -1117,16 +1130,16 @@ impl Node {
             let Some(app) = app else {
                 return RESTORE_POINT_GRACE;
             };
-            match confirmed.get(&app.app_id) {
-                Some(named) if named.as_deref() != Some(name) => RESTORE_POINT_GRACE,
+            match known {
+                Some((_, named)) if named.as_deref() != Some(name) => RESTORE_POINT_GRACE,
                 Some(_) => NAMED_POINT_FOR,
                 None => {
-                    let _same = unsure.insert(app.app_id.clone(), app.clone());
+                    let _new = unsure.insert(app.app_id.clone());
                     NAMED_POINT_FOR
                 }
             }
         });
-        unsure.into_values().collect()
+        unsure
     }
 
     /// Delete each file under `dir` older than `keep` says for its app's record and its name.
@@ -1141,7 +1154,7 @@ impl Node {
         let now = std::time::SystemTime::now();
         for app_dir in apps.flatten() {
             let app_id = app_dir.file_name().to_string_lossy().into_owned();
-            let app = self.sys(|s| s.apps.records.get(&app_id).cloned());
+            let app = self.app_here(&app_id);
             let Ok(files) = std::fs::read_dir(app_dir.path()) else {
                 continue;
             };

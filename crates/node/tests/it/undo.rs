@@ -3393,3 +3393,44 @@ async fn a_node_that_is_behind_keeps_the_restore_points_it_took() {
     assert!(stays(&w, point, 7.9).await, "the switch names it");
     assert!(!stays(&w, point, 8.1).await);
 }
+
+/// A restore point only the organization's own group names yet, where root's mirror has an earlier
+/// upgrade to the same code: neither newer ones nor the sweep drop it, nor does a node that reads
+/// the organization from its leader.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_point_root_does_not_know_of_yet_is_kept() {
+    let mut w = upgradable_in(common::Cluster::start(1).await).await;
+    release(&w, "1.2.0").await;
+    let mut wasm = common::component("fixture-files").to_vec();
+    wasm.extend_from_slice(&[0, 6, 5]);
+    wasm.extend_from_slice(b"1.1.0");
+    release_of(&w, "1.3.0", &wasm).await;
+    let on = alice_on(&w, 0).await;
+    let _up = upgrade(&mut w, &on).await.unwrap();
+    let at = Arc::clone(node(&w, 0));
+    let mirrored = |at: &Node| at.sys(|s| s.apps.records[&w.app].restore_point.clone());
+    let _first = poll::found(poll::EVENTUALLY, "root knows of it", || mirrored(&at)).await;
+    calimero_node::testing::hold_mirror(&at.config.public_url, true);
+    for version in ["1.2.0", "1.3.0"] {
+        let _file = put(&w, version.as_bytes()).await;
+        let up = upgrade_as(&mut w, &on, json!({ "version": version })).await;
+        let _up = up.unwrap();
+    }
+    let named = |s: &calimero_node::system::SystemState| {
+        let point = s.apps.records[&w.app].restore_point.clone();
+        point.and_then(|p| p.file).unwrap()
+    };
+    let point = at.sys_org(&w.org, named);
+    let mirror = at.sys(named);
+    assert_ne!(mirror, point, "root knows of it already");
+    for i in 0..5 {
+        let _file = put(&w, &[i; 10]).await;
+        let refused = json!({ "version": "1.2.0", "migrate": "none" });
+        let _e = upgrade_as(&mut w, &on, refused).await.unwrap_err();
+    }
+    assert!(manifest_of(&w, &point).exists(), "beside newer ones");
+    assert!(stays(&w, &point, 8.1).await, "kept from its record on");
+    at.read_org_remotely(&w.org, true);
+    assert!(stays(&w, &point, 0.1).await, "read from the leader");
+    calimero_node::testing::hold_mirror(&at.config.public_url, false);
+}

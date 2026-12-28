@@ -719,7 +719,7 @@ Storage stays bounded: a node keeps, per app, the file the app's record names
 until a day after its undo window, the one its group's last switch names while the record does not name that code
 yet, for 8 days at most, and those taken in the last hour (an upgrade not logged yet), and sweeps the
 rest every 10 minutes (`RESTORE_POINT_SWEEP_EVERY`).
-The hour counts only once the node confirmed with the group's leader that it knows the last switch: cut off from the group, installing
+The hour counts only once the node confirmed the app's record with its organization's group and the last switch with the app's: cut off from either, installing
 a snapshot or no longer a replica of the app, it keeps each file for the 8 days. A restore point is a copy of the app's state on one replica, counted as
 the app's storage and billed with the rest of its unit (to the developer, for an
 instance of a deployment). If the node that holds it is gone, so is the undo.
