@@ -403,6 +403,23 @@ fn open(place: &Place<'_>, name: &str) -> eyre::Result<Pack<BufReader<std::fs::F
     Pack::open(file, place.key, name, crate::RELEASE_VERSION)
 }
 
+/// Deletes the full copies a crash kept `place`'s node from finishing: the uploader would wait for
+/// their manifests for ever.
+fn drop_unfinished(place: &Place<'_>) {
+    let apps = crate::backup::app_names(place.root).unwrap_or_default();
+    for app in apps {
+        let own = crate::RELEASE_VERSION;
+        match copy::drop_unfinished(place.root, place.key, &app, place.node, own) {
+            Ok(0) => {}
+            Ok(copies) => warn!(app = %app, copies, "deleted full copies that were never finished"),
+            Err(e) => {
+                let error_kind = crate::log_safe::kind(e.as_ref());
+                warn!(app = %app, %error_kind, "a full copy that was never finished stays");
+            }
+        }
+    }
+}
+
 /// What the packs `place`'s node wrote say of each app's mark. What it left unfinished is removed.
 fn read_chains(place: &Place<'_>) -> eyre::Result<BTreeMap<History, Chain>> {
     let mut chains = BTreeMap::<History, Chain>::new();
@@ -709,14 +726,14 @@ pub enum Step {
 }
 
 #[cfg(feature = "testing")]
-fn step(dir: &Path, step: Step) -> eyre::Result<()> {
+pub(crate) fn step(dir: &Path, step: Step) -> eyre::Result<()> {
     eyre::ensure!(!crate::testing::pieces_stop(dir, step), Crashed);
     Ok(())
 }
 
 #[cfg(not(feature = "testing"))]
 #[allow(clippy::unnecessary_wraps, reason = "a test has it fail")]
-const fn step(_dir: &Path, _step: Step) -> eyre::Result<()> {
+pub(crate) const fn step(_dir: &Path, _step: Step) -> eyre::Result<()> {
     Ok(())
 }
 
@@ -1096,6 +1113,7 @@ impl Node {
     /// Reads the marks from the directory, once since the start.
     fn know_marks(&self, place: &Place<'_>, apps: &[(History, Arc<AppGroup>)]) -> eyre::Result<()> {
         if !self.pieces.state().read {
+            off_workers(|| drop_unfinished(place));
             let chains = off_workers(|| read_chains(place))?;
             let mut state = self.pieces.state();
             (state.chains, state.read) = (chains, true);

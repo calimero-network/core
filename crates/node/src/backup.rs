@@ -810,15 +810,25 @@ fn put_file_written(
     bytes: &[u8],
     at: Option<SystemTime>,
 ) -> eyre::Result<()> {
-    let tmp = dir.join(format!(".{name}.tmp"));
+    put_aside(dir, name, bytes, at)?;
+    std::fs::rename(aside(dir, name), dir.join(name))?;
+    sync_dir(dir)
+}
+
+/// Where `name` of `dir` lies until it gets its name.
+fn aside(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!(".{name}.tmp"))
+}
+
+/// Writes `bytes`, durable, to where `name` waits for its name.
+fn put_aside(dir: &Path, name: &str, bytes: &[u8], at: Option<SystemTime>) -> eyre::Result<()> {
+    let tmp = aside(dir, name);
     std::fs::write(&tmp, bytes)?;
     let file = std::fs::File::options().write(true).open(&tmp)?;
     if let Some(at) = at {
         file.set_modified(at)?;
     }
-    file.sync_all()?;
-    std::fs::rename(&tmp, dir.join(name))?;
-    sync_dir(dir)
+    Ok(file.sync_all()?)
 }
 
 /// The name segment `hash` of an app's files is kept under: a MAC of the hash under the app's file

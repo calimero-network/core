@@ -329,7 +329,7 @@ fn is_before(a: &Manifest, b: &Manifest) -> bool {
 }
 
 /// Deletes the file at `path`, if it is there.
-fn remove(path: &Path) -> std::io::Result<()> {
+pub(crate) fn remove(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
         _ => Ok(()),

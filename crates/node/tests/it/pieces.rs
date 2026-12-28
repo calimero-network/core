@@ -1058,6 +1058,33 @@ async fn a_copy_of_a_busy_app_is_proven_at_its_own_entry() {
     assert_eq!(proof.at.index, made.last.index);
 }
 
+/// A crash between a full copy and its manifest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_start_deletes_a_copy_a_crash_left_unfinished_and_another_is_written() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    pass(&node, START).await.unwrap();
+    let app_dir = node.config.backup_dir.as_ref().unwrap().join(&w.app);
+    testing::stop_pieces(&app_dir, Some(Step::Renamed));
+    assert_eq!(node.write_due_copies().await.len(), 1);
+    testing::stop_pieces(&app_dir, None);
+    let left = copy::names(&app_dir).unwrap().remove(0);
+    let manifest = app_dir.join(format!("{left}.manifest"));
+    assert!(app_dir.join(&left).exists() && !manifest.exists());
+    // The uploader works no more.
+    std::fs::remove_file(node.config.backup_upload_state.as_ref().unwrap()).unwrap();
+    pass(&node, START + 1).await.unwrap();
+    assert!(app_dir.join(&left).exists(), "one may be written meanwhile");
+    node.forget_pieces();
+    pass(&node, START + 2).await.unwrap();
+    assert_eq!(copy::names(&app_dir).unwrap(), [""; 0]);
+    answered(&node, (START + 13) * 60);
+    w.write(2).await;
+    pass_and_copies(&node, START + 13).await;
+    assert_eq!(copies(&node, &w.app).len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_copy_that_is_gone_is_written_again_though_the_app_is_quiet() {
     let w = World::new().await;
