@@ -470,6 +470,8 @@ pub(crate) fn write_one(
         state_bytes: 0,
         state_rows: 0,
         at: 1,
+        confirmed_at: None,
+        file_bytes: 0,
         sha256: String::new(),
         needed_to_read: Vec::new(),
     };
