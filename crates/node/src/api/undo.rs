@@ -239,12 +239,13 @@ fn group_keeps_new_compute(app: &AppRecord, p: &RestorePoint) -> bool {
 
 /// What an undo of `app` would revert at `now`, and whether it may: `Ok` with each
 /// part, or the refusal `UndoUpgrade` would answer, or that of [`group_keeps_new_compute`].
+/// The records are the organization's own, which root's mirror may lag; the releases root's.
 async fn plan(
     node: &Node,
     app: &AppRecord,
     now: u64,
 ) -> Result<Vec<(AppRecord, RestorePoint)>, ApiError> {
-    let parts = node.sys(|s| {
+    let parts = node.sys_org(&app.org, |s| {
         let set = s.undo_set(&app.app_id)?;
         set.iter()
             .map(|id| {
@@ -254,13 +255,18 @@ async fn plan(
                     .as_ref()
                     .ok_or(crate::system::NO_RESTORE_POINT)?;
                 s.may_undo(a, p, now)?;
-                s.on_lineage(a, p.from_release.as_ref())?;
-                s.undo_release_installed(p)?;
                 Ok((a.clone(), p.clone()))
             })
             .collect::<Result<Vec<_>, crate::system::Rejection>>()
     });
     let parts = parts.map_err(crate::node::rejected)?;
+    node.sys(|s| {
+        parts.iter().try_for_each(|(a, p)| {
+            s.on_lineage(a, p.from_release.as_ref())?;
+            s.undo_release_installed(p)
+        })
+    })
+    .map_err(crate::node::rejected)?;
     if parts.iter().any(|(a, p)| group_keeps_new_compute(a, p)) {
         return Err(ApiError::new(
             409,
@@ -342,7 +348,11 @@ async fn app_undo(
     let (app, _p) = super::upgrades::readable_app(&node, &headers, &app_id).await?;
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &app.org).await)?;
+    #[cfg(feature = "testing")]
+    crate::testing::undo_held(&node.config.data_dir, crate::testing::UndoStep::Judge).await;
+    // Read again as of this round: the app may have moved to another organization.
+    let (app, fresh) = node.fresh_app(&app.app_id, p.sys_index).await?;
+    crate::node::require_caught_up(fresh)?;
     if !node.sys_with_org(&app.org, |s, o| s.approves_upgrades_at(o, &actor)) {
         return Err(ApiError::forbidden(crate::system::NOT_AN_UPGRADE_APPROVER));
     }
@@ -352,6 +362,9 @@ async fn app_undo(
     }
     let now = super::command_time(&node);
     let parts = plan(&node, &app, now).await?;
+    let args = node.sys_org(&app.org, |s| {
+        s.undo_args(parts.iter().map(|(a, _)| &a.app_id), use_backup_secrets)
+    });
     // Each restore point is on its node and whole, and every node that will hold the
     // restored state may hold the app, before the passkey is asked for.
     let mut apps = BTreeMap::new();
@@ -373,7 +386,6 @@ async fn app_undo(
         let _prev = apps.insert(a.app_id.clone(), replicas);
     }
     node.require_current_release("undoing an upgrade").await?;
-    let args = node.sys(|s| s.undo_args(apps.keys(), use_backup_secrets));
     let consent = consent(
         &node,
         &p,
@@ -561,11 +573,7 @@ async fn keep_states(
     let replaced = (parts.iter()).filter(|(_, p)| p.file.is_some() && p.undone_at.is_none());
     try_join_all(replaced.map(|(a, _)| async move {
         let kept = node.keep_state(a).await;
-        crate::node::require_caught_up(node.sys_fresh().await)?;
-        let moved = |s: &crate::system::SystemState| {
-            (s.apps.records.get(&a.app_id)).is_some_and(|now| now.group != a.group)
-        };
-        if node.sys(moved) {
+        if node.app_now(&a.app_id, &[]).await?.0.group != a.group {
             return Err(ApiError::unavailable(
                 "the app was moved to a new group meanwhile; try again",
             ));
