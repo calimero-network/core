@@ -164,25 +164,9 @@ fn plain_name(name: &str) -> bool {
 
 /// The subjects with backups in `dir`: each directory but the key's and the code's.
 fn subjects(dir: &Path) -> std::io::Result<Vec<String>> {
-    let entries = match std::fs::read_dir(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries?,
-    };
-    let mut subjects = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let own = !matches!(name.as_str(), KEYS | CODE)
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        if own && entry.path().is_dir() {
-            subjects.push(name);
-        }
-    }
-    Ok(subjects)
+    let mut all = app_names(dir)?;
+    all.retain(|n| !matches!(n.as_str(), KEYS | CODE) && dir.join(n).is_dir());
+    Ok(all)
 }
 
 /// Refuses a backup directory that holds another cluster's backups. It is this cluster's where the

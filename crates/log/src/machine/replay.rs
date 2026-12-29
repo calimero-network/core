@@ -34,8 +34,8 @@ pub enum ReplayError {
     Store(#[from] eyre::Report),
 }
 
-/// A state being built again. It blocks on the disk; `dir` is the caller's to delete. Once `load`
-/// has failed, or `apply` other than by refusing its entries, only `state` still answers.
+/// A state being built again. It blocks on the disk; `dir` is the caller's to delete. Once
+/// `load_copy` has failed, or `apply` other than by refusing its entries, only `state` still answers.
 pub struct Replay<M: Machine> {
     sm: StateMachine<M>,
     recorded: Vec<DigestAt>,
@@ -71,40 +71,6 @@ impl<M: Machine> Replay<M> {
 
     fn usable(&self) -> eyre::Result<()> {
         eyre::ensure!(!self.failed, "the replay failed before");
-        Ok(())
-    }
-
-    /// Start from the snapshot file at `path`, sealed as `snapshot_id`: the group's state once
-    /// `last` was applied, whose digest was `digest`.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn load(
-        &mut self,
-        snapshot_id: &str,
-        path: &Path,
-        last: LogId,
-        digest: StateDigest,
-    ) -> eyre::Result<()> {
-        eyre::ensure!(
-            self.stands_at()?.0.is_none(),
-            "the replay has begun already"
-        );
-        self.failed = true;
-        let shared = self.sm.shared();
-        shared.write().map_err(|e| eyre::eyre!("{e}"))?.last_applied = Some(last);
-        let group = self.sm.group;
-        let _rows = replace_state(
-            &self.sm.state,
-            &shared,
-            group,
-            snapshot_id,
-            path,
-            |_, value| Ok(Some(value)),
-        )?;
-        eyre::ensure!(
-            self.standing()?.1 == digest,
-            "the snapshot is not of the state it is said to be"
-        );
-        self.failed = false;
         Ok(())
     }
 
@@ -280,6 +246,16 @@ mod tests {
 
     struct Scratch(tempfile::TempDir, Replay<Append>);
 
+    /// A full copy of the state `replay` stands at, bound to `b"at 9"`.
+    fn copy_of(replay: &Replay<Append>) -> (Vec<u8>, crate::state_copy::Rows) {
+        let mut copy =
+            crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9", |_| false).unwrap();
+        for (k, v) in rows(replay) {
+            copy.row(&k, &v).unwrap();
+        }
+        copy.finish().unwrap()
+    }
+
     fn scratch() -> Scratch {
         let dir = tempfile::tempdir().unwrap();
         let replay = Replay::new(dir.path(), &KEY, GROUP, Append, REPLAY_MEMORY).unwrap();
@@ -311,7 +287,7 @@ mod tests {
         out
     }
 
-    /// Stopped at any entry, written to a file and taken up again from it, a replay ends with the
+    /// Stopped at any entry, copied and taken up again from the copy, a replay ends with the
     /// rows and the digest of a group that applied every entry one by one.
     #[test]
     fn a_copy_taken_at_any_entry_and_the_entries_after_it_give_the_groups_state() {
@@ -323,11 +299,13 @@ mod tests {
             let Scratch(_first, mut first) = scratch();
             first.apply(entries(0..=at)).unwrap();
             let (last, digest) = first.stands_at().unwrap();
-            let (index, id, file) = first.write().unwrap();
-            assert_eq!(index, at);
+            let (copy, wrote) = copy_of(&first);
 
             let Scratch(_second, mut second) = scratch();
-            second.load(&id, &file, last.unwrap(), digest).unwrap();
+            let from = std::io::Cursor::new(&copy);
+            second
+                .load_copy(from, &KEY, b"at 9", wrote.bytes, last.unwrap(), digest)
+                .unwrap();
             // Overlapping pieces, as two writers leave them.
             second.apply(entries(at.saturating_sub(4)..=23)).unwrap();
             assert_eq!(
@@ -370,12 +348,7 @@ mod tests {
         let Scratch(_live, mut live) = scratch();
         live.apply(entries(0..=9)).unwrap();
         let (last, digest) = live.stands_at().unwrap();
-        let mut copy =
-            crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9", |_| false).unwrap();
-        for (k, v) in rows(&live) {
-            copy.row(&k, &v).unwrap();
-        }
-        let (copy, wrote) = copy.finish().unwrap();
+        let (copy, wrote) = copy_of(&live);
         assert_eq!(wrote.digest, digest);
         let load = |context: &[u8], digest| {
             let Scratch(dir, mut replay) = scratch();
@@ -409,12 +382,7 @@ mod tests {
         let Scratch(_live, mut live) = scratch();
         live.apply(entries(0..=9)).unwrap();
         let (last, digest) = live.stands_at().unwrap();
-        let mut copy =
-            crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9", |_| false).unwrap();
-        for (k, v) in rows(&live) {
-            copy.row(&k, &v).unwrap();
-        }
-        let (copy, _) = copy.finish().unwrap();
+        let (copy, _) = copy_of(&live);
         let cut = &copy[..copy.len() - 1];
         let empty =
             crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9", |_| false).unwrap();
@@ -474,12 +442,13 @@ mod tests {
         let Scratch(dir, mut first) = scratch();
         first.apply(entries(0..=8)).unwrap();
         let (last, digest) = first.stands_at().unwrap();
-        let (_, id, file) = first.write().unwrap();
-        let e = first.load(&id, &file, last.unwrap(), digest).err();
-        assert!(why(e).contains("begun already"));
+        let (copy, wrote) = copy_of(&first);
+        let from = std::io::Cursor::new(&copy);
+        let e = first.load_copy(from, &KEY, b"at 9", wrote.bytes, last.unwrap(), digest);
+        assert!(why(e.err().map(Into::into)).contains("begun already"));
         assert_eq!(first.stands_at().unwrap(), (last, digest), "still of use");
 
-        drop((first, file));
+        drop(first);
         let e = Replay::new(dir.path(), &KEY, GROUP, Append, REPLAY_MEMORY).err();
         assert!(why(e).contains("holds a state already"));
     }
@@ -490,15 +459,17 @@ mod tests {
         let Scratch(_first, mut first) = scratch();
         first.apply(entries(0..=8)).unwrap();
         let (last, digest) = first.stands_at().unwrap();
-        let (_, id, file) = first.write().unwrap();
+        let (copy, wrote) = copy_of(&first);
         let last = last.unwrap();
+        let load = |replay: &mut Replay<Append>, context: &[u8], digest| {
+            let from = std::io::Cursor::new(&copy);
+            replay.load_copy(from, &KEY, context, wrote.bytes, last, digest)
+        };
 
         let Scratch(_a, mut loaded) = scratch();
-        let _e = loaded.load("another", &file, last, digest).unwrap_err();
+        let _e = load(&mut loaded, b"at 8", digest).unwrap_err();
         let Scratch(_b, mut other) = scratch();
-        let _e = other
-            .load(&id, &file, last, StateDigest::default())
-            .unwrap_err();
+        let _e = load(&mut other, b"at 9", StateDigest::default()).unwrap_err();
         let Scratch(dir, mut applied) = scratch();
         crate::testing::fail_applies(dir.path(), GROUP, 1);
         let _e = applied.apply(entries(0..=3)).unwrap_err();
@@ -510,7 +481,6 @@ mod tests {
         for replay in [&mut loaded, &mut other, &mut applied, &mut copied] {
             let copy = replay.load_copy(none(), &KEY, b"at 8", 0, last, digest);
             let said = [
-                replay.load(&id, &file, last, digest).err(),
                 copy.err().map(Into::into),
                 replay.apply(entries(0..=3)).err().map(Into::into),
                 replay.stands_at().err(),
@@ -543,18 +513,23 @@ mod tests {
         replay.apply(entries(13..=13)).unwrap();
     }
 
+    /// What `write` leaves is read as a group reads it when its state is replaced.
     #[test]
-    fn a_copy_that_is_not_the_state_it_is_said_to_be_is_refused() {
+    fn a_written_file_reads_back() {
         let Scratch(_first, mut first) = scratch();
         first.apply(entries(0..=8)).unwrap();
-        let (last, digest) = first.stands_at().unwrap();
-        let (_, id, file) = first.write().unwrap();
-        let load = |id: &str, digest| {
-            let Scratch(_dir, mut replay) = scratch();
-            replay.load(id, &file, last.unwrap(), digest)
+        let (index, id, file) = first.write().unwrap();
+        assert_eq!(index, 8);
+        let read = |id: &str| {
+            let Scratch(dir, replay) = scratch();
+            let (state, shared) = (&replay.sm.state, replay.sm.shared());
+            let keep = |_: &[u8], v| Ok(Some(v));
+            replace_state(state, &shared, GROUP, id, &file, keep)?;
+            eyre::Ok(Scratch(dir, replay))
         };
-        assert!(load(&id, StateDigest::default()).is_err());
-        assert!(load("another", digest).is_err());
-        load(&id, digest).unwrap();
+        assert!(read("another").is_err());
+        let Scratch(_dir, again) = read(&id).unwrap();
+        assert_eq!(rows(&again), rows(&first));
+        assert_eq!(again.stands_at().unwrap().1, first.stands_at().unwrap().1);
     }
 }

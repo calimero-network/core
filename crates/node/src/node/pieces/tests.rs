@@ -314,33 +314,10 @@ fn a_copy_never_proven_is_followed_by_another_a_day_later() {
     assert!(!with(false, later - 1).copy_due(1, 900 + DAY));
 }
 
-#[test]
-fn a_copy_that_is_asked_for_is_due_at_most_once_a_day() {
-    let mut chain = since(1, 1);
-    assert!(!chain.ask(CopyReason::HeldBack, 900 + DAY - 1));
-    assert!(!chain.copy_due(1, 900 + DAY));
-    assert!(chain.ask(CopyReason::DiskLow, 900 + DAY));
-    assert!(chain.copy_due(1, 900 + DAY));
-    let copy = Copied {
-        last: id(15),
-        at: 900 + DAY,
-        ..chain.copy.clone().unwrap()
-    };
-    chain.copied(copy, 900 + DAY);
-    assert!(!chain.copy_due(1, 900 + DAY), "it was made");
-    chain.since.clear();
-    assert!(
-        !chain.ask(CopyReason::DiskLow, 900 + 9 * DAY),
-        "nothing new"
-    );
-}
-
 /// The clock was ahead when the copy and the pieces after it were written, and is right again at 500.
 #[test]
 fn a_date_to_come_blocks_no_copy() {
     let mut chain = since(1, 1);
-    assert!(chain.ask(CopyReason::HeldBack, 500));
-    chain.asked = None;
     assert!(chain.copy_due(1, 500), "its pieces are dated later too");
     chain.since[0].at = 400;
     assert!(!chain.copy_due(1, 500));

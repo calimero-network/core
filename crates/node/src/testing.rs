@@ -23,34 +23,28 @@ pub fn identity_keys_derived() -> u64 {
 }
 
 /// How long the hand-over of a stopping node took, by public URL ([`hand_over_took`]).
-static HAND_OVERS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+static HAND_OVERS: PerNode<Duration> = PerNode::new();
 
 pub(crate) fn handed_on(public_url: &str, took: Duration) {
-    if let Ok(mut h) = HAND_OVERS.lock() {
-        h.push((public_url.to_owned(), took));
-    }
+    HAND_OVERS.set(public_url, took);
 }
 
 /// How long the node at `public_url` took to hand its leads on, the last time it stopped.
 pub fn hand_over_took(public_url: &str) -> Option<Duration> {
-    let h = HAND_OVERS.lock().ok()?;
-    h.iter().rfind(|(u, _)| u == public_url).map(|(_, d)| *d)
+    HAND_OVERS.get(public_url)
 }
 
 /// How many groups a stopping node asks for at once, by public URL ([`ask_at_once`]).
-static ASKED_AT_ONCE: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
+static ASKED_AT_ONCE: PerNode<usize> = PerNode::new();
 
 /// Have the node at `public_url` hand on `groups` at a time as it stops, so that a few groups are
 /// many more than it asks for at once.
 pub fn ask_at_once(public_url: &str, groups: usize) {
-    if let Ok(mut a) = ASKED_AT_ONCE.lock() {
-        a.push((public_url.to_owned(), groups));
-    }
+    ASKED_AT_ONCE.set(public_url, groups);
 }
 
 pub(crate) fn asked_at_once(public_url: &str) -> Option<usize> {
-    let a = ASKED_AT_ONCE.lock().ok()?;
-    a.iter().rfind(|(u, _)| u == public_url).map(|(_, n)| *n)
+    ASKED_AT_ONCE.get(public_url)
 }
 
 /// Nodes whose `/attestation` answers late, by public URL.
@@ -67,24 +61,17 @@ pub fn slow_attestation(public_url: &str, delay: Duration) {
 }
 
 /// Nodes whose `/attestation` has no room for another quote, by public URL.
-static BUSY_ATTESTATION: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static BUSY_ATTESTATION: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Make the node at `public_url` answer `/attestation` as one whose quote queue is full, or
 /// (`busy` false) as before.
 pub fn busy_attestation(public_url: &str, busy: bool) {
-    if let Ok(mut b) = BUSY_ATTESTATION.lock() {
-        b.retain(|u| u != public_url);
-        if busy {
-            b.push(public_url.to_owned());
-        }
-    }
+    toggle(&BUSY_ATTESTATION, public_url, busy);
 }
 
 /// Whether [`busy_attestation`] is on for the node at `public_url`.
 pub(crate) fn attestation_busy(public_url: &str) -> bool {
-    BUSY_ATTESTATION
-        .lock()
-        .is_ok_and(|b| b.iter().any(|u| u == public_url))
+    is_on(&BUSY_ATTESTATION, public_url)
 }
 
 /// The delay [`slow_attestation`] set for the node at `public_url`.
@@ -147,31 +134,23 @@ pub(crate) fn clock_ask_every(public_url: &str) -> Option<Duration> {
 }
 
 /// How long a clock answer counts for nodes, by public URL, in place of `CLOCK_ANSWER_LASTS`.
-static CLOCK_LASTS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+static CLOCK_LASTS: PerNode<Duration> = PerNode::new();
 
 /// Make an answer about a clock source count for `lasts` at the node at `public_url`.
 pub fn clock_answers_last(public_url: &str, lasts: Duration) {
-    if let Ok(mut c) = CLOCK_LASTS.lock() {
-        c.retain(|(u, _)| u != public_url);
-        c.push((public_url.to_owned(), lasts));
-    }
+    CLOCK_LASTS.set(public_url, lasts);
 }
 
 pub(crate) fn clock_answer_lasts(public_url: &str) -> Option<Duration> {
-    let lasts = CLOCK_LASTS.lock().ok()?;
-    let mine = lasts.iter().find(|(u, _)| u == public_url);
-    mine.map(|(_, d)| *d)
+    CLOCK_LASTS.get(public_url)
 }
 
 /// Nodes that name another in their answer to `internal/clock`, by public URL.
-static CLOCK_ANSWERED_AS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+static CLOCK_ANSWERED_AS: PerNode<Option<u64>> = PerNode::new();
 
 /// Make the node at `public_url` answer `internal/clock` as node `id`; `None` lifts it.
 pub fn answer_clock_as(public_url: &str, id: Option<u64>) {
-    if let Ok(mut c) = CLOCK_ANSWERED_AS.lock() {
-        c.retain(|(u, _)| u != public_url);
-        c.extend(id.map(|id| (public_url.to_owned(), id)));
-    }
+    CLOCK_ANSWERED_AS.set(public_url, id);
 }
 
 /// Who asked for a clock source, and whether that answer may go.
@@ -232,9 +211,7 @@ pub(crate) async fn clock_answer_goes(public_url: &str, asker: u64) {
 }
 
 pub(crate) fn clock_answered_as(public_url: &str) -> Option<u64> {
-    let answers = CLOCK_ANSWERED_AS.lock().ok()?;
-    let mine = answers.iter().find(|(u, _)| u == public_url);
-    mine.map(|(_, id)| *id)
+    CLOCK_ANSWERED_AS.get(public_url).flatten()
 }
 
 /// Nodes that advertise an older cluster version than this build's, by public URL.
@@ -351,21 +328,16 @@ pub fn relay_timeout(public_url: &str, timeout: Duration) {
 
 /// Nodes that wait a test's time for a node to leave the system group instead of
 /// [`crate::node::SYSTEM_WRITE_TIMEOUT`], by public URL.
-static LEAVE_WAITS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+static LEAVE_WAITS: PerNode<Duration> = PerNode::new();
 
 /// Make the node at `public_url` answer a removal whose change does not commit after `wait`.
 pub fn leave_wait(public_url: &str, wait: Duration) {
-    if let Ok(mut w) = LEAVE_WAITS.lock() {
-        w.retain(|(u, _)| u != public_url);
-        w.push((public_url.to_owned(), wait));
-    }
+    LEAVE_WAITS.set(public_url, wait);
 }
 
 /// The wait [`leave_wait`] set for the node at `public_url`.
 pub(crate) fn leave_wait_override(public_url: &str) -> Option<Duration> {
-    let waits = LEAVE_WAITS.lock().ok()?;
-    let set = waits.iter().find(|(u, _)| u == public_url);
-    set.map(|(_, w)| *w)
+    LEAVE_WAITS.get(public_url)
 }
 
 /// The timeout [`relay_timeout`] set for the node at `public_url`.
@@ -411,14 +383,15 @@ impl<V> PerNode<V> {
         Self(Mutex::new(Vec::new()))
     }
 
-    pub(crate) fn set(&self, dir: &std::path::Path, value: V) {
+    pub(crate) fn set(&self, dir: impl AsRef<std::path::Path>, value: V) {
+        let dir = dir.as_ref();
         if let Ok(mut t) = self.0.lock() {
             t.retain(|(d, _)| d != dir);
             t.push((dir.to_owned(), value));
         }
     }
 
-    pub(crate) fn get(&self, dir: &std::path::Path) -> Option<V>
+    pub(crate) fn get(&self, dir: impl AsRef<std::path::Path>) -> Option<V>
     where
         V: Clone,
     {
@@ -427,9 +400,10 @@ impl<V> PerNode<V> {
 
     pub(crate) fn update<R>(
         &self,
-        dir: &std::path::Path,
+        dir: impl AsRef<std::path::Path>,
         f: impl FnOnce(&mut V) -> R,
     ) -> Option<R> {
+        let dir = dir.as_ref();
         let mut t = self.0.lock().ok()?;
         t.iter_mut().find(|(d, _)| d == dir).map(|(_, v)| f(v))
     }
@@ -619,13 +593,13 @@ static CONFIRMED_MIRRORS: PerNode<(bool, u32)> = PerNode::new();
 /// Make the node whose data directory is `data_dir` hold every mirror of `org` to root once its
 /// copy of the tenant is confirmed, until `hold` is `false`.
 pub fn hold_confirmed_mirrors(data_dir: &std::path::Path, org: &str, hold: bool) {
-    CONFIRMED_MIRRORS.set(&data_dir.join(org), (hold, 0));
+    CONFIRMED_MIRRORS.set(data_dir.join(org), (hold, 0));
 }
 
 /// How many mirrors of `org` wait on the node under [`hold_confirmed_mirrors`].
 pub fn parked_mirrors(data_dir: &std::path::Path, org: &str) -> u32 {
     CONFIRMED_MIRRORS
-        .get(&data_dir.join(org))
+        .get(data_dir.join(org))
         .map_or(0, |(_, n)| n)
 }
 
@@ -1154,17 +1128,18 @@ pub(crate) fn received_limits_override(data_dir: &std::path::Path) -> Option<(us
 static PAUSED_XCALLS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 static HIDDEN_FILES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
-fn toggle(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path, on: bool) {
+fn toggle(list: &Mutex<Vec<std::path::PathBuf>>, at: impl AsRef<std::path::Path>, on: bool) {
     if let Ok(mut l) = list.lock() {
-        l.retain(|d| d != data_dir);
+        l.retain(|d| d != at.as_ref());
         if on {
-            l.push(data_dir.to_owned());
+            l.push(at.as_ref().to_owned());
         }
     }
 }
 
-fn is_on(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path) -> bool {
-    list.lock().is_ok_and(|l| l.iter().any(|d| d == data_dir))
+fn is_on(list: &Mutex<Vec<std::path::PathBuf>>, at: impl AsRef<std::path::Path>) -> bool {
+    list.lock()
+        .is_ok_and(|l| l.iter().any(|d| d == at.as_ref()))
 }
 
 /// Data directories whose node answers from an empty copy of an app as an earlier release does.
@@ -1386,39 +1361,27 @@ pub(crate) fn told_digests(
 }
 
 /// The time each node's backups go by, Unix seconds, by data directory.
-static BACKUP_CLOCKS: Mutex<Vec<(std::path::PathBuf, u64)>> = Mutex::new(Vec::new());
+static BACKUP_CLOCKS: PerNode<u64> = PerNode::new();
 
 /// Have the backups of the node of `data_dir` go by the time `at`, not by the clock.
 pub fn backup_clock(data_dir: &std::path::Path, at: u64) {
-    if let Ok(mut c) = BACKUP_CLOCKS.lock() {
-        c.retain(|(d, _)| d != data_dir);
-        c.push((data_dir.to_owned(), at));
-    }
+    BACKUP_CLOCKS.set(data_dir, at);
 }
 
 pub(crate) fn backup_clock_of(data_dir: &std::path::Path) -> Option<u64> {
-    let clocks = BACKUP_CLOCKS.lock().ok()?;
-    clocks
-        .iter()
-        .find(|(d, _)| d == data_dir)
-        .map(|(_, at)| *at)
+    BACKUP_CLOCKS.get(data_dir)
 }
 
 /// Directories of packs whose writer stops after a step, as a crash there would stop it.
-static STOPPED_PIECES: Mutex<Vec<(std::path::PathBuf, crate::node::pieces::Step)>> =
-    Mutex::new(Vec::new());
+static STOPPED_PIECES: PerNode<Option<crate::node::pieces::Step>> = PerNode::new();
 
 /// Have the writer of the packs in `dir` stop after `step`, or not (`None`).
 pub fn stop_pieces(dir: &std::path::Path, step: Option<crate::node::pieces::Step>) {
-    if let Ok(mut s) = STOPPED_PIECES.lock() {
-        s.retain(|(d, _)| d != dir);
-        s.extend(step.map(|step| (dir.to_owned(), step)));
-    }
+    STOPPED_PIECES.set(dir, step);
 }
 
 pub(crate) fn pieces_stop(dir: &std::path::Path, step: crate::node::pieces::Step) -> bool {
-    let stopped = STOPPED_PIECES.lock();
-    stopped.is_ok_and(|s| s.iter().any(|(d, at)| d == dir && *at == step))
+    STOPPED_PIECES.get(dir) == Some(Some(step))
 }
 
 /// Directories of packs that are damaged as they get their name.
@@ -1481,7 +1444,7 @@ pub fn slow_backup_files(dir: &std::path::Path, delay: Duration) {
 }
 
 /// How much of the disk is free, in percent, by a directory on it.
-static FREE_DISKS: Mutex<Vec<(std::path::PathBuf, u64)>> = Mutex::new(Vec::new());
+static FREE_DISKS: PerNode<u64> = PerNode::new();
 
 /// Has the node of `data_dir` find its disk low, or not; not, unless a test said so.
 pub fn low_disk(data_dir: &std::path::Path, low: bool) {
@@ -1490,18 +1453,14 @@ pub fn low_disk(data_dir: &std::path::Path, low: bool) {
 
 /// Has the disk `dir` is on be one of 100 GiB of which `percent` are free.
 pub fn disk_free(dir: &std::path::Path, percent: u64) {
-    if let Ok(mut s) = FREE_DISKS.lock() {
-        s.retain(|(d, _)| d != dir);
-        s.push((dir.to_owned(), percent));
-    }
+    FREE_DISKS.set(dir, percent);
 }
 
 /// The free and all bytes [`disk_free`] said, never how full the machine that runs the tests is:
 /// `Some(None)` where no test said it.
 #[allow(clippy::option_option, reason = "outside, that no disk is asked")]
 pub(crate) fn disk_free_of(dir: &std::path::Path) -> Option<Option<(u64, u64)>> {
-    let disks = FREE_DISKS.lock().ok()?;
-    let percent = disks.iter().find(|(d, _)| d == dir).map(|(_, p)| *p);
+    let percent = FREE_DISKS.get(dir);
     Some(percent.map(|p| (p << 30, 100 << 30)))
 }
 
@@ -1668,7 +1627,7 @@ static FAIL_RESTORE_POINTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// Make every node started in this process answer `503` when asked to take a restore
-/// point (`Node::take_restore_point_here`), as a replica does while it is down or its
+/// point (`Node::copy_state_here`), as a replica does while it is down or its
 /// group has no snapshot yet, so a test sees what a passing failure before an upgrade
 /// leaves behind. `false` puts it back.
 pub fn fail_restore_points(fail: bool) {
@@ -1846,45 +1805,28 @@ pub(crate) async fn removal_parked(public_url: &str, step: RemovalStep) {
 
 /// Nodes that hold requests for the cluster key once they attested the asker, by public URL, and
 /// how many wait there.
-static HELD_KEY_REQUESTS: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
+static HELD_KEY_REQUESTS: PerNode<(bool, u32)> = PerNode::new();
 
 /// Have the node at `public_url` hold requests for the cluster key once it attested the asker, until
 /// `hold` is `false`.
 pub fn hold_key_requests(public_url: &str, hold: bool) {
-    if let Ok(mut h) = HELD_KEY_REQUESTS.lock() {
-        h.retain(|(u, _)| u != public_url);
-        if hold {
-            h.push((public_url.to_owned(), 0));
-        }
-    }
+    HELD_KEY_REQUESTS.set(public_url, (hold, 0));
 }
 
 /// How many requests wait at [`hold_key_requests`].
 #[must_use]
 pub fn key_requests_waiting(public_url: &str) -> usize {
-    let held = HELD_KEY_REQUESTS.lock();
-    held.map_or(0, |h| {
-        let on = h.iter().find(|(u, _)| u == public_url);
-        on.map_or(0, |(_, waiting)| *waiting)
-    })
+    HELD_KEY_REQUESTS
+        .get(public_url)
+        .map_or(0, |(_, n)| n as usize)
 }
 
 pub(crate) async fn key_request_attested(public_url: &str) {
-    let held = |one_more: usize| {
-        HELD_KEY_REQUESTS.lock().is_ok_and(|mut h| {
-            let on = h.iter_mut().find(|(u, _)| u == public_url);
-            on.map(|(_, waiting)| *waiting += one_more).is_some()
-        })
-    };
-    let mut waits = held(1);
-    while waits {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        waits = held(0);
-    }
+    park(&HELD_KEY_REQUESTS, public_url.as_ref()).await;
 }
 
 /// Nodes that finish no removal in the background, by public URL.
-static HELD_REMOVALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static HELD_REMOVALS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Have a peer that applied the system log up to `applied` tell `node`, with `status`, that it was
 /// removed.
@@ -1914,46 +1856,31 @@ pub async fn peer_answers(node: &crate::Node, addr: &str) -> eyre::Result<(u16, 
 }
 
 /// Nodes that answer no other node, by public URL.
-static FROZEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static FROZEN: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Make the node at `public_url` take every request of another node and answer none, as a
 /// suspended process, until `on` is `false`. What it sends itself still goes out.
 pub fn freeze(public_url: &str, on: bool) {
-    if let Ok(mut f) = FROZEN.lock() {
-        f.retain(|u| u != public_url);
-        if on {
-            f.push(public_url.to_owned());
-        }
-    }
+    toggle(&FROZEN, public_url, on);
 }
 
 /// Waits while [`freeze`] holds the node at `public_url`.
 pub(crate) async fn frozen(public_url: &str) {
-    while FROZEN
-        .lock()
-        .is_ok_and(|f| f.iter().any(|u| u == public_url))
-    {
+    while is_on(&FROZEN, public_url) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
 /// Nodes that take each Raft request late, by public URL.
-static SLOW_RAFT: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+static SLOW_RAFT: PerNode<Duration> = PerNode::new();
 
 /// Make the node at `public_url` take each Raft request only after `delay`.
 pub fn slow_raft(public_url: &str, delay: Duration) {
-    if let Ok(mut s) = SLOW_RAFT.lock() {
-        s.retain(|(u, _)| u != public_url);
-        s.push((public_url.to_owned(), delay));
-    }
+    SLOW_RAFT.set(public_url, delay);
 }
 
 pub(crate) async fn raft_delayed(public_url: &str) {
-    let delay = SLOW_RAFT.lock().ok().and_then(|s| {
-        let slow = s.iter().find(|(u, _)| u == public_url);
-        slow.map(|(_, d)| *d)
-    });
-    if let Some(delay) = delay {
+    if let Some(delay) = SLOW_RAFT.get(public_url) {
         tokio::time::sleep(delay).await;
     }
 }
@@ -1961,58 +1888,37 @@ pub(crate) async fn raft_delayed(public_url: &str) {
 /// Keep the node at `public_url` from finishing a half-done removal unasked, until `hold` is
 /// `false`.
 pub fn hold_removals(public_url: &str, hold: bool) {
-    if let Ok(mut h) = HELD_REMOVALS.lock() {
-        h.retain(|u| u != public_url);
-        if hold {
-            h.push(public_url.to_owned());
-        }
-    }
+    toggle(&HELD_REMOVALS, public_url, hold);
 }
 
 pub(crate) fn removals_held(public_url: &str) -> bool {
-    HELD_REMOVALS
-        .lock()
-        .is_ok_and(|h| h.iter().any(|u| u == public_url))
+    is_on(&HELD_REMOVALS, public_url)
 }
 
 /// Clusters whose tenant and session groups keep the voters they have.
-static HELD_PLACED_VOTERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static HELD_PLACED_VOTERS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Keep the voters of `cluster`'s tenant and session groups where they are, until `hold` is
 /// `false`.
 pub fn hold_placed_voters(cluster: &str, hold: bool) {
-    if let Ok(mut h) = HELD_PLACED_VOTERS.lock() {
-        h.retain(|c| c != cluster);
-        if hold {
-            h.push(cluster.to_owned());
-        }
-    }
+    toggle(&HELD_PLACED_VOTERS, cluster, hold);
 }
 
 pub(crate) fn placed_voters_held(cluster: &str) -> bool {
-    HELD_PLACED_VOTERS
-        .lock()
-        .is_ok_and(|h| h.iter().any(|c| c == cluster))
+    is_on(&HELD_PLACED_VOTERS, cluster)
 }
 
 /// Clusters whose nodes record no tenant or session group as formed on root.
-static HELD_FORMED_MARKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static HELD_FORMED_MARKS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Keep the nodes of `cluster` from recording a tenant or session group as formed on root, until
 /// `hold` is `false`.
 pub fn hold_formed_marks(cluster: &str, hold: bool) {
-    if let Ok(mut h) = HELD_FORMED_MARKS.lock() {
-        h.retain(|c| c != cluster);
-        if hold {
-            h.push(cluster.to_owned());
-        }
-    }
+    toggle(&HELD_FORMED_MARKS, cluster, hold);
 }
 
 pub(crate) fn formed_marks_held(cluster: &str) -> bool {
-    HELD_FORMED_MARKS
-        .lock()
-        .is_ok_and(|h| h.iter().any(|c| c == cluster))
+    is_on(&HELD_FORMED_MARKS, cluster)
 }
 
 /// Raft groups a node refuses every Raft message for, by its public URL.
@@ -2032,39 +1938,38 @@ pub fn hold_raft(public_url: &str, group: u64, hold: bool) {
 }
 
 /// Senders whose Raft messages a node refuses, by its public URL.
-static HELD_SENDERS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+static HELD_SENDERS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Make the node at `public_url` refuse every Raft message from node `from` (`503`) unread, so
 /// `from` learns nothing of the group from its answers, until `hold` is `false`.
 pub fn hold_raft_from(public_url: &str, from: u64, hold: bool) {
-    if let Ok(mut h) = HELD_SENDERS.lock() {
-        h.retain(|(u, f)| !(u == public_url && *f == from));
-        if hold {
-            h.push((public_url.to_owned(), from));
-        }
-    }
+    toggle(
+        &HELD_SENDERS,
+        std::path::Path::new(public_url).join(from.to_string()),
+        hold,
+    );
 }
 
 /// Whether [`hold_raft_from`] holds the messages from node `from` on the node at `public_url`.
 pub(crate) fn raft_from_held(public_url: &str, from: u64) -> bool {
-    HELD_SENDERS
-        .lock()
-        .is_ok_and(|h| h.iter().any(|(u, f)| u == public_url && *f == from))
+    is_on(
+        &HELD_SENDERS,
+        std::path::Path::new(public_url).join(from.to_string()),
+    )
 }
 
 /// Raft groups whose voter changes a node keeps from settling, by its public URL.
-static HELD_SETTLING: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+static HELD_SETTLING: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Make the node at `public_url` refuse the second entry of each voter change of `group`, the one
 /// that leaves the old voters out, until `hold` is `false`; it takes the first, heartbeats, and
 /// what it has already.
 pub fn hold_settling(public_url: &str, group: u64, hold: bool) {
-    if let Ok(mut h) = HELD_SETTLING.lock() {
-        h.retain(|(u, g)| !(u == public_url && *g == group));
-        if hold {
-            h.push((public_url.to_owned(), group));
-        }
-    }
+    toggle(
+        &HELD_SETTLING,
+        std::path::Path::new(public_url).join(group.to_string()),
+        hold,
+    );
 }
 
 /// Whether [`hold_settling`] holds `rpc` on `node`.
@@ -2073,33 +1978,31 @@ pub(crate) fn settling_held(
     group: u64,
     rpc: &calimero_log::RpcRequest,
 ) -> bool {
-    let held = HELD_SETTLING.lock().is_ok_and(|h| {
-        h.iter()
-            .any(|(u, g)| *u == node.config.public_url && *g == group)
-    });
+    let at = std::path::Path::new(&node.config.public_url).join(group.to_string());
+    let held = is_on(&HELD_SETTLING, at);
     let copy = || node.system_family().into_iter().find(|g| g.id() == group);
     held && rpc.settles_voters(copy().and_then(|g| g.status().last_log))
 }
 
 /// Nodes that refuse a group's batched heartbeats too, by public URL.
-static HELD_HEARTBEATS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+static HELD_HEARTBEATS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// [`hold_raft`] with the heartbeats that travel in a batch: the node hears nothing of `group`,
 /// and the leader counts it as not answering.
 pub fn silence_raft(public_url: &str, group: u64, hold: bool) {
     hold_raft(public_url, group, hold);
-    if let Ok(mut h) = HELD_HEARTBEATS.lock() {
-        h.retain(|(u, g)| !(u == public_url && *g == group));
-        if hold {
-            h.push((public_url.to_owned(), group));
-        }
-    }
+    toggle(
+        &HELD_HEARTBEATS,
+        std::path::Path::new(public_url).join(group.to_string()),
+        hold,
+    );
 }
 
 pub(crate) fn heartbeats_held(public_url: &str, group: u64) -> bool {
-    HELD_HEARTBEATS
-        .lock()
-        .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
+    is_on(
+        &HELD_HEARTBEATS,
+        std::path::Path::new(public_url).join(group.to_string()),
+    )
 }
 
 /// Whether [`hold_raft`] holds `group` on the node at `public_url`.
@@ -2154,54 +2057,42 @@ pub(crate) async fn pass_refresh(public_url: &str) {
 }
 
 /// Nodes that open no session group, by their public URL.
-static CLOSED_SESSIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static CLOSED_SESSIONS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Make the node at `public_url` find no session group open on it while `closed`, as one that
 /// just started.
 pub fn close_session_groups(public_url: &str, closed: bool) {
-    if let Ok(mut c) = CLOSED_SESSIONS.lock() {
-        c.retain(|u| u != public_url);
-        if closed {
-            c.push(public_url.to_owned());
-        }
-    }
+    toggle(&CLOSED_SESSIONS, public_url, closed);
 }
 
 /// Whether [`close_session_groups`] closed them on the node at `public_url`.
 pub(crate) fn session_groups_closed(public_url: &str) -> bool {
-    CLOSED_SESSIONS
-        .lock()
-        .is_ok_and(|c| c.iter().any(|u| u == public_url))
+    is_on(&CLOSED_SESSIONS, public_url)
 }
 
 /// How many forwarded token exchanges a node still answers as if it had not, by its public URL.
-static LOST_EXCHANGES: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+static LOST_EXCHANGES: PerNode<u32> = PerNode::new();
 
 /// Lose the node at `public_url`'s next `answers` answers to a token exchange another node
 /// forwarded to it, after it decided each.
 pub fn lose_exchange_answers(public_url: &str, answers: u32) {
-    if let Ok(mut l) = LOST_EXCHANGES.lock() {
-        l.retain(|(u, _)| u != public_url);
-        l.push((public_url.to_owned(), answers));
-    }
+    LOST_EXCHANGES.set(public_url, answers);
 }
 
 /// How many answers the node at `public_url` still loses ([`lose_exchange_answers`]).
 #[must_use]
 pub fn exchange_answers_to_lose(public_url: &str) -> u32 {
-    LOST_EXCHANGES
-        .lock()
-        .ok()
-        .and_then(|l| l.iter().find(|(u, _)| u == public_url).map(|l| l.1))
-        .unwrap_or_default()
+    LOST_EXCHANGES.get(public_url).unwrap_or_default()
 }
 
 /// Whether [`lose_exchange_answers`] loses this answer.
 pub(crate) fn exchange_answer_lost(public_url: &str) -> bool {
-    LOST_EXCHANGES.lock().is_ok_and(|mut l| {
-        let left = l.iter_mut().find(|(u, n)| u == public_url && *n > 0);
-        left.map(|(_, n)| *n -= 1).is_some()
-    })
+    let lost = LOST_EXCHANGES.update(public_url, |n| {
+        let lost = *n > 0;
+        *n -= u32::from(lost);
+        lost
+    });
+    lost == Some(true)
 }
 
 /// Which forwarded system writes a node refuses, by its public URL, and the time each it
@@ -2247,23 +2138,16 @@ pub(crate) fn write_refused(
 }
 
 /// Nodes whose channels to a peer take a time to open, by their public URL.
-static SLOW_CHANNELS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+static SLOW_CHANNELS: PerNode<Duration> = PerNode::new();
 
 /// Make each request the node at `public_url` posts to a peer wait `delay` for its channel.
 pub fn slow_channels(public_url: &str, delay: Duration) {
-    if let Ok(mut s) = SLOW_CHANNELS.lock() {
-        s.retain(|(u, _)| u != public_url);
-        s.push((public_url.to_owned(), delay));
-    }
+    SLOW_CHANNELS.set(public_url, delay);
 }
 
 /// Waits as [`slow_channels`] says.
 pub(crate) async fn pass_channel(public_url: &str) {
-    let delay = SLOW_CHANNELS.lock().ok().and_then(|s| {
-        let mine = s.iter().find(|(u, _)| u == public_url);
-        mine.map(|(_, d)| *d)
-    });
-    if let Some(delay) = delay {
+    if let Some(delay) = SLOW_CHANNELS.get(public_url) {
         tokio::time::sleep(delay).await;
     }
 }
@@ -2287,44 +2171,30 @@ pub fn exchanges_sent(public_url: &str) -> usize {
 }
 
 /// How long a refresh may take on a node, by its public URL.
-static REFRESH_LIMITS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+static REFRESH_LIMITS: PerNode<Option<Duration>> = PerNode::new();
 
 /// Give a refresh on the node at `public_url` `limit` instead of its own, until `None`.
 pub fn limit_refreshes(public_url: &str, limit: Option<Duration>) {
-    if let Ok(mut l) = REFRESH_LIMITS.lock() {
-        l.retain(|(u, _)| u != public_url);
-        l.extend(limit.map(|limit| (public_url.to_owned(), limit)));
-    }
+    REFRESH_LIMITS.set(public_url, limit);
 }
 
 /// How long each write of a refresh may take on a node, by its public URL.
-static REFRESH_WRITE_LIMITS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+static REFRESH_WRITE_LIMITS: PerNode<Duration> = PerNode::new();
 
 /// Give each write a refresh makes on the node at `public_url` at most `limit`, in place of
 /// [`crate::node::SYSTEM_WRITE_TIMEOUT`]: on a node that is behind, one lasts until its limit.
 pub fn limit_refresh_writes(public_url: &str, limit: Duration) {
-    if let Ok(mut l) = REFRESH_WRITE_LIMITS.lock() {
-        l.retain(|(u, _)| u != public_url);
-        l.push((public_url.to_owned(), limit));
-    }
+    REFRESH_WRITE_LIMITS.set(public_url, limit);
 }
 
 /// The limit [`limit_refresh_writes`] set.
 pub(crate) fn refresh_write_limit(public_url: &str) -> Option<Duration> {
-    let limits = REFRESH_WRITE_LIMITS.lock().ok()?;
-    limits
-        .iter()
-        .find(|(u, _)| u == public_url)
-        .map(|(_, limit)| *limit)
+    REFRESH_WRITE_LIMITS.get(public_url)
 }
 
 /// The limit [`limit_refreshes`] set.
 pub(crate) fn refresh_limit(public_url: &str) -> Option<Duration> {
-    let limits = REFRESH_LIMITS.lock().ok()?;
-    limits
-        .iter()
-        .find(|(u, _)| u == public_url)
-        .map(|(_, l)| *l)
+    REFRESH_LIMITS.get(public_url).flatten()
 }
 
 /// Nodes whose openings of a session group for a refresh wait, or fail so many times first, and
@@ -2389,25 +2259,18 @@ fn opening_held(public_url: &str) -> bool {
 }
 
 /// Nodes that bring no tenant's records to root's mirror, by their public URL.
-static HELD_MIRRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static HELD_MIRRORS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Make the node at `public_url` propose no mirror of a tenant to root, as a node that failed
 /// between the tenant's commit and the mirror's, until `hold` is `false`. Named by its id, an
 /// organization is held on every node.
 pub fn hold_mirror(public_url: &str, hold: bool) {
-    if let Ok(mut h) = HELD_MIRRORS.lock() {
-        h.retain(|u| u != public_url);
-        if hold {
-            h.push(public_url.to_owned());
-        }
-    }
+    toggle(&HELD_MIRRORS, public_url, hold);
 }
 
 /// Whether [`hold_mirror`] holds the node at `public_url`.
 pub(crate) fn mirror_held(public_url: &str) -> bool {
-    HELD_MIRRORS
-        .lock()
-        .is_ok_and(|h| h.iter().any(|u| u == public_url))
+    is_on(&HELD_MIRRORS, public_url)
 }
 
 /// Nodes whose requests leave the invite's unbind to root's leader, by their public URL.

@@ -40,7 +40,7 @@ const MAX_TABLE_BYTES: usize = 16 << 20;
 const TABLE_SPARE: usize = 64 << 10;
 const MAX_APPS: usize = 65_536;
 const MAX_PIECES: usize = 65_536;
-/// What a pack may need its reader to know, beyond [`PACK_FORMAT`].
+/// What a pack, a full copy or its proof may need its reader to know, beyond its format.
 const KNOWN: [&str; 0] = [];
 
 /// The hash that names a part (a segment) of a file.
@@ -244,7 +244,7 @@ fn follows(before: Option<LogId>, next: LogId) -> bool {
 }
 
 /// Refuses what this release does not know of `needed`.
-fn known(needed: &[String]) -> eyre::Result<()> {
+pub(super) fn known(needed: &[String]) -> eyre::Result<()> {
     let unknown = needed.iter().find(|n| !KNOWN.contains(&n.as_str()));
     unknown.map_or(Ok(()), |n| Err(FileError::NeedsLater(n.clone()).into()))
 }
