@@ -567,6 +567,9 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         SystemCmd::PutSession { record, .. } | SystemCmd::NoteSignIn { record } => {
             Some(&record.account)
         }
+        SystemCmd::MoveSession { tokens, .. } => {
+            tokens.first().map(|(_, record)| record.account.as_str())
+        }
         SystemCmd::PutBundle { actor, .. }
         | SystemCmd::UninstallPackage { actor, .. }
         | SystemCmd::DeleteApp { actor, .. }
@@ -603,6 +606,9 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::AcquireRun { .. }
         | SystemCmd::ReleaseRun { .. }
         | SystemCmd::SetReplicas { .. }
+        | SystemCmd::ReportDifference { .. }
+        | SystemCmd::NoteAgreement { .. }
+        | SystemCmd::DecideDifference { .. }
         | SystemCmd::RestoreApp { .. }
         | SystemCmd::FinishRestore { .. }
         | SystemCmd::CreateAccount { .. }
@@ -695,6 +701,8 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::StartUpgradeRun { .. }
         | SystemCmd::FinishUpgradeRun { .. }
         | SystemCmd::NoteRunOutcome { .. }
+        | SystemCmd::KeepApp { .. }
+        | SystemCmd::LandApp { .. }
         | SystemCmd::SetOrgRole { .. }
         | SystemCmd::RemoveOrgMember { .. }
         | SystemCmd::SetTeamMember { .. }
@@ -785,11 +793,15 @@ fn ways_in(state: &SystemState, org: &Org, account: &str, actor: &str) -> Vec<St
     if state.orgs.invites.values().any(|i| i.org == org.org_id) {
         found.push("its pending invites".to_owned());
     }
+    // It would bring the mover in as a team's lead, and the source's people.
+    if !state.apps.waiting_moves.is_empty() {
+        found.push("the app that is moving into it (the move ends by itself within a minute; if it lasts, the cluster cannot reach the organization the app comes from)".to_owned());
+    }
     let led = |t: &&crate::types::Team| t.members.values().any(|lead| *lead);
     if let Some(t) = org.teams.values().find(led) {
         found.push(format!("the leads of its teams (team {})", t.team_id));
     }
-    // Joining an open team writes one's own row, which would end its read-only role.
+    // Below `Feature::WaitingMoves` joining an open team ends one's own read-only row there.
     let open = |t: &&crate::types::Team| t.join == TeamJoin::Everyone && !t.read_only.is_empty();
     if let Some(t) = org.teams.values().find(open) {
         found.push(format!(

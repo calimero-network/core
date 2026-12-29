@@ -11,6 +11,10 @@
 # --- calimero-log: storage and Raft errors -------------------------------------
 crates/log/src/lib.rs | "this node's Raft core of the group stopped | openraft's fatal error; a StateTx::fail reason in it is node-named (the decode sites use log_safe::serde)
 crates/log/src/lib.rs | "the group's Raft core could not restart | RocksDB and openraft errors: paths, ids, errno
+crates/log/src/lib.rs | "the snapshot file was not let go | RocksDB errors and a snapshot record of the node's own format: paths and errno
+crates/log/src/lib.rs | "the log is cut past what is still needed | one of three fixed texts
+crates/log/src/backup_holds.rs | "the log kept for a backup could not be counted | RocksDB read errors: paths and errno; only the entries' lengths are read
+crates/log/src/lib.rs | "the entries to cut could not be measured" | RocksDB read errors: paths and errno; only the entries' lengths are read
 crates/log/src/machine.rs | "the machine could not serialize its state | serde_json serialize errors never quote a value
 crates/log/src/machine.rs | "the group's snapshot record does not read | a snapshot record of the node's own format; the error names a file the node chose
 crates/log/src/machine.rs | "a batch did not apply | RocksDB errors and StateTx::fail reasons, which callers keep node-named (StateTx::fail docs)
@@ -25,12 +29,14 @@ crates/node/src/lib.rs | "segment sweep failed" | RocksDB/io errors of the segme
 crates/node/src/lib.rs | "component cache sweep failed" | io errors under the node's compile cache
 crates/node/src/lib.rs | "restore point sweep failed" | io errors under the node's restore-point directory
 crates/node/src/lib.rs | "backup failed" | io/RocksDB errors writing the node's own backup
+crates/node/src/api/ops.rs | "a backup the operator asked for failed" | the same errors, naming the group by its id
 crates/node/src/lib.rs | "recovery disk write failed" | io errors writing the recovery disk
 crates/node/src/node/segments.rs | "the stored segments could not be listed" | io errors of the segment store
 crates/node/src/node/segments.rs | "segment not deleted" | io errors of the segment store; the segment is named by its hash
 crates/node/src/node/component/files.rs | "file bytes not deleted" | io errors of the segment store; the segment is named by its hash
 crates/node/src/node.rs | "blob not deleted" | io errors of the blob store; the blob is named by its hash
 crates/node/src/node/restore_points.rs | "could not drop a restore point" | io errors; the file name is the node's (app id and index)
+crates/node/src/node/difference.rs | "the differences between replicas could not be stored: | RocksDB errors: paths and errno; the row holds node ids, indexes and digests
 crates/node/src/rollback.rs | "rollback checkpoint failed: {e:#}" | mero-kms's counter API, an attested node service; its errors carry epochs and marks
 crates/node/src/rollback.rs | "--accept-rollback: starting on a store mero-kms had seen newer ({why})" | the node's own rollback verdict: epochs and marks
 
@@ -42,9 +48,14 @@ crates/node/src/node/peers.rs | "could not attest a session issuer" | quote veri
 crates/node/src/node.rs | "{why}" | `why` is one of two literals; the error is attestation/transport to a registered node address
 crates/node/src/node.rs | "a registered node could not join yet" | openraft membership errors: node ids and addresses
 crates/node/src/node.rs | "could not promote learners to system voters yet" | openraft membership errors: node ids
-crates/node/src/node.rs | "the cluster was not founded again from its backups" | the operator's own backup files: paths, formats, io
+crates/node/src/node.rs | "the cluster is not founded yet" | the operator's own flags and backup files: paths, formats, io
 crates/node/src/node.rs | "could not start app group" | RocksDB/openraft errors opening the group; ids and paths
+crates/node/src/node.rs | "could not start a kept app group" | RocksDB/openraft errors opening the group; ids and paths
+crates/node/src/node.rs | "an app group stays: that it was left is not recorded" | RocksDB errors writing the node's own row
+crates/node/src/api/ops.rs | "a replaced move's new nodes stay learners" | openraft membership errors: node ids and addresses
 crates/node/src/node.rs | "system write timed out" | `why` is built from node ids and log indexes (Node::system_write)
+crates/node/src/node.rs | "a voter change of the leader before is not finished yet" | a membership change's WriteError: node ids and addresses, fixed texts, openraft errors
+crates/node/src/node.rs | "a removed node still counts in a group: its removal waits" | StillMember: fixed texts and node ids, or a membership change's WriteError
 crates/node/src/node/cluster_version.rs | "could not log the cluster version a proposal needs" | a system proposal's error: versions and the node's own refusals
 crates/node/src/node/cluster_version.rs | "could not raise the cluster version yet" | a system proposal's error: versions and the node's own refusals
 

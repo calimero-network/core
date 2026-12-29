@@ -29,6 +29,7 @@ pub mod codes;
 mod compute;
 pub mod connection_caps;
 mod deployments;
+mod differences;
 pub mod effects;
 mod fleet;
 mod id_lengths;
@@ -54,7 +55,7 @@ pub use approvals::{
     egress_args, managed_package_args, ApprovedReleases, Deadlines, EgressSet, ManagedPackages,
     OutboundApproved, VersionDeadline,
 };
-pub use apps::Apps;
+pub use apps::{Apps, CHANGED_WHILE_MOVING, MOVE_ENDED, MOVE_REPLACED, MOVE_WAITS};
 pub use byte_caps::ByteCaps;
 pub use compute::Compute;
 pub use deployments::DeploymentTables;
@@ -74,20 +75,28 @@ pub use deployments::{
 pub use deployments::{
     instance_cap_args, InstanceCap, InstanceCapSet, InstanceReservation, INSTANCE_RESERVATION_SECS,
 };
+pub use differences::{
+    difference_args, DifferenceRecord, Sighting, DIFFERENCE_CHANGED, MAX_DIFFERING_NODES,
+    MAX_SIGHTINGS, STILL_IN_GROUP,
+};
 pub use fleet::{Fleet, PriceTable};
 pub use orgs::tenant_marks_lag;
 pub use orgs::Orgs;
 pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
+    AN_APP_MOVES,
 };
 pub use packages::Packages;
-pub use packages::{AppNames, PublisherBound, Uninstalled, HOST_LABEL_CHARS, MAX_APP_NAMES};
+pub use packages::{
+    AppNames, PublisherBound, Uninstalled, HANDOVER_NEEDS_APPROVE_RELEASES, HOST_LABEL_CHARS,
+    MAX_APP_NAMES,
+};
 pub use prejudge::{prejudge, refused_without_role};
 pub use recovery::Recovery;
 pub use recovery::{RecoveryFinished, RecoveryStarted};
 pub use sessions::{
-    RefreshRows, RevokedAtRows, Rotated, RotatedRows, Sessions, SessionsRevoked,
-    MAX_ROTATED_PER_SESSION, REVOKED_SESSION_KEEP_SECS,
+    moved_mark, RefreshRows, RevokedAtRows, Rotated, RotatedRows, Sessions, SessionsRevoked,
+    MAX_ROTATED_PER_SESSION, REFRESH_EXCHANGED, REVOKED_SESSION_KEEP_SECS,
 };
 
 /// What `ScopeApps` answers: the organization's mode after, and each package's app team.
@@ -273,6 +282,21 @@ pub struct OrgQuotas {
     pub max_file_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_orgs: Option<u32>,
+}
+
+/// Which write of a replica move a `SetReplicas` is
+/// ([Replica moves](https://calimero-network.github.io/core/protocol/replication/#replica-moves)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MoveStep {
+    /// Records the old and new nodes together and the move ([`AppRecord::moving`]), on the record
+    /// its writer read; spends the signature, which only this move can use from then on.
+    Begin {
+        org: OrgId, // a move to another organization can carry an older epoch there
+        epoch: u64, // [`AppRecord::replicas_epoch`]
+    },
+    /// Records the target; refused once another move or a restore took this one's place.
+    Finish,
 }
 
 /// The runs, fuel and file bytes `payer` may hold: its override, else the cluster's.
@@ -461,6 +485,9 @@ pub const APPROVAL_PENDING: Rejection =
 /// Who an update that applied on its own names as its actor (`UpgradeApp::auto`): its
 /// app's update policy, never an account (no account id has this shape).
 pub const AUTO_UPDATE: &str = "policy:auto-update";
+/// The `code` of a failure noted for an update on its own whose app runs the release already, with
+/// no undo left to record it with; its `group` is the app's then.
+pub const NO_UNDO_LEFT: &str = "NO_UNDO_LEFT";
 /// The apply error for an update proposed to apply on its own that the app's policy does
 /// not let through: no `noDestinations` policy, a class other than green, a unit with a
 /// destination before or after, an older release, a unit's member alone, or another
@@ -494,10 +521,21 @@ pub const UNDO_STALE: Rejection = Rejection::new(
     RejectionKind::UndoStale,
     "UNDO_STALE: the app no longer runs the release its last upgrade moved it to",
 );
+/// The apply error for an upgrade that ran on, or took its restore point of, a group the app is
+/// no longer in, or one a restore still fills: an undo or a restore gave it that one meanwhile.
+pub const UPGRADED_GROUP_GONE: Rejection = Rejection::new(
+    RejectionKind::UpgradedGroupGone,
+    "an undo or a restore moved the app to a new group while it was upgraded: nothing was recorded",
+);
 /// The apply error for an undo whose apps or new groups are not those its instance's
 /// restore points name (the instance and the members its unit's upgrade moved).
 pub const UNDO_NOT_AS_NAMED: Rejection =
     Rejection::new(RejectionKind::UndoNotAsNamed, "UNDO_NOT_AS_NAMED: an undo reverts the instance and the members its upgrade moved, each seeded by the node that holds its restore point");
+/// The apply error for a restore or an undo whose app is in another group than its seed read.
+pub const APP_GROUP_CHANGED: Rejection = Rejection::new(
+    RejectionKind::AppGroupChanged,
+    "APP_GROUP_CHANGED: the app was restored or undone meanwhile, so nothing was changed; try again",
+);
 /// The apply error for an undo to a release that is no longer installed (a bundle another
 /// release ships may remain, but the release itself and its frontend are gone).
 pub const UNDO_RELEASE_GONE: Rejection = Rejection::new(
@@ -807,6 +845,38 @@ pub struct PackageVersion {
 }
 
 impl PackageVersion {
+    /// Its metadata as [`PackageRecord::tenant_view`] keeps it.
+    pub(crate) fn tenant_metadata(&self) -> Value {
+        let name = self.metadata.get("name");
+        name.map_or(Value::Null, |name| json!({ "name": name }))
+    }
+
+    /// Take in the same `release` installed again: who installed it, for which organizations,
+    /// and what this record had not kept yet.
+    pub(crate) fn install_again(&mut self, release: Self) {
+        if !self.installed_by_any(&release.installed_by) {
+            let _new = self.installers.insert(release.installed_by);
+        }
+        for (name, u) in release.uses {
+            let kept = self.uses.entry(name).or_insert_with(|| u.clone());
+            if kept.methods.is_none() {
+                kept.methods = u.methods;
+            }
+        }
+        if self.instance_org.is_none() && release.instance_org.is_some() {
+            self.instance_org = release.instance_org;
+        }
+        if self.guests.is_none() && release.guests.is_some() {
+            self.guests = release.guests;
+        }
+        // The registry serving it to anyone makes it public; nothing makes it private again,
+        // and a private install leaves a record from before as it is.
+        if release.visibility == Some(Visibility::Public) {
+            self.visibility = release.visibility;
+        }
+        self.orgs.extend(release.orgs);
+    }
+
     /// Service name -> the bundle an app of this release runs: the app component, or the
     /// compute component when that is all the release has.
     #[must_use]
@@ -873,6 +943,31 @@ impl PackageVersion {
 }
 
 impl PackageRecord {
+    /// A package `owner` installs the first release of, signed by `signer_id`: none recorded yet.
+    pub(crate) fn new(name: String, signer_id: String, owner: AccountId) -> Self {
+        Self {
+            name,
+            signer_id,
+            previous_signers: Vec::new(),
+            governing_org: None,
+            handovers: 0,
+            version_signers: BTreeMap::new(),
+            owner,
+            versions: BTreeMap::new(),
+        }
+    }
+
+    /// What an organization's group keeps of it: each release's display metadata but its name (a
+    /// new app team takes it) stays in root, which serves it.
+    #[must_use]
+    pub fn tenant_view(&self) -> Self {
+        let mut view = self.clone();
+        for v in view.versions.values_mut() {
+            v.metadata = v.tenant_metadata();
+        }
+        view
+    }
+
     /// Whether a handover left its mark: a count, earlier keys or per-version signers.
     #[must_use]
     pub fn has_handover_state(&self) -> bool {
@@ -880,6 +975,22 @@ impl PackageRecord {
             || !self.previous_signers.is_empty()
             || !self.version_signers.is_empty()
             || self.governing_org.is_some()
+    }
+
+    /// Hand it to the signing key `to`: every release here keeps the key that signed it.
+    pub(crate) fn hand_over(&mut self, to: String) {
+        self.handovers = self.generation() + 1;
+        let from = std::mem::replace(&mut self.signer_id, to);
+        for version in self.versions.keys() {
+            let _kept = self
+                .version_signers
+                .entry(version.clone())
+                .or_insert_with(|| from.clone());
+        }
+        self.previous_signers.push(from);
+        if self.previous_signers.len() > packages::MAX_PREVIOUS_SIGNERS {
+            let _oldest = self.previous_signers.remove(0);
+        }
     }
 
     /// The generation the next handover signs: never below the keys kept, never lowered.
@@ -972,9 +1083,11 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
 /// app keeps the founders among its replicas and is filled up to `replicas`
 /// from them, and every app waits for its own backup
 /// ([`crate::types::PendingRestore::AWAITING_BACKUP`]): its group is hosted
-/// nowhere until the operator restores it. Accounts, organizations, teams,
+/// nowhere until the operator restores it. `founding_id`, newly drawn, tells its logs from those of
+/// the cluster backed up. Accounts, organizations, teams,
 /// packages, governance and the operator key are kept as they were.
-pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
+pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize, founding_id: String) {
+    *s.founding_id = Some(founding_id);
     let new: BTreeSet<u64> = founders.iter().map(|n| n.id).collect();
     let gone: Vec<u64> = s
         .replica_nodes()
@@ -988,6 +1101,7 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
     }
     for node in founders {
         let _was = s.fleet.removed_nodes.remove(&node.id);
+        let _undrained = s.fleet.draining_nodes.remove(&node.id);
         *s.fleet.node_epoch.entry(node.id).or_default() += 1;
         let _prev = s.fleet.nodes.insert(node.id, node.clone());
     }
@@ -1009,6 +1123,7 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
                 app.replicas.push(*id);
             }
         }
+        app.moving = None;
         app.restore = Some(crate::types::PendingRestore::AWAITING_BACKUP);
     }
 }
@@ -1016,7 +1131,7 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
 /// Fold a session group's sessions into root's state `root`, for a system
 /// backup or recovery file that holds the cluster's sessions whole: a cluster
 /// founded again from it starts with empty session groups, and each session
-/// moves back into its group on its first refresh (`PutSession`). A session the
+/// moves back into its group on its first refresh (`MoveSession`). A session the
 /// group holds replaces root's copy (root keeps the one a sign-up opened, whose
 /// token the group may have exchanged since), and one it revoked stays revoked.
 pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
@@ -1169,6 +1284,12 @@ pub struct SystemState {
     /// Left out when `None`, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::none")]
     pub cluster_version: Tracked<Option<String>>,
+    /// What tells this founding of the cluster from its others, drawn as it was founded again
+    /// from a backup or recovery files ([`refound`]); `None` in a cluster never founded again.
+    /// Read from [`cluster_version::Feature::ProvenHistory`] on. Left out when `None`, so state
+    /// from before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub founding_id: Tracked<Option<String>>,
     /// The deployments area's tables ([`DeploymentTables`]): deployers, the cluster owner, deployments, their secrets and the operator's secrets. Flattened: the state reads and writes
     /// as it did when they were its own.
     #[serde(flatten)]
@@ -1316,7 +1437,8 @@ macro_rules! small_fields {
             root_through,
             governance,
             proofs_forgotten_through,
-            cluster_version
+            cluster_version,
+            founding_id
         )
     };
 }
@@ -3004,6 +3126,12 @@ impl SystemState {
     fn remove_app(&mut self, app_id: &str) {
         self.set_app_file_bytes(app_id, 0);
         let _gone = self.apps.records.remove(app_id);
+        // Root would hand an app deleted here to where it went once, not delete it.
+        if self.cluster_brings(cluster_version::Feature::WaitingMoves) {
+            let _note = self.apps.moved_out.remove(app_id);
+        }
+        self.apps.differences.retain(|_, r| r.app != app_id);
+        let _left = self.apps.earlier_groups.remove(app_id);
         self.forget_app_origins(app_id);
         self.forget_operator_grants(&Grantee::App(app_id.to_owned()));
         // A grant from or to the app goes with it. The accounts and apps that name it are
@@ -3605,7 +3733,8 @@ impl SystemState {
     /// caller resolved from their own shards (their tenant groups) and passed in
     /// — over this (root) state. Release visibility reads an organization's
     /// membership, which lives in its tenant group once the control plane is
-    /// sharded, so the node fans those organizations out and passes them here
+    /// sharded, so the node fans those organizations out and passes them here.
+    /// Who acts for an organization is judged by [`Self::org_judged`] instead
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     fn org_for<'a>(&'a self, org: &str, extra: &'a BTreeMap<OrgId, Org>) -> Option<&'a Org> {
         extra.get(org).or_else(|| self.orgs.records.get(org))
@@ -3971,9 +4100,7 @@ impl SystemState {
         app: &AppRecord,
         (package, signer): (&str, &str),
     ) -> Option<&crate::types::OutboundApproval> {
-        if self.governance().outbound == Authority::Operator
-            || self.operator_manages(package, signer)
-        {
+        if self.operator_approves_outbound(package, signer) {
             return self.approvals.operator_outbound.get(signer);
         }
         self.orgs
@@ -3981,6 +4108,13 @@ impl SystemState {
             .get(&app.org)?
             .outbound_approvals
             .get(signer)
+    }
+
+    /// Whether the operator's approval, not an organization's, lets apps of `package` signed by
+    /// `signer` call out.
+    #[must_use]
+    pub fn operator_approves_outbound(&self, package: &str, signer: &str) -> bool {
+        self.governance().outbound == Authority::Operator || self.operator_manages(package, signer)
     }
 
     /// Whether the operator manages `package` signed by `signer`
@@ -4181,8 +4315,8 @@ impl SystemState {
     /// the run's version or a newer one.
     ///
     /// # Errors
-    /// Why it may not: [`NOT_IN_RUN`], [`RUN_MOVED_APP`],
-    /// [`RUN_OTHER_PACKAGE`] or [`RUN_OLDER_RELEASE`].
+    /// Why it may not: [`NOT_IN_RUN`], [`RUN_MOVED_APP`], [`RUN_OTHER_PACKAGE`],
+    /// [`RUN_OLDER_RELEASE`] or, where nothing else is against it, [`RUN_UNDONE`].
     pub fn run_may_move(
         &self,
         r: &crate::types::UpgradeRun,
@@ -4201,7 +4335,24 @@ impl SystemState {
         if compare_versions(version, &at.version) == std::cmp::Ordering::Less {
             return Err(RUN_OLDER_RELEASE);
         }
+        // Last: an entry whose code runs already passes it alone.
+        if self.undone_since(Some(&r.run_id), app) {
+            return Err(RUN_UNDONE);
+        }
         Ok(())
+    }
+
+    /// Whether an undo took `app` back since run `run` began, or in the same second: the run then
+    /// moves it no more. Only from `Feature::WholeUndos` on.
+    #[must_use]
+    pub fn undone_since(&self, run: Option<&str>, app: &AppRecord) -> bool {
+        let undo = app.last_upgrade.as_ref().and_then(|u| u.last_undo());
+        let (Some(undo), Some(run)) = (undo, run) else {
+            return false;
+        };
+        let mut orgs = self.orgs.records.values();
+        self.cluster_brings(cluster_version::Feature::WholeUndos)
+            && (orgs.find_map(|o| o.upgrade_runs.get(run))).is_some_and(|r| undo.at >= r.started_at)
     }
 
     /// The rules this cluster was deployed with.
@@ -4240,7 +4391,7 @@ impl SystemState {
         }
         self.deployments.deployers.iter().any(|(key, g)| {
             g.live(now)
-                && matches!(Deployer::from_key(key), Some(Deployer::Org(o)) if self.manages_apps(self.org_for(&o, extra), account, None))
+                && matches!(Deployer::from_key(key), Some(Deployer::Org(o)) if self.manages_apps(self.org_judged(&o, extra.get(&o)), account, None))
         })
     }
 
@@ -4337,7 +4488,7 @@ impl SystemState {
     ) -> bool {
         match owner {
             Deployer::Account(a) => a == account,
-            Deployer::Org(o) => self.manages_apps(self.org_for(o, extra), account, None),
+            Deployer::Org(o) => self.manages_apps(self.org_judged(o, extra.get(o)), account, None),
         }
     }
 
@@ -4412,7 +4563,7 @@ impl SystemState {
     ) -> bool {
         match owner {
             Deployer::Account(a) => a == actor,
-            Deployer::Org(o) => self.is_org_admin(self.org_for(o, extra), actor),
+            Deployer::Org(o) => self.is_org_admin(self.org_judged(o, extra.get(o)), actor),
         }
     }
 
@@ -5062,17 +5213,18 @@ impl SystemState {
             .or_else(|| self.lineage_shipping(lineage, &app.bundle, app.compute_bundle.as_deref()))
     }
 
-    /// What the operator signs for a restore of `app_id`: the backup, and for a pinned instance
-    /// the bundle and compute part it will run too, judged where it applies.
+    /// What the operator signs for a restore of `app_id`: the backup, for a pinned instance
+    /// the bundle and compute part it will run too, judged where it applies, and that the
+    /// backup's secret values are used, only where they are.
     #[must_use]
     pub fn restore_args(
         &self,
         app_id: &str,
         source: &crate::types::RestoreSource,
-        bundle: &str,
-        compute: Option<&str>,
+        (bundle, compute): (&str, Option<&str>),
+        use_backup_secrets: bool,
     ) -> Value {
-        if self
+        let mut args = if self
             .apps
             .records
             .get(app_id)
@@ -5082,7 +5234,11 @@ impl SystemState {
                 "computeBundle": compute })
         } else {
             json!({ "backup": source.name, "sha256": source.sha256 })
+        };
+        if use_backup_secrets {
+            args["useBackupSecrets"] = json!(true);
         }
+        args
     }
 
     /// Whether `lineage`'s package is installed here, signed by its signer.
@@ -5223,6 +5379,19 @@ impl SystemState {
             .is_some_and(|v| compare_versions(v, feature.since()) != std::cmp::Ordering::Less)
     }
 
+    /// Whether a member whose row on an open team is read-only may not make it a member's.
+    #[must_use]
+    pub fn readers_stay(&self) -> bool {
+        self.cluster_brings(cluster_version::Feature::WaitingMoves)
+    }
+
+    /// Whether `group` is a session group, or the tenant group of an organization that exists.
+    #[must_use]
+    pub(crate) fn is_family_group(&self, group: u64) -> bool {
+        shard::is_session_group(group)
+            || (shard::is_tenant_group(group) && self.tenant_groups.values().any(|g| *g == group))
+    }
+
     /// Whether `app` takes guests: the release it runs allows them (`guests: allowed` in
     /// its signed manifest, recorded on the release; a release recorded without it, a raw
     /// bundle, or none, does not) and its organization does not turn them off
@@ -5296,27 +5465,6 @@ impl SystemState {
             .records
             .values()
             .find_map(|a| a.access.link(link_key).map(|l| (a, l)))
-    }
-
-    /// The public link under `link_key`, with its instance, while it admits visitors at
-    /// `now`: its instance holds it, it has not expired and the instance's organization
-    /// allows them
-    /// ([`crate::types::Org::allow_public_links`]).
-    #[must_use]
-    pub fn public_link_admits(
-        &self,
-        link_key: &str,
-        now: u64,
-    ) -> Option<(&AppRecord, &crate::types::LinkGrant)> {
-        let (app, link) = self.public_link(link_key)?;
-        if link.expires_at.is_some_and(|at| at <= now) {
-            return None;
-        }
-        self.orgs
-            .records
-            .get(&app.org)
-            .is_some_and(|o| o.allow_public_links)
-            .then_some((app, link))
     }
 
     /// Whether `actor` may change `app`'s grants (who it names, its invites): whoever may
@@ -5440,11 +5588,18 @@ impl SystemState {
     /// a backup opens every app's state, as new code reads it), and an account
     /// its own.
     #[must_use]
-    pub fn may_set_backup_key(&self, holder: &BackupHolder, actor: &str) -> bool {
+    pub fn may_set_backup_key(
+        &self,
+        holder: &BackupHolder,
+        actor: &str,
+        standing: Option<&Org>,
+    ) -> bool {
         let by_operator = self.governance().app_upgrades == Authority::Operator;
         match holder {
             BackupHolder::Operator => by_operator && actor == OPERATOR,
-            BackupHolder::Org(org) => !by_operator && self.approves_upgrades(org, actor),
+            BackupHolder::Org(org) => {
+                !by_operator && self.approves_upgrades_at(self.org_judged(org, standing), actor)
+            }
             BackupHolder::Account(account) => {
                 !by_operator && actor == account && self.accounts.records.contains_key(account)
             }
@@ -5609,16 +5764,25 @@ impl SystemState {
     /// group at propose) when it is this organization's, else this state's own
     /// copy, when no standing is carried. A standing of another
     /// organization is never used, nor any standing on the organization's own tenant
-    /// group, whose record is newer than one read at propose.
+    /// group, whose record is newer than one read at propose, nor, once the cluster version
+    /// brings `CarriedStandings`, one of an organization a joint account owns here.
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>)
     #[must_use]
     pub fn org_judged<'a>(&'a self, org: &str, standing: Option<&'a Org>) -> Option<&'a Org> {
-        if self.own_org.as_deref() == Some(org) {
-            return self.orgs.records.get(org);
+        let own = self.orgs.records.get(org);
+        if self.own_org.as_deref() == Some(org)
+            || (self.cluster_brings(cluster_version::Feature::CarriedStandings)
+                && self.joint_owns(own))
+        {
+            return own;
         }
-        standing
-            .filter(|o| o.org_id == org)
-            .or_else(|| self.orgs.records.get(org))
+        standing.filter(|o| o.org_id == org).or(own)
+    }
+
+    /// Whether `standing` is of an organization deleted since it was read. Apart from
+    /// [`Self::org_judged`], whose answer older entries replay on.
+    pub(crate) fn outlived(&self, org: &str, standing: Option<&Org>) -> bool {
+        standing.is_some() && !self.orgs.records.contains_key(org)
     }
 
     /// Organization `org` as a command that carries a copy of it (`carried`, read from its tenant
@@ -5779,6 +5943,7 @@ fn set_team_row(
     role: TeamRole,
     capabilities: Option<u32>,
     actor: &str,
+    readers_stay: bool, // `SystemState::readers_stay`
 ) -> Result<(), Rejection> {
     use crate::types::caps;
 
@@ -5789,7 +5954,11 @@ fn set_team_row(
     let joins_self = actor == account
         && role == TeamRole::Member
         && t.join == TeamJoin::Everyone
-        && o.in_team(actor, team);
+        && if readers_stay {
+            o.writes_team(actor, team)
+        } else {
+            o.in_team(actor, team)
+        };
     let manages = o.manages_team(actor, team)
         || (role != TeamRole::Lead && o.may(actor, Some(team), caps::MANAGE_MEMBERS));
     if !joins_self && !manages {
@@ -5871,12 +6040,21 @@ pub fn judge_team_rows(
     account: &str,
     rows: &[TeamRow],
     actor: &str,
+    readers_stay: bool, // `SystemState::readers_stay`
 ) -> Result<(), Rejection> {
     check_team_batch(rows.iter().map(|r| r.team.as_str()))?;
     let mut next = o.clone();
     for row in rows {
         let role = row.role.unwrap_or(TeamRole::Member);
-        set_team_row(&mut next, &row.team, account, role, row.capabilities, actor)?;
+        set_team_row(
+            &mut next,
+            &row.team,
+            account,
+            role,
+            row.capabilities,
+            actor,
+            readers_stay,
+        )?;
     }
     Ok(())
 }
@@ -6092,10 +6270,31 @@ impl SystemState {
     /// whose release is not known yet, which may not.
     #[must_use]
     pub fn release_may_hold(&self, app: &AppRecord, release: Option<&str>) -> bool {
-        match self.approved_releases(app) {
-            None => true,
-            Some(set) => release.is_some_and(|r| set.contains(r)),
-        }
+        self.release_may_hold_in(app, release, self.orgs.records.get(&app.org))
+    }
+
+    /// [`Self::release_may_hold`] with the app's organization `org` as its shard holds it. A
+    /// publisher that approves for it and is another organization is read here.
+    #[must_use]
+    pub fn release_may_hold_in(
+        &self,
+        app: &AppRecord,
+        release: Option<&str>,
+        org: Option<&Org>,
+    ) -> bool {
+        let publisher = self.publisher_of(self.governing_release(app));
+        let governance = self.governance().releases;
+        let approver = match publisher {
+            Some(p) if governance == Authority::Owner => p,
+            _ => &app.org,
+        };
+        let approved = if governance != Authority::Operator && *approver == app.org {
+            org.map(|o| &o.approved_releases)
+                .filter(|set| !set.is_empty())
+        } else {
+            self.approved_for(approver)
+        };
+        approved.is_none_or(|set| release.is_some_and(|r| set.contains(r)))
     }
 
     /// Whether a node on `release` may be given the cluster key, which opens
@@ -6135,10 +6334,19 @@ impl SystemState {
     }
 
     /// Forget revocations no token can outlive, exchanged refresh tokens past their expiry
-    /// ([`Sessions::prune`]) and, once proofs expire, the expired proofs.
+    /// ([`Sessions::prune`]), some expired live ones and, once proofs expire, the expired proofs.
     pub(super) fn prune_sessions(&mut self, now: u64) {
         self.sessions.prune(now);
+        self.forget_expired_sign_ins(now);
         self.forget_expired_proofs(now);
+    }
+
+    /// Forget some expired live tokens ([`Sessions::forget_expired`]), once the cluster version
+    /// brings it.
+    fn forget_expired_sign_ins(&mut self, now: u64) {
+        if self.cluster_brings(cluster_version::Feature::ExpiredSignIns) {
+            self.sessions.forget_expired(now);
+        }
     }
 
     /// Forget the proofs whose session expired by `now` (an entry's own time):
@@ -6658,7 +6866,7 @@ impl SystemCmd {
             Self::UndoUpgrade { .. } => Area::Updates,
             Self::TransferApp { .. } | Self::SpendJointExport { .. } => Area::Apps,
             Self::MoveApp { .. } => Area::Apps,
-            Self::ReleaseApp { .. } => Area::Apps,
+            Self::ReleaseApp { .. } | Self::KeepApp { .. } | Self::LandApp { .. } => Area::Apps,
             Self::SetDelegation { .. } => Area::Apps,
             Self::LinkApp { .. } => Area::Apps,
             Self::SetEmbedSites { .. } => Area::Apps,
@@ -6667,6 +6875,9 @@ impl SystemCmd {
             Self::AcquireRun { .. } => Area::Compute,
             Self::ReleaseRun { .. } => Area::Compute,
             Self::SetReplicas { .. } => Area::Apps,
+            Self::ReportDifference { .. }
+            | Self::NoteAgreement { .. }
+            | Self::DecideDifference { .. } => Area::Apps,
             Self::RestoreApp { .. } => Area::Apps,
             Self::FinishRestore { .. } => Area::Apps,
             Self::SetAccess { .. } => Area::Apps,
@@ -6675,7 +6886,9 @@ impl SystemCmd {
             Self::RemovePasskey { .. } => Area::Accounts,
             Self::RevokeAllSessions { .. } => Area::Sessions,
             Self::RefreshReused { .. } => Area::Sessions,
-            Self::PutSession { .. } | Self::RevokeShardSessions { .. } => Area::Sessions,
+            Self::PutSession { .. }
+            | Self::MoveSession { .. }
+            | Self::RevokeShardSessions { .. } => Area::Sessions,
             Self::NoteSignIn { .. } => Area::Accounts,
             Self::SetSignCount { .. } => Area::Accounts,
             Self::CreateApiKey { .. } => Area::Accounts,
@@ -6842,6 +7055,7 @@ impl SystemCmd {
             | Self::OpenAppSession { record, .. }
             | Self::PutSession { record, .. } => Some(shard::session_shard(&record.session)),
             Self::RevokeSession { session, .. }
+            | Self::MoveSession { session, .. }
             | Self::RefreshReused {
                 session: Some(session),
                 ..
@@ -6961,6 +7175,12 @@ impl SystemCmd {
                 source: Some(_),
                 ..
             } => Scope::Org(to_org.clone()),
+            // By the source it names: root may name the target already.
+            Self::ReleaseApp {
+                judged: Some(judged),
+                ..
+            } => Scope::Org(judged.app.org.clone()),
+            Self::KeepApp { org, .. } | Self::LandApp { org, .. } => Scope::Org(org.clone()),
             Self::ReleaseApp { app_id, .. } => Scope::OfApp(app_id.clone()),
             // An instance's invites and links live with the instance.
             Self::CreateAppInvite { invite, .. } => Scope::OfApp(invite.app.clone()),
@@ -7196,6 +7416,8 @@ pub const NOT_AN_UPGRADE_APPROVER: &str =
 pub const NOT_IN_RUN: &str = "the upgrade is not one its run names";
 /// An `UpgradeApp { run }` for an app the run already moved or failed.
 pub const RUN_MOVED_APP: &str = "the run has upgraded this app already";
+/// An `UpgradeApp { run }` for an app an undo took back since the run began.
+pub const RUN_UNDONE: &str = "an undo took the app back since the run began";
 /// An `UpgradeApp { run }` for an app that no longer runs the run's package.
 pub const RUN_OTHER_PACKAGE: &str = "the app no longer runs the run's package";
 /// An `UpgradeApp { run }` that would move an app to an older release.
@@ -7275,6 +7497,46 @@ pub struct MovePayer {
     pub app_file_bytes: BTreeMap<AppId, u64>,
     pub payer_file_bytes: BTreeMap<String, u64>,
     pub compute: BTreeMap<AppId, BTreeMap<String, RunSlot>>,
+}
+
+/// What the target judged a move of an app to another organization on: the source lets go only
+/// of this ([`SystemCmd::ReleaseApp`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JudgedMove {
+    pub app: AppRecord,                     // as the source held it
+    pub reached: Vec<(AccountId, OrgRole)>, // who is brought along, at their role in the source
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub read_only: BTreeSet<AccountId>, // who of them only reads it
+    pub owner_reached: bool,                // whether its owner reached it
+    pub nonce: String,                      // the move's id
+}
+
+/// Where an app that left an organization went ([`SystemCmd::ReleaseApp`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MovedOut {
+    To(OrgId),                       // to a target that held it already
+    By { to: OrgId, nonce: String }, // to one where the move `nonce` waited
+}
+
+impl MovedOut {
+    #[must_use]
+    pub fn to(&self) -> &OrgId {
+        match self {
+            Self::To(to) | Self::By { to, .. } => to,
+        }
+    }
+}
+
+/// A move into this organization its source has not let go of, or that did not land yet: no app,
+/// member or team of the organization, and no reader's to see.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingMove {
+    pub to: OrgId, // this organization
+    pub judged: JudgedMove,
+    pub actor: AccountId,
 }
 
 /// What a person consents to when setting an update policy
@@ -7409,6 +7671,11 @@ pub enum SystemCmd {
     /// Out of the directory; refused while an app keeps a replica on it.
     RemoveNode {
         id: u64,
+        /// [`Fleet::version`] as the leader read it when it found no node struck earlier among
+        /// the system group's voters: refused once the fleet changed since. `None` below
+        /// [`cluster_version::Feature::RepeatedRemovals`], and for a node struck already.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fleet_version: Option<u64>,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
@@ -7527,6 +7794,12 @@ pub enum SystemCmd {
         /// after it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restore_point: Option<crate::types::TakenRestorePoint>,
+        /// The app's group that runs `bundle` now: refused once the app is in another one
+        /// ([`UPGRADED_GROUP_GONE`]). Only from [`cluster_version::Feature::WholeUndos`] on. A node
+        /// that does not know yet that it is active leaves it out, and its entry is recorded though
+        /// the app's present group may not run `bundle`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<u64>,
     },
     /// Set the update policy of an organization (`app` absent) or of one of its apps, or
     /// drop it (`policy` absent: an app then follows its organization's, an organization
@@ -7600,6 +7873,14 @@ pub enum SystemCmd {
         actor: AccountId,
         /// When (Unix seconds), from the proposing node's clock.
         at: u64,
+        /// The actor chose the restore points' secret values over the apps' present ones
+        /// ([`SystemState::undo_args`] says so).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        use_backup_secrets: bool,
+        /// The group each app leaves, refused where it is in another one by then. Only from
+        /// `Feature::PresentSecrets` on.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        left: BTreeMap<AppId, crate::types::LeftGroup>,
         #[serde(default)]
         consent: Value,
         /// The actor's standing in the organization (`Org::standing_of`),
@@ -7670,6 +7951,10 @@ pub enum SystemCmd {
         /// of the target's apps.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payer: Option<Box<MovePayer>>,
+        /// The move is judged here and waits ([`WaitingMove`]) until [`Self::LandApp`]; answers
+        /// the [`JudgedMove`]. Always from [`cluster_version::Feature::WaitingMoves`] on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        waits: bool,
     },
     /// The second half of a `MoveApp`: the source
     /// organization's tenant group lets app `app_id` go to `to_org`, once the
@@ -7686,6 +7971,27 @@ pub enum SystemCmd {
         consent: Value,
         #[serde(default)]
         bring_members: bool,
+        /// What the target judged: refused unless the app's record is this one still and
+        /// exactly those named reach it, at that role. Absent where the target took the app already.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        judged: Option<Box<JudgedMove>>,
+    },
+    /// Settles a move out of `org` that its own request did not end: where the app is still
+    /// here its record changes, so no release judged before applies after. Answers `released`,
+    /// whether `org` let it go by the move `nonce`. Written by the node, on `org`'s tenant group.
+    KeepApp {
+        org: OrgId,
+        app_id: AppId,
+        nonce: String,
+    },
+    /// Ends the move `nonce` waiting in `org`: the app, its people and its team rows arrive
+    /// where the source `released` it, else nothing of it stays. The source has let go, so
+    /// nothing is judged again. Written by the node, on `org`'s tenant group.
+    LandApp {
+        org: OrgId,
+        app_id: AppId,
+        nonce: String,
+        released: bool,
     },
     DeleteApp {
         app_id: AppId,
@@ -7725,10 +8031,70 @@ pub enum SystemCmd {
     },
     /// The operator moves an app (`<app> / __set_replicas / { replicas }`,
     /// the sorted target): one signature covers the move's two writes
-    /// ([`authorize`]).
+    /// ([`MoveStep`], [`authorize`]).
     SetReplicas {
         app_id: AppId,
         replicas: Vec<u64>,
+        /// Which of the move's writes this is; `None` below [`cluster_version::Feature::ReplicaMoveSteps`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<MoveStep>,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// Node `by` reports that replicas of an app had different states at one log index
+    /// ([`DifferenceRecord`]). Taken from a peer only where that is `by`.
+    ReportDifference {
+        app_id: AppId,
+        /// The app's group they are in, also one it left since.
+        group: u64,
+        index: u64,
+        /// `calimero_log::DIGEST_VERSION` of the digests.
+        version: u32,
+        /// Each node's state digest there, hex.
+        digests: BTreeMap<u64, String>,
+        /// More differences than these were seen and could not be kept until reported.
+        #[serde(default)]
+        more: bool,
+        /// [`SystemState::founding_id`] of the logs it was seen in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        founding: Option<String>,
+        /// [`Sighting::agreed`], as far as the reporter knows.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        agreed: BTreeMap<u64, u64>,
+        /// The node that writes it to the log, where its own digest is as the report says: a node
+        /// that takes it from a peer sets it anew.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed: Option<u64>,
+        by: u64,
+        at: u64,
+    },
+    /// Node `by`, which leads `group`, had the same state at `index` as `nodes`: a later difference
+    /// of one that differed before is a new one ([`DifferenceRecord::agree`]).
+    NoteAgreement {
+        group: u64,
+        index: u64,
+        nodes: BTreeSet<u64>,
+        by: u64,
+    },
+    /// The operator decides on what one sighting of a difference shows, or without `right` that no
+    /// replica of a group the app left was right, or signs off that a record was `full`
+    /// (`<app> / __digest_difference / { group, index, seen, right }`, [`difference_args`]).
+    /// It changes no replica.
+    DecideDifference {
+        app_id: AppId,
+        group: u64,
+        /// The sighting's log index; none for the whole record.
+        index: Option<u64>,
+        /// [`Sighting::seen`], or [`DifferenceRecord::seen`] for the whole record.
+        seen: String,
+        /// The digest (hex) of the state that was right.
+        right: Option<String>,
+        /// The record `seen` is of, where only the node that found it has it: root refuses a report
+        /// on a group it does not know the app ran on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record: Option<Box<DifferenceRecord>>,
+        at: u64,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
@@ -7745,6 +8111,14 @@ pub enum SystemCmd {
         #[serde(default)]
         compute_bundle: Option<String>,
         source: crate::types::RestoreSource,
+        /// The operator chose the backup's secret values over the app's present ones
+        /// ([`SystemState::restore_args`] says so).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        use_backup_secrets: bool,
+        /// The group the app leaves, refused where it is in another one by then. Only from
+        /// `Feature::PresentSecrets` on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<crate::types::LeftGroup>,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
@@ -7754,6 +8128,9 @@ pub enum SystemCmd {
     FinishRestore {
         app_id: AppId,
         group: u64,
+        /// The seed read the app's secret values again once the restore was logged.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        secrets_confirmed: bool,
     },
     /// Replace an app's grants ([`Access`], as `grants`).
     SetAccess {
@@ -7851,12 +8228,18 @@ pub enum SystemCmd {
     PutSession {
         hash: String,
         record: RefreshRecord,
-        /// The token was exchanged already (root holds it among its exchanged
-        /// tokens, after a cluster was founded again from its backups): it goes
-        /// to the group's exchanged tokens, so a copy presented again is a
-        /// reuse there (`RefreshReused`), as it was before the backup.
+        /// It goes to the group's exchanged tokens: with it the group remembers a session root
+        /// still holds a copy of, for as long as that copy lasts.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         exchanged: bool,
+    },
+    /// Node-written: `session`, which root alone holds after a founding from backups, moves into
+    /// its group whole, `tokens` being every live one of root's copy. Changes nothing where the
+    /// group holds anything of it already, its end included, and answers whether it moved
+    /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    MoveSession {
+        session: String,
+        tokens: Vec<(String, RefreshRecord)>,
     },
     /// Node-written after a sign-in's `CreateRefresh` applied on its session
     /// group: its account's half on root — the passkey's last sign-in and the
@@ -8067,6 +8450,10 @@ pub enum SystemCmd {
         actor: AccountId,
         at: u64,
         proof: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// A sign-in's refresh token: carries the sign-in's assertion, whose
     /// challenge states [`sign_in_args`] (`session / __sign_in`).
@@ -8210,7 +8597,7 @@ pub enum SystemCmd {
         #[serde(default)]
         consent: Value,
     },
-    /// The cluster's rules, from the first leader's configuration. Accepted
+    /// The cluster's rules, from the founder's configuration. Accepted
     /// once, before anyone has an account: after that they are fixed, so an
     /// operator cannot change who upgrades the apps once people rely on it.
     Genesis {
@@ -8283,6 +8670,10 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// A package's current signing key hands it to `to`: releases signed by `to` are accepted
     /// from then on, the old key's no longer, and the package's pinned instances follow. The
@@ -8299,6 +8690,10 @@ pub enum SystemCmd {
         /// its private half.
         to_proof: PublisherProof,
         actor: AccountId,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// The operator sets (`Some`, Unix seconds) or lifts (`None`) the
     /// deadline after which a scope that has not approved `version` (or a
@@ -8509,6 +8904,10 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// Remove a registered origin (`package:{package} / __remove_origin /
     /// { origin }`): the sessions opened there end with it.
@@ -8518,6 +8917,10 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// Register `origin` for app instance `app_id` (`{app_id} / __add_origin /
     /// { origin, rpId }`, the passkey `consent` of a manager of the instance):
@@ -8532,6 +8935,10 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// Remove an instance's origin (`{app_id} / __remove_origin / { origin }`).
     RemoveAppOrigin {
@@ -8540,6 +8947,10 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
+        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
+        /// `Feature::CarriedStandings` is logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Box<crate::types::Org>>,
     },
     /// A manager of `deployment` offers it to `to`, another owner
     /// (`deployment:{id} / __offer_deployment / { to }`); one offer waits at a time.
@@ -8858,8 +9269,8 @@ pub enum SystemCmd {
     SeedTenant {
         org: Box<crate::types::Org>,
         members: Vec<crate::types::Account>,
-        /// Where the tenant's own app group ids start
-        /// (`shard::tenant_app_groups`): its `next_group` counts up from here.
+        /// Where the tenant's `next_group` counts up from
+        /// ([`Apps::highest_group_of`]).
         #[serde(default, skip_serializing_if = "is_zero")]
         app_groups_from: u64,
         /// The organization's apps root holds when the tenant forms (an
@@ -8867,13 +9278,18 @@ pub enum SystemCmd {
         /// authoritative for them from here on.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         apps: Vec<crate::types::AppRecord>,
+        /// Of those, the ones root was handed by a move and has no report of yet
+        /// ([`Apps::moved_in`]).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        moved_in: BTreeMap<AppId, String>,
     },
     /// Node-written, never from a client, once: what a cluster founded again
-    /// from its backups puts back into an organization's tenant group after
+    /// from its backups puts back into an organization's tenant group before
     /// seeding it from root's mirror (`SeedTenant`), which holds neither: its
     /// pending invites and the proofs it had used, as the tenant's own backup
-    /// held them (`Node::refound`). Trusted at the same attestation boundary as
-    /// the seed; idempotent (an invite already there is kept).
+    /// held them (`Node::refound`), in as many entries as they take. Trusted at
+    /// the same attestation boundary as the seed; idempotent (an invite already
+    /// there is kept).
     RestoreTenant {
         org: OrgId,
         invites: Vec<(String, Invite)>,
@@ -9832,12 +10248,15 @@ impl SystemMachine {
         if !keeps_registries(&cmd) {
             self.registries_epoch = next_registries_epoch();
         }
+        // A landing takes nothing away, also where it makes the package's app team.
+        let lands = matches!(cmd, SystemCmd::LandApp { .. });
+        let held = (!lands).then(|| self.state.held_by_who_moves_in());
         let m = &mut Apply {
             state: &mut self.state,
             role: &self.role,
             cluster: &self.cluster,
         };
-        match cmd.area() {
+        let applied = match cmd.area() {
             Area::Fleet => fleet::apply(m, cmd),
             Area::Packages => packages::apply(m, cmd),
             Area::Apps => apps::apply(m, cmd),
@@ -9850,7 +10269,9 @@ impl SystemMachine {
             Area::SignUp => sign_up::apply(m, cmd),
             Area::Orgs => orgs::apply(m, cmd),
             Area::Updates => updates::apply(m, cmd),
-        }
+        };
+        self.state.leave_waiting_moves(&held.unwrap_or_default());
+        applied
     }
 }
 

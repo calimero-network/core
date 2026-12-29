@@ -610,3 +610,14 @@ not_covered("Packages", "A release whose component imports `wasi:sockets` instal
             "which imports a component may have is decided by the engine at install and stores nothing beyond the "
             "release the suite's packages already carry, so a roll has no new data of it to read back; the engine test "
             "`a_component_importing_sockets_installs_and_every_socket_call_is_refused` covers it")
+
+not_covered("Packages", "A restore or an undo that keeps an app's present secret values, or takes the backup's "
+            "(`useBackupSecrets`)",
+            "the suite's packages declare no secret, and what the seeding node keeps lives only from the restore's start "
+            "to its end; the choice is on the restore's log entry and record only once the cluster version brings "
+            "`presentSecrets`. "
+            "`tests/it/component_cluster/restored_secrets.rs` covers both, and the choice below that version")
+not_covered("Packages", "An upgrade recorded late, with the restore point the app's group names (`namedRestorePoints`)",
+            "it takes an answer lost between the app's group and its record, which no client request brings about; "
+            "`tests/auto_updates.rs` and `tests/it/undo.rs` lose it, also for a switch an earlier release logged. "
+            "Upgrades and undos before and after the roll are `restore-points-undo`'s")

@@ -20,8 +20,8 @@ pub struct SessionsRevoked {
     pub revoked: usize,
 }
 
-// This area's refusals. Each is `400 REJECTED`, the kind the bare message it
-// names was answered with; the message is what a client reads.
+// This area's refusals. Each but `REFRESH_EXCHANGED` is `400 REJECTED`, the kind the bare
+// message it names was answered with; the message is what a client reads.
 
 /// An exchange of a refresh token the cluster does not hold.
 const UNKNOWN_REFRESH_TOKEN: Rejection =
@@ -31,6 +31,11 @@ const UNKNOWN_REFRESH_TOKEN: Rejection =
 const NO_HOLDER_PROOF: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "this refresh token is bound to a device key: a reuse ends its session only with that key's proof",
+);
+/// An exchange the log took already, sent again because its answer was lost.
+pub const REFRESH_EXCHANGED: Rejection = Rejection::new(
+    RejectionKind::RefreshExchanged,
+    "this exchange was made already",
 );
 /// An exchange of a refresh token recorded without a key.
 const REFRESH_WITHOUT_KEY: Rejection = Rejection::new(
@@ -59,6 +64,12 @@ const NOT_AN_OPENED_SESSION: Rejection = Rejection::new(
     "an opened app's session continues the one that opened it, bound to the app's own device key",
 );
 
+/// A move that carries a token of another session or account than the one it moves.
+const NOT_ONE_SESSION: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a move carries the tokens of one session of one account",
+);
+
 /// How long a revoked session is remembered: past every token it could have
 /// minted (sessions live 15 minutes), with room for clock differences.
 pub const REVOKED_SESSION_KEEP_SECS: u64 = 60 * 60;
@@ -74,6 +85,16 @@ pub const MAX_ROTATED_PER_SESSION: usize = 8;
 /// The most live tokens a session holds, its own and the apps' it opened: past it, the opened
 /// one closest to its expiry goes, and that app signs in or is opened again.
 pub const MAX_TOKENS_PER_SESSION: usize = 32;
+
+/// How long an expired live token stays: a day, so that a node whose clock runs up to a day ahead
+/// has no valid one forgotten.
+pub(super) const EXPIRED_TOKEN_KEEP_SECS: u64 = 24 * 60 * 60;
+
+/// The live tokens one command looks at for expired ones ([`Sessions::forget_expired`]).
+const TOKENS_CHECKED: usize = 32;
+
+/// The [`Rotated::seq`] of the mark a move leaves ([`move_session`]): never dropped to make room.
+const MARK_SEQ: u64 = u64::MAX;
 
 /// The sessions area's tables. [`SystemState`] holds them flattened (`sessions`), so the
 /// state's rows and its JSON are what they were when these were its own fields: each keeps its
@@ -100,6 +121,9 @@ pub struct Sessions {
     /// which orders a session's exchanged tokens oldest first. Left out when 0.
     #[serde(default, skip_serializing_if = "rows::skip::zero")]
     pub rotated_seq: Tracked<u64>,
+    /// The live token `Sessions::forget_expired` looked at last. Left out when `None`.
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub refresh_checked: Tracked<Option<String>>,
 }
 
 /// [`Sessions::refresh`]'s table: refresh token hash -> record, indexed by account and by
@@ -257,12 +281,18 @@ fn authorize_exchange(
     now: u64,
     signature: &str,
 ) -> Result<Option<String>, Rejection> {
-    let old = proofs
-        .s
-        .sessions
-        .refresh
-        .get(old_hash)
-        .ok_or(UNKNOWN_REFRESH_TOKEN)?;
+    let live = &proofs.s.sessions.refresh;
+    let Some(old) = live.get(old_hash) else {
+        // Only the node that made the new token can name it: this very exchange, sent again.
+        let made = live
+            .get(new_hash)
+            .is_some_and(|new| new.session == record.session && new.key == record.key);
+        return Err(if made {
+            REFRESH_EXCHANGED
+        } else {
+            UNKNOWN_REFRESH_TOKEN
+        });
+    };
     if old.key.is_empty() {
         return Err(REFRESH_WITHOUT_KEY);
     }
@@ -377,6 +407,10 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             record,
             exchanged,
         } => put_session(state, hash, record, exchanged),
+        SystemCmd::MoveSession { session, tokens } => {
+            let moved = move_session(&mut state.sessions, &session, tokens)?;
+            Ok(json!({ "moved": moved }))
+        }
         SystemCmd::RefreshReused { hash, now, .. } => {
             refresh_reused(&mut state.sessions, &hash, now)
         }
@@ -410,7 +444,9 @@ fn create_refresh(
         return Err(REFRESH_ISSUED);
     }
     super::accounts::note_sign_in(state, &record);
+    let now = record.opened_at;
     state.sessions.insert(hash, record);
+    state.forget_expired_sign_ins(now);
     Ok(Value::Null)
 }
 
@@ -478,6 +514,7 @@ fn open_app_session(
         let _gone = sessions.remove(&oldest);
     }
     sessions.insert(hash, record);
+    state.forget_expired_sign_ins(now);
     Ok(Value::Null)
 }
 
@@ -493,10 +530,55 @@ fn put_session(
         if exchanged {
             state.note_rotated(hash, record);
         } else {
+            let now = record.opened_at;
             state.sessions.insert(hash, record);
+            state.forget_expired_sign_ins(now);
         }
     }
     Ok(Value::Null)
+}
+
+/// Take every token of a session only root holds (`MoveSession`), and a mark that outlasts them:
+/// however the session goes on or ends, these then hold something of it while root's copy lasts,
+/// so it moves once. Whether it moved.
+fn move_session(
+    sessions: &mut Sessions,
+    session: &str,
+    tokens: Vec<(String, RefreshRecord)>,
+) -> Result<bool, Rejection> {
+    let one =
+        |(_, r): &(String, RefreshRecord)| r.session == session && r.account == tokens[0].1.account;
+    if !tokens.iter().all(one) {
+        return Err(NOT_ONE_SESSION);
+    }
+    if sessions.holds(session) {
+        return Ok(false);
+    }
+    let Some((hash, record)) = moved_mark(session, tokens.iter().map(|(_, r)| r)) else {
+        return Ok(false);
+    };
+    let mark = Rotated {
+        seq: MARK_SEQ,
+        record: rotated_only(record),
+    };
+    let _new = sessions.rotated_refresh.insert(hash, mark);
+    for (hash, record) in tokens {
+        sessions.insert(hash, record);
+    }
+    Ok(true)
+}
+
+/// An exchanged token, no real one's hash (which has no colon), by which a group remembers
+/// `session` for longer than root's `copies` of it last, by more than two nodes' clocks differ.
+/// `None` without a copy.
+#[must_use]
+pub fn moved_mark<'a>(
+    session: &str,
+    copies: impl IntoIterator<Item = &'a RefreshRecord>,
+) -> Option<(String, RefreshRecord)> {
+    let mut record = copies.into_iter().max_by_key(|r| r.expires_at)?.clone();
+    record.expires_at += REVOKED_SESSION_KEEP_SECS;
+    Some((format!("moved:{session}"), record))
 }
 
 /// A second use of an exchanged token: a stolen token, so its session ends.
@@ -557,6 +639,7 @@ impl Sessions {
     /// from it as they are asked for ([`SystemState::attach`]).
     pub(super) fn attach(&mut self, store: &rows::Store) {
         self.rotated_seq = Tracked::load(store, "rotated_seq");
+        self.refresh_checked = Tracked::load(store, "refresh_checked");
         self.revoked_sessions = TrackedSet::load(store, "revoked_sessions");
         self.refresh.attach(store.clone());
         self.rotated_refresh.attach(store.clone());
@@ -567,12 +650,14 @@ impl Sessions {
     /// tables wrote theirs as they changed.
     pub(super) fn flush(&mut self, store: &mut rows::Store) {
         self.rotated_seq.flush("rotated_seq", store);
+        self.refresh_checked.flush("refresh_checked", store);
         self.revoked_sessions.flush("revoked_sessions", store);
     }
 
     /// Every row of these tables, into `out` ([`SystemState::to_rows`]).
     pub(super) fn write(&self, out: &mut rows::Store) {
         self.rotated_seq.write("rotated_seq", out);
+        self.refresh_checked.write("refresh_checked", out);
         self.revoked_sessions.write_all("revoked_sessions", out);
         self.refresh.copy_rows(out);
         self.rotated_refresh.copy_rows(out);
@@ -601,7 +686,24 @@ impl Sessions {
     /// The live tokens of `session` (their records), by the session index.
     #[must_use]
     pub fn tokens_of(&self, session: &str) -> Vec<RefreshRecord> {
-        self.refresh
+        self.live_of(session).into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// The live tokens of `session`, each under its hash, by the session index.
+    #[must_use]
+    pub fn live_of(&self, session: &str) -> Vec<(String, RefreshRecord)> {
+        self.refresh.find(
+            "session",
+            &rows::owned(shard::Family::Sessions, session),
+            None,
+            None,
+        )
+    }
+
+    /// The exchanged tokens of `session` still remembered (their records), by the session index.
+    #[must_use]
+    pub fn exchanged_of(&self, session: &str) -> Vec<RefreshRecord> {
+        self.rotated_refresh
             .find(
                 "session",
                 &rows::owned(shard::Family::Sessions, session),
@@ -609,8 +711,16 @@ impl Sessions {
                 None,
             )
             .into_iter()
-            .map(|(_, r)| r)
+            .map(|(_, r)| r.record)
             .collect()
+    }
+
+    /// Whether these hold anything of `session`: a live token, an exchanged one or its end.
+    #[must_use]
+    pub fn holds(&self, session: &str) -> bool {
+        self.is_revoked(session)
+            || !self.tokens_of(session).is_empty()
+            || !self.exchanged_of(session).is_empty()
     }
 
     /// Put live refresh token `hash` (the table indexes it by account and session).
@@ -675,7 +785,7 @@ impl Sessions {
     }
 
     /// Note exchanged token `hash` as [`rotated_only`] keeps it, and drop its session's
-    /// oldest past [`MAX_ROTATED_PER_SESSION`].
+    /// oldest past [`MAX_ROTATED_PER_SESSION`], a move's mark aside.
     fn note_rotated(&mut self, hash: String, record: RefreshRecord) {
         let record = rotated_only(record);
         *self.rotated_seq += 1;
@@ -687,12 +797,13 @@ impl Sessions {
                 record,
             },
         );
-        let held = self.rotated_refresh.find(
+        let mut held = self.rotated_refresh.find(
             "session",
             &rows::owned(shard::Family::Sessions, &session),
             None,
             None,
         );
+        held.retain(|(_, r)| r.seq != MARK_SEQ);
         let over = held.len().saturating_sub(MAX_ROTATED_PER_SESSION);
         for (old, _) in held.into_iter().take(over) {
             let _gone = self.rotated_refresh.remove(&old);
@@ -725,6 +836,23 @@ impl Sessions {
         );
         for (hash, _) in expired {
             let _gone = self.rotated_refresh.remove(&hash);
+        }
+    }
+
+    /// Forget the expired live tokens among the next [`TOKENS_CHECKED`]: a sign-in nobody renews
+    /// leaves its token here. Each is kept [`EXPIRED_TOKEN_KEEP_SECS`] past its expiry, so an access
+    /// token made just before it still finds its session here when the account signs out.
+    pub(super) fn forget_expired(&mut self, now: u64) {
+        let page = self
+            .refresh
+            .page_after(self.refresh_checked.as_ref(), TOKENS_CHECKED);
+        *self.refresh_checked = (page.len() == TOKENS_CHECKED)
+            .then(|| page.last().map(|(hash, _)| hash.clone()))
+            .flatten();
+        for (hash, token) in page {
+            if token.expires_at.saturating_add(EXPIRED_TOKEN_KEEP_SECS) <= now {
+                let _gone = self.refresh.remove(&hash);
+            }
         }
     }
 

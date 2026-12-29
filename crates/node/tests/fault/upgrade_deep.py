@@ -248,6 +248,25 @@ def retry_busy(f, tries=BUSY_TRIES):
             time.sleep(1)
 
 
+# What a node of the release rolled from answers a move into an organization made a moment ago.
+NEW_ORG_NOT_READY = ("503 UNAVAILABLE: the target organization's leader did not answer",
+                     "403 FORBIDDEN: only an admin or the owner of the target organization may move an app into it")
+NEW_ORG_WAIT_S = 20
+
+
+def into_new_org(f):
+    """`f()`, a seed's move into an organization the case has just made, again for a bounded time:
+    the new organization's group may still be electing its leader."""
+    deadline = time.time() + NEW_ORG_WAIT_S
+    while True:
+        try:
+            return f()
+        except CliError as e:
+            if not any(answer in e.stderr for answer in NEW_ORG_NOT_READY) or time.time() > deadline:
+                raise
+            time.sleep(0.5)
+
+
 class Decision(str):
     """A decision, equal to its code, that keeps the refusal's body for a failure to show."""
 
@@ -632,8 +651,9 @@ def _transport(e):
                                 "tcp connect"))
 
 
-def events(p: Person, app, frm, count, node=None, timeout=10.0):
-    """Up to `count` events of `app` from index `frm` (`GET /apps/{app}/events`, server-sent)."""
+def events(p: Person, app, frm, count, node=None, timeout=10.0, last=None):
+    """Up to `count` events of `app` from index `frm` (`GET /apps/{app}/events`, server-sent),
+    ending early at an event equal to `last`."""
     n = p.order(node)[0]
     req = urllib.request.Request(p.w.fleet.url(n) + f"apps/{app}/events?from={frm}")
     req.add_header("authorization", f"Bearer {p.key}")
@@ -649,7 +669,7 @@ def events(p: Person, app, frm, count, node=None, timeout=10.0):
                         out.append(json.loads(data))
                     except ValueError:
                         out.append(data)
-                    if len(out) >= count:
+                    if len(out) >= count or (last is not None and out[-1] == last):
                         break
                 if time.time() > deadline:
                     break
@@ -687,7 +707,10 @@ def kv_wasm(w, since: str | None = None) -> Path:
     if not out.exists():
         with tarfile.open(w.fixtures["kv_next"]) as tar:
             member = next(m for m in tar.getmembers() if m.name.lstrip("./") == "app.wasm")
-            out.write_bytes(tar.extractfile(member).read())
+            # Cases ask at once: written aside and renamed, so none reads it half written.
+            aside = out.with_name(f"{out.name}.{uuid.uuid4().hex}")
+            aside.write_bytes(tar.extractfile(member).read())
+            aside.replace(out)
     return out
 
 

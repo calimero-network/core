@@ -143,7 +143,7 @@ fn app_answers_answer_as_before() {
     writes_as_before::<super::apps::AppAbi>(&json!({ "bundle": "b", "abi": null }));
     writes_as_before::<super::apps::AppOpenApi>(&json!({ "openapi": "3.1.0", "info": {} }));
     let day = json!({ "date": "2026-11-25", "runs": "1", "fuel": "2", "wallMs": "3",
-        "writes": "4", "bytesWritten": "5", "events": "6" });
+        "writes": "4", "bytesWritten": "5", "events": "6", "callUnits": "7" });
     writes_as_before::<super::apps::AppUsage>(&json!({ "today": day, "days": [day] }));
     writes_as_before::<super::apps::DelegationMade>(
         &json!({ "source": "a1", "target": "a2", "methods": ["m"] }),
@@ -212,6 +212,7 @@ fn undo_answers_answer_as_before() {
     }));
     writes_as_before::<super::undo::UndoDone>(&json!({
         "app": "a1", "groups": { "a1": 7 }, "restored": true, "apps": [part],
+        "kept": [{ "app": "a1", "node": 1, "backup": "b", "index": 9 }],
     }));
 }
 
@@ -238,15 +239,26 @@ fn ops_answers_answer_as_before() {
         "node": 1,
         "system": status(),
         "governance": { "releases": "owner", "appUpgrades": "owner", "outbound": "owner" },
-        "items": [{ "app": "a1", "status": status() }],
+        "items": [
+            { "app": "a1", "status": status() },
+            { "app": "a2", "status": status(), "backup": { "index": 4, "writtenAt": 5, "good": true, "reason": null } },
+        ],
         "next": null,
         "nodes": [{ "id": 1, "addr": "http://n1", "zone": "", "role": "replica" }],
         "apps": 1,
         "accounts": 2,
         "rollback": null,
         "outbound": { "enabled": false, "anyHost": false, "hosts": 0 },
+        "backups": {
+            "checkedAt": 6,
+            "keyCopy": { "release": "1.0.0", "writtenAt": 3, "good": true },
+            "groups": 1,
+            "good": 1,
+            "pieces": true,
+            "piecesFault": "noUploader",
+        },
     }));
-    // A node of an earlier release sends no `outbound`.
+    // A node of an earlier release sends no `outbound` and no `backups`.
     writes_as_before::<super::ops::OpsStatus>(&json!({
         "node": 1,
         "system": status(),

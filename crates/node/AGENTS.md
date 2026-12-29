@@ -86,12 +86,22 @@ that implements it. A module's own detail is in its `//!` doc. Read
   the wording.
 - **Routing** (`node.rs`). System writes go to the system leader; calls and strong views go to
   the app's leader (a strong view may run on a replica that applied the leader's read index).
+- **The founder founds, once.** The node row `cluster_key::Founding`, written before the system
+  group is formed, says where its K_c came from: it writes the genesis (`New`), or first puts in
+  place the state of its backups (`Restoring`) or of the operator's recovery (`Recovering`), whatever
+  options a later start has; a node without it founds nothing. A node that knows no genesis ends
+  its reconcile pass in `Node::found`, before anything is written.
 - **Peer channels are attested.** Nodes talk over sealed channels (`internal/*`) whose key is
   attested like any client's, plus the cluster secret (an HMAC of K_c).
 - **Peer identity.** A channel names its node (`x-calimero-node`); `Node::identify_peer` attests
   that node's registered address itself and takes the claim only if the quote names the key.
-- **The inbound gate.** `api::peer` admits a peer route only for a node whose attested release
-  is approved for the app (`caller_may_hold`); a Raft message also needs its sender to be a
+  The Raft routes also take a node the system group's committed membership still names
+  (`identify_raft_sender`), for that group's messages only: a leader voting itself out.
+  A node that follows it no more answers an append by a lesser vote than its own with its own,
+  and refuses the rest (`admit_raft`).
+- **The inbound gate.** `api::internal::request_peer` identifies who asks on a peer route, and an
+  app's data goes only to a node of the cluster whose attested release is approved for the app
+  (`caller_may_hold`); a Raft message also needs its sender to be a
   member of the group. Outbound bytes go only to peers `Node::may_send` allows.
 - **Raft addressee.** Every Raft message names its `target`; any other node refuses it
   `421 NOT_ADDRESSEE`, so a message that reaches a reused address moves no term or log.
@@ -106,7 +116,8 @@ that implements it. A module's own detail is in its `//!` doc. Read
 - **An organization lives where it is used.** A tenant group is held by its voters and the replicas of its
   organization's apps only (`Node::meant_to_hold`): its leader adds those as learners and
   removes the rest (`tend_tenant_learners`), and any other node drops its copy after
-  `TENANT_DROP_GRACE`.
+  `TENANT_DROP_GRACE`, unless the group counts its vote by then
+  (`Engine::remove_group_unless_voter`).
 - **An organization without a copy is asked of its leader.** A node that holds no copy of an organization reads a governance
   standing from its tenant group's leader (`internal/org-read`, `node/org_read.rs`), found
   through root's `group_voters`; the answer is `Org::as_seen_by` the accounts asked about.
@@ -160,6 +171,10 @@ that implements it. A module's own detail is in its `//!` doc. Read
   replays the same on every replica.
 - **Runs leave the async workers.** A WASM run inside a group's proposal lock goes through
   `node::off_workers` (`block_in_place`), so Raft heartbeats and HTTP keep their workers.
+  `Node::run_logged` first attempts it on the worker under `AttemptLimits`; an attempt that
+  traps is discarded and the run made in full off the workers, and an app's method that was cut
+  or ran long lately skips the attempt (`Engines::may_attempt`). A host call that waits or has an outside effect must call
+  `HostCore::begin_heavy_call` first. Regressions: `tests/it/component_cluster/attempts.rs`.
 - **Logged runs hold no read lock.** `Group::propose_led_staged` reads the applied state, drops
   the lock, then runs the guest; an entry that commits meanwhile makes the run a `conflict`.
 - **Calls overlap their commits.** A call builds through `Group::propose_pipelined` on a fork of the app's machine (`AppMachine::fork`)
@@ -239,12 +254,16 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **Peers**: `node/peers.rs`: `Peers` owns the channels to peers and their attested releases,
   the callers identified, the session issuers attested and the attestations under way; the
   `Node` methods beside it reach peers (`peer_post`, `peer_raw`, `peer_stream`), identify callers
-  (`identify_peer`) and attest session issuers (`session_issuer`, `warm_issuers`).
+  (`identify_peer`, `identify_raft_sender`) and attest session issuers (`session_issuer`, `warm_issuers`).
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
-  `node/segments.rs`, `node/disk.rs`, `backup.rs`, `node/restore.rs`, `recovery_disk.rs` and
-  `node/recovery_disk.rs`, `node/digests.rs`.
+  `node/segments.rs`, `node/disk.rs`, `backup.rs` and `backup/`, `node/backup_files.rs`, `node/builds.rs` (the state of a minute, `api/builds.rs`), `node/restore.rs`, `recovery_disk.rs` and
+  `node/recovery_disk.rs`, `node/digests.rs`, `node/difference.rs` (a
+  difference between an app's replicas, until root's log has it, and what is known of one),
+  `node/pieces.rs` (the packs of apps' log entries and
+  their full copies), `node/proof.rs` (which state a majority of the voters
+  proves, and where a group's log ends).
 - **Job nodes**: `job_node.rs` and `job_node/`, `job_wire.rs`, `node/job.rs` (`JobNodes`: the
   remembered attestations, the replicas-current flag and the transfer and control places).
 - **Accounting and logs**: `usage.rs`, `log_safe.rs`.
@@ -296,7 +315,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 6. **Identity from proofs.** A caller is who its credential or signature says, never a field.
 7. **Bound every input.** Each input from outside has a named limit constant, checked before the
    costly work.
-8. **Nothing slow on the async workers.** WASM runs go through `off_workers`, store writes
+8. **Nothing slow on the async workers.** WASM runs go through `off_workers` (past a logged
+   run's capped attempt), store writes
    through `Disk`, quotes and compiles through their bounded pools (`attest::Quoter`,
    `compile::Compiler`).
 9. **No user data at `info` and above.** Log what the node names; use `log_safe` for errors.

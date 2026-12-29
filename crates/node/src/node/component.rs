@@ -32,6 +32,8 @@ pub(crate) use self::compute::{JOB_RECEIPT_VIEW, RUN_VIEW};
 pub(crate) use self::files::valid_uploader;
 #[cfg(feature = "testing")]
 pub(super) use self::files::Probes;
+pub use self::files::VoterSets;
+pub(super) use self::files::{readable_voters, LateReplicas, Placed};
 pub(super) use self::files::{MAX_OPEN_FILE_BYTES, MAX_PENDING_FILE_BYTES, MAX_PUSH_BYTES};
 pub use self::uploads::BodyHold;
 pub(crate) use self::uploads::{bytes_unavailable, UploadOp, Uploads};
@@ -49,6 +51,7 @@ use calimero_app_host::{
     TimerCtx, TrapKind,
 };
 use calimero_log::{Basis, Group, GroupId, Proposal, Stage, Staged, WriteError};
+use calimero_outbound::NoEgress;
 use serde_json::{json, Value};
 use tracing::debug;
 
@@ -56,7 +59,7 @@ use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stor
 use super::{has_copy, status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
-use crate::component::action::Admit;
+use crate::component::action::{attempt_end, retry_after_ms, ActionRecord, Admit, RunKey};
 use crate::component::blobs::{
     sources_overflow, Blobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS, MAX_REF_SOURCES,
     MAX_UNREFERENCED_PER_SOURCE,
@@ -75,7 +78,7 @@ use crate::error::ApiError;
 use crate::metrics::CallPhase;
 use crate::system::cluster_version::Feature;
 use crate::system::Declaration;
-use crate::types::{now_ms, AppRecord, Caller, Executor};
+use crate::types::{now_ms, AppRecord, Caller, Executor, RestorePointFile};
 use crate::usage::{Kind as RunKind, Meter};
 
 /// App time: this host's clock plus a shared offset. It stamps a
@@ -126,6 +129,30 @@ pub use calimero_primitives::limits::MAX_ARGS_BYTES;
 /// How often an app group's leader looks for due timer ticks
 /// ([Timers](https://calimero-network.github.io/core/protocol/execution/#timers)).
 pub const TIMER_POLL: Duration = Duration::from_millis(100);
+/// What caps a run attempted on an async worker.
+#[derive(Clone, Copy, Debug)]
+pub struct AttemptLimits {
+    /// 0.7 to 1.5 ms of plain guest code on a server's processor.
+    pub fuel: u64,
+    /// How long it may go on making host calls.
+    pub host_calls: Duration,
+    /// The clock on its guest code, for what fuel undercounts: two epoch ticks, so a run the
+    /// system paused is not cut at the first.
+    pub clock: Duration,
+    /// One that held its worker this long counts as cut, even if it finished.
+    pub long: Duration,
+}
+
+impl Default for AttemptLimits {
+    fn default() -> Self {
+        Self {
+            fuel: 10_000_000,
+            host_calls: Duration::from_millis(1),
+            clock: Duration::from_millis(20),
+            long: Duration::from_millis(4),
+        }
+    }
+}
 
 /// How often a node asks every peer, at once, what the apps it replicates used today,
 /// for the cap on a developer's daily fuel (`max_fuel_per_developer_per_day`). The cap
@@ -530,6 +557,33 @@ fn entry_held(cmd: &ComponentCmd) -> Vec<&FileMark> {
     }
 }
 
+/// The answer of a call that logged nothing and is to be tried again.
+fn run_again(applied: u64) -> Proposal {
+    let again = Applied {
+        conflict: true,
+        ..Applied::unlogged(applied, Outcome::default())
+    };
+    Proposal::Reply(crate::app::applied_bytes(again.index, &again))
+}
+
+/// The segments of `bodies` that no file of the app lists yet.
+fn unlisted<'b>(
+    g: &Group<AppMachine>,
+    bodies: impl IntoIterator<Item = &'b CallBody>,
+) -> Vec<String> {
+    let mut segments = bodies.into_iter().flat_map(|b| &b.mark.segments).peekable();
+    // A call without files does not wait for an apply to let the state go.
+    if segments.peek().is_none() {
+        return Vec::new();
+    }
+    g.read_local(|m, _| {
+        segments
+            .filter(|hash| !m.holds_segment(hash))
+            .cloned()
+            .collect()
+    })
+}
+
 /// The segment hashes of the files `cmd` marks.
 fn marked_segments(cmd: &ComponentCmd) -> Vec<&str> {
     stored_outcome(cmd).map_or_else(Vec::new, |o| {
@@ -870,8 +924,8 @@ impl Node {
             wait;
     }
 
-    /// Makes a call or a view here try replicas for `wait` instead of `APP_WRITE_TIMEOUT`. Tests
-    /// only.
+    /// Makes a call, a view, an app's upgrade and a replica move here give up after `wait` instead
+    /// of `APP_WRITE_TIMEOUT`. Tests only.
     #[cfg(feature = "testing")]
     pub fn set_request_wait(&self, wait: Duration) {
         *(self.probes.request_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -897,23 +951,100 @@ impl Node {
     }
 
     /// How long creating an app here waits for its `init` to commit.
-    /// Make a replica move wait `wait` for its voter change to commit instead of
-    /// `APP_WRITE_TIMEOUT`. Tests only.
+    /// Make a replica move hold the app's writes for `limit` at most, instead of
+    /// `HOLD_WRITES_WITHIN`. Tests only.
     #[cfg(feature = "testing")]
-    pub fn set_move_voters_wait(&self, wait: Duration) {
-        *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
-            wait;
+    pub fn set_move_hold_limit(&self, limit: Duration) {
+        *(self.probes.move_hold_limit.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            limit;
     }
 
     #[cfg(feature = "testing")]
-    pub(crate) fn move_voters_wait(&self) -> Duration {
-        *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub(crate) fn move_hold_limit(&self) -> Duration {
+        *(self.probes.move_hold_limit.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[cfg(not(feature = "testing"))]
     #[allow(clippy::unused_self)]
-    pub(crate) fn move_voters_wait(&self) -> Duration {
-        crate::node::APP_WRITE_TIMEOUT
+    pub(crate) fn move_hold_limit(&self) -> Duration {
+        crate::api::ops::HOLD_WRITES_WITHIN
+    }
+
+    /// Make a replica move wait `wait` for a leader it removes to lead no more, instead of
+    /// `LEAD_ON_WITHIN`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_move_lead_on_wait(&self, wait: Duration) {
+        *(self.probes.move_lead_on_wait.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = wait;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn move_lead_on_wait(&self) -> Duration {
+        *(self.probes.move_lead_on_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(crate) fn move_lead_on_wait(&self) -> Duration {
+        crate::api::ops::LEAD_ON_WITHIN
+    }
+
+    /// Make a replica move give up on a node that got no further for `stall`, instead of
+    /// `JOIN_WAIT`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_move_join_stall(&self, stall: Duration) {
+        *(self.probes.move_join_stall.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            stall;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn move_join_stall(&self) -> Duration {
+        *(self.probes.move_join_stall.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(crate) fn move_join_stall(&self) -> Duration {
+        crate::node::restore::JOIN_WAIT
+    }
+
+    /// Hold a replica move this node runs at the step named, or fail it there; `None` lets it
+    /// go on. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn stop_move_at(&self, step: Option<&'static str>, fails: bool) {
+        *(self.probes.move_stop.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            step.map(|at| (at, fails));
+    }
+
+    /// The step a replica move is held at here. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn move_held_at(&self) -> Option<&'static str> {
+        *(self.probes.move_held.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Stops a replica move, or a pass that removes app groups, at `step` when a test asked for it.
+    #[cfg(feature = "testing")]
+    pub(crate) async fn move_step(&self, step: &'static str) -> Result<(), ApiError> {
+        let stop =
+            || *(self.probes.move_stop.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = |at| {
+            *(self.probes.move_held.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) = at;
+        };
+        while stop() == Some((step, false)) {
+            held(Some(step));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        held(None);
+        if stop() == Some((step, true)) {
+            return Err(ApiError::unavailable("the test fails the move here"));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self, clippy::unused_async)]
+    pub(crate) async fn move_step(&self, _step: &'static str) -> Result<(), ApiError> {
+        Ok(())
     }
 
     #[cfg(feature = "testing")]
@@ -941,6 +1072,116 @@ impl Node {
         self.probes.sweep_scans.load(Ordering::Relaxed)
     }
 
+    fn attempt_limits(&self) -> AttemptLimits {
+        #[cfg(feature = "testing")]
+        if let Ok(limits) = self.probes.attempt_limits.lock() {
+            return *limits;
+        }
+        AttemptLimits::default()
+    }
+
+    /// Replaces what caps an attempt: a debug build or a loaded machine is slower than the
+    /// default allows for. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_attempt_limits(&self, limits: AttemptLimits) {
+        if let Ok(mut l) = self.probes.attempt_limits.lock() {
+            *l = limits;
+        }
+    }
+
+    #[cfg(feature = "testing")]
+    fn note_attempt(&self, ran: &Ran, ahead: bool) {
+        let finished = ran.outcome.status != Status::Trap;
+        let _n = self.probes.attempts.fetch_add(1, Ordering::Relaxed);
+        if !finished {
+            if let Ok(mut last) = self.probes.last_cut.lock() {
+                last.clone_from(&ran.outcome.error);
+            }
+            let then = self.probes.on_cut.lock().ok().and_then(|mut f| f.take());
+            if let Some(then) = then {
+                then();
+            }
+        }
+        let p = &self.probes;
+        let ended = match (finished, ahead) {
+            (true, true) => &p.attempts_kept_ahead,
+            (true, false) => return,
+            (false, true) => &p.attempts_cut_ahead,
+            (false, false) => &p.attempts_cut,
+        };
+        let _n = ended.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many logged runs this node attempted on an async worker, how many of those were
+    /// cut, and, of those built ahead of the log, how many finished and were cut. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn attempts(&self) -> [u64; 4] {
+        let p = &self.probes;
+        let count = |n: &std::sync::atomic::AtomicU64| n.load(Ordering::Relaxed);
+        let ahead = count(&p.attempts_cut_ahead);
+        [
+            count(&p.attempts),
+            count(&p.attempts_cut) + ahead,
+            count(&p.attempts_kept_ahead),
+            ahead,
+        ]
+    }
+
+    /// Whether this node remembers which of `app`'s methods were cut. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn remembers_cuts_of(&self, app: &str) -> bool {
+        self.engines.remembers_cuts_of(app)
+    }
+
+    /// Forgets every attempt cut here, so each method is attempted next. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn forget_cuts(&self) {
+        self.engines.keep_cuts_of(|_| false);
+    }
+
+    /// The error of the last attempt cut here. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn last_cut(&self) -> Value {
+        (self.probes.last_cut.lock()).map_or(Value::Null, |e| e.clone())
+    }
+
+    /// Runs `then` once, between the next attempt cut here and its run in full. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn on_next_cut(&self, then: impl FnOnce() + Send + 'static) {
+        if let Ok(mut f) = self.probes.on_cut.lock() {
+            *f = Some(Box::new(then));
+        }
+    }
+
+    /// Writes `row` as this node's record of `app`'s run `run`, outside the log, and answers
+    /// the row it replaced. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn swap_run_row(&self, app: &str, run: &str, row: &[u8]) -> Option<Vec<u8>> {
+        use crate::app::rows::TABLES;
+        let group = self.sys(|s| s.apps.records.get(app).map(|a| a.group))?;
+        let state = self.engine.group_state(group);
+        let key = crate::component::tables::record_key(
+            "runs",
+            &[calimero_collections::KeyPart::Str(run.to_owned())],
+        );
+        let was = state.get_hidden(TABLES, &key)?;
+        let mut tx = calimero_log::StateTx::new(&state);
+        tx.put_hidden(TABLES, &key, row);
+        tx.commit().ok()?;
+        Some(was)
+    }
+
+    /// How many times this node went to delete segments. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn segment_deletes(&self) -> u64 {
+        self.probes.segment_deletes.load(Ordering::Relaxed)
+    }
+
     /// How many runs this node made for entries it was to log. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -957,6 +1198,12 @@ impl Node {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Makes the entries that log what timed-out calls used too large to append while `on`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn oversize_usage(&self, on: bool) {
+        self.probes.oversize_usage.store(on, Ordering::Relaxed);
     }
 
     /// Makes the next call or run final this node logs conflict with the state it was built on. Tests only.
@@ -981,6 +1228,29 @@ impl Node {
     #[must_use]
     pub fn hold_next_file_push(&self) -> files::Hold {
         files::set_hold(&self.probes.push_hold)
+    }
+
+    /// Holds the next xcall whose person this node judges, once the grant was read. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn hold_next_caller(&self) -> files::Hold {
+        files::set_hold(&self.probes.caller_hold)
+    }
+
+    /// Holds the next call this node runs, once it caught up and before it judges the caller.
+    /// Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn hold_next_judgment(&self) -> files::Hold {
+        files::set_hold(&self.probes.judge_hold)
+    }
+
+    /// Holds the next logged call on this node after its last check, before it is proposed. Tests
+    /// only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn hold_next_proposal(&self) -> files::Hold {
+        files::set_hold(&self.probes.propose_hold)
     }
 
     /// Holds the next blob deletion on this node after its checks, before it deletes. Tests only.
@@ -1016,6 +1286,12 @@ impl Node {
     #[cfg(feature = "testing")]
     pub async fn limit_job_control(&self, leave: usize) {
         self.jobs.limit_control(leave).await;
+    }
+
+    /// While `on`, the voters seem to have changed since every push of this node. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn never_placed(&self, on: bool) {
+        self.probes.never_placed.store(on, Ordering::Relaxed);
     }
 
     /// Makes every run final this node logs conflict while `on`. Tests only.
@@ -1359,8 +1635,15 @@ impl Node {
         invocation: Invocation,
         extras: RunExtras,
     ) -> Ran {
+        let mut budget = self.budget();
+        if extras.attempt {
+            let limits = self.attempt_limits();
+            budget.fuel = budget.fuel.min(limits.fuel);
+            budget.wall_clock = budget.wall_clock.min(limits.clock);
+        }
         // The run's wall clock, which its host calls keep too (`HostCore::with_deadline`).
-        let deadline = Instant::now() + self.budget().wall_clock;
+        let started = Instant::now();
+        let deadline = started + budget.wall_clock;
         let http = extras.outbound.then(|| {
             let meter = self.meter(app_id, &prepared.hash);
             Arc::new(TimedHttp {
@@ -1398,6 +1681,7 @@ impl Node {
                 ran: prepared.hash.clone(),
                 deadline,
                 ahead: extras.ahead.clone(),
+                of_action: false,
             }) as Arc<dyn calimero_app_host::XcallHost>)
         });
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
@@ -1444,9 +1728,14 @@ impl Node {
                     .with_files(files.clone())
                     .with_logs(self.config.app_logs)
                     .with_visitor_audience(visitor_events);
+                let host = if extras.attempt {
+                    host.with_attempt(started + self.attempt_limits().host_calls)
+                } else {
+                    host
+                };
                 let host = match extras.runs {
                     Some(runs) => host
-                        .with_compute(prepared.abi.clone(), runs)
+                        .with_compute(Arc::clone(&prepared.abi), runs)
                         .with_compute_component(extras.compute_component)
                         .with_release(release.clone()),
                     None => host,
@@ -1464,9 +1753,10 @@ impl Node {
                 } else {
                     host
                 };
-                let mut out = self.engines.app().invoke(prepared, host, self.budget());
+                let mut out = self.engines.app().invoke(prepared, host, budget);
                 let read_set = out.read_set.take();
                 let (opened, from) = (files.opened(), files.opened_from());
+                // An attempt has none: writing one ends it.
                 print_app_logs(app_id, kind, &method, &out.logs);
                 // A joined file lists segments the app holds already: nothing to store.
                 let joined: Vec<&str> = out.joined.iter().map(|j| j.id.as_str()).collect();
@@ -1516,8 +1806,12 @@ impl Node {
     /// [`Self::run_component`] for a run that becomes a log entry (call, tick,
     /// `init`, a compute run's result), which runs inside `Group::propose_led_staged`'s run
     /// step: under the group's proposal lock, not the applied state's read lock (it runs on
-    /// a [`LoggedRun`] taken in the read step), for up to its deadline, off the async
-    /// workers ([`Node::metered`], which adds what it took to `meter`'s app).
+    /// a [`LoggedRun`] taken in the read step).
+    ///
+    /// It is attempted on the async worker under a small cap, since leaving the worker can
+    /// cost more than the run. An attempt that traps, by the cap or by its own fault, is
+    /// discarded and billed to nobody, and the run is made in full, for up to its deadline,
+    /// off the async workers ([`Node::metered`]).
     #[allow(clippy::too_many_arguments)]
     fn run_logged(
         &self,
@@ -1531,6 +1825,34 @@ impl Node {
     ) -> Ran {
         #[cfg(feature = "testing")]
         let _runs = self.probes.logged_runs.fetch_add(1, Ordering::Relaxed);
+        let (bundle, method) = (&prepared.hash, &invocation.method);
+        if self.engines.may_attempt(app_id, bundle, method) {
+            let (ran, run) = crate::usage::measure(|| {
+                self.run_component(
+                    prepared,
+                    app_id,
+                    (Arc::clone(&state.0), Arc::clone(&state.1)),
+                    applied,
+                    invocation.clone(),
+                    RunExtras {
+                        attempt: true,
+                        ..extras.clone()
+                    },
+                )
+            });
+            let finished = ran.outcome.status != Status::Trap;
+            let light = finished && run.wall < self.attempt_limits().long;
+            self.engines.attempted(app_id, bundle, method, light);
+            #[cfg(feature = "testing")]
+            self.note_attempt(&ran, extras.ahead.is_some());
+            if finished {
+                self.count_run(meter, invocation.kind, run, ran.outcome.peak_memory);
+                return ran;
+            }
+            if let Some(runs) = &extras.runs {
+                runs.forget_fault();
+            }
+        }
         self.metered(
             meter,
             invocation.kind,
@@ -1574,9 +1896,14 @@ impl Node {
         }
         let charged = new_file_bytes(&cmd)
             .ok_or_else(|| ApiError::internal("the sizes of the new files overflow"))?;
+        let call_units = stored_outcome(&cmd).map_or(0, |o| o.usage.call_units);
         if replaced && charged == 0 {
             self.forget_local(blobs);
-            return Ok((bytes, Stored::default()));
+            let stored = Stored {
+                call_units,
+                ..Stored::default()
+            };
+            return Ok((bytes, stored));
         }
         let kept;
         let blobs = if replaced {
@@ -1611,6 +1938,7 @@ impl Node {
             .collect();
         let stored = Stored {
             charged,
+            call_units,
             _pin: Some(self.pin_segments(&[segments.clone(), body].concat())),
             ..stored_of_blobs(blobs)
         };
@@ -1781,13 +2109,17 @@ impl Node {
                                     from: Vec::new(),
                                 },
                             };
-                            let outcome = ran.outcome;
+                            let mut outcome = ran.outcome;
                             if outcome.is_retryable() {
                                 // A retryable run is not logged: reconcile runs init again.
                                 timed_out = true;
                                 return Staged::Done(Proposal::Reply(Vec::new()));
                             }
                             timed_out = false;
+                            // A component the engine refused never ran.
+                            if prepared.is_ok() {
+                                self.price(&mut outcome.usage);
+                            }
                             let cmd = ComponentCmd::Init {
                                 bundle: bundle.clone(),
                                 compute_bundle: compute_bundle.clone(),
@@ -1834,6 +2166,7 @@ impl Node {
                         secrets: m.instance_secrets(),
                         egress_epoch: m.state.component.blobs.egress_epoch(),
                         unreferenced: 0,
+                        event_budget: None,
                     })
                 },
                 crate::node::system_write_deadline(),
@@ -1854,6 +2187,7 @@ impl Node {
         }
         let a: Applied =
             serde_json::from_slice(&p.output).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let call_units = persisted.call_units;
         if recorded_nothing(&a) {
             self.discard(&app.app_id, persisted);
         }
@@ -1861,6 +2195,8 @@ impl Node {
         self.count_conflict(&a);
         if prepared.is_ok() && !a.conflict {
             self.usage.called(&meter, RunKind::Mutation);
+            self.usage
+                .add_call_units(&meter, RunKind::Mutation, call_units);
         }
         Ok(a)
     }
@@ -1973,7 +2309,7 @@ impl Node {
         };
         self.deliver_xcalls(g, &app_id, &prepared).await;
         self.deliver_job_files(g, &app_id).await;
-        self.run_actions(g, &app_id, &prepared);
+        self.start_actions(g, &app_id, &prepared);
         let now = self.clock.now_ms();
         for (timer, method) in &prepared.abi.methods {
             if method.kind != MethodKind::Timer {
@@ -1986,6 +2322,11 @@ impl Node {
             else {
                 continue;
             };
+            // A tick may read its organization's roles and teams. Behind, none runs: the next
+            // poll finds the slot still due.
+            if !self.caught_up_for(&app_id, None, None).await {
+                return;
+            }
             if let Err(e) = self.tick(g, &app_id, &prepared, timer, slot).await {
                 debug!(app = %app_id, timer, slot, error = %e, "tick not proposed");
             }
@@ -2072,6 +2413,7 @@ impl Node {
                             compute_component,
                             secrets,
                             egress_epoch,
+                            event_budget,
                             ..
                         } = run;
                         let ran = self.run_logged(
@@ -2111,9 +2453,10 @@ impl Node {
                                 read_set: false,
                                 body: None,
                                 received: Vec::new(),
+                                attempt: false,
                             },
                         );
-                        let outcome = ran.outcome;
+                        let mut outcome = ran.outcome;
                         if outcome.is_retryable() {
                             debug!(app = %app_id, timer, slot, "tick hit its wall clock or the node was unavailable; proposed again");
                             if outcome.timed_out() {
@@ -2121,6 +2464,7 @@ impl Node {
                             }
                             return Staged::Done(Proposal::Reply(Vec::new()));
                         }
+                        self.price(&mut outcome.usage);
                         let cmd = ComponentCmd::Tick(Box::new(TickEntry {
                             timer: timer.to_owned(),
                             scheduled_ms: slot,
@@ -2130,6 +2474,7 @@ impl Node {
                             id_term,
                             id_seq,
                             outcome,
+                            event_budget,
                         }));
                         return Staged::Done(match self.logged_entry(app_id, cmd, &ran.blobs) {
                             Ok((entry, stored)) => {
@@ -2166,6 +2511,7 @@ impl Node {
                     secrets: m.instance_secrets(),
                     egress_epoch: m.state.component.blobs.egress_epoch(),
                     unreferenced: 0,
+                    event_budget: self.event_budget(m),
                 }, previous_ms))
             }, crate::node::app_write_deadline())
             .await;
@@ -2173,7 +2519,8 @@ impl Node {
         // again; what each run that timed out used is logged on its own, whatever the proposal
         // came to.
         for usage in timed_out {
-            self.log_unlogged_run(g, app_id, usage).await;
+            self.log_unlogged_run(g, &meter, RunKind::FollowUp, usage)
+                .await;
         }
         let p = proposed
             .inspect_err(|e| self.discard_failed(app_id, std::mem::take(&mut persisted), e))?;
@@ -2181,6 +2528,10 @@ impl Node {
             self.usage.called(&meter, RunKind::FollowUp);
             let applied: Applied = serde_json::from_slice(&p.output)
                 .map_err(|e| WriteError::Unavailable(e.to_string()))?;
+            if !applied.conflict {
+                self.usage
+                    .add_call_units(&meter, RunKind::FollowUp, persisted.call_units);
+            }
             if recorded_nothing(&applied) {
                 self.discard(app_id, persisted);
             }
@@ -2203,6 +2554,19 @@ impl Node {
         }
     }
 
+    /// The event byte limit the next entry of `m`'s app stamps: once the logged cluster version
+    /// brings it, and until the app's state holds it.
+    fn event_budget(&self, m: &AppMachine) -> Option<u64> {
+        m.event_budget_to_stamp()
+            .filter(|_| self.feature_logged(Feature::EventByteBudget))
+    }
+
+    /// The event byte limit a restored app starts with, if its backup has none.
+    pub(crate) fn seeded_event_budget(&self) -> Option<u64> {
+        self.feature_logged(Feature::EventByteBudget)
+            .then_some(crate::app::EVENT_RING_BYTES)
+    }
+
     /// Run a component's call on this node, which must be the app group's leader; with the files
     /// its run opened, which a call that did not run (a replay, a refusal) has none of. `charged`
     /// is set once the call has been counted among its caller's egress starts, whatever number
@@ -2221,57 +2585,60 @@ impl Node {
             .await
             .map_err(|e| WriteError::Unavailable(e.message))?;
         self.prepare_linked(&req.app_id).await;
-        // The caller's standing (org role, teams, read-only rows) is read from the
-        // system state below: it includes every change committed before the call,
-        // wherever it was committed. A client's call carries the index of the
-        // round its gate made (`CallRequest::sys_index`), which covers that
-        // (`Node::sys_fresh_from`); a timer, delivery or action runs a round.
-        let sys_index = match req.sys_index {
-            Some(i) => {
-                let _caught_up = self.sys_fresh_from(Some(i)).await;
-                Some(i)
-            }
-            None => self.sys_fresh_index().await.0,
+        // Another node leads: it may be caught up where this one is not, so it is asked first.
+        if !g.status().is_leader {
+            let leader = g.leader().await;
+            return Err(WriteError::NotLeader { leader }.into());
+        }
+        // A client is told at once; the node's own work is tried again.
+        let behind = || match req.sys_index {
+            Some(_) => LocalError::Refused(crate::node::not_caught_up()),
+            None => WriteError::Unavailable("not caught up to judge this call".into()).into(),
         };
-        let app = self.sys(|s| s.apps.records.get(&req.app_id).cloned());
-        let held = req
-            .body
-            .as_ref()
-            .filter(|b| body_refusal(&prepared, &req.method, b).is_none());
-        if let (Some(app), Some(body)) = (&app, held) {
-            if let Caller::Visitor { link, .. } = &req.caller {
-                #[cfg(feature = "testing")]
-                crate::testing::park_visitor_body(&self.config.data_dir).await;
-                self.visitor_body_refusal(&prepared, req, link, body)
-                    .map_err(LocalError::Refused)?;
-            }
-            self.hold_body(app, &req.caller, body)
-                .await
-                .map_err(LocalError::Refused)?;
+        // The caller's standing (org role, teams, read-only rows) is read below, from root and
+        // from the app's organization, and a run may read anyone's: never from copies older than
+        // those its gate judged it on (`CallRequest::sys_index`, `CallRequest::org_index`), nor,
+        // for an action, a delivery or a call as the app, which carry none, than a round run now.
+        if !self
+            .caught_up_for(&req.app_id, req.sys_index, req.org_index)
+            .await
+        {
+            return Err(behind());
+        }
+        #[cfg(feature = "testing")]
+        files::checkpoint(&self.probes.judge_hold).await;
+        let app = self.app_here(&req.app_id);
+        if self.left_for(&req.app_id, g.id()) {
+            return Err(WriteError::Unavailable(crate::node::ANOTHER_GROUP.into()).into());
+        }
+        #[cfg(feature = "testing")]
+        if matches!(req.caller, Caller::Visitor { .. }) && req.body.is_some() {
+            crate::testing::park_visitor_body(&self.config.data_dir).await;
         }
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
         let visitor_out = match &req.caller {
-            Caller::Visitor { link, .. } => !self.sys(|s| {
-                s.public_link_admits(link, crate::types::now_secs())
-                    .is_some_and(|(app, _)| app.app_id == req.app_id)
-            }),
+            Caller::Visitor { link, .. } => {
+                let app = self.authoritative_app(&req.app_id);
+                app.is_none_or(|a| self.admitting_link(&a, link).is_none())
+            }
             _ => false,
         };
         let reached = match (&app, req.caller.account()) {
             (Some(app), Some(account)) => {
-                let org = self.org_of(&app.org);
-                self.sys(|s| {
-                    s.may_reach(app, Some(account), org.as_ref())
-                        || req
-                            .site
-                            .as_ref()
-                            .is_some_and(|site| s.site_reaches(app, site))
-                })
+                crate::api::reaches(self, app, Some(account), req.site.as_ref())
             }
             _ => true,
         };
         if visitor_out || !reached {
+            // Left its organization since the wait above: not judged yet, so not refused for good.
+            if (app.as_ref()).is_some_and(|a| crate::api::own_record(self, a).is_none()) {
+                return Err(behind());
+            }
+            // Its body was stored for a link that admitted it: refused as the gate refuses one.
+            if visitor_out && app.is_some() && req.body.is_some() {
+                return Err(LocalError::Refused(crate::node::link_no_longer_admits()));
+            }
             let unreached = Applied::unlogged(
                 g.applied(),
                 Outcome {
@@ -2282,10 +2649,34 @@ impl Node {
             );
             return Ok((unreached, Opened::fresh()));
         }
+        let held = req
+            .body
+            .as_ref()
+            .filter(|b| body_refusal(&prepared, &req.method, b).is_none());
+        if let (Some(app), Some(body)) = (&app, held) {
+            // The body was stored on a majority, which need not have this follower.
+            let status = g.status();
+            if !status.is_leader {
+                let leader = status.leader.and_then(|id| {
+                    self.sys(|s| s.fleet.nodes.get(&id).map(|n| (id, n.addr.clone())))
+                });
+                return Err(LocalError::Write(WriteError::NotLeader { leader }));
+            }
+            if let Caller::Visitor { link, .. } = &req.caller {
+                self.visitor_body_refusal(&prepared, req, link, body)
+                    .map_err(LocalError::Refused)?;
+            }
+            self.hold_body(app, &req.caller, body)
+                .await
+                .map_err(LocalError::Refused)?;
+            self.place_segments(&req.app_id, &unlisted(g, [body]), files::PUSH_WAIT)
+                .await
+                .map_err(|_| LocalError::Refused(bytes_unavailable()))?;
+        }
         // A read-only member's call runs, but one that would write keys or emit
         // events is refused (v1 discarded such writes; a client is told).
         let read_only = match &app {
-            Some(app) => crate::api::read_only_in(self, app, req.caller.account(), sys_index).await,
+            Some(app) => crate::api::read_only_in(self, app, req.caller.account()),
             None => false,
         };
         // A developer over its daily fuel cap (`max_fuel_per_developer_per_day`) is
@@ -2308,10 +2699,25 @@ impl Node {
             if !self.sys(|s| same_boundary(s, source, &req.app_id)) {
                 return Err(LocalError::Refused(app_refusal("Forbidden")));
             }
-            if let Some(why) = self.sys(|s| egress_refusal(s, source, &req.app_id)) {
-                return Err(LocalError::Refused(ApiError::forbidden(why)));
-            }
+            self.xcall_egress(source, &req.app_id)
+                .map_err(LocalError::Refused)?;
         }
+        // A delivery refused below brings no bytes here.
+        let refs_held = match &app {
+            Some(app) if self.refs_refusal(&prepared, req).is_none() => {
+                let new = unlisted(g, &req.refs);
+                if let Some(voters) = &req.refs_on {
+                    self.note_placed(&req.app_id, &new, voters);
+                }
+                self.hold_refs(app, &req.refs).await
+                    && (!g.status().is_leader
+                        || (self
+                            .place_segments(&req.app_id, &new, files::PUSH_WAIT)
+                            .await)
+                            .is_ok())
+            }
+            _ => false,
+        };
         let kind = if source.is_some() {
             InvocationKind::XcallDeliver
         } else {
@@ -2356,6 +2762,7 @@ impl Node {
                         secrets,
                         egress_epoch,
                         unreferenced,
+                        event_budget,
                     } = run;
                     let starts_action = prepared
                         .abi
@@ -2375,6 +2782,11 @@ impl Node {
                         })
                         .collect();
                     let new = received.iter().filter(|b| !b.known).count();
+                    // Judged past the replay: one of a call that committed needs no bytes.
+                    if new > 0 && !refs_held {
+                        refused = Some(files::files_unavailable());
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
                     let records = Arc::clone(&state.1);
                     let (max_blobs, backlog) = self.received_limits();
                     if new > 0 && over_blob_limit(max_blobs, state.1.len(), new) {
@@ -2404,6 +2816,11 @@ impl Node {
                             "the sending app has as many refs here as it may leave unreferenced",
                         ));
                         return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
+                    // The voters changed since the push: tried again, which pushes outside this lock.
+                    let segments = unlisted(g, req.body.iter().chain(&req.refs));
+                    if !self.is_placed(&req.app_id, &segments) {
+                        return Staged::Done(run_again(applied));
                     }
                     let ran = if starts_action {
                         // Started, not run here: logged as started, run by the action runner.
@@ -2487,6 +2904,7 @@ impl Node {
                                     .filter(|b| !b.known || req.delivery.is_some())
                                     .cloned()
                                     .collect(),
+                                attempt: false,
                             },
                         );
                         ran_for = Some(started.elapsed());
@@ -2535,14 +2953,16 @@ impl Node {
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
                     if outcome.is_retryable() {
-                        if outcome.timed_out() {
-                            timed_out.push(outcome.usage);
+                        if outcome.timed_out() && outcome.usage != RunUsage::default() {
+                            let mut usage = outcome.usage;
+                            self.price(&mut usage);
+                            timed_out.push(usage);
                         }
                         usage_logged = true;
                         let a = Applied::unlogged(applied, outcome);
                         return Staged::Done(Proposal::ReplyAfter {
                             output: crate::app::applied_bytes(a.index, &a),
-                            entries: unlogged_runs(ts_ms, &timed_out),
+                            entries: self.unlogged_runs(ts_ms, &timed_out),
                         });
                     }
                     answered = true;
@@ -2557,6 +2977,7 @@ impl Node {
                             &read_only_refusal(applied),
                         )));
                     }
+                    self.price(&mut outcome.usage);
                     let body = (req.body.clone())
                         .filter(|_| outcome.status == Status::Ok && !starts_action)
                         .map(|b| CallBody {
@@ -2590,6 +3011,7 @@ impl Node {
                         page_key: gates.page_key,
                         judged: gates.rows_on,
                         ring_events: gates.ring_events,
+                        event_budget,
                         via: req.via.clone(),
                         max_usage: req.max_usage,
                     }));
@@ -2657,14 +3079,7 @@ impl Node {
             }
             // An upgrade applied since the checks: run it again on the new bundle.
             if m.state.bundle.as_deref() != Some(bundle.as_str()) {
-                let again = Applied {
-                    conflict: true,
-                    ..Applied::unlogged(applied, Outcome::default())
-                };
-                return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                    again.index,
-                    &again,
-                )));
+                return Staged::Done(run_again(applied));
             }
             // The ABI checks again, against the bundle this replica runs.
             if let Err(e) = abi_check(
@@ -2735,16 +3150,28 @@ impl Node {
                     });
                     sender.map_or(0, |s| m.state.component.blobs.unreferenced_from(&s))
                 },
+                event_budget: self.event_budget(m),
             })
         };
+        #[cfg(feature = "testing")]
+        files::checkpoint(&self.probes.propose_hold).await;
         // Built before the calls ahead of it commit; every replica refuses such a call on a
         // state it did not run on (`CallEntry::base_digest`).
         let proposed = g
             .propose_pipelined(&mut build, crate::node::app_write_deadline())
             .await;
-        if !(usage_logged && proposed.is_ok()) {
-            for usage in timed_out {
-                self.log_unlogged_run(g, &req.app_id, usage).await;
+        match &proposed {
+            Ok(p) if usage_logged => {
+                for (usage, _) in timed_out.iter().zip(&p.left).filter(|(_, logged)| **logged) {
+                    self.usage
+                        .add_call_units(&meter, RunKind::Mutation, usage.call_units);
+                }
+            }
+            _ => {
+                for usage in timed_out {
+                    self.log_unlogged_run(g, &meter, RunKind::Mutation, usage)
+                        .await;
+                }
             }
         }
         let p = proposed
@@ -2769,6 +3196,10 @@ impl Node {
             let _prev = self
                 .conflicts
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if p.appended && !a.conflict {
+            self.usage
+                .add_call_units(&meter, RunKind::Mutation, persisted.call_units);
         }
         if p.appended && recorded_nothing(&a) {
             self.discard(&req.app_id, persisted);
@@ -2850,7 +3281,7 @@ impl Node {
             Err(WriteError::NotLeader {
                 leader: Some((id, addr)),
             }) if id != self.config.node_id && !addr.is_empty() => {
-                match self.app_read_index(&addr, &app.app_id).await {
+                match self.app_read_index(&addr, &app.app_id, g.id()).await {
                     Some(index) if g.wait_applied(index, self.config.read_wait).await => {
                         Ok(g.read_local(usage))
                     }
@@ -3152,7 +3583,7 @@ impl Node {
         if args_bytes(&req.args).len() > MAX_ARGS_BYTES {
             return Err(args_too_large());
         }
-        let app = self.app(&req.app_id).await?;
+        let mut app = self.app(&req.app_id).await?;
         self.refuse_while_restoring(&app).await?;
         crate::types::require_app_component(&app)?;
         if !came_keyed {
@@ -3172,10 +3603,15 @@ impl Node {
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
         let until = tokio::time::Instant::now() + self.request_wait();
+        let mut last = ApiError::unavailable("the call could not be logged in time; try again");
         let mut tried = Vec::new();
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
                 break;
+            }
+            if self.left_for(&req.app_id, app.group) {
+                app = self.app(&req.app_id).await?;
+                self.refuse_while_restoring(&app).await?;
             }
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
@@ -3200,6 +3636,7 @@ impl Node {
                     })) if id != self.config.node_id && !addr.is_empty() => Some(addr),
                     Err(LocalError::Write(e)) => {
                         debug!(error = %e, "call not yet possible here");
+                        last = status_of(&e);
                         None
                     }
                 }
@@ -3216,13 +3653,14 @@ impl Node {
                     }
                     Err(e) => match e.downcast::<ApiError>() {
                         Ok(api) if api.code != "UNAVAILABLE" => return Err(api),
-                        _ => {}
+                        Ok(api) => last = api,
+                        Err(_) => {}
                     },
                 }
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        Err(ApiError::unavailable("the app has no leader"))
+        Err(last)
     }
 
     /// The most blobs an app holds and the most refs one app may leave unreferenced in another.
@@ -3250,8 +3688,8 @@ impl Node {
                 "refs come only with a delivery",
             ));
         };
-        if let Some(why) = self.sys(|s| xcall_bytes_refusal(s, &from.source, &req.app_id)) {
-            return Some(ApiError::forbidden(why));
+        if let Err(e) = self.xcall_bytes(&from.source, &req.app_id) {
+            return Some(e);
         }
         let uploader = format!("app:{}", from.source);
         let named = |b: &CallBody| {
@@ -3290,11 +3728,10 @@ impl Node {
                 "this method takes no request body from a visitor",
             ));
         };
-        let link_max = self
-            .sys(|s| {
-                s.public_link_admits(link, crate::types::now_secs())
-                    .map(|(_, l)| l.max_body_bytes)
-            })
+        let app = self.authoritative_app(&req.app_id);
+        let admitting = app.and_then(|a| self.admitting_link(&a, link));
+        let link_max = admitting
+            .map(|l| l.max_body_bytes)
             .ok_or_else(crate::node::link_no_longer_admits)?;
         if body.mark.size > max.min(link_max) {
             return Err(crate::node::part_too_large());
@@ -3550,6 +3987,7 @@ impl Node {
                         read_set: record,
                         body: None,
                         received: Vec::new(),
+                        attempt: false,
                     },
                 )
             })
@@ -3560,6 +3998,8 @@ impl Node {
         crate::metrics::wasm_run(InvocationKind::View, run.wall);
         if !out.is_retryable() {
             self.usage.called(&meter, RunKind::View);
+            let units = crate::usage::read_units(out.usage.fuel);
+            self.usage.add_call_units(&meter, RunKind::View, units);
         }
         Ok(ViewRun {
             answer: ViewAnswer {
@@ -3655,34 +4095,107 @@ impl Node {
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
-        Ok(to_host_applied(a))
+        let mut applied = to_host_applied(a);
+        #[cfg(feature = "testing")]
+        crate::testing::secret_change_held(&self.config.data_dir).await;
+        // A restore logged by now may not have read this one, and its new group is without it.
+        let there = Box::pin(self.app_now(&req.app_id, &[])).await;
+        if !there.is_ok_and(|(app, _org)| app.group == g.id()) {
+            applied.status = Status::AppError;
+            applied.error = json!(
+                "the app is being restored or undone, or this could not be told, so the change \
+                 may be lost: make it again once the app takes calls"
+            );
+        }
+        Ok(applied)
     }
 
-    /// Start the app's pending actions this node is not running yet, as its leader, in the
-    /// node's worker pool: each runs off the async workers and logs its end. See
-    /// [Actions](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps).
-    fn run_actions(&self, g: &Arc<Group<AppMachine>>, app_id: &str, prepared: &Prepared) {
+    /// Start the app's pending actions ([`Self::run_actions`]) once this node caught up on the
+    /// app's organization, whose roles and teams they read: in a task of its own, one per app, so
+    /// the wait holds no worker, timer or delivery. Behind, none starts, nothing is logged and no
+    /// attempt counts: the next round tries again.
+    fn start_actions(&self, g: &Arc<Group<AppMachine>>, app_id: &str, prepared: &Prepared) {
+        let none_due = self.action_slots.available_permits() == 0
+            || self.due_actions(g, app_id, prepared).is_empty();
         let Some(node) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
             return;
         };
+        let first = |mut s: std::sync::MutexGuard<'_, HashSet<String>>| s.insert(app_id.to_owned());
+        if none_due || !self.actions_starting.lock().is_ok_and(first) {
+            return;
+        }
+        let (g, app_id, prepared) = (Arc::clone(g), app_id.to_owned(), prepared.clone());
+        self.spawn_until_stopped(async move {
+            if node.caught_up_for(&app_id, None, None).await && g.status().is_leader {
+                node.run_actions(&g, &app_id, &prepared);
+            }
+            if let Ok(mut s) = node.actions_starting.lock() {
+                let _was = s.remove(&app_id);
+            }
+        });
+    }
+
+    /// Whether an action of app `app` runs on this node now. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn runs_an_action(&self, app: &str) -> bool {
+        self.actions_running.lock().is_ok_and(|r| r.runs(app))
+    }
+
+    /// The app's pending actions a worker may take now.
+    fn due_actions(
+        &self,
+        g: &Group<AppMachine>,
+        app_id: &str,
+        prepared: &Prepared,
+    ) -> Vec<DueAction> {
         let pending = g.read_local(|m, _| m.pending_actions());
+        if pending.is_empty() {
+            return Vec::new();
+        }
         let now = self.clock.now_ms();
         let own = self.meter(app_id, &prepared.hash).billed.developer;
-        for record in pending {
+        let due = |record: ActionRecord| {
             let key = (app_id.to_owned(), record.id.clone());
-            let waiting = self
-                .action_retry
-                .lock()
-                .ok()
-                .and_then(|r| r.get(&key).copied());
-            if waiting.is_some_and(|at| now < at) {
-                continue;
+            let retry = self.action_retry.lock().ok()?.get(&key).copied();
+            if retry.is_some_and(|at| now < at) {
+                return None;
             }
             let wall_secs = action_wall_secs(prepared, &record.method);
             let owner = match crate::component::action::charged_app(app_id, &record) {
                 app if app == app_id => own.clone(),
                 sender => self.meter(sender, &prepared.hash).billed.developer,
             };
+            let secs = wall_secs.unwrap_or_default();
+            let runner = self.actions_running.lock().ok()?;
+            let waits = runner.would_admit(&key, &owner, secs, now) == Admit::Wait;
+            (!waits).then_some(DueAction {
+                key,
+                owner,
+                wall_secs,
+                record,
+            })
+        };
+        pending.into_iter().filter_map(due).collect()
+    }
+
+    /// Start the app's pending actions this node is not running yet, as its leader, in the
+    /// node's worker pool: each runs off the async workers and logs its end. See
+    /// [Actions](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps).
+    fn run_actions(
+        self: &Arc<Self>,
+        g: &Arc<Group<AppMachine>>,
+        app_id: &str,
+        prepared: &Prepared,
+    ) {
+        let now = self.clock.now_ms();
+        for due in self.due_actions(g, app_id, prepared) {
+            let DueAction {
+                key,
+                owner,
+                wall_secs,
+                record,
+            } = due;
             let admitted = self.actions_running.lock().map_or(Admit::Wait, |mut r| {
                 r.admit(key.clone(), &owner, wall_secs.unwrap_or_default(), now)
             });
@@ -3699,7 +4212,7 @@ impl Node {
                     }
                 },
             };
-            let (node, g, prepared) = (Arc::clone(&node), Arc::clone(g), prepared.clone());
+            let (node, g, prepared) = (Arc::clone(self), Arc::clone(g), prepared.clone());
             self.spawn_until_stopped(async move {
                 let started = node.clock.now_ms();
                 node.run_action(&g, &prepared, record, wall_secs, refused)
@@ -3721,11 +4234,10 @@ impl Node {
         self: &Arc<Self>,
         g: &Group<AppMachine>,
         prepared: &Prepared,
-        record: crate::component::action::ActionRecord,
+        record: ActionRecord,
         wall_secs: Option<u32>,
         refused: Option<String>,
     ) {
-        use crate::component::action::{attempt_end, retry_after_ms};
         let app_id = g.read_local(|m, _| m.app_id.clone());
         let (failed, retry, used) = match (refused, wall_secs) {
             (Some(why), _) => (Some(why), false, None),
@@ -3735,7 +4247,10 @@ impl Node {
                     .await;
                 // An attempt the node could not serve (`Unavailable`) is the node's shortfall: it
                 // is retried like a timeout, but neither charged nor counted.
-                let used = (!out.is_retryable() || out.timed_out()).then_some(out.usage);
+                let mut used = (!out.is_retryable() || out.timed_out()).then_some(out.usage);
+                if let Some(used) = &mut used {
+                    self.price(used);
+                }
                 let (failed, retry) = attempt_end(&out, record.attempts, wall_secs);
                 (failed, retry, used)
             }
@@ -3769,9 +4284,11 @@ impl Node {
                 && serde_json::from_slice::<Applied>(&p.output)
                     .is_ok_and(|a| a.status == Status::Ok)
         });
-        if stood && used.is_some() {
+        if let (true, Some(used)) = (stood, used) {
+            let meter = self.meter(&app_id, &prepared.hash);
+            self.usage.called(&meter, RunKind::Action);
             self.usage
-                .called(&self.meter(&app_id, &prepared.hash), RunKind::Action);
+                .add_call_units(&meter, RunKind::Action, used.call_units);
         }
         if stood && retry {
             self.action_streams.pause(&app_id, &id);
@@ -3804,7 +4321,7 @@ impl Node {
         self: &Arc<Self>,
         app_id: &str,
         prepared: &Prepared,
-        record: &crate::component::action::ActionRecord,
+        record: &ActionRecord,
         wall_secs: u32,
     ) -> Outcome {
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
@@ -3834,6 +4351,7 @@ impl Node {
             ran: prepared.hash.clone(),
             deadline,
             ahead: None,
+            of_action: true,
         });
         let meter = self.meter(app_id, &prepared.hash);
         // What the action reports counts toward the operator's limited secrets its requests
@@ -3924,12 +4442,12 @@ impl Node {
     }
 
     /// The app's `onActionFailed`, if its ABI has a call by that name: told which action
-    /// failed and why, as the action's caller. Best effort, once.
+    /// failed and why, as the action's caller ([`Self::tell_app`]).
     async fn on_action_failed(
         &self,
         app_id: &str,
         prepared: &Prepared,
-        record: &crate::component::action::ActionRecord,
+        record: &ActionRecord,
         why: &str,
     ) {
         const HANDLER: &str = "onActionFailed";
@@ -3954,9 +4472,7 @@ impl Node {
                 record.caller.clone(),
             )
         };
-        if let Err(e) = self.call_component(&req).await {
-            debug!(app = %app_id, action = %record.id, error = %e.message, "onActionFailed did not run");
-        }
+        self.tell_app(req).await;
     }
 
     /// Deliver the head of `source`'s outbox, in order, at most [`DELIVER_BATCH`] messages
@@ -4125,6 +4641,31 @@ impl Node {
         }
     }
 
+    /// Whether the egress of an xcall's `source` is off now ([`Node::no_egress`]); `503` while
+    /// this node cannot see where it moved to, so a queued message waits.
+    fn sender_off(&self, source: &str) -> Result<bool, ApiError> {
+        match self.no_egress(source) {
+            Some(NoEgress::Unplaced) => Err(ApiError::unavailable(
+                "this node cannot see yet which organization the sending app moved to",
+            )),
+            off => Ok(off.is_some()),
+        }
+    }
+
+    /// `403` for an xcall from `source` to `target` that [`egress_refusal`] refuses now.
+    fn xcall_egress(&self, source: &str, target: &str) -> Result<(), ApiError> {
+        let off = self.sender_off(source)?;
+        let why = self.sys(|s| egress_refusal(s, off, target));
+        why.map_or(Ok(()), |why| Err(ApiError::forbidden(why)))
+    }
+
+    /// `403` for byte refs from `source` to `target` that [`xcall_bytes_refusal`] refuses now.
+    fn xcall_bytes(&self, source: &str, target: &str) -> Result<(), ApiError> {
+        let off = self.sender_off(source)?;
+        let why = self.sys(|s| xcall_bytes_refusal(s, off, source, target));
+        why.map_or(Ok(()), |why| Err(ApiError::forbidden(why)))
+    }
+
     /// One delivery attempt: `Ok(None)` the target answered (whatever it answered),
     /// `Ok(Some(reason))` it never can (dead letter), `Err` try again later.
     async fn deliver_one(
@@ -4140,8 +4681,10 @@ impl Node {
         if !self.sys(|s| same_boundary(s, source, &target.app_id)) {
             return Ok(Some("the apps are not in the same organization".into()));
         }
-        if let Some(why) = self.sys(|s| egress_refusal(s, source, &target.app_id)) {
-            return Ok(Some(why.into()));
+        match self.xcall_egress(source, &target.app_id) {
+            Ok(()) => {}
+            Err(e) if e.status >= 500 => return Err(e.message),
+            Err(e) => return Ok(Some(e.message)),
         }
         if target.executor != Executor::Component {
             return Ok(Some("the target app is not a component".into()));
@@ -4180,14 +4723,18 @@ impl Node {
                 known: false,
             })
             .collect();
+        let mut refs_on = None;
         if !refs.is_empty() {
             // The system may have changed since the send: a release or link that no longer
             // lets the bytes through stops them; the target's replicas hold them before it runs.
-            if let Some(why) = self.sys(|s| xcall_bytes_refusal(s, source, &target.app_id)) {
-                return Ok(Some(why.to_owned()));
+            match self.xcall_bytes(source, &target.app_id) {
+                Ok(()) => {}
+                Err(e) if e.status >= 500 => return Err(e.message),
+                Err(e) => return Ok(Some(e.message)),
             }
-            if let Err(e) = self.push_marks_to(source, &target.app_id, &marks).await {
-                return Err(e.message);
+            match self.push_marks_to(source, &target.app_id, &marks).await {
+                Ok(voters) => refs_on = Some(voters),
+                Err(e) => return Err(e.message),
             }
         }
         let req = CallRequest {
@@ -4203,6 +4750,7 @@ impl Node {
             }),
             via,
             refs,
+            refs_on,
             ..CallRequest::new(
                 target.app_id.clone(),
                 msg.method.clone(),
@@ -4216,6 +4764,13 @@ impl Node {
             Err(e) if e.status >= 500 => Err(e.message),
             // Bytes the target refused were never received: the sender is told.
             Err(e) if !msg.refs.is_empty() => Ok(Some(format!("{}: {}", e.code, e.message))),
+            // One of the two apps moved after the check above: the next attempt judges that.
+            Err(e)
+                if !self.sys_caught_up().await
+                    || !self.sys(|s| same_boundary(s, source, &target.app_id)) =>
+            {
+                Err(e.message)
+            }
             // A refusal (an unknown method, a method that does not allow the source) is
             // the target's final answer, like an app error.
             Err(_) => Ok(None),
@@ -4223,7 +4778,7 @@ impl Node {
     }
 
     /// The source's `onXcallFailed`, if its ABI has one the system may call: told which
-    /// message was dead-lettered and why. Best effort, once. The run takes the message's
+    /// message was dead-lettered and why ([`Self::tell_app`]). The run takes the message's
     /// budget, so the xcalls it sends share that chain's
     /// ([Chain budget](https://calimero-network.github.io/core/protocol/xcall/#chain-budget)).
     async fn on_xcall_failed(
@@ -4260,9 +4815,37 @@ impl Node {
                 Caller::System,
             )
         };
-        if let Err(e) = self.call_component(&req).await {
-            debug!(app = %source, seq = msg.seq, error = %e.message, "onXcallFailed did not run");
+        self.tell_app(req).await;
+    }
+
+    /// Run a failure handler of an app. One the cluster cannot serve now is tried again in the
+    /// background, for as long as a message is ([`XCALL_WINDOW_MS`]); its idempotency key keeps
+    /// it to one run.
+    async fn tell_app(&self, req: CallRequest) {
+        let told = |ran: Result<Applied, ApiError>| match ran {
+            Ok(_) => true,
+            Err(e) => {
+                debug!(app = %req.app_id, handler = %req.method, error = %e.message, "a failure handler did not run");
+                e.status < 500
+            }
+        };
+        if told(self.call_component(&req).await) {
+            return;
         }
+        let Some(node) = self.shared() else {
+            return;
+        };
+        self.spawn_until_stopped(async move {
+            let until = Instant::now() + Duration::from_millis(XCALL_WINDOW_MS);
+            let mut attempts = 1;
+            while Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(backoff_ms(attempts))).await;
+                match node.call_component(&req).await {
+                    Err(e) if e.status >= 500 => attempts += 1,
+                    _ => return,
+                }
+            }
+        });
     }
 
     /// Collect the bytes of blobs the app forgot (idle past their time), at most
@@ -4301,7 +4884,8 @@ impl Node {
     /// app group's leader. A named migration is refused (`MigrationsNotSupported`):
     /// a migration rebuilds the state, and this node runs code-only upgrades. Who may
     /// upgrade was judged by the API, on the group running `judged_on`: if it has moved
-    /// since (another upgrade got there first), it is refused (`BundleMoved`).
+    /// since (another upgrade got there first), it is refused (`BundleMoved`). The entry names
+    /// `restore_point`, the one taken for it.
     pub(super) async fn upgrade_component(
         &self,
         g: &Group<AppMachine>,
@@ -4309,6 +4893,7 @@ impl Node {
         compute_bundle: Option<&str>,
         migrate: Option<&str>,
         judged_on: Option<&JudgedOn>,
+        restore_point: Option<RestorePointFile>,
     ) -> Result<crate::app::Applied, WriteError> {
         let refuse = |code: &str, message: &str| crate::app::Applied {
             index: g.applied(),
@@ -4329,6 +4914,8 @@ impl Node {
             Err(e) if e.code == BAD_BUNDLE => return Ok(refuse(BAD_BUNDLE, &e.message)),
             Err(e) => return Err(WriteError::Unavailable(e.message)),
         };
+        let restore_point =
+            restore_point.filter(|_| self.feature_logged(Feature::NamedRestorePoints));
         let p = g
             .propose_led(|m, _, _| {
                 // `base_index` holds this to the state read here, so a race retries into it.
@@ -4339,11 +4926,16 @@ impl Node {
                 if runs == Some(bundle) && runs_compute == compute_bundle {
                     let mut done = crate::component::host_answer(m.state.last_index, true, "");
                     if judged_on.is_some_and(|j| !j.is(Some(bundle), compute_bundle)) {
-                        done.result = json!({ "caughtUp": true });
+                        let switched = &m.state.component.head.switched;
+                        done.result = json!({ "caughtUp": true, "switched": switched });
                     }
                     return Proposal::Reply(crate::app::applied_bytes(done.index, &done));
                 }
-                if judged_on.is_some_and(|j| runs.is_some() && !j.is(runs, runs_compute)) {
+                // A group that runs nothing yet takes any code but the one it is asked whether
+                // it runs already.
+                let asked = judged_on.is_some_and(|j| j.is(Some(bundle), compute_bundle));
+                let elsewhere = judged_on.is_some_and(|j| !j.is(runs, runs_compute));
+                if elsewhere && (runs.is_some() || asked) {
                     let mut refused = crate::component::host_answer(m.state.last_index, false, "");
                     refused.error = json!({
                         "code": "BundleMoved",
@@ -4377,10 +4969,12 @@ impl Node {
                     compute_bundle: compute_bundle.map(str::to_owned),
                     job_delivery: target.abi.job_delivery_method().map(str::to_owned),
                     base_index: m.state.last_index,
+                    restore_point: restore_point.clone(),
+                    ts_ms: restore_point.as_ref().map_or(0, |_| self.stamp(m)),
                 };
                 let (entry, _replaced) = entry_bytes(&mut cmd);
                 Proposal::Append(entry)
-            }, crate::node::app_write_deadline())
+            }, tokio::time::Instant::now() + self.request_wait())
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
@@ -4499,6 +5093,7 @@ impl calimero_app_host::ActionHost for NodeAction {
         let args = parse_args(args)?;
         let req = ViewRequest {
             action: Some(self.key.clone()),
+            own_round: true,
             ..ViewRequest::new(
                 self.app_id.clone(),
                 method.to_owned(),
@@ -4584,14 +5179,6 @@ fn unlogged_run(ts_ms: u64, usage: RunUsage) -> Vec<u8> {
     crate::component::encode_entry(&ComponentCmd::UnloggedRun { ts_ms, usage })
 }
 
-/// [`unlogged_run`] for each of `runs` that used anything.
-fn unlogged_runs(ts_ms: u64, runs: &[RunUsage]) -> Vec<Vec<u8>> {
-    (runs.iter())
-        .filter(|usage| **usage != RunUsage::default())
-        .map(|usage| unlogged_run(ts_ms, *usage))
-        .collect()
-}
-
 /// [`forwarded`] for the caller an action's record names.
 fn served(caller: &Caller) -> Option<Caller> {
     match caller {
@@ -4601,24 +5188,53 @@ fn served(caller: &Caller) -> Option<Caller> {
 }
 
 impl Node {
+    /// [`unlogged_run`] for each of `runs`, in their order.
+    #[cfg_attr(not(feature = "testing"), allow(clippy::unused_self))]
+    fn unlogged_runs(&self, ts_ms: u64, runs: &[RunUsage]) -> Vec<Vec<u8>> {
+        #[cfg(feature = "testing")]
+        if self.probes.oversize_usage.load(Ordering::Relaxed) {
+            return vec![vec![0; calimero_log::MAX_ENTRY_BYTES + 1]; runs.len()];
+        }
+        (runs.iter())
+            .map(|usage| unlogged_run(ts_ms, *usage))
+            .collect()
+    }
+
     /// Log what a call or tick that hit its wall-clock deadline used, as
     /// `componentUnloggedRun`, so the app's usage book, and with it the developer's daily fuel
     /// cap, counts it ([#4736](https://github.com/calimero-network/core/issues/4736)). Only
     /// this node ran it, so only this node logs it, once; nothing is logged for a run that
     /// used nothing, or when this node is no longer the leader
     /// (the run's CPU and memory are in this node's counters either way).
-    async fn log_unlogged_run(&self, g: &Group<AppMachine>, app_id: &str, usage: RunUsage) {
+    async fn log_unlogged_run(
+        &self,
+        g: &Group<AppMachine>,
+        meter: &Meter,
+        kind: RunKind,
+        mut usage: RunUsage,
+    ) {
         if usage == RunUsage::default() {
             return;
         }
+        self.price(&mut usage);
         let logged = g
             .propose_led(
                 |m, _, _| Proposal::Append(unlogged_run(self.stamp(m), usage)),
                 crate::node::app_write_deadline(),
             )
             .await;
-        if let Err(e) = logged {
-            debug!(app = %app_id, error = %e, "a timed-out run's usage was not logged");
+        match logged {
+            Ok(_) => self.usage.add_call_units(meter, kind, usage.call_units),
+            Err(e) => {
+                debug!(app = %meter.app, error = %e, "a timed-out run's usage was not logged");
+            }
+        }
+    }
+
+    /// Puts a run's call units on what its entry carries, once every replica counts them.
+    fn price(&self, usage: &mut RunUsage) {
+        if self.feature_logged(Feature::CallUnits) {
+            usage.call_units = crate::usage::write_units(usage.fuel, usage.bytes_written);
         }
     }
 
@@ -4658,23 +5274,22 @@ impl Node {
         let Some(person) = person.filter(|p| served(p).is_some()) else {
             return Ok(as_app());
         };
-        let org_id = self.sys(|s| s.apps.records.get(target).map(|t| t.org.clone()));
+        let to = self.app_here(target);
         // The grant, the person's reach and the organization, read as of now.
         let grant = || {
-            let org = org_id.as_deref().and_then(|o| self.org_of(o));
             match person.account() {
                 // An anonymous caller holds no account, so no grant.
                 None => (false, false),
-                Some(account) => self.sys(|s| {
-                    (
-                        s.delegates(account, source, target, method),
-                        s.apps
-                            .records
-                            .get(target)
-                            .is_some_and(|t| s.may_reach(t, Some(account), org.as_ref()))
-                            && key_reaches(s, person, target, method, write),
-                    )
-                }),
+                Some(account) => {
+                    let reaches = (to.as_ref())
+                        .is_some_and(|t| crate::api::reaches(self, t, person.account(), None));
+                    self.sys(|s| {
+                        (
+                            s.delegates(account, source, target, method),
+                            reaches && key_reaches(s, person, target, method, write),
+                        )
+                    })
+                }
             }
         };
         if !self.feature_logged(Feature::DeclaredXcalls) {
@@ -4689,8 +5304,8 @@ impl Node {
         if declared == Some(false) {
             return Ok(as_app());
         }
-        let fresh = match &org_id {
-            Some(id) => self.caught_up_within_read_wait(id).await,
+        let fresh = match &to {
+            Some(t) => self.caught_up_within_read_wait(&t.org).await,
             None => self.sys_fresh().await,
         };
         // Read after the wait, so a grant taken back or a person removed meanwhile is seen.
@@ -4699,6 +5314,11 @@ impl Node {
             Some(declared) => declared,
             None => self.declares(source, target, method).await?,
         };
+        #[cfg(feature = "testing")]
+        files::checkpoint(&self.probes.caller_hold).await;
+        // Moved meanwhile: the round, and what was read after it, are the former organization's.
+        let org = |app: Option<AppRecord>| app.map(|a| a.org);
+        let fresh = fresh && org(self.authoritative_app(target)) == org(to.clone());
         match verdict(delegated && reaches, declared, fresh) {
             Verdict::Person => Ok((person.clone(), Some(source.to_owned()))),
             Verdict::App => Ok(as_app()),
@@ -4865,6 +5485,8 @@ struct LoggedRun {
     egress_epoch: Option<u64>,
     /// The refs the sender of the delivery being run left unreferenced in the app.
     unreferenced: usize,
+    /// The event byte limit the entry stamps ([`Node::event_budget`]).
+    event_budget: Option<u64>,
 }
 
 /// What a component run reaches besides its own state, by the kind of run.
@@ -4911,6 +5533,8 @@ struct RunExtras {
     body: Option<CallBody>,
     /// The refs a delivered xcall carries (`CallRequest::refs`): `bytes.received` here.
     received: Vec<CallBody>,
+    /// An attempt on the async worker, under the `ATTEMPT_*` caps ([`Node::run_logged`]).
+    attempt: bool,
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the
@@ -4988,6 +5612,18 @@ struct NodeXcall {
     deadline: Instant,
     /// A run built ahead of the log ([`RunExtras::ahead`]): a call sets it and fails.
     ahead: Option<Arc<AtomicBool>>,
+    /// The run is an action, which may last hours.
+    of_action: bool,
+}
+
+/// A pending action a worker may take now (`Node::due_actions`).
+struct DueAction {
+    key: RunKey,
+    /// The developer it counts against.
+    owner: String,
+    /// The wall clock its method declares; `None` for a method the release no longer has.
+    wall_secs: Option<u32>,
+    record: ActionRecord,
 }
 
 /// The node's refusal of a synchronous xcall, for the guest: the target's ABI refusal as
@@ -5035,9 +5671,7 @@ impl NodeXcall {
             // One answer for missing, foreign and wasmer apps: nothing is revealed.
             return Err(xcall_failure("no such app in this organization"));
         }
-        if let Some(why) = self.node.sys(|s| egress_refusal(s, &self.source, &target)) {
-            return Err(xcall_failure(why));
-        }
+        (self.node.xcall_egress(&self.source, &target)).map_err(|e| xcall_failure(&e.message))?;
         Ok(target)
     }
 
@@ -5061,15 +5695,19 @@ impl NodeXcall {
         let node = Arc::clone(&self.node);
         let (source, person, ran) = (self.source.clone(), self.person.clone(), self.ran.clone());
         let (method, key) = (method.to_owned(), key.to_owned());
+        let of_action = self.of_action;
         Ok(Box::pin(async move {
             let declared = node.declared_by(&source, &target, &method, &ran);
             let (caller, via) = node
                 .caller_for(&source, &target, &method, person.as_ref(), true, declared)
                 .await
                 .map_err(|e| refusal_text(&e))?;
+            // This copy may have stopped since an action started: its target runs its own round.
+            let org_index = node.org_index_of_app(&target).filter(|_| !of_action);
             let req = CallRequest {
                 idempotency_key: Some(key),
                 sync_from: Some(source),
+                org_index,
                 via,
                 ..CallRequest::new(target, method, args, caller)
             };
@@ -5093,6 +5731,7 @@ impl NodeXcall {
             method.to_owned(),
             self.ran.clone(),
         );
+        let own_round = self.of_action;
         Ok(Box::pin(async move {
             let declared = node.declared_by(&source, &target, &method, &ran);
             let (caller, via) = node
@@ -5101,6 +5740,7 @@ impl NodeXcall {
                 .map_err(|e| refusal_text(&e))?;
             let req = ViewRequest {
                 via,
+                own_round,
                 ..ViewRequest::new(target, method, args, caller)
             };
             match node.view(&req).await {
@@ -5245,10 +5885,11 @@ fn over_blob_limit(max: usize, held: usize, new: usize) -> bool {
     held.saturating_add(new) > max
 }
 
-/// An early refusal of a send of byte refs from `source` to `target`, at the send and each
-/// delivery: the egress gates, not this, keep received bytes in.
+/// An early refusal of a send of byte refs from `source`, whose egress may be `off`, to `target`,
+/// at the send and each delivery: the egress gates, not this, keep received bytes in.
 pub(crate) fn xcall_bytes_refusal(
     s: &crate::system::SystemState,
+    off: bool,
     source: &str,
     target: &str,
 ) -> Option<&'static str> {
@@ -5271,19 +5912,14 @@ pub(crate) fn xcall_bytes_refusal(
     if declares(b) && !declares(a) {
         return Some("the target declares bytes.egress and the sending release does not");
     }
-    egress_refusal(s, source, target)
+    egress_refusal(s, off, target)
 }
 
-/// Why an xcall from `source` may not reach `target` while `source`'s egress is off: what it
+/// Why an xcall may not reach `target` while its sender's egress is `off`: what it
 /// hands over could leave through `target`, whose egress is on and whose release may send
-/// out ([`crate::system::SystemState::sends_out`]). None while `source`'s egress is on.
-fn egress_refusal(
-    s: &crate::system::SystemState,
-    source: &str,
-    target: &str,
-) -> Option<&'static str> {
-    let (a, b) = (s.apps.records.get(source)?, s.apps.records.get(target)?);
-    (s.egress_off(a).is_some() && s.sends_out(b))
+/// out ([`crate::system::SystemState::sends_out`]). None while the sender's egress is on.
+fn egress_refusal(s: &crate::system::SystemState, off: bool, target: &str) -> Option<&'static str> {
+    (off && s.sends_out(s.apps.records.get(target)?))
         .then_some("the sending app's egress is off and the target app may send data out")
 }
 

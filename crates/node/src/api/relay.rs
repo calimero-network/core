@@ -68,12 +68,31 @@ pub const OPERATOR_HEADER: &str = "x-calimero-relay-operator";
 /// still act on the node the operator reached, never relayed: `(method, path, why)`. The API's
 /// test `every_route_naming_an_organization_or_an_app_relays_or_answers_here` checks each is
 /// a route.
-pub(crate) const OPS_ANSWERED_HERE: &[(&str, &str, &str)] = &[(
-    "post",
-    "/ops/apps/{app}/restore",
-    "the restore reads this node's own backup or recovery directory, and this node seeds the \
-     restored state; a holder elsewhere holds other files",
-)];
+pub(crate) const OPS_ANSWERED_HERE: &[(&str, &str, &str)] = &[
+    (
+        "post",
+        "/ops/apps/{app}/restore",
+        "the restore reads this node's own backup or recovery directory, and this node seeds the \
+         restored state; a holder elsewhere holds other files",
+    ),
+    (
+        "post",
+        "/ops/apps/{app}/build",
+        "the state is built from this node's own backup directory, and lies on this node for the \
+         restore sent to it",
+    ),
+    (
+        "get",
+        "/ops/apps/{app}/build",
+        "it says what was built on this node, which no holder elsewhere knows",
+    ),
+    (
+        "post",
+        "/ops/apps/{app}/digest-difference",
+        "root's records are on every node, and a difference root does not take is only on the node \
+         that found it",
+    ),
+];
 
 /// The path parameters the route layer ([`relay`]) relays on: a route naming either is passed
 /// to a holder of the organization it names, or of the app's.
@@ -245,8 +264,8 @@ pub(crate) const NOT_SEEN_BY_THE_LAYER: &[(&str, &str, &str, Answered)] = &[
         "/auth/apikeys",
         "body.upgrades.app",
         Answered::Here(
-            "the key's upgrade scope, kept on root and judged again where the key is used, on \
-             the app's own routes, which relay",
+            "the key's upgrade scope, kept on root; the maker's right to upgrade the app is read \
+             through `Node::standing`, from the organization's leader on a node without a copy",
         ),
     ),
     (
@@ -396,7 +415,24 @@ pub(super) async fn relay(
         return next.run(req).await;
     }
     let ops = path.starts_with("/ops/");
-    settle_vouch(&node, &mut req).await;
+    if super::is_a_clients(path) {
+        if let Err(removed) = node.refuse_clients_once_struck() {
+            if node.refuse_once_removed().is_err() {
+                return removed.into_response();
+            }
+            // What a peer passed on is for a group this node may still lead.
+            let key = peer_key(&req);
+            match from_peer(&node, req.headers(), key).await {
+                // Judged again, now that it is known who called.
+                Ok(true) if node.refuse_once_removed().is_ok() => {}
+                Ok(_) => return removed.into_response(),
+                Err(e) => return e.into_response(),
+            }
+        }
+    }
+    if let Err(e) = settle_vouch(&node, &mut req).await {
+        return e.into_response();
+    }
     let route = req
         .extensions()
         .get::<axum::extract::MatchedPath>()
@@ -414,7 +450,7 @@ pub(super) async fn relay(
             app = Some(value.to_owned());
         }
     }
-    let Some(holders) = placed_holders_for(&node, org.as_deref(), app.as_deref()).await else {
+    let Some(mut holders) = placed_holders_for(&node, org.as_deref(), app.as_deref()).await else {
         return next.run(req).await;
     };
     if req.headers().contains_key(RELAYED_HEADER) {
@@ -426,6 +462,16 @@ pub(super) async fn relay(
     let vouch = ops && super::operator(&node, req.headers()).is_ok();
     if ops && !vouch {
         return next.run(req).await;
+    }
+    // The record of a moved app can name only nodes that are gone: its organization's voters
+    // take the operator's request too.
+    if let Some(app) = app.filter(|_| ops && org.is_none()) {
+        let of = node.sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()));
+        for id in of.map(|org| node.org_holders(&org)).unwrap_or_default() {
+            if !holders.contains(&id) {
+                holders.push(id);
+            }
+        }
     }
     match pass_on(&node, &holders, &route, req, vouch).await {
         Ok(resp) => resp,
@@ -452,27 +498,42 @@ fn vouch_secret() -> &'static str {
     &SECRET
 }
 
+/// The key the caller proved on `req`'s sealed session, if it is an identified one.
+fn peer_key(req: &Request) -> Option<axum::Extension<calimero_sealed::PeerKey>> {
+    let key = req.extensions().get::<calimero_sealed::PeerKey>();
+    key.copied().map(axum::Extension)
+}
+
 /// Settle [`OPERATOR_HEADER`] on a request before any handler reads it: from an identified
 /// peer of this cluster (a relaying node, over its attested channel and with the cluster
 /// secret) it becomes [`vouch_secret`]; from anyone else it is removed.
-async fn settle_vouch(node: &Node, req: &mut Request) {
+async fn settle_vouch(node: &Node, req: &mut Request) -> Result<(), ApiError> {
     if !req.headers().contains_key(OPERATOR_HEADER) {
-        return;
+        return Ok(());
     }
-    let key = req
-        .extensions()
-        .get::<calimero_sealed::PeerKey>()
-        .copied()
-        .map(axum::Extension);
-    let from_peer = super::internal::peer(node, req.headers(), key)
-        .await
-        .is_ok();
+    let key = peer_key(req);
+    let from_peer = from_peer(node, req.headers(), key).await?;
     let headers = req.headers_mut();
     let _was = headers.remove(OPERATOR_HEADER);
     if from_peer {
         if let Ok(v) = axum::http::HeaderValue::from_str(vouch_secret()) {
             let _prev = headers.insert(OPERATOR_HEADER, v);
         }
+    }
+    Ok(())
+}
+
+/// Whether an identified peer of this cluster sent a request, whose relay headers count then;
+/// `503` when that peer cannot be attested now, or this node cannot catch up with root to refuse it.
+async fn from_peer(
+    node: &Node,
+    headers: &HeaderMap,
+    key: Option<axum::Extension<calimero_sealed::PeerKey>>,
+) -> Result<bool, ApiError> {
+    match super::internal::request_peer(node, headers, key).await {
+        Ok(_) => Ok(true),
+        Err(e) if e.status == 503 => Err(e),
+        Err(_) => Ok(false),
     }
 }
 
@@ -570,15 +631,17 @@ pub(crate) async fn for_subject(
 }
 
 /// The organization a relaying node chose for this request ([`CHOSEN_ORG_HEADER`]), when an
-/// identified peer of this cluster sent it; `None` from anyone else.
+/// identified peer of this cluster sent it ([`from_peer`]); `None` from anyone else.
 pub(crate) async fn chosen_org(
     node: &Node,
     headers: &HeaderMap,
     key: Option<axum::Extension<calimero_sealed::PeerKey>>,
-) -> Option<String> {
-    let org = headers.get(CHOSEN_ORG_HEADER)?.to_str().ok()?.to_owned();
-    super::internal::peer(node, headers, key).await.ok()?;
-    Some(org)
+) -> Result<Option<String>, ApiError> {
+    let named = headers.get(CHOSEN_ORG_HEADER).and_then(|v| v.to_str().ok());
+    let Some(org) = named.map(str::to_owned) else {
+        return Ok(None);
+    };
+    Ok(from_peer(node, headers, key).await?.then_some(org))
 }
 
 /// Send `req` to the first of `holders` that answers, and answer what it answered.

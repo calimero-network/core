@@ -1,6 +1,13 @@
 //! Calls and views of a component: intents, views, confirm methods, read indexes,
 //! timeouts, and runs that overlap or wait in a host call.
 
+use calimero_node::app::Status;
+use calimero_node::error::ApiError;
+use calimero_node::node::{CallRequest, ViewRequest};
+
+use crate::harness::poll::{self, EVENTUALLY};
+
+use super::joining::{account, create, node, shared_node, signed_in};
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1102,6 +1109,8 @@ async fn a_confirm_method_a_stale_front_missed_still_asks_for_a_passkey() {
                         compute_bundle: None,
                         job_delivery: None,
                         base_index: m.state.last_index,
+                        restore_point: None,
+                        ts_ms: 0,
                     },
                 ))
             },
@@ -1134,4 +1143,184 @@ async fn a_confirm_method_a_stale_front_missed_still_asks_for_a_passkey() {
         e.details().unwrap()["challengeId"].is_string(),
         "no challenge: {e}"
     );
+}
+
+/// The cluster key is fixed while a node runs, so no view derives the cluster's identity from it
+/// again. On a current-thread runtime, so the node's derivations are counted on this thread.
+#[tokio::test]
+async fn a_view_does_not_derive_the_cluster_identity_again() {
+    let c = Cluster::start(1).await;
+    let (alice, _) = signed_up(&c, 0, "alice").await;
+    let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": bundle })))
+        .await
+        .unwrap()
+        .app_id;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let derived = calimero_node::testing::identity_keys_derived();
+    assert!(derived > 0, "the counter sees this node");
+    for _ in 0..3 {
+        let _answer = alice
+            .apps()
+            .view(
+                &app,
+                "get",
+                Some(json!({ "key": "a" })),
+                Some(ViewsRequestConsistency::Stale),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(calimero_node::testing::identity_keys_derived(), derived);
+    assert_eq!(
+        node.cluster_identity(),
+        calimero_node::backup::cluster_identity_key(node.cluster_key())
+            .verifying_key()
+            .to_bytes()
+    );
+}
+
+/// What a node without the app passes on is answered once the replicas can attest that node, which
+/// started again and has no room for their quotes yet: until then they ask it to try again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn what_a_node_not_attested_yet_passes_on_is_answered_once_it_is() {
+    let (mut c, clients, _pk) = signed_in(4).await;
+    let app = create(&clients[0], json!({})).await;
+    let caller = account(&clients[0]).await;
+    let replicas = node(&c, 0).sys(|s| s.apps.records[&app].replicas.clone());
+    let outside = (0..4)
+        .find(|i| !replicas.contains(&(*i as u64 + 1)))
+        .unwrap();
+    let args = json!({ "key": "k", "value": "v" });
+    let call = CallRequest::new(app.clone(), "set".into(), args, caller.clone());
+    let view = ViewRequest::new(app, "get".into(), json!({ "key": "k" }), caller);
+    // It has the app's component from here on.
+    let _read = node(&c, outside).view(&view).await.unwrap();
+
+    let url = c.urls[outside].clone();
+    calimero_node::testing::busy_attestation(&url, true);
+    c.restart(outside, |_| {}).await;
+    let asked = shared_node(&c, outside);
+    let body = serde_json::to_value(&view).unwrap();
+    let n = Arc::clone(&asked);
+    let answered = tokio::spawn(async move {
+        let ran = n.call_component(&call).await?;
+        Ok::<_, ApiError>((ran, n.view(&view).await?))
+    });
+    for id in replicas {
+        let to = &c.urls[id as usize - 1];
+        let refused = asked.peer_forward(to, "internal/view", &body).await;
+        let e = refused.unwrap_err().downcast::<ApiError>().unwrap();
+        let why = (e.status, e.code.as_str());
+        assert_eq!(why, (503, "UNAVAILABLE"), "{}", e.message);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!answered.is_finished(), "{:?}", answered.await);
+    calimero_node::testing::busy_attestation(&url, false);
+    let (ran, read) = answered.await.unwrap().unwrap();
+    assert_eq!(ran.status, Status::Ok, "{:?}", ran.error);
+    assert_eq!(read.result, json!("v"));
+}
+
+/// A write that names no file is proposed while an apply holds the app's state, as it is built on
+/// the state ahead of the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_without_files_is_proposed_while_an_apply_holds_the_state() {
+    let (c, clients, _pk) = signed_in(3).await;
+    let app = create(&clients[0], json!({})).await;
+    set(&clients[0], &app, "before").await.unwrap();
+    // Tried again: a periodic pass that waits for the held state can stall the runtime.
+    for _ in 0..5 {
+        if proposes_while_applying(&c, &clients[0], &app).await {
+            return;
+        }
+    }
+    panic!("no write was proposed while an apply held the state");
+}
+
+/// Whether a write to `app` is proposed while the apply of the one before it holds the state.
+async fn proposes_while_applying(c: &Cluster, client: &Client, app: &str) -> bool {
+    const HELD: Duration = Duration::from_secs(2);
+    let at = shared_node(c, c.app_leader(app).unwrap());
+    let g = at.hosted(app).unwrap();
+    let caller = account(client).await;
+    let write = |value: &str| {
+        let args = json!({ "key": "k", "value": value });
+        let req = CallRequest::new(app.to_owned(), "set".into(), args, caller.clone());
+        let n = Arc::clone(&at);
+        tokio::spawn(async move { n.call_component(&req).await })
+    };
+    let proposed_after = |before| {
+        let g = &g;
+        async move {
+            while g.status().last_log <= before {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    };
+
+    let (reached, resume) = at.hold_next_proposal();
+    let second = write("second");
+    reached.notified().await;
+    let dir = &at.config.data_dir;
+    calimero_log::testing::hold_apply(dir, g.id());
+    let before = g.status().last_log;
+    let first = write("first");
+    let _first = tokio::time::timeout(EVENTUALLY, proposed_after(before)).await;
+
+    let before = g.status().last_log;
+    let applying = g.hold_apply();
+    resume.notify_one();
+    let proposed = tokio::time::timeout(HELD, proposed_after(before)).await;
+    drop(applying);
+    calimero_log::testing::release_apply(dir, g.id());
+    let (first, second) = (first.await.unwrap(), second.await.unwrap());
+    if proposed.is_ok() {
+        assert_eq!(first.unwrap().status, Status::Ok);
+        assert_eq!(second.unwrap().status, Status::Ok);
+    }
+    proposed.is_ok()
+}
+
+/// A write whose app is deleted after its last check is refused, not written to the app's old log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_whose_app_is_deleted_before_it_is_proposed_is_refused() {
+    let (c, clients, _pk) = signed_in(3).await;
+    let app = create(&clients[0], json!({})).await;
+    set(&clients[0], &app, "before").await.unwrap();
+    let at = shared_node(&c, c.app_leader(&app).unwrap());
+    let g = at.hosted(&app).unwrap();
+    let args = json!({ "key": "k", "value": "after" });
+    let caller = account(&clients[0]).await;
+    let req = CallRequest::new(app.clone(), "set".into(), args, caller);
+
+    let (reached, resume) = at.hold_next_proposal();
+    let write = tokio::spawn({
+        let n = Arc::clone(&at);
+        async move { n.call_component(&req).await }
+    });
+    reached.notified().await;
+    let before = g.status().last_log;
+    // The nodes know the app is gone, and its log still runs.
+    let nodes: Vec<_> = (0..3).map(|i| shared_node(&c, i)).collect();
+    for n in &nodes {
+        n.stop_move_at(Some("removing"), false);
+    }
+    let _gone = clients[0].apps().delete(&app).await.unwrap();
+    poll::until(EVENTUALLY, "the leader knows the app is gone", || {
+        at.hosted(&app).is_none()
+    })
+    .await;
+    assert_eq!(g.status().stopped, None);
+    resume.notify_one();
+    let refused = write.await.unwrap().unwrap_err();
+    assert_eq!((refused.status, refused.code.as_str()), (403, "FORBIDDEN"));
+    assert!(refused.message.contains("no such app"), "{refused}");
+    assert_eq!(g.status().last_log, before, "nothing was proposed");
+    for n in &nodes {
+        n.stop_move_at(None, false);
+    }
 }

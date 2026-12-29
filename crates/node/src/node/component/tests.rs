@@ -26,6 +26,7 @@ fn egressing_call(args: Value) -> ComponentCmd {
         opened: None,
         page_key: false,
         ring_events: false,
+        event_budget: None,
         judged: false,
         via: None,
         max_usage: None,
@@ -128,7 +129,7 @@ fn an_app_takes_refs_only_up_to_its_blob_limit() {
 #[test]
 fn bytes_go_only_to_an_app_of_the_organization_the_release_names() {
     let s = sending_state(&[]);
-    assert_eq!(xcall_bytes_refusal(&s, "sender", "peer"), None);
+    assert_eq!(xcall_bytes_refusal(&s, false, "sender", "peer"), None);
     for (to, why) in [
         ("far", "the apps are not in the same organization"),
         (
@@ -138,7 +139,11 @@ fn bytes_go_only_to_an_app_of_the_organization_the_release_names() {
         ("sender", "an app cannot send bytes to itself"),
         ("nobody", "the target app does not exist"),
     ] {
-        assert_eq!(xcall_bytes_refusal(&s, "sender", to), Some(why), "{to}");
+        assert_eq!(
+            xcall_bytes_refusal(&s, false, "sender", to),
+            Some(why),
+            "{to}"
+        );
     }
 }
 
@@ -147,10 +152,13 @@ fn a_receiver_that_declares_egress_takes_bytes_only_from_a_sender_that_declares_
     let both = sending_state(&["sender", "peer"]);
     let only_sender = sending_state(&["sender"]);
     let only_receiver = sending_state(&["peer"]);
-    assert_eq!(xcall_bytes_refusal(&both, "sender", "peer"), None);
-    assert_eq!(xcall_bytes_refusal(&only_sender, "sender", "peer"), None);
+    assert_eq!(xcall_bytes_refusal(&both, false, "sender", "peer"), None);
     assert_eq!(
-        xcall_bytes_refusal(&only_receiver, "sender", "peer"),
+        xcall_bytes_refusal(&only_sender, false, "sender", "peer"),
+        None
+    );
+    assert_eq!(
+        xcall_bytes_refusal(&only_receiver, false, "sender", "peer"),
         Some("the target declares bytes.egress and the sending release does not")
     );
 }
@@ -421,7 +429,7 @@ fn compute_and_compute_result_methods_are_refused_to_every_caller() {
     .unwrap();
     let prepared = Prepared {
         hash: String::new(),
-        abi,
+        abi: Arc::new(abi),
         inner: std::sync::Arc::new(()),
     };
     let account = Caller::Account {
@@ -470,7 +478,7 @@ fn a_job_delivery_method_is_reached_only_by_a_delivery() {
     .unwrap();
     let prepared = Prepared {
         hash: String::new(),
-        abi,
+        abi: Arc::new(abi),
         inner: std::sync::Arc::new(()),
     };
     let check = |method: &str, caller: &Caller, view: bool, action: bool, delivery: bool| {
@@ -531,7 +539,7 @@ fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
     .unwrap();
     let prepared = Prepared {
         hash: String::new(),
-        abi,
+        abi: Arc::new(abi),
         inner: std::sync::Arc::new(()),
     };
     let check = |method: &str, caller: &Caller, view: bool, route: bool| {
@@ -591,7 +599,7 @@ fn a_delivery_whose_method_an_upgrade_moved_is_retried_not_dead_lettered() {
     .unwrap();
     let after = Prepared {
         hash: String::new(),
-        abi,
+        abi: Arc::new(abi),
         inner: std::sync::Arc::new(()),
     };
     let ran = abi_check(
@@ -731,6 +739,7 @@ fn a_resume_charges_nothing_as_its_files_move_with_their_charge() {
         opened: None,
         page_key: false,
         ring_events: false,
+        event_budget: None,
         judged: false,
     }));
     assert_eq!(new_file_bytes(&cmd), Some(0));

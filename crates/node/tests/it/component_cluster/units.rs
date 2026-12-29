@@ -742,7 +742,7 @@ async fn a_unit_upgrades_in_one_consent_and_its_members_keep_to_their_range() {
     // The member is not a unit of its own.
     let e = alice
         .apps()
-        .upgrade_unit(&kv, "0.1.1", None)
+        .upgrade_unit(&kv, "0.1.1", None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("NOT_A_UNIT"), "{e}");
@@ -750,7 +750,7 @@ async fn a_unit_upgrades_in_one_consent_and_its_members_keep_to_their_range() {
     // The unit, in one consent: the instance to 0.2.0, its kv to the 0.1.1 that pins.
     let run = alice
         .apps()
-        .upgrade_unit(&notes, "0.2.0", Some(&mut pk))
+        .upgrade_unit(&notes, "0.2.0", None, Some(&mut pk))
         .await
         .map(wire)
         .unwrap();
@@ -772,7 +772,318 @@ async fn a_unit_upgrades_in_one_consent_and_its_members_keep_to_their_range() {
     for (app, version) in [(&notes, "0.2.0"), (&kv, "0.1.1")] {
         let record = alice.apps().get(app).await.map(wire).unwrap();
         assert_eq!(record["release"]["version"], json!(version), "{record}");
+        assert!(record.get("movedWith").is_none(), "{record}");
     }
+    let view = alice.apps().undo_view(&notes).await.map(wire).unwrap();
+    let parts = view["apps"].as_array().unwrap().iter();
+    let until: Vec<u64> = parts.map(|p| p["undoUntil"].as_u64().unwrap()).collect();
+    assert_eq!(until.len(), 2, "{view}");
+    assert_eq!(
+        view["undoUntil"].as_u64(),
+        until.into_iter().min(),
+        "{view}"
+    );
+}
+
+const KV_CODES: [&str; 2] = ["old", "new"]; // of the member's two releases
+
+/// A unit of two apps, each with a second release: the instance, its member, whose releases have
+/// the code `kv_codes` name, and their organization. The releases are its own when `private`, else another organization's.
+async fn two_releases_of_a_unit(alice: &Client, private: bool, kv_codes: [&str; 2]) -> [String; 3] {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[18; 32]);
+    let org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let org = wire(org)["orgId"].as_str().unwrap().to_owned();
+    let (kv, notes) = ("com.calimero.held-kv", "com.calimero.held-notes");
+    let uses = |v: &str| json!({ "kv": { "package": kv, "range": "^0.1", "version": v } });
+    let publisher_org = alice.orgs().create("publisher", None, None).await.unwrap();
+    let publisher_org = wire(publisher_org)["orgId"].as_str().unwrap().to_owned();
+    let of = if private { &org } else { &publisher_org };
+    for (package, version, code, uses) in [
+        (kv, "0.1.0", kv_codes[0], Value::Null),
+        (kv, "0.1.1", kv_codes[1], Value::Null),
+        (notes, "0.1.0", "notes1", uses("0.1.0")),
+        (notes, "0.2.0", "notes2", uses("0.1.1")),
+    ] {
+        let wasm = variant(&kv_wasm(), code);
+        let mpk = mpk_using(package, version, &wasm, &publisher, &[], uses);
+        let _ok = alice.packages().upload(mpk, Some(of)).await.unwrap();
+    }
+    let made = json!({ "name": "notes", "package": notes, "version": "0.1.0", "org": org });
+    let made = wire(alice.apps().create(typed(made)).await.unwrap());
+    let id = |v: &Value| v.as_str().unwrap().to_owned();
+    [id(&made["appId"]), id(&made["links"]["kv"]), org]
+}
+
+/// Moves `app` out of `org` into a new organization: the new one. Its group knows `org`, and so
+/// its runs, only where releases are `org`'s own (`private`).
+async fn moved_out(
+    c: &Cluster,
+    alice: &Client,
+    pk: &mut SoftAuthenticator,
+    (app, org): (&str, &str),
+    private: bool,
+) -> String {
+    let other = alice.orgs().create("other org", None, None).await.unwrap();
+    let other = wire(other)["orgId"].as_str().unwrap().to_owned();
+    let moved = alice.apps().app_move(app, &other, Some(false), Some(pk));
+    let _moved = moved.await.unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let knows = || node.sys_org(&other, |s| s.orgs.records.contains_key(org));
+    if private {
+        crate::harness::poll::until(Duration::from_secs(30), "it knows the other", knows).await;
+    }
+    assert_eq!(knows(), private);
+    other
+}
+
+/// The code `app`'s record names, and the code its group runs on node 0.
+async fn codes_of(c: &Cluster, app: &str) -> (String, Option<String>) {
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let group = node.hosted(app).unwrap();
+    let runs = group.read_local(|m, _| m.state.bundle.clone());
+    (node.app(app).await.unwrap().bundle, runs)
+}
+
+/// `app`'s group comes to run the code its record names, on node 0.
+async fn runs_what_it_names(c: &Cluster, app: &str) {
+    let what = "the app runs the code its record names";
+    crate::harness::poll::eventually(crate::harness::poll::EVENTUALLY, what, || async {
+        let (named, runs) = codes_of(c, app).await;
+        (runs.as_ref() == Some(&named))
+            .then_some(())
+            .ok_or((named, runs))
+    })
+    .await;
+}
+
+/// Holds each restore point of `app`, or lets them go on: an upgrade of it waits meanwhile.
+fn hold_restore_points(c: &Cluster, app: &str, hold: bool) {
+    let nodes = || c.nodes.iter().flatten().map(|r| &r.node);
+    let group = nodes().next().unwrap().sys(|s| s.apps.records[app].group);
+    for node in nodes() {
+        let data = &node.config.data_dir;
+        if hold {
+            let read = calimero_log::testing::BuildPoint::Read;
+            calimero_log::testing::hold_build(data, group, read);
+        } else {
+            calimero_log::testing::release_build(data, group);
+        }
+    }
+}
+
+async fn restore_point_waits(c: &Cluster, app: &str) {
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let group = node.sys(|s| s.apps.records[app].group);
+    crate::harness::poll::until(Duration::from_secs(30), "a restore point waits", || {
+        calimero_log::testing::build_waiting(&node.config.data_dir, group)
+    })
+    .await;
+}
+
+/// Writes to `app`, so that its next restore point needs a new snapshot.
+async fn written(alice: &Client, app: &str) {
+    let entry = json!({ "key": "k", "value": "v" });
+    let set = alice.apps().call(app, "set", Some(entry), None, None, None);
+    let _set = set.await.unwrap();
+}
+
+/// The release `app` runs.
+async fn version_of(alice: &Client, app: &str) -> Value {
+    alice.apps().get(app).await.map(wire).unwrap()["release"]["version"].clone()
+}
+
+/// Starts a run of the unit of `notes` that waits for its restore point, for `wait`: the run.
+async fn run_with_a_waiting_instance(
+    c: &Cluster,
+    alice: &Client,
+    pk: &mut SoftAuthenticator,
+    notes: &str,
+    wait: Duration,
+) -> String {
+    written(alice, notes).await;
+    for r in c.nodes.iter().flatten() {
+        calimero_node::testing::restore_point_wait(&r.node.config.data_dir, wait);
+        r.node.retry_runs_for(Duration::ZERO);
+    }
+    hold_restore_points(c, notes, true);
+    let run = alice.apps().upgrade_unit(notes, "0.2.0", None, Some(pk));
+    let run = wire(run.await.unwrap());
+    restore_point_waits(c, notes).await;
+    run["runId"].as_str().unwrap().to_owned()
+}
+
+/// That run once it finished, its instance failed; it waited until now.
+async fn its_instance_failed(
+    c: &Cluster,
+    alice: &Client,
+    [notes, org]: [&str; 2],
+    run: &str,
+) -> Value {
+    let now = alice.orgs().upgrade_status(org, run, None, None).await;
+    let now = wire(now.unwrap());
+    assert_eq!(now["finished"], false, "{now}");
+    for r in c.nodes.iter().flatten() {
+        calimero_node::testing::restore_point_wait(&r.node.config.data_dir, Duration::ZERO);
+    }
+    let status = finished_run(alice, org, run).await;
+    hold_restore_points(c, notes, false);
+    let failed = common::run_error(&status, notes)["code"].clone();
+    assert_eq!(failed, "RESTORE_POINT_NOT_TAKEN", "{status}");
+    status
+}
+
+/// How long an instance waits where something else happens before it fails.
+const LONG_WAIT: Duration = Duration::from_secs(10);
+
+/// Where a unit's instance fails in its run, the run leaves its member as it is.
+async fn a_member_stays_where_its_instance_failed(kv_codes: [&str; 2], moves_out: bool) {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let [notes, kv, org] = two_releases_of_a_unit(&alice, true, kv_codes).await;
+    let run = run_with_a_waiting_instance(&c, &alice, &mut pk, &notes, LONG_WAIT).await;
+    if moves_out {
+        let _other = moved_out(&c, &alice, &mut pk, (&kv, &org), true).await;
+    }
+    let before = codes_of(&c, &kv).await;
+    let status = its_instance_failed(&c, &alice, [&notes, &org], &run).await;
+    let failed = common::run_error(&status, &kv)["code"].clone();
+    assert_eq!(failed, "INSTANCE_NOT_MOVED", "{status}");
+    assert_eq!(version_of(&alice, &kv).await, "0.1.0", "{status}");
+    assert_eq!(codes_of(&c, &kv).await, before, "{status}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_units_member_stays_where_its_instance_failed() {
+    a_member_stays_where_its_instance_failed(KV_CODES, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_units_member_whose_code_stays_the_same_stays_where_its_instance_failed() {
+    a_member_stays_where_its_instance_failed(["same", "same"], false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_units_member_that_moved_out_stays_where_its_instance_failed() {
+    a_member_stays_where_its_instance_failed(KV_CODES, true).await;
+}
+
+/// A run moves no app whose organization does not know the run: its group keeps its code, as its
+/// record could not follow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_units_member_stays_in_an_organization_that_does_not_know_the_run() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let [notes, kv, org] = two_releases_of_a_unit(&alice, false, KV_CODES).await;
+    written(&alice, &kv).await;
+    hold_restore_points(&c, &kv, true);
+    let run = alice.apps();
+    let run = run.upgrade_unit(&notes, "0.2.0", None, Some(&mut pk)).await;
+    let run = wire(run.unwrap());
+    restore_point_waits(&c, &kv).await;
+    let _other = moved_out(&c, &alice, &mut pk, (&kv, &org), false).await;
+    let before = codes_of(&c, &kv).await;
+    hold_restore_points(&c, &kv, false);
+    let status = finished_run(&alice, &org, run["runId"].as_str().unwrap()).await;
+    assert_eq!(codes_of(&c, &kv).await, before, "{status}");
+    let failed = common::run_error(&status, &kv)["code"].clone();
+    assert_eq!(failed, "NOT_IN_RUN", "{status}");
+    assert_eq!(run_apps(&status, "done"), [json!(notes)], "{status}");
+}
+
+/// ... but a member somebody moved to its release meanwhile is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_units_member_moved_already_is_done_where_its_instance_failed() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let [notes, kv, org] = two_releases_of_a_unit(&alice, true, KV_CODES).await;
+    let run = run_with_a_waiting_instance(&c, &alice, &mut pk, &notes, LONG_WAIT).await;
+    let to = typed(json!({ "version": "0.1.1" }));
+    let _up = (alice.apps().upgrade(&kv, to, Some(&mut pk)).await).unwrap();
+    let status = its_instance_failed(&c, &alice, [&notes, &org], &run).await;
+    assert_eq!(run_apps(&status, "done"), [json!(kv)], "{status}");
+}
+
+/// A member follows its instance, whichever of the two moved to another organization during the run.
+async fn a_member_follows_its_instance(instance_moves: bool) {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let [notes, kv, org] = two_releases_of_a_unit(&alice, true, KV_CODES).await;
+    written(&alice, &kv).await;
+    hold_restore_points(&c, &kv, true);
+    let run = alice.apps();
+    let run = run.upgrade_unit(&notes, "0.2.0", None, Some(&mut pk)).await;
+    let run = wire(run.unwrap());
+    restore_point_waits(&c, &kv).await;
+    let moves = if instance_moves { &notes } else { &kv };
+    let _other = moved_out(&c, &alice, &mut pk, (moves, &org), true).await;
+    hold_restore_points(&c, &kv, false);
+    let status = finished_run(&alice, &org, run["runId"].as_str().unwrap()).await;
+    assert!(run_apps(&status, "failed").is_empty(), "{status}");
+    assert_eq!(version_of(&alice, &kv).await, "0.1.1", "{status}");
+    runs_what_it_names(&c, &kv).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_units_member_moved_to_another_organization_follows_its_instance() {
+    a_member_follows_its_instance(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_units_member_follows_its_instance_moved_to_another_organization() {
+    a_member_follows_its_instance(true).await;
+}
+
+/// Where a unit's instance is undone before its run came to a member, that member stays too, but
+/// for one whose group switched already: its record follows.
+async fn an_instance_is_undone_during_its_run(switched: bool) {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let [notes, kv, org] = two_releases_of_a_unit(&alice, true, KV_CODES).await;
+    written(&alice, &kv).await;
+    hold_restore_points(&c, &kv, true);
+    let run = alice.apps();
+    let run = run.upgrade_unit(&notes, "0.2.0", None, Some(&mut pk)).await;
+    let run = wire(run.unwrap());
+    restore_point_waits(&c, &kv).await;
+    if switched {
+        let node = &c.nodes[0].as_ref().unwrap().node;
+        let to = node.sys(|s| {
+            let kv = &s.packages.records["com.calimero.held-kv"];
+            kv.versions["0.1.1"].app_parts()[""].clone()
+        });
+        let from = json!({ "bundle": codes_of(&c, &kv).await.0, "computeBundle": null });
+        let args = json!({ "bundle": to, "from": from });
+        let caller = calimero_node::types::Caller::System;
+        let request = calimero_node::node::CallRequest::host(kv.clone(), "__upgrade", args, caller);
+        let ran = node.call(&request).await.unwrap();
+        assert!(ran.error.is_null(), "{:?}", ran.error);
+        // Nobody else writes the member's record.
+        calimero_node::testing::record_wait(&node.config.data_dir, Duration::from_secs(1));
+    }
+    let undone = alice.apps().undo(&notes, None, None, Some(&mut pk)).await;
+    let undone = undone.map(wire).unwrap();
+    assert_eq!(undone["restored"], true, "{undone}");
+    hold_restore_points(&c, &kv, false);
+    let status = finished_run(&alice, &org, run["runId"].as_str().unwrap()).await;
+    assert_eq!(version_of(&alice, &notes).await, "0.1.0", "{status}");
+    let (now, outcome) = if switched {
+        ("0.1.1", "done")
+    } else {
+        ("0.1.0", "failed")
+    };
+    assert_eq!(version_of(&alice, &kv).await, now, "{status}");
+    assert!(run_apps(&status, outcome).contains(&json!(kv)), "{status}");
+    runs_what_it_names(&c, &kv).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_units_member_stays_where_its_instance_was_undone_meanwhile() {
+    an_instance_is_undone_during_its_run(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_units_member_that_switched_gets_its_record_though_its_instance_was_undone() {
+    an_instance_is_undone_during_its_run(true).await;
 }
 
 /// An upgrade creates and links the members its release adds, quota judged first; a failed
@@ -826,7 +1137,7 @@ async fn an_upgrade_creates_the_members_its_new_release_uses() {
     crate::common::set_app_cap(&ops, 2).await;
     let e = alice
         .apps()
-        .upgrade_unit(&notes, "0.2.0", None)
+        .upgrade_unit(&notes, "0.2.0", None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("QUOTA_EXCEEDED"), "{e}");
@@ -838,7 +1149,7 @@ async fn an_upgrade_creates_the_members_its_new_release_uses() {
     calimero_node::testing::break_init("com.calimero.add-log", true);
     let e = alice
         .apps()
-        .upgrade_unit(&notes, "0.2.0", Some(&mut pk))
+        .upgrade_unit(&notes, "0.2.0", None, Some(&mut pk))
         .await
         .unwrap_err();
     calimero_node::testing::break_init("com.calimero.add-log", false);
@@ -857,7 +1168,7 @@ async fn an_upgrade_creates_the_members_its_new_release_uses() {
     // The retry creates log alone, then moves notes.
     let run = alice
         .apps()
-        .upgrade_unit(&notes, "0.2.0", Some(&mut pk))
+        .upgrade_unit(&notes, "0.2.0", None, Some(&mut pk))
         .await
         .map(wire)
         .unwrap();
@@ -935,7 +1246,7 @@ async fn an_upgrade_whose_added_members_nest_too_deep_is_refused_before_the_pass
 
     let e = alice
         .apps()
-        .upgrade_unit(&notes, "0.2.0", None)
+        .upgrade_unit(&notes, "0.2.0", None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("UNIT_TOO_DEEP"), "{e}");
@@ -1017,7 +1328,7 @@ async fn a_red_add_waits_for_its_second_approver_and_an_admin_applies_it() {
 
     let e = alice
         .apps()
-        .upgrade_unit(&notes, "0.2.0", Some(&mut alice_pk))
+        .upgrade_unit(&notes, "0.2.0", None, Some(&mut alice_pk))
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("SECOND_APPROVAL_REQUIRED"), "{e}");
@@ -1031,7 +1342,7 @@ async fn a_red_add_waits_for_its_second_approver_and_an_admin_applies_it() {
         .unwrap();
     let run = bob
         .apps()
-        .upgrade_unit(&notes, "0.2.0", Some(&mut bob_pk))
+        .upgrade_unit(&notes, "0.2.0", None, Some(&mut bob_pk))
         .await
         .map(wire)
         .unwrap();
@@ -1091,7 +1402,7 @@ async fn a_deployment_instance_gains_a_member_under_its_offer() {
 
     let run = bob
         .apps()
-        .upgrade_unit(&app, "0.2.0", Some(&mut b))
+        .upgrade_unit(&app, "0.2.0", None, Some(&mut b))
         .await
         .map(wire)
         .unwrap();
@@ -1289,7 +1600,7 @@ async fn an_upgrade_that_adds_a_member_waits_for_every_node_to_join_units() {
 
     let e = alice
         .apps()
-        .upgrade_unit(&notes, "0.2.0", None)
+        .upgrade_unit(&notes, "0.2.0", None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("FEATURE_NOT_ACTIVE"), "{e}");

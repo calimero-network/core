@@ -62,6 +62,9 @@ import kotlinx.serialization.Contextual
  * @param egressEpoch 
  * @param egressOff 
  * @param lineage 
+ * @param moving 
+ * @param replicasEpoch 
+ * @param secretsAsOf 
  * @param embedSites 
  */
 @Serializable
@@ -147,6 +150,15 @@ data class App (
 
     @SerialName(value = "lineage")
     val lineage: AppLineage? = null,
+
+    @SerialName(value = "moving")
+    val moving: kotlin.String? = null,
+
+    @SerialName(value = "replicasEpoch")
+    val replicasEpoch: kotlin.Long? = null,
+
+    @SerialName(value = "secretsAsOf")
+    val secretsAsOf: kotlin.Long? = null,
 
     @SerialName(value = "embedSites")
     val embedSites: kotlin.collections.List<kotlin.String>? = null

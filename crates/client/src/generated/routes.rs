@@ -1059,8 +1059,17 @@ impl Apps<'_> {
     /// `POST /apps/{app}/undo` (`app_undo`). Who: an account holder (a passkey session not bound to an app's frontend).
     ///
     /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
-    pub async fn undo(self, app: &str, passkey: Option<&mut dyn Passkey>) -> Result<UndoDone> {
-        let body = Value::Object(Map::new());
+    pub async fn undo(
+        self,
+        app: &str,
+        without_kept_state: Option<bool>,
+        use_backup_secrets: Option<bool>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<UndoDone> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "withoutKeptState", without_kept_state)?;
+        route::put_some(&mut fields, "useBackupSecrets", use_backup_secrets)?;
+        let body = Value::Object(fields);
         let req =
             Request::new(Method::POST, format!("apps/{}/undo", route::segment(app))).json(body);
         route::json(self.client.transport(), req, passkey, None, false).await
@@ -1135,10 +1144,12 @@ impl Apps<'_> {
         self,
         app: &str,
         version: &str,
+        without_restore_point: Option<bool>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<UpgradeRunPage> {
         let mut fields = Map::new();
         route::put(&mut fields, "version", &version)?;
+        route::put_some(&mut fields, "withoutRestorePoint", without_restore_point)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
@@ -2432,6 +2443,40 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Build the state an app had at a minute.
+    ///
+    /// `POST /ops/apps/{app}/build` (`ops_build`). Who: the ops token.
+    pub async fn build(
+        self,
+        app: &str,
+        minute: u64,
+        founding: Option<&str>,
+        unproven: Option<bool>,
+    ) -> Result<StateBuilt> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "minute", &minute)?;
+        route::put_some(&mut fields, "founding", founding)?;
+        route::put_some(&mut fields, "unproven", unproven)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("ops/apps/{}/build", route::segment(app)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// How the last build of an app's state went.
+    ///
+    /// `GET /ops/apps/{app}/build` (`ops_build_status`). Who: the ops token.
+    pub async fn build_status(self, app: &str) -> Result<BuildStatus> {
+        let req = Request::new(
+            Method::GET,
+            format!("ops/apps/{}/build", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// The cluster's identity.
     ///
     /// `GET /ops/cluster` (`ops_cluster`). Who: the ops token.
@@ -2538,6 +2583,42 @@ impl Ops<'_> {
     ) -> Result<GovernanceSet> {
         let body = Value::Object(Map::new());
         let req = Request::new(Method::POST, "ops/deployments/granted").json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// The differences between apps' replicas.
+    ///
+    /// `GET /ops/differences` (`ops_differences`). Who: the ops token.
+    pub async fn differences(self) -> Result<OpsDifferences> {
+        let req = Request::new(Method::GET, "ops/differences");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Decide which state was right where an app's replicas differed.
+    ///
+    /// `POST /ops/apps/{app}/digest-difference` (`ops_digest_difference`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn digest_difference(
+        self,
+        app: &str,
+        group: u64,
+        seen: &str,
+        index: Option<u64>,
+        right: Option<&str>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<DifferenceDecided> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "group", &group)?;
+        route::put(&mut fields, "seen", &seen)?;
+        route::put_some(&mut fields, "index", index)?;
+        route::put_some(&mut fields, "right", right)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("ops/apps/{}/digest-difference", route::segment(app)),
+        )
+        .json(body);
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
@@ -3074,14 +3155,10 @@ impl Ops<'_> {
     pub async fn restore(
         self,
         app: &str,
-        backup: Option<&str>,
-        recovery: Option<OpsRestoreRequestRecovery>,
+        body: OpsRestoreRequest,
         operator: Option<&OperatorSigner<'_>>,
     ) -> Result<AppRestored> {
-        let mut fields = Map::new();
-        route::put_some(&mut fields, "backup", backup)?;
-        route::put_some(&mut fields, "recovery", recovery)?;
-        let body = Value::Object(fields);
+        let body = route::value(&body)?;
         let req = Request::new(
             Method::POST,
             format!("ops/apps/{}/restore", route::segment(app)),
@@ -3926,11 +4003,13 @@ impl Orgs<'_> {
         package: &str,
         version: &str,
         migrate: Option<&str>,
+        without_restore_point: Option<bool>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<UpgradeRunPage> {
         let mut fields = Map::new();
         route::put(&mut fields, "version", &version)?;
         route::put_some(&mut fields, "migrate", migrate)?;
+        route::put_some(&mut fields, "withoutRestorePoint", without_restore_point)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

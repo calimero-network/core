@@ -34,6 +34,8 @@ import kotlinx.serialization.Contextual
  *
  * @param seed 
  * @param source 
+ * @param useBackupSecrets 
+ * @param secretsAsOf 
  */
 @Serializable
 
@@ -43,7 +45,13 @@ data class AppRestore (
     val seed: kotlin.Long? = null,
 
     @SerialName(value = "source")
-    val source: AppRestoreSource? = null
+    val source: AppRestoreSource? = null,
+
+    @SerialName(value = "useBackupSecrets")
+    val useBackupSecrets: kotlin.Boolean? = null,
+
+    @SerialName(value = "secretsAsOf")
+    val secretsAsOf: kotlin.Long? = null
 
 ) {
 

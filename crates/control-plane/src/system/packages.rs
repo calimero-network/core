@@ -178,7 +178,7 @@ pub struct Uninstalled {
 }
 
 /// The newest earlier keys a package keeps for its pinned instances to follow.
-const MAX_PREVIOUS_SIGNERS: usize = 16;
+pub(super) const MAX_PREVIOUS_SIGNERS: usize = 16;
 
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
 // names was answered with; the message is what a client reads.
@@ -255,7 +255,7 @@ pub(super) const HANDOVER_NOT_ACTIVE: Rejection = Rejection::new(
     "package handovers are not active at this cluster version",
 );
 /// A handover of an organization-governed package carried by someone without `APPROVE_RELEASES` there.
-pub(super) const HANDOVER_NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
+pub const HANDOVER_NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "handing over an organization's package needs APPROVE_RELEASES in the organization",
 );
@@ -335,6 +335,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             origin,
             actor,
             consent,
+            ..
         } => package_consent(
             proofs,
             actor,
@@ -361,6 +362,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             origin,
             actor,
             consent,
+            ..
         } => {
             let (statement, used) = proofs.fresh(proofs.consent_of(actor, consent)?)?;
             let args = json!({ "origin": origin });
@@ -423,14 +425,19 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             registration,
             actor,
             at,
+            standing,
             ..
-        } => state.add_package_origin(package, origin, &rp_id, served, registration, actor, at),
+        } => {
+            let by = (actor, standing.as_deref());
+            state.add_package_origin(package, origin, &rp_id, served, registration, by, at)
+        }
         SystemCmd::RemovePackageOrigin {
             package,
             origin,
             actor,
+            standing,
             ..
-        } => state.remove_package_origin(&package, &origin, &actor),
+        } => state.remove_package_origin(&package, &origin, (&actor, standing.as_deref())),
         SystemCmd::AddAppOrigin {
             app_id,
             origin,
@@ -438,14 +445,19 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             registration,
             actor,
             at,
+            standing,
             ..
-        } => state.add_app_origin(app_id, origin, &rp_id, registration, actor, at),
+        } => {
+            let by = (actor, standing.as_deref());
+            state.add_app_origin(app_id, origin, &rp_id, registration, by, at)
+        }
         SystemCmd::RemoveAppOrigin {
             app_id,
             origin,
             actor,
+            standing,
             ..
-        } => state.remove_app_origin(&app_id, &origin, &actor),
+        } => state.remove_app_origin(&app_id, &origin, (&actor, standing.as_deref())),
         SystemCmd::SetAppNames { names, .. } => set_app_names(state, names),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
@@ -524,7 +536,7 @@ fn install_package(
             return Err(OTHER_PUBLISHER_KEY);
         }
         if record.versions.contains_key(&release.version) {
-            return reinstall(state, package, actor, release);
+            return reinstall(state, package, release);
         }
     }
     if state.ships_in_other_package(&package, &signer_id, &release) {
@@ -571,14 +583,8 @@ fn install_package(
         .records
         .entry(package.clone())
         .or_insert_with(|| PackageRecord {
-            name: package.clone(),
-            signer_id,
-            previous_signers: Vec::new(),
-            governing_org: None,
             handovers: retired.unwrap_or(0),
-            version_signers: BTreeMap::new(),
-            owner: actor,
-            versions: BTreeMap::new(),
+            ..PackageRecord::new(package.clone(), signer_id, actor)
         })
         .versions
         .insert(version.clone(), release);
@@ -605,7 +611,6 @@ fn new_part_bytes(state: &SystemState, package: &str, release: &PackageVersion) 
 fn reinstall(
     state: &mut SystemState,
     package: String,
-    actor: AccountId,
     release: PackageVersion,
 ) -> Result<Value, Rejection> {
     let Some(recorded) = state
@@ -621,28 +626,9 @@ fn reinstall(
     if recorded.mpk != release.mpk {
         return Err(OTHER_CONTENTS);
     }
-    if !recorded.installed_by_any(&actor) {
-        let _new = recorded.installers.insert(actor);
-    }
-    for (name, u) in release.uses {
-        let kept = recorded.uses.entry(name).or_insert_with(|| u.clone());
-        if kept.methods.is_none() {
-            kept.methods = u.methods;
-        }
-    }
-    if recorded.instance_org.is_none() && release.instance_org.is_some() {
-        recorded.instance_org = release.instance_org;
-    }
-    if recorded.guests.is_none() && release.guests.is_some() {
-        recorded.guests = release.guests;
-    }
-    // The registry serving it to anyone makes it public; nothing makes it private again,
-    // and a private install leaves a record from before as it is.
-    if release.visibility == Some(Visibility::Public) {
-        recorded.visibility = release.visibility;
-    }
-    recorded.orgs.extend(release.orgs);
-    Ok(json!({ "package": package, "version": release.version }))
+    let version = release.version.clone();
+    recorded.install_again(release);
+    Ok(json!({ "package": package, "version": version }))
 }
 
 /// Uninstall a package's version, or every version: whoever installed it,
@@ -765,6 +751,7 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
         cluster,
         proof,
         actor,
+        standing,
         ..
     } = cmd
     else {
@@ -779,7 +766,11 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
     if cluster != here {
         return Err(OTHER_CLUSTER);
     }
-    if !state.holds_approve_releases(&org, &actor) {
+    if state.outlived(&org, standing.as_deref()) {
+        return Err(NO_SUCH_ORG);
+    }
+    let judged = state.org_judged(&org, standing.as_deref());
+    if !state.holds_approve_releases_at(judged, &actor) {
         return Err(NEEDS_APPROVE_RELEASES);
     }
     // The refusals below bind only where handovers are active: older nodes replay the log
@@ -840,6 +831,7 @@ fn hand_over_package(
         proof,
         to_proof,
         actor,
+        standing,
     } = cmd
     else {
         // SAFETY: `apply` sends only a `HandOverPackage` here.
@@ -890,7 +882,8 @@ fn hand_over_package(
     let governing = state.publisher_for_package(&package, &from).cloned();
     if governing
         .as_ref()
-        .is_some_and(|org| !state.holds_approve_releases(org, &actor))
+        .map(|org| state.org_judged(org, standing.as_deref()))
+        .is_some_and(|org| !state.holds_approve_releases_at(org, &actor))
     {
         return Err(HANDOVER_NEEDS_APPROVE_RELEASES);
     }
@@ -907,18 +900,7 @@ fn hand_over_package(
         // SAFETY: the record was read above and nothing removed it.
         unreachable!("a package checked above is still held")
     };
-    for version in record.versions.keys() {
-        let _kept = record
-            .version_signers
-            .entry(version.clone())
-            .or_insert_with(|| from.clone());
-    }
-    record.previous_signers.push(from);
-    if record.previous_signers.len() > MAX_PREVIOUS_SIGNERS {
-        let _oldest = record.previous_signers.remove(0);
-    }
-    record.handovers = generation + 1;
-    record.signer_id = to.clone();
+    record.hand_over(to.clone());
     record.governing_org = governing.filter(|_| taken.is_none());
     Ok(json!({ "package": package, "signer": to, "generation": generation + 1 }))
 }

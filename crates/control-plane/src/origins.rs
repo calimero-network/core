@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::system::{Deployment, Rejection, SystemState, OPERATOR};
-use crate::types::{AccountId, AppId};
+use crate::types::{AccountId, AppId, Org};
 
 /// The origin registration a session was opened under, as its claims name it: what a
 /// [`crate::types::Grant::Site`] is judged on, here and on the app's leader.
@@ -380,9 +380,10 @@ impl SystemState {
     /// Whether `account` manages `package`'s origins: where its signing key
     /// is bound to a publisher organization, that organization's org-wide
     /// `MANAGE_PACKAGE` holders; else the account that installed its
-    /// first release. Never the operator.
+    /// first release. Never the operator. `standing` is the account's in that organization, as
+    /// a command carries it ([`Self::org_judged`]).
     #[must_use]
-    pub fn manages_package(&self, package: &str, account: &str) -> bool {
+    pub fn manages_package(&self, package: &str, account: &str, standing: Option<&Org>) -> bool {
         if account == OPERATOR {
             return false;
         }
@@ -390,7 +391,7 @@ impl SystemState {
             return false;
         };
         match self.publisher_for_package(package, &p.signer_id) {
-            Some(org) => self.manages_apps_self(org, account, None),
+            Some(org) => self.manages_apps(self.org_judged(org, standing), account, None),
             // A first installer, only while a release of it is theirs to use.
             None => {
                 p.owner == account && p.versions.values().any(|v| self.sees_release(v, account))
@@ -482,10 +483,10 @@ impl SystemState {
         rp_id: &str,
         served: bool,
         registration: String,
-        actor: AccountId,
+        (actor, standing): (AccountId, Option<&Org>),
         at: u64,
     ) -> Result<Value, Rejection> {
-        if !self.manages_package(&package, &actor) {
+        if !self.manages_package(&package, &actor, standing) {
             return Err("only the package's manager registers its origins: its publisher's MANAGE_PACKAGE holders, or whoever installed it first".into());
         }
         if registration.is_empty() {
@@ -562,9 +563,9 @@ impl SystemState {
         &mut self,
         package: &str,
         origin: &str,
-        actor: &str,
+        (actor, standing): (&str, Option<&Org>),
     ) -> Result<Value, Rejection> {
-        if !self.manages_package(package, actor) {
+        if !self.manages_package(package, actor, standing) {
             return Err("only the package's manager removes its origins".into());
         }
         if self
@@ -592,11 +593,11 @@ impl SystemState {
         origin: String,
         rp_id: &str,
         registration: String,
-        actor: AccountId,
+        (actor, standing): (AccountId, Option<&Org>),
         at: u64,
     ) -> Result<Value, Rejection> {
         let record = self.apps.records.get(&app).ok_or("no such app")?;
-        if !self.manages_app(record, &actor, self.orgs.records.get(&record.org)) {
+        if !self.manages_app(record, &actor, self.org_judged(&record.org, standing)) {
             return Err("only whoever manages the instance registers its origins".into());
         }
         if registration.is_empty() {
@@ -657,10 +658,10 @@ impl SystemState {
         &mut self,
         app: &str,
         origin: &str,
-        actor: &str,
+        (actor, standing): (&str, Option<&Org>),
     ) -> Result<Value, Rejection> {
         let record = self.apps.records.get(app).ok_or("no such app")?;
-        if !self.manages_app(record, actor, self.orgs.records.get(&record.org)) {
+        if !self.manages_app(record, actor, self.org_judged(&record.org, standing)) {
             return Err("only whoever manages the instance removes its origins".into());
         }
         let Some(held) = self

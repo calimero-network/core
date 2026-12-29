@@ -622,6 +622,62 @@ fn sign_in_proofs_are_forgotten_once_their_session_expires() {
     assert!(m.state.used_proofs.contains_key(&fresh));
 }
 
+/// A sign-in nobody renews is forgotten once no token of it can still work, as other sessions
+/// sign in and renew: every sign-in ever made stayed in the state otherwise.
+#[test]
+fn an_expired_sign_in_is_forgotten_by_later_renewals() {
+    const LATER: u64 = 1_000_000;
+    let (mut m, mut alice, _bob, _carol) = proven_cluster();
+    brings_expired_sign_ins(&mut m);
+    let mut sign_in = |m: &mut SystemMachine, session: &str, expires_at: u64| {
+        let (token, hash, mut record) = refresh_token("alice", &alice.credential_id(), session);
+        record.expires_at = expires_at;
+        let args = super::sign_in_args(&hash, &record, &[]);
+        let consent = consent(&mut alice, "session", "__sign_in", &args);
+        let _ok = m
+            .run(SystemCmd::CreateRefresh {
+                hash: hash.clone(),
+                record: record.clone(),
+                consent,
+                then: Vec::new(),
+            })
+            .unwrap();
+        (token, hash, record)
+    };
+    let (_, unused, _) = sign_in(&mut m, "unused", 20);
+    let (mut token, mut hash, record) = sign_in(&mut m, "used", LATER * 2);
+    for i in 0..10 {
+        let _other = sign_in(&mut m, &format!("other{i}"), LATER * 2);
+        let (next, next_hash, mut renewed) = refresh_token("alice", "", "used");
+        renewed.passkey.clone_from(&record.passkey);
+        renewed.expires_at = LATER * 2;
+        let message = crate::proof::refresh_use_message(
+            &hash,
+            &next_hash,
+            &renewed.key,
+            "used",
+            renewed.expires_at,
+            LATER + i,
+        );
+        let _ok = m
+            .run(SystemCmd::UseRefresh {
+                old_hash: hash,
+                new_hash: next_hash.clone(),
+                signature: crate::proof::sign_refresh_use(&token, &message),
+                record: renewed,
+                now: LATER + i,
+            })
+            .unwrap();
+        (token, hash) = (next, next_hash);
+    }
+    assert!(m.state.sessions.refresh.contains_key(&hash));
+    assert!(
+        !m.state.sessions.refresh.contains_key(&unused),
+        "the expired sign-in is still among {} live tokens",
+        m.state.sessions.refresh.len()
+    );
+}
+
 /// A reused token that was bound to a holder key revokes its session only with that key's proof
 /// for it, made near the entry's time; an unbound one revokes it as before. So a copy of an old
 /// token taken off the device cannot sign its owner out, through any node.
@@ -949,7 +1005,37 @@ fn a_refresh_token_is_exchanged_with_its_own_key() {
         .run(exchange(next_record.clone(), signed.clone()))
         .unwrap();
     assert!(m.state.sessions.refresh.contains_key(&next_hash));
-    assert!(m.run(exchange(next_record, signed)).is_err(), "replayed");
+    let before = serde_json::to_value(&m.state).unwrap();
+    let again = m.run(exchange(next_record.clone(), signed.clone()));
+    assert_eq!(again, Err(crate::system::REFRESH_EXCHANGED), "sent again");
+    for elsewhere in [
+        crate::types::RefreshRecord {
+            session: "s2".into(),
+            ..next_record.clone()
+        },
+        crate::types::RefreshRecord {
+            key: "another".into(),
+            ..next_record.clone()
+        },
+    ] {
+        let named = m.run(exchange(elsewhere, signed.clone()));
+        assert_eq!(named.unwrap_err(), *"unknown refresh token");
+    }
+    let (_other, other_hash, _) = refresh_token("alice", &alice.credential_id(), "s1");
+    let SystemCmd::UseRefresh { old_hash, now, .. } = exchange(next_record.clone(), String::new())
+    else {
+        unreachable!()
+    };
+    let another = m.run(SystemCmd::UseRefresh {
+        old_hash,
+        new_hash: other_hash,
+        record: next_record,
+        now,
+        signature: signed,
+    });
+    assert_eq!(another.unwrap_err(), *"unknown refresh token");
+    let after = serde_json::to_value(&m.state).unwrap();
+    assert_eq!(after, before, "neither changes anything");
 
     // A holder-bound session stays bound: an exchange that drops the key, or names
     // another, is refused, so no node can turn the token into one usable off the device.
@@ -1580,6 +1666,7 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
             class: None,
             auto: false,
             restore_point: None,
+            group: None,
         }
     };
     let e = m.run(upgrade("b2", 10, "cal_other")).unwrap_err();
@@ -1820,6 +1907,427 @@ fn reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown() {
     assert!(!m.state.sessions.revoked_sessions.contains("s1"));
     m.run_authorized(reuse("h05")).unwrap();
     assert!(m.state.sessions.revoked_sessions.contains("s1"));
+}
+
+/// Commands of a session's group, one after the other, on a state of its own.
+struct SessionGroup(SystemMachine);
+
+impl SessionGroup {
+    /// Root's copies of session "s1", an app's token each, move here: whether they did.
+    fn moves(&mut self, tokens: &[(&str, u64)]) -> bool {
+        let tokens = tokens
+            .iter()
+            .map(|(hash, expires_at)| ((*hash).to_owned(), full_record("s1", *expires_at)))
+            .collect();
+        let session = "s1".into();
+        let out = self
+            .0
+            .run_authorized(SystemCmd::MoveSession { session, tokens });
+        out.unwrap()["moved"].as_bool().unwrap()
+    }
+
+    fn exchanges(&mut self, old: &str, new: &str, expires_at: u64) {
+        let exchange = SystemCmd::UseRefresh {
+            old_hash: old.into(),
+            new_hash: new.into(),
+            record: full_record("s1", expires_at),
+            now: 50,
+            signature: String::new(),
+        };
+        let _out = self.0.run_authorized(exchange).unwrap();
+    }
+
+    /// Ends `session` at `now`, which also forgets what has expired by then.
+    fn ends(&mut self, session: &str, now: u64) {
+        let _out = self
+            .0
+            .run_authorized(SystemCmd::RevokeSession {
+                session: session.into(),
+                actor: "alice".into(),
+                now,
+            })
+            .unwrap();
+    }
+
+    fn live(&self) -> Vec<String> {
+        let live = self.0.state.sessions.live_of("s1").into_iter();
+        live.map(|(hash, _)| hash).collect()
+    }
+}
+
+/// Root's copies of a session, the long-lived token of one app and the short-lived one of another.
+const COPIES: [(&str, u64); 2] = [("long", 9_000), ("short", 100)];
+
+/// A session only root holds moves into its group whole, and once: a second move changes nothing,
+/// nor does one after an exchange.
+#[test]
+fn a_session_moves_into_its_group_whole_and_once() {
+    let mut g = SessionGroup(SystemMachine::default());
+    assert!(!g.moves(&[]), "nothing to move");
+    assert!(g.moves(&COPIES));
+    assert_eq!(g.live(), ["long", "short"]);
+    assert!(!g.moves(&COPIES));
+    g.exchanges("long", "long1", 9_100);
+    g.exchanges("short", "short1", 9_100);
+    assert!(!g.moves(&COPIES));
+    assert_eq!(g.live(), ["long1", "short1"]);
+}
+
+/// One entry moves one session of one account, and otherwise nothing at all.
+#[test]
+fn a_move_names_one_session_of_one_account() {
+    let mut other_account = full_record("s1", 9_000);
+    other_account.account = "bob".into();
+    for (what, second) in [
+        ("another session", full_record("s2", 9_000)),
+        ("another account", other_account),
+    ] {
+        let mut g = SessionGroup(SystemMachine::default());
+        let refused = g.0.run_authorized(SystemCmd::MoveSession {
+            session: "s1".into(),
+            tokens: vec![
+                ("first".into(), full_record("s1", 9_000)),
+                ("second".into(), second),
+            ],
+        });
+        assert!(refused.is_err(), "{what}");
+        assert!(!g.0.state.sessions.holds("s1"), "{what}");
+        assert!(!g.0.state.sessions.known("second"), "{what}");
+    }
+}
+
+/// ... also once the group forgot a token that is still valid in root's copy, which it exchanged
+/// too long ago, and exchanged ones that expired made room for more.
+#[test]
+fn a_moved_session_takes_back_no_token_its_group_forgot() {
+    use super::MAX_ROTATED_PER_SESSION;
+    let mut g = SessionGroup(SystemMachine::default());
+    assert!(g.moves(&COPIES));
+    g.exchanges("long", "long1", 9_100);
+    g.exchanges("short", "short1", 9_100);
+    for i in 1..MAX_ROTATED_PER_SESSION {
+        g.exchanges(&format!("long{i}"), &format!("long{}", i + 1), 9_100);
+    }
+    let kept = |g: &SessionGroup| g.0.state.sessions.exchanged_of("s1").len();
+    assert_eq!(kept(&g), MAX_ROTATED_PER_SESSION + 1, "and the mark");
+    g.ends("another", 101);
+    assert_eq!(kept(&g), MAX_ROTATED_PER_SESSION, "the short one expired");
+    assert!(!g.0.state.sessions.known("long"));
+    assert!(!g.moves(&COPIES));
+    assert!(!g.live().contains(&"long".to_owned()));
+}
+
+/// ... and a session that ended is not moved back, also once its group forgot that end and every
+/// token it exchanged, for as long as root's copy lasts.
+#[test]
+fn a_moved_session_that_ended_stays_over_while_roots_copy_lasts() {
+    use crate::system::REVOKED_SESSION_KEEP_SECS;
+    let mut g = SessionGroup(SystemMachine::default());
+    assert!(g.moves(&COPIES));
+    g.exchanges("short", "short1", 200);
+    g.ends("s1", 60);
+    assert!(!g.moves(&COPIES), "right after");
+    g.ends("another", 60 + REVOKED_SESSION_KEEP_SECS);
+    assert!(!g.0.state.sessions.is_revoked("s1"), "forgotten");
+    assert!(!g.moves(&COPIES), "long after");
+    g.ends("another", 9_000 + REVOKED_SESSION_KEEP_SECS);
+    assert!(!g.0.state.sessions.holds("s1"), "nothing is kept for good");
+
+    // One that ended before it moved, by name.
+    let mut g = SessionGroup(SystemMachine::default());
+    g.ends("s1", 60);
+    assert!(!g.moves(&COPIES));
+}
+
+/// A replica that applies a move from the log and one that starts from a snapshot taken after it
+/// hold the same, and go on the same.
+#[test]
+fn a_move_replays_and_restores_alike() {
+    use super::MAX_ROTATED_PER_SESSION;
+    let first = |g: &mut SessionGroup| {
+        assert!(g.moves(&COPIES));
+        g.exchanges("long", "long0", 9_100);
+    };
+    let then = |g: &mut SessionGroup| {
+        assert!(!g.moves(&COPIES));
+        for i in 0..=MAX_ROTATED_PER_SESSION {
+            g.exchanges(&format!("long{i}"), &format!("long{}", i + 1), 9_100);
+        }
+        g.ends("another", 101);
+    };
+    let mut log = SessionGroup(SystemMachine::default());
+    first(&mut log);
+    let mut restored = SessionGroup(SystemMachine::default());
+    let snapshot = log.0.state.to_rows().unwrap();
+    let pairs = snapshot.iter().map(|(k, v)| (k.as_slice(), v.as_slice()));
+    restored.0.state = SystemState::from_rows(pairs).unwrap();
+    then(&mut log);
+    then(&mut restored);
+    let mut replayed = SessionGroup(SystemMachine::default());
+    first(&mut replayed);
+    then(&mut replayed);
+    let rows = |g: &SessionGroup| g.0.state.to_rows().unwrap();
+    assert_eq!(rows(&log), rows(&replayed));
+    assert_eq!(rows(&log), rows(&restored));
+}
+
+/// Logs the cluster version that brings `Feature::ExpiredSignIns`.
+fn brings_expired_sign_ins(m: &mut SystemMachine) {
+    use crate::system::cluster_version::Feature;
+    *m.state.cluster_version = Some(Feature::ExpiredSignIns.since().into());
+}
+
+/// An expired sign-in stays for a day, on a node's clock that far ahead, and so while an access
+/// token made just before may still work: signing out everywhere ends that one too.
+#[test]
+fn an_expired_sign_in_is_kept_for_a_day() {
+    const DAY: u64 = 24 * 60 * 60;
+    let mut g = SessionGroup(SystemMachine::default());
+    brings_expired_sign_ins(&mut g.0);
+    g.0.state
+        .sessions
+        .insert("a".into(), full_record("s1", 100));
+    g.ends("another", 99 + DAY);
+    assert_eq!(g.live(), ["a"]);
+    let mut out = SessionGroup(SystemMachine::default());
+    out.0.state = SystemState::from_rows(
+        (g.0.state.to_rows().unwrap().iter()).map(|(k, v)| (k.as_slice(), v.as_slice())),
+    )
+    .unwrap();
+    let _revoked = out.0.state.revoke_account_sessions("alice", 200);
+    assert!(out.0.state.sessions.is_revoked("s1"));
+
+    g.ends("another", 100 + DAY);
+    assert!(g.live().is_empty());
+}
+
+/// A command looks at a bounded number of live tokens, the next one goes on after them, and
+/// together they come to every one, again and again.
+#[test]
+fn expired_sign_ins_are_forgotten_a_page_at_a_time() {
+    const EACH: usize = 100;
+    const NOW: u64 = 1_000_000;
+    let mut g = SessionGroup(SystemMachine::default());
+    brings_expired_sign_ins(&mut g.0);
+    let puts = |g: &mut SessionGroup, name: &str, expires_at: u64| {
+        for i in 0..EACH {
+            let record = full_record(&format!("{name}{i}"), expires_at);
+            let hash = format!("{name}{i}");
+            g.0.state.sessions.insert(hash, record);
+        }
+    };
+    puts(&mut g, "live", NOW * 2);
+    for name in ["old", "older"] {
+        puts(&mut g, name, 100);
+        let (mut left, mut commands) = (2 * EACH, 0);
+        while left > EACH {
+            g.ends("another", NOW);
+            let now = g.0.state.sessions.refresh.len();
+            assert!(left - now <= 32, "{left} to {now}");
+            left = now;
+            commands += 1;
+            assert!(commands <= 20, "{left} are left");
+        }
+    }
+    let live = g.0.state.sessions.refresh.values();
+    assert!(live.into_iter().all(|r| r.expires_at == NOW * 2));
+}
+
+/// Sign-ins alone keep the live tokens bounded, by whichever entry they come: a group nobody
+/// renews in or signs out of forgets the expired ones too.
+#[test]
+fn sign_ins_alone_forget_the_expired_ones() {
+    const HOUR: u64 = 60 * 60;
+    const LIVES: u64 = 30 * 24;
+    for put in [false, true] {
+        let mut g = SessionGroup(SystemMachine::default());
+        brings_expired_sign_ins(&mut g.0);
+        let mut most = 0;
+        for i in 1..=4 * LIVES {
+            let mut record = full_record(&format!("s{i}"), (i + LIVES) * HOUR);
+            record.opened_at = i * HOUR;
+            let hash = format!("h{i}");
+            let cmd = if put {
+                SystemCmd::PutSession {
+                    hash,
+                    record,
+                    exchanged: false,
+                }
+            } else {
+                SystemCmd::CreateRefresh {
+                    hash,
+                    record,
+                    consent: serde_json::Value::Null,
+                    then: Vec::new(),
+                }
+            };
+            let _out = g.0.run_authorized(cmd).unwrap();
+            most = most.max(g.0.state.sessions.refresh.len());
+        }
+        // The valid ones, a day of expired ones and those that expire during one pass over all.
+        let bound = usize::try_from(LIVES + 24 + LIVES / 32 + 2).unwrap();
+        assert!(most <= bound, "{most} live tokens, put: {put}");
+    }
+}
+
+/// ... and so does a session that opens an app.
+#[test]
+fn opening_an_app_forgets_expired_sign_ins() {
+    let mut g = SessionGroup(SystemMachine::default());
+    brings_expired_sign_ins(&mut g.0);
+    let sessions = &mut g.0.state.sessions;
+    sessions.insert("unused".into(), full_record("s2", 100));
+    sessions.insert("a".into(), full_record("s1", 2_000_000));
+    let open = SystemCmd::OpenAppSession {
+        from: "a".into(),
+        hash: "b".into(),
+        record: full_record("s1", 2_000_000),
+        now: 1_000_000,
+        signature: String::new(),
+    };
+    let _out = g.0.run_authorized(open).unwrap();
+    assert_eq!(g.live(), ["a", "b"]);
+    assert!(!g.0.state.sessions.known("unused"));
+}
+
+/// An entry is judged by its place in the log: before the cluster version it leaves what an earlier
+/// release leaves, whenever it was written and whatever kind it is; after it the same entry forgets
+/// an expired sign-in.
+#[test]
+fn an_entry_forgets_expired_sign_ins_only_from_the_cluster_version_on() {
+    const NOW: u64 = 1_000_000;
+    let mut record = full_record("s1", 2 * NOW);
+    record.opened_at = NOW;
+    let hash = || "b".to_owned();
+    let entries = [
+        SystemCmd::CreateRefresh {
+            hash: hash(),
+            record: record.clone(),
+            consent: serde_json::Value::Null,
+            then: Vec::new(),
+        },
+        SystemCmd::PutSession {
+            hash: hash(),
+            record: record.clone(),
+            exchanged: false,
+        },
+        SystemCmd::OpenAppSession {
+            from: "a".into(),
+            hash: hash(),
+            record: record.clone(),
+            now: NOW,
+            signature: String::new(),
+        },
+        SystemCmd::UseRefresh {
+            old_hash: "a".into(),
+            new_hash: hash(),
+            record,
+            now: NOW,
+            signature: String::new(),
+        },
+        SystemCmd::RevokeSession {
+            session: "another".into(),
+            actor: "alice".into(),
+            now: NOW,
+        },
+    ];
+    for entry in entries {
+        for brought in [false, true] {
+            let mut g = SessionGroup(SystemMachine::default());
+            *g.0.state.cluster_version = Some("1.0.17".into());
+            if brought {
+                brings_expired_sign_ins(&mut g.0);
+            }
+            let sessions = &mut g.0.state.sessions;
+            sessions.insert("a".into(), full_record("s1", 2 * NOW));
+            for i in 0..40 {
+                sessions.insert(format!("unused{i:02}"), full_record("s2", 100));
+            }
+            let _out = g.0.run_authorized(entry.clone()).unwrap();
+            let sessions = &g.0.state.sessions;
+            let unused = sessions.tokens_of("s2").len();
+            assert_eq!(unused < 40, brought, "{entry:?} left {unused}");
+            assert_eq!(sessions.refresh_checked.is_some(), brought, "{entry:?}");
+        }
+    }
+}
+
+/// A cluster founded again from backups takes root's copy of a token for no live one, also when its
+/// session's group forgot the one it was exchanged for; and it begins its own pass over the tokens.
+#[test]
+fn a_founding_revives_no_token_of_a_forgotten_sign_in() {
+    const NOW: u64 = 1_000_000;
+    let mut g = SessionGroup(SystemMachine::default());
+    brings_expired_sign_ins(&mut g.0);
+    let mut root = SystemState::default();
+    for sessions in [&mut root.sessions, &mut g.0.state.sessions] {
+        sessions.insert("a".into(), full_record("s1", 2 * NOW));
+    }
+    g.exchanges("a", "b", 100);
+    for i in 0..40 {
+        let record = full_record(&format!("other{i}"), 2 * NOW);
+        g.0.state.sessions.insert(format!("c{i:02}"), record);
+    }
+    g.ends("another", NOW);
+    assert!(!g.0.state.sessions.known("b"));
+    let backup = g.0.state.to_rows().unwrap();
+    let pairs = backup.iter().map(|(k, v)| (k.as_slice(), v.as_slice()));
+    let backup = SystemState::from_rows(pairs).unwrap();
+    assert!(backup.sessions.refresh_checked.is_some());
+
+    crate::system::fold_sessions(&mut root, &backup);
+    assert!(root.sessions.tokens_of("s1").is_empty());
+    assert!(root.sessions.rotated("a").is_some(), "a second use ends it");
+    assert_eq!(root.sessions.refresh.len(), 40);
+    assert!(root.sessions.refresh_checked.is_none());
+}
+
+/// A session that moved into its group moves no second time once the group forgot its last,
+/// expired token, for as long as root's copy lasts.
+#[test]
+fn a_moved_session_stays_moved_once_its_expired_token_is_forgotten() {
+    use crate::system::sessions::EXPIRED_TOKEN_KEEP_SECS;
+    let copies = [("long", 200_000), ("short", 100)];
+    let mut g = SessionGroup(SystemMachine::default());
+    brings_expired_sign_ins(&mut g.0);
+    assert!(g.moves(&copies));
+    g.exchanges("short", "short1", 200);
+    g.exchanges("long", "long0", 200);
+    for i in 0..super::MAX_ROTATED_PER_SESSION {
+        g.exchanges(&format!("long{i}"), &format!("long{}", i + 1), 200);
+    }
+    g.ends("another", 200 + EXPIRED_TOKEN_KEEP_SECS);
+    assert!(g.live().is_empty());
+    let left = g.0.state.sessions.exchanged_of("s1").len();
+    assert_eq!(left, 1, "only the mark of the move");
+    assert!(!g.moves(&copies));
+    assert!(g.live().is_empty(), "root's copies stay out");
+}
+
+/// Replicas forget the same expired sign-ins: one that applies the whole log, and one that starts
+/// from a snapshot taken between two pages.
+#[test]
+fn replicas_forget_the_same_expired_sign_ins() {
+    let mut log = SessionGroup(SystemMachine::default());
+    brings_expired_sign_ins(&mut log.0);
+    for i in 0..200_u64 {
+        let expires_at = if i % 3 == 0 { 2_000_000 } else { 100 };
+        let record = full_record(&format!("s{i}"), expires_at);
+        log.0.state.sessions.insert(format!("h{i}"), record);
+    }
+    log.ends("another", 1_000_000);
+    assert!(log.0.state.sessions.refresh_checked.is_some());
+    let mut restored = SessionGroup(SystemMachine::default());
+    let snapshot = log.0.state.to_rows().unwrap();
+    let pairs = snapshot.iter().map(|(k, v)| (k.as_slice(), v.as_slice()));
+    restored.0.state = SystemState::from_rows(pairs).unwrap();
+    for i in 1..12 {
+        log.ends("another", 1_000_000 + i);
+        restored.ends("another", 1_000_000 + i);
+        let rows = |g: &SessionGroup| g.0.state.to_rows().unwrap();
+        assert_eq!(rows(&log), rows(&restored), "after command {i}");
+    }
+    assert_eq!(log.0.state.sessions.refresh.len(), 67);
 }
 
 /// The `refresh` table's session index holds exactly the live tokens of each session, through

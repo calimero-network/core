@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::harness;
 
+use harness::poll::{eventually as poll_eventually, EVENTUALLY};
 use harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster};
 
 /// The highest index each log of the system family holds on any node: root's, the session
@@ -301,4 +302,242 @@ async fn an_unknown_instance_id_is_answered_without_waiting() {
     let took = started.elapsed();
     assert!(answer.starts_with("404 "), "{answer}");
     assert!(took < Duration::from_secs(1), "a missing id took {took:?}");
+}
+
+/// Below the release that names replica moves; the cluster version of a rollout's start.
+const BEFORE: &str = "1.0.0";
+
+/// Whether every node's copy of root has this build's cluster version.
+fn raised(c: &Cluster) -> bool {
+    let supported = calimero_node::system::cluster_version::supported();
+    c.nodes
+        .iter()
+        .flatten()
+        .all(|r| (r.node).sys(|s| s.cluster_version.as_deref() == Some(supported)))
+}
+
+/// Every node supports this build's version from here on, and root has logged it.
+async fn raise(c: &Cluster) {
+    for url in &c.urls {
+        calimero_node::testing::advertise_cluster_version(url, None);
+    }
+    poll_eventually(EVENTUALLY, "root logs the cluster version", || async {
+        if raised(c) {
+            return Ok(());
+        }
+        for r in c.nodes.iter().flatten() {
+            let _pass = r.node.raise_cluster_version_once().await;
+        }
+        Err("not raised on every node")
+    })
+    .await;
+}
+
+/// A node that has not applied the cluster version it helped log answers `503`, not that the
+/// cluster is too old.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_behind_the_cluster_version_does_not_call_the_cluster_too_old() {
+    let c = Cluster::start_with(3, |cfg| {
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(BEFORE));
+    })
+    .await;
+    let feature = calimero_node::system::cluster_version::Feature::CarriedStandings;
+    let node = &c.nodes[2].as_ref().unwrap().node;
+    let below = node.require_features(&[feature]).await.unwrap_err();
+    assert_eq!(below.status, 409, "{below:?}");
+    let root = calimero_node::system::shard::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(&node.config.data_dir, root);
+    for url in &c.urls {
+        calimero_node::testing::advertise_cluster_version(url, None);
+    }
+    let behind = node.require_features(&[feature]).await.unwrap_err();
+    calimero_log::testing::release_apply(&node.config.data_dir, root);
+    assert_eq!(behind.status, 503, "{behind:?}");
+    raise(&c).await;
+    node.require_features(&[feature]).await.unwrap();
+}
+
+/// The logged cluster version counts, not what a node supports now: a node that has not applied it
+/// answers `503`, and once it has it takes the feature.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_behind_the_logged_cluster_version_answers_503_whatever_a_node_supports() {
+    let c = Cluster::start_with(3, |cfg| {
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(BEFORE));
+    })
+    .await;
+    let feature = calimero_node::system::cluster_version::Feature::CarriedStandings;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let behind = (1..3)
+        .find(|i| !node(*i).system.status().is_leader)
+        .unwrap();
+    let dir = &node(behind).config.data_dir;
+    let root = calimero_node::system::shard::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(dir, root);
+    for url in &c.urls {
+        calimero_node::testing::advertise_cluster_version(url, None);
+    }
+    node(0).require_features(&[feature]).await.unwrap();
+    calimero_node::testing::advertise_cluster_version(&c.urls[0], Some(BEFORE));
+    let refused = node(behind).require_features(&[feature]).await.unwrap_err();
+    calimero_log::testing::release_apply(dir, root);
+    assert_eq!(refused.status, 503, "{refused:?}");
+    node(behind).require_features(&[feature]).await.unwrap();
+}
+
+/// A replica move whose leader cannot learn whether the cluster takes its steps is answered `503`,
+/// and moves nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replica_move_waits_for_the_cluster_version_it_needs() {
+    let c = Cluster::start_with(4, |cfg| {
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(BEFORE));
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let app = instance(&alice, &home_org(&alice).await).await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let held = node(0).sys(|s| s.apps.records[&app].replicas.clone());
+    let new = (1..5).find(|n| !held.contains(n)).unwrap();
+    let to = typed(json!([held[0], held[1], new]));
+    let at = (0..4)
+        .find(|i| held.contains(&(*i as u64 + 1)) && !node(*i).system.status().is_leader)
+        .unwrap();
+    poll_eventually(EVENTUALLY, "it leads the app", || async {
+        let leader = c.app_leader(&app).ok_or("no leader")?;
+        if leader != at {
+            let group = node(leader).hosted(&app).unwrap();
+            let _handed = group.hand_lead_to(at as u64 + 1).await;
+            return Err("another leads");
+        }
+        Ok(())
+    })
+    .await;
+    let ops = c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let dir = &node(at).config.data_dir;
+    let root = calimero_node::system::shard::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(dir, root);
+    for url in &c.urls {
+        calimero_node::testing::advertise_cluster_version(url, None);
+    }
+    let moved = ops
+        .ops()
+        .set_replicas(&app, to, Some(&harness::operator_sign))
+        .await;
+    calimero_log::testing::release_apply(dir, root);
+    let answered = said(moved);
+    assert!(answered.starts_with("503 "), "{answered}");
+    assert!(node(at).sys_fresh().await);
+    let record = node(at).sys(|s| s.apps.records[&app].clone());
+    assert_eq!((record.replicas, record.moving), (held, None));
+}
+
+/// A write to an organization made a moment ago, on a node that cannot learn of it, is answered
+/// `503`, not that there is no such organization.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_to_an_organization_a_node_cannot_look_up_is_not_refused() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let behind = (1..3)
+        .find(|i| !node(*i).system.status().is_leader)
+        .unwrap();
+    let dir = &node(behind).config.data_dir;
+    let root = calimero_node::system::shard::SYSTEM_GROUP;
+    let redeem = |org: &str| calimero_node::system::SystemCmd::RedeemInvite {
+        invite_key: "ab".repeat(32),
+        signature: "ab".repeat(64),
+        account: "acc_nobody".into(),
+        now: 1,
+        org: Some(org.to_owned()),
+        redeemer: None,
+    };
+    let unknown = node(behind)
+        .sys_write(&redeem("org_none"))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.status, 404, "{unknown:?}");
+    calimero_log::testing::hold_apply(dir, root);
+    let made = alice
+        .orgs()
+        .create("Docs", None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let org = made["orgId"].as_str().unwrap();
+    let unseen = node(behind).sys_write(&redeem(org)).await.unwrap_err();
+    calimero_log::testing::release_apply(dir, root);
+    assert_eq!(unseen.status, 503, "{unseen:?}");
+}
+
+/// An organization's group is sent the cluster version once it is behind root's, not before
+/// every write: each write to a level group is one entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_to_an_organization_at_the_cluster_version_is_one_entry() {
+    let c = Cluster::start_with(3, |cfg| {
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(BEFORE));
+    })
+    .await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let org = home_org(&alice).await;
+    let team = |name: &'static str| {
+        let orgs = alice.orgs();
+        let org = &org;
+        async move { orgs.team_create(org, name, TeamJoin::Invite, None).await }
+    };
+    let _below = team("below").await.unwrap();
+    raise(&c).await;
+    let _first = team("first").await.unwrap();
+    let mut entries = settled(&c, &org).await[2];
+    for name in ["second", "third"] {
+        let _made = team(name).await.unwrap();
+        let now = settled(&c, &org).await[2];
+        assert_eq!(now - entries, 1, "{name}");
+        entries = now;
+    }
+}
+
+/// A write whose group cannot take the raised cluster version is answered `503` and not made,
+/// neither then nor once the group can commit again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_is_not_made_where_the_cluster_version_does_not_reach_the_group() {
+    let c = Cluster::start_with(3, |cfg| {
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(BEFORE));
+    })
+    .await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let org = home_org(&alice).await;
+    let _made = alice
+        .orgs()
+        .team_create(&org, "before", TeamJoin::Invite, None)
+        .await
+        .unwrap();
+    let _level = settled(&c, &org).await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let group = node(0).sys(|s| s.tenant_groups[&org]);
+    let leads = |i: &usize| node(*i).tenant_status(&org).is_some_and(|s| s.is_leader);
+    let leader = (0..3).find(leads).expect("the group has a leader");
+    let hold = |hold: bool| {
+        for i in (0..3).filter(|i| *i != leader) {
+            calimero_node::testing::hold_raft(&c.urls[i], group, hold);
+        }
+    };
+    hold(true);
+    raise(&c).await;
+    let late = said(
+        alice
+            .orgs()
+            .team_create(&org, "late", TeamJoin::Invite, None)
+            .await,
+    );
+    assert!(late.starts_with("503 "), "{late}");
+    hold(false);
+    let _made = alice
+        .orgs()
+        .team_create(&org, "after", TeamJoin::Invite, None)
+        .await
+        .unwrap();
+    let _level = settled(&c, &org).await;
+    let teams = wire(alice.orgs().get(&org, None, None).await.unwrap())["teams"].to_string();
+    assert!(teams.contains("\"after\""), "{teams}");
+    assert!(!teams.contains("\"late\""), "{teams}");
 }

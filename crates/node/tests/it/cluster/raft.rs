@@ -1,6 +1,9 @@
 //! Raft between nodes: quiet groups, misaddressed messages, batched heartbeats,
 //! slow attestations and replicas whose state differs.
 
+use calimero_node::node::digests::DigestsAsk;
+use calimero_node::node::proof::Outcome;
+
 use super::*;
 
 /// Idle groups go quiet: an organization's
@@ -34,6 +37,33 @@ async fn idle_groups_go_quiet_and_a_write_still_commits() {
     let led = |g: u64| (0..3).find_map(|i| node(i).engine.lead_term(g).map(|term| (i, term)));
     let before = (led(tenant), led(app_group));
 
+    // Where a quiet group's log ends is known on every node, though its leader hears from none.
+    let ask = DigestsAsk {
+        groups: vec![app_group],
+        after: [(app_group, 0)].into(),
+    };
+    let leader = led(app_group).unwrap().0;
+    harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "its leader hears from none",
+        || async {
+            let id = node(leader).config.node_id;
+            let said = node(leader).digests_for(id, &ask).await;
+            match said.groups[&app_group].committed {
+                None => Ok(()),
+                committed => Err(committed),
+            }
+        },
+    )
+    .await;
+    let last = node(leader).hosted(&app).unwrap().status().last_log;
+    for i in 0..3 {
+        let end = node(i).ends_of(&[app_group]).await[&app_group];
+        assert_eq!(end.map(|l| l.index), last, "node {i}");
+        assert!(quiet(app_group), "asking woke the group");
+    }
+    assert_eq!(node(leader).hosted(&app).unwrap().status().last_log, last);
+
     let _ok = alice
         .orgs()
         .metadata(&org, json!({ "after": "quiet" }))
@@ -54,7 +84,7 @@ async fn idle_groups_go_quiet_and_a_write_still_commits() {
 /// A Raft message the sender meant for one node, reaching another (an address
 /// now answered by another node of the cluster: a reused port, a node moved or
 /// replaced), is refused there, never handled as that node's own. It comes over
-/// the real peer path (`peer_post`: an identified channel, `api::peer`) from
+/// the real peer path (`peer_post`: an identified channel, `api::internal::peer`) from
 /// the genuine leader, so the sender and membership checks pass: only the
 /// addressee is wrong. A message without an addressee (a peer on the previous
 /// release) is still handled, and both are counted.
@@ -229,6 +259,51 @@ impl calimero_log::Transport for NoPeers {
     }
 }
 
+/// Change stopped node `i`'s rows of `group` as no log entry does.
+///
+/// `StateTx::commit` is for a group that is not running: written under a running group, the next
+/// entry it applied would store its digest again without the change, and a restart would trust that.
+pub(super) async fn write_outside_the_log(
+    c: &Cluster,
+    i: usize,
+    group: calimero_log::GroupId,
+    change: impl FnOnce(&mut calimero_log::StateTx<'_>),
+) {
+    let dir = c._dirs[i].path();
+    let key = calimero_node::cluster_key::load(dir, &[42; 32])
+        .unwrap()
+        .unwrap_or([42; 32]);
+    // The stopped node's tasks may hold its store for a moment.
+    let mut engine = None;
+    for _ in 0..50 {
+        if let Ok(e) = calimero_log::Engine::open(
+            i as u64 + 1,
+            dir,
+            &key,
+            std::sync::Arc::new(NoPeers),
+            calimero_log::Config::default(),
+        ) {
+            engine = Some(e);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let engine = engine.expect("the stopped follower's store opens");
+    let state = engine.group_state(group);
+    let mut tx = calimero_log::StateTx::new(&state);
+    change(&mut tx);
+    tx.commit().unwrap();
+    let watch = engine.store_watch();
+    drop(state);
+    drop(engine);
+    for _ in 0..100 {
+        if !watch.is_open() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// The leader of an app's group compares its replicas' state digests, and a
 /// replica whose state differs from the leader's at the same index (here a row
 /// that appeared on its disk outside the log, found when it restarts) is
@@ -282,46 +357,12 @@ async fn a_replica_whose_state_differs_from_its_leaders_is_reported() {
     }
     assert_eq!(agreed.len(), 2, "both followers were compared");
 
-    // A row appears on the follower's disk, outside the log, while it is
-    // stopped: `StateTx::commit` is for a group that is not running. Written
-    // under a running group, the next entry it applied would store its digest
-    // again without the row, and the restart would trust that digest.
+    // A row appears on the follower's disk, outside the log, while it is stopped.
     c.stop(follower).await;
-    {
-        let dir = c._dirs[follower].path();
-        let key = calimero_node::cluster_key::load(dir, &[42; 32])
-            .unwrap()
-            .unwrap_or([42; 32]);
-        // The stopped node's tasks may hold its store for a moment.
-        let mut engine = None;
-        for _ in 0..50 {
-            if let Ok(e) = calimero_log::Engine::open(
-                peer,
-                dir,
-                &key,
-                std::sync::Arc::new(NoPeers),
-                calimero_log::Config::default(),
-            ) {
-                engine = Some(e);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let engine = engine.expect("the stopped follower's store opens");
-        let state = engine.group_state(id);
-        let mut tx = calimero_log::StateTx::new(&state);
+    write_outside_the_log(&c, follower, id, |tx| {
         tx.put(b"\xffnot-from-the-log".to_vec(), b"x".to_vec());
-        tx.commit().unwrap();
-        let watch = engine.store_watch();
-        drop(state);
-        drop(engine);
-        for _ in 0..100 {
-            if !watch.is_open() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }
+    })
+    .await;
     // An entry the follower applies after it restarts keeps the row counted.
     set_through(&alice, &app, "while-stopped", "v")
         .await
@@ -360,8 +401,22 @@ async fn a_replica_whose_state_differs_from_its_leaders_is_reported() {
     assert!(!metrics.contains(&format!(
         "calimero_group_diverged{{group=\"{id}\",peer=\"{other}\"}}"
     )));
-    // A peer that is not a member of the group is told nothing of it.
+    // The two that agree do not prove their state while the third has another.
     let node = &c.nodes[leader].as_ref().unwrap().node;
-    assert!(node.digests_for(99, &[id]).groups.is_empty());
-    assert!(!node.digests_for(peer, &[id]).groups.is_empty());
+    let outcome = node.prove_groups(&[(id, None)]).await.remove(&id);
+    let Some(Outcome::Differ { digests, .. }) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let agree = digests.iter().filter(|(n, _)| **n != peer);
+    assert!(agree.clone().count() > 0);
+    assert!(agree.clone().all(|(_, d)| *d != digests[&peer]));
+    // A peer that is not a member of the group is told nothing of it.
+    for after in [BTreeMap::new(), [(id, 0)].into()] {
+        let ask = DigestsAsk {
+            groups: vec![id],
+            after,
+        };
+        assert!(node.digests_for(99, &ask).await.groups.is_empty());
+        assert!(!node.digests_for(peer, &ask).await.groups.is_empty());
+    }
 }

@@ -124,6 +124,40 @@ pub enum Feature {
     ///
     /// Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
     SecretLimitsPerOrg,
+    /// A call or tick entry with `event_budget`: the app keeps the number in its state and its
+    /// event ring drops the oldest events past that many bytes. An older node would keep them.
+    /// ([Events](https://calimero-network.github.io/core/protocol/reads/#events))
+    EventByteBudget,
+    /// The call units a leader puts on a run's usage (`RunUsage::call_units`), which apply adds
+    /// to the app's usage book: an older node would keep a book without them
+    /// ([The usage book](https://calimero-network.github.io/core/protocol/execution/#the-usage-book)).
+    CallUnits,
+    /// Removing a node the fleet already removed succeeds and changes nothing.
+    RepeatedRemovals,
+    /// A replica move's steps and its id in the app's record (`MoveStep`, `AppRecord::moving`): an
+    /// older node would let a move end that a newer one took the place of.
+    ReplicaMoveSteps,
+    /// An organization's tenant group is backed up by the node that leads it; below it the system
+    /// group's leader backs up every one it holds. Nothing is refused for it: it keeps an old and
+    /// a new node from both backing a group up, or neither.
+    TenantLeaderBackups,
+    /// The actor's standing carried by `SetBackupKey`, `BindPublisher`, `HandOverPackage` and the
+    /// commands that add and remove an origin, and every node applies them by it.
+    /// With it, a failure noted for an app its run moved already changes nothing.
+    CarriedStandings,
+    /// A move to another organization waits in the target until the source let the app go
+    /// (`MoveApp::waits`, `ReleaseApp::judged`, `KeepApp`, `LandApp`): an older node would put
+    /// the app in the target at once.
+    WaitingMoves,
+    /// An upgrade recorded a second time keeps the app's restore point, an update on its own that
+    /// changes only the compute component needs a restore point with a file, and an undo of a unit
+    /// takes back the members in its instance's organization that a later run moved to the
+    /// instance's release. An upgrade's record names the group it ran on (`UpgradeApp`'s `group`).
+    WholeUndos,
+    /// A restore and an undo may choose the backup's secret values (`use_backup_secrets`), and
+    /// one logged with no present values kept for it waits, where below it takes the backup's
+    /// ([A restore keeps the present values](https://calimero-network.github.io/core/protocol/secrets/#a-restore-keeps-the-present-values)).
+    PresentSecrets,
     /// Pages of a release's frontend other websites may frame: an `InstallPackage` whose
     /// release records them (`PackageVersion::frontend_embed`), which an older node drops,
     /// an upgrade carrying `Reason::EmbedAdded`, which it cannot decode, and an
@@ -137,6 +171,23 @@ pub enum Feature {
     /// an organization's switch off, which it drops
     /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
     EmbedSites,
+    /// `MoveSession`: a session only root holds after a founding from backups moves into its
+    /// session group whole, once. Below it the refresh that would move it answers `503`.
+    SessionMoves,
+    /// The entry that switches an app's group to other code names the restore point taken for it,
+    /// and the group keeps it (`ComponentHead::switched`): an older node would drop it.
+    NamedRestorePoints,
+    /// Differences between an app's replicas (`ReportDifference`, `NoteAgreement`,
+    /// `DecideDifference`): an older node would not keep them.
+    /// And the id each founding draws (`SystemState::founding_id`): an older node would not name its logs by it.
+    ProvenHistory,
+    /// The node that backs an app up writes its log entries every minute and a full copy about once
+    /// a week, which an older node does not read. Nothing is refused for it. Only together with the
+    /// clean-up of uploaded packs: a program that copies them away stops at too many files.
+    BackupPieces,
+    /// A live refresh token is forgotten a day after its expiry (`Sessions::forget_expired`). An
+    /// apply rule, judged by the version the session's own group logged; nothing is refused.
+    ExpiredSignIns,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -170,6 +221,20 @@ pub const FEATURES: &[Feature] = &[
     Feature::SecretLimitsPerOrg,
     Feature::EmbedPages,
     Feature::EmbedSites,
+    Feature::EventByteBudget,
+    Feature::CallUnits,
+    Feature::RepeatedRemovals,
+    Feature::ReplicaMoveSteps,
+    Feature::TenantLeaderBackups,
+    Feature::CarriedStandings,
+    Feature::WaitingMoves,
+    Feature::WholeUndos,
+    Feature::PresentSecrets,
+    Feature::SessionMoves,
+    Feature::NamedRestorePoints,
+    Feature::ProvenHistory,
+    Feature::BackupPieces,
+    Feature::ExpiredSignIns,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -207,8 +272,22 @@ impl Feature {
             Self::AppNames => "appNames",
             Self::OpenApps => "openApps",
             Self::SecretLimitsPerOrg => "secretLimitsPerOrg",
+            Self::EventByteBudget => "eventByteBudget",
+            Self::CallUnits => "callUnits",
+            Self::RepeatedRemovals => "repeatedRemovals",
+            Self::ReplicaMoveSteps => "replicaMoveSteps",
+            Self::TenantLeaderBackups => "tenantLeaderBackups",
+            Self::CarriedStandings => "carriedStandings",
+            Self::WaitingMoves => "waitingMoves",
+            Self::WholeUndos => "wholeUndos",
+            Self::PresentSecrets => "presentSecrets",
             Self::EmbedPages => "embedPages",
             Self::EmbedSites => "embedSites",
+            Self::SessionMoves => "sessionMoves",
+            Self::NamedRestorePoints => "namedRestorePoints",
+            Self::ProvenHistory => "provenHistory",
+            Self::BackupPieces => "backupPieces",
+            Self::ExpiredSignIns => "expiredSignIns",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -245,9 +324,26 @@ impl Feature {
             | Self::AppNames
             | Self::OpenApps
             | Self::SecretLimitsPerOrg => "1.0.3",
-            // Above 1.0.12, the newest version a feature built beside them already takes, so
-            // no two features share a version that some builds advertise with one alone.
             Self::EmbedPages | Self::EmbedSites => "1.0.13",
+            // Above 1.0.13, which rc.48 already advertises.
+            Self::EventByteBudget
+            | Self::CallUnits
+            | Self::RepeatedRemovals
+            | Self::ReplicaMoveSteps
+            | Self::TenantLeaderBackups
+            | Self::CarriedStandings
+            | Self::WaitingMoves
+            | Self::WholeUndos
+            | Self::PresentSecrets
+            | Self::SessionMoves => "1.0.14",
+            // Above 1.0.14, which builds without `NamedRestorePoints` advertise.
+            Self::NamedRestorePoints => "1.0.15",
+            // Above 1.0.15, which builds without `ProvenHistory` advertise.
+            Self::ProvenHistory => "1.0.16",
+            // Above 1.0.16, which builds without the writer of pieces advertise.
+            Self::BackupPieces => "1.0.17",
+            // Above 1.0.17, the newest version a feature built beside it already takes.
+            Self::ExpiredSignIns => "1.0.18",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -315,6 +411,23 @@ pub fn check(active: Option<&str>, features: &[Feature]) -> Result<(), NotActive
         }
     }
     Ok(())
+}
+
+/// [`check`] on the `logged` version alone; the refusal names the newer of it and what every node
+/// supports (`floor`), where that falls short too.
+///
+/// # Errors
+/// The first feature the logged version does not bring.
+pub fn check_logged(
+    logged: Option<&str>,
+    floor: Option<&str>,
+    features: &[Feature],
+) -> Result<(), NotActive> {
+    check(logged, features).map_err(|refused| {
+        check(effective(logged, floor).as_deref(), features)
+            .err()
+            .unwrap_or(refused)
+    })
 }
 
 /// What the gate ([`admit`]) decides for a proposal.
@@ -476,6 +589,9 @@ impl SystemCmd {
             }
             Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
             Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
+            Self::HandOverPackage {
+                standing: Some(_), ..
+            } => vec![Feature::PackageHandover, Feature::CarriedStandings],
             Self::HandOverPackage { .. } => vec![Feature::PackageHandover],
             Self::ImportHolder { slice, .. } => {
                 let mut out = Vec::new();
@@ -494,21 +610,23 @@ impl SystemCmd {
                 }
                 out
             }
-            Self::UpgradeApp {
-                class: Some(class), ..
+            Self::SetReplicas { step: Some(_), .. } => vec![Feature::ReplicaMoveSteps],
+            Self::ReportDifference { .. }
+            | Self::NoteAgreement { .. }
+            | Self::DecideDifference { .. } => vec![Feature::ProvenHistory],
+            Self::MoveApp { waits: true, .. }
+            | Self::ReleaseApp {
+                judged: Some(_), ..
             }
-            | Self::ApproveUpgrade { class, .. } => {
-                use calimero_bundle::update::Reason;
-                let has = |f: fn(&Reason) -> bool| class.reasons.iter().any(f);
-                let mut out = Vec::new();
-                if has(|r| matches!(r, Reason::MovesLineage { .. })) {
-                    out.push(Feature::LineageMove);
-                }
-                if has(|r| matches!(r, Reason::EmbedAdded { .. })) {
-                    out.push(Feature::EmbedPages);
-                }
-                out
+            | Self::KeepApp { .. }
+            | Self::LandApp { .. } => vec![Feature::WaitingMoves],
+            Self::SeedTenant { moved_in, .. } if !moved_in.is_empty() => {
+                vec![Feature::WaitingMoves]
             }
+            Self::UpgradeApp { class, group, .. } => (class.iter().flat_map(class_features))
+                .chain(group.map(|_| Feature::WholeUndos))
+                .collect(),
+            Self::ApproveUpgrade { class, .. } => class_features(class),
             Self::GrantOperatorSecret {
                 grantee: super::Grantee::Deployment(_),
                 ..
@@ -563,7 +681,44 @@ impl SystemCmd {
                 vec![Feature::OpenApps]
             }
             Self::OpenAppSession { .. } => vec![Feature::OpenApps],
+            Self::MoveSession { .. } => vec![Feature::SessionMoves],
             Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
+            Self::BindPublisher {
+                standing: Some(_), ..
+            }
+            | Self::SetBackupKey {
+                standing: Some(_), ..
+            }
+            | Self::AddPackageOrigin {
+                standing: Some(_), ..
+            }
+            | Self::RemovePackageOrigin {
+                standing: Some(_), ..
+            }
+            | Self::AddAppOrigin {
+                standing: Some(_), ..
+            }
+            | Self::RemoveAppOrigin {
+                standing: Some(_), ..
+            } => vec![Feature::CarriedStandings],
+            Self::RestoreApp {
+                use_backup_secrets,
+                left,
+                ..
+            } if *use_backup_secrets || left.is_some() => vec![Feature::PresentSecrets],
+            Self::UndoUpgrade {
+                use_backup_secrets,
+                left,
+                ..
+            } if *use_backup_secrets || !left.is_empty() => vec![Feature::PresentSecrets],
+            Self::FinishRestore {
+                secrets_confirmed: true,
+                ..
+            } => vec![Feature::PresentSecrets],
+            Self::RemoveNode {
+                fleet_version: Some(_),
+                ..
+            } => vec![Feature::RepeatedRemovals],
             Self::CreatePublicLink { link, .. } if link.max_body_bytes > 0 => {
                 vec![Feature::VisitorBodies]
             }
@@ -582,6 +737,15 @@ impl SystemCmd {
             _ => Vec::new(),
         }
     }
+}
+
+/// What `class`'s reasons need of a node to be decoded.
+fn class_features(class: &crate::types::UpgradeClass) -> Vec<Feature> {
+    use calimero_bundle::update::Reason;
+    let has = |f: fn(&Reason) -> bool| class.reasons.iter().any(f);
+    let moves = has(|r| matches!(r, Reason::MovesLineage { .. })).then_some(Feature::LineageMove);
+    let frames = has(|r| matches!(r, Reason::EmbedAdded { .. })).then_some(Feature::EmbedPages);
+    moves.into_iter().chain(frames).collect()
 }
 
 /// Whether an imported `slice` carries what [`Feature::EmbedPages`] brings: a release that
@@ -634,18 +798,18 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{
-        admit, advertised, check, effective, floor, may_join, supported, Admission, Feature,
-        ABOVE_A_NODE, FEATURES, GENESIS_CLUSTER_VERSION, NOT_EVERY_NODE, NOT_FORWARD,
+        admit, advertised, check, check_logged, effective, floor, may_join, supported, Admission,
+        Feature, ABOVE_A_NODE, FEATURES, GENESIS_CLUSTER_VERSION, NOT_EVERY_NODE, NOT_FORWARD,
     };
     use crate::system::{compare_versions, SystemCmd, SystemMachine};
 
     const V1_0: &str = "1.0.0";
     const V1_1: &str = "1.1.0";
     const V1_2: &str = "1.2.0";
-    // The newest cluster version a published release advertises, and the features it knows.
-    const NEWEST_SHIPPED: &str = "1.0.2";
-    const KNOWN_TO_IT: usize = 16;
+    const NEWEST_RELEASE: &str = "1.0.0-rc.48";
+    const NEWEST_SHIPPED: &str = "1.0.13"; // what it advertises as `clusterVersion`
     const BEFORE_1_0_2: &str = "1.0.1"; // refuses the features 1.0.2 brings
+    const BEFORE_1_0_13: &str = "1.0.12"; // refuses the features 1.0.13 brings
 
     /// `cmd` uses exactly `feature`: refused `409 FEATURE_NOT_ACTIVE` naming it at the
     /// cluster version before 1.0.2, and let through at the one this build supports.
@@ -705,6 +869,7 @@ mod tests {
         assert_eq!(set(V1_0, &[]).features(), vec![Feature::ClusterVersion]);
         let remove = SystemCmd::RemoveNode {
             id: 1,
+            fleet_version: None,
             proof: Value::Null,
         };
         assert!(remove.features().is_empty());
@@ -785,12 +950,23 @@ mod tests {
         let added = json!([{ "code": "embedAdded", "member": null, "package": "p", "patterns": ["widget/*"] }]);
         for cmd in [install(json!(["widget/*"])), approval(added)] {
             assert_gated(&cmd, Feature::EmbedPages);
-            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            let refused = check(Some(BEFORE_1_0_13), &cmd.features()).unwrap_err();
             assert_eq!(refused.details()["needs"], "1.0.13");
         }
         assert!(install(json!([])).features().is_empty());
         let pinned = json!([{ "code": "pinsLineage", "member": null, "package": "p" }]);
         assert!(approval(pinned).features().is_empty());
+    }
+
+    /// An older node cannot decode a session's move.
+    #[test]
+    fn a_session_moves_only_from_its_cluster_version_on() {
+        let cmd = SystemCmd::MoveSession {
+            session: "s".into(),
+            tokens: Vec::new(),
+        };
+        assert_gated(&cmd, Feature::SessionMoves);
+        assert!(check(Some(Feature::EmbedPages.since()), &cmd.features()).is_err());
     }
 
     /// An instance's embed sites (`SetEmbedSites`, a command an older node does not know)
@@ -817,7 +993,7 @@ mod tests {
         };
         for cmd in [sites, settings(Some(true)), settings(Some(false))] {
             assert_gated(&cmd, Feature::EmbedSites);
-            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            let refused = check(Some(BEFORE_1_0_13), &cmd.features()).unwrap_err();
             assert_eq!(refused.details()["needs"], "1.0.13");
         }
         assert!(settings(None).features().is_empty());
@@ -920,7 +1096,7 @@ mod tests {
         };
         for cmd in [create(1 << 20), set] {
             assert_gated(&cmd, Feature::VisitorBodies);
-            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            let refused = check(Some(BEFORE_1_0_2), &cmd.features()).unwrap_err();
             assert_eq!(refused.details()["needs"], "1.0.3");
         }
         assert!(create(0).features().is_empty());
@@ -955,6 +1131,196 @@ mod tests {
         assert!(create(None).features().is_empty());
     }
 
+    /// An entry carries a standing only from the version that brings it, and one without is as it
+    /// was.
+    #[test]
+    fn a_carried_standing_needs_carried_standings() {
+        let org =
+            json!({ "orgId": "o", "name": "o", "members": { "alice": "admin" }, "teams": {} });
+        let holder = json!({ "kind": "org", "id": "o" });
+        let proof = json!({ "publicKey": "k", "signature": "s" });
+        for (op, fields) in [
+            (
+                "setBackupKey",
+                json!({ "holder": holder, "public_key": "k", "proof": null }),
+            ),
+            (
+                "addPackageOrigin",
+                json!({ "package": "p", "origin": "x", "rp_id": "x", "registration": "r" }),
+            ),
+            (
+                "removePackageOrigin",
+                json!({ "package": "p", "origin": "x" }),
+            ),
+            (
+                "addAppOrigin",
+                json!({ "app_id": "a", "origin": "x", "rp_id": "x", "registration": "r" }),
+            ),
+            ("removeAppOrigin", json!({ "app_id": "a", "origin": "x" })),
+            (
+                "bindPublisher",
+                json!({ "signer_id": "k", "org": "o", "cluster": "c", "proof": proof }),
+            ),
+        ] {
+            let mut entry = json!({ "op": op, "args": fields });
+            entry["args"]["actor"] = json!("alice");
+            entry["args"]["at"] = json!(0);
+            let bare: SystemCmd = serde_json::from_value(entry.clone()).unwrap();
+            assert!(bare.features().is_empty(), "{op}");
+            let written = serde_json::to_value(&bare).unwrap();
+            assert!(written["args"].get("standing").is_none(), "{written}");
+            entry["args"]["standing"] = org.clone();
+            let carrying: SystemCmd = serde_json::from_value(entry).unwrap();
+            assert_eq!(carrying.features(), vec![Feature::CarriedStandings], "{op}");
+        }
+    }
+
+    /// An older node would put a moved app in the target at once, so each command of a move that
+    /// waits is refused below its version; a move that does not wait is not.
+    #[test]
+    fn a_move_that_waits_needs_its_cluster_version() {
+        let app = json!({
+            "appId": "a", "name": "a", "group": 5, "bundle": "b", "owner": "alice", "org": "o",
+            "replicas": [1], "createdAt": 0
+        });
+        let judged = json!({ "app": app, "reached": [], "ownerReached": true, "nonce": "n" });
+        for (op, field, value) in [
+            ("moveApp", "waits", json!(true)),
+            ("releaseApp", "judged", judged),
+        ] {
+            let mut entry = json!({
+                "op": op, "args": { "app_id": "a", "to_org": "p", "actor": "alice" }
+            });
+            let bare: SystemCmd = serde_json::from_value(entry.clone()).unwrap();
+            assert!(bare.features().is_empty(), "{op}");
+            let written = serde_json::to_value(&bare).unwrap();
+            assert!(written["args"].get(field).is_none(), "{written}");
+            entry["args"][field] = value;
+            assert_gated(
+                &serde_json::from_value(entry).unwrap(),
+                Feature::WaitingMoves,
+            );
+        }
+        let (org, app_id, nonce) = ("o".to_owned(), "a".to_owned(), "n".to_owned());
+        let keep = SystemCmd::KeepApp { org, app_id, nonce };
+        assert_gated(&keep, Feature::WaitingMoves);
+        let (org, app_id, nonce) = ("p".to_owned(), "a".to_owned(), "n".to_owned());
+        let land = SystemCmd::LandApp {
+            org,
+            app_id,
+            nonce,
+            released: true,
+        };
+        assert_gated(&land, Feature::WaitingMoves);
+        let seed = |more: serde_json::Value| -> SystemCmd {
+            let org = json!({ "orgId": "o", "name": "o", "members": {}, "teams": {} });
+            let mut args = json!({ "org": org, "members": [] });
+            args.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            serde_json::from_value(json!({ "op": "seedTenant", "args": args })).unwrap()
+        };
+        assert!(seed(json!({})).features().is_empty());
+        assert_gated(
+            &seed(json!({ "moved_in": { "a": "n" } })),
+            Feature::WaitingMoves,
+        );
+    }
+
+    /// An older node would end a move without asking whether it is still the app's, so each step is
+    /// refused below its version; a move that names none is not.
+    #[test]
+    fn a_replica_moves_step_needs_its_cluster_version() {
+        let moved = |step| SystemCmd::SetReplicas {
+            app_id: "a".into(),
+            replicas: vec![1],
+            step,
+            proof: Value::Null,
+        };
+        for step in [
+            crate::system::MoveStep::Begin {
+                org: "o".into(),
+                epoch: 0,
+            },
+            crate::system::MoveStep::Finish,
+        ] {
+            assert_gated(&moved(Some(step)), Feature::ReplicaMoveSteps);
+        }
+        assert!(moved(None).features().is_empty());
+    }
+
+    /// A restore and an undo that choose the backup's secret values are refused just below the
+    /// version that brings the choice and admitted at it; without the choice they need nothing.
+    #[test]
+    fn choosing_the_backups_secrets_needs_present_secrets() {
+        let source = json!({ "name": "n", "sha256": "ab", "index": 1 });
+        let restore = json!({ "app_id": "a", "replicas": [1], "bundle": "b", "source": source });
+        let undo = json!({ "app_id": "a", "apps": { "a": [1] }, "actor": "alice", "at": 1 });
+        let (left, yes) = (json!({ "group": 3 }), json!(true));
+        for (op, args, field, value) in [
+            ("restoreApp", &restore, "use_backup_secrets", yes.clone()),
+            ("restoreApp", &restore, "left", left.clone()),
+            ("undoUpgrade", &undo, "use_backup_secrets", yes.clone()),
+            ("undoUpgrade", &undo, "left", json!({ "a": left })),
+            (
+                "finishRestore",
+                &json!({ "app_id": "a", "group": 3 }),
+                "secrets_confirmed",
+                yes,
+            ),
+        ] {
+            let mut entry = json!({ "op": op, "args": args });
+            let plain: SystemCmd = serde_json::from_value(entry.clone()).unwrap();
+            assert!(plain.features().is_empty(), "{op}");
+            entry["args"][field] = value;
+            let chosen: SystemCmd = serde_json::from_value(entry).unwrap();
+            let at = |version| admit(Some(version), Some(version), &chosen.features());
+            let Admission::Refused(refused) = at(NEWEST_SHIPPED) else {
+                panic!("{op} is let through below its version");
+            };
+            assert_eq!(refused.feature, Feature::PresentSecrets, "{op}");
+            let since = Feature::PresentSecrets.since();
+            assert_eq!(at(since), Admission::Admitted, "{op}");
+        }
+    }
+
+    /// An older node stops at an entry it cannot decode, so these are refused below their version.
+    #[test]
+    fn the_commands_of_a_difference_need_their_cluster_version() {
+        let decide = SystemCmd::DecideDifference {
+            app_id: "a".into(),
+            group: 2,
+            index: Some(9),
+            seen: String::new(),
+            right: None,
+            record: None,
+            at: 0,
+            proof: Value::Null,
+        };
+        let report = SystemCmd::ReportDifference {
+            app_id: "a".into(),
+            group: 2,
+            index: 9,
+            version: 1,
+            digests: Default::default(),
+            more: false,
+            founding: None,
+            agreed: Default::default(),
+            confirmed: None,
+            by: 1,
+            at: 0,
+        };
+        let agreement = SystemCmd::NoteAgreement {
+            group: 2,
+            index: 9,
+            nodes: Default::default(),
+            by: 1,
+        };
+        for cmd in [decide, report, agreement] {
+            assert_gated(&cmd, Feature::ProvenHistory);
+        }
+    }
+
     /// A later feature's entry is proposed only after the version that brings it
     /// is logged: once every node supports it the gate asks to log that version
     /// first, so a node below it, registered meanwhile, is no longer admitted
@@ -982,6 +1348,19 @@ mod tests {
         assert!(refused
             .message()
             .contains("later needs cluster version 1.1.0"));
+    }
+
+    /// The logged version decides, and a refusal names what every node supports where that is newer.
+    #[test]
+    fn a_refusal_names_the_version_every_node_supports() {
+        let later = [Feature::Later];
+        let named = |logged, floor| check_logged(logged, floor, &later).unwrap_err().active;
+        assert_eq!(named(None, Some(V1_0)).as_deref(), Some(V1_0));
+        assert_eq!(named(Some("0.9.0"), Some(V1_0)).as_deref(), Some(V1_0));
+        assert_eq!(named(Some(V1_0), None).as_deref(), Some(V1_0));
+        assert_eq!(named(None, None), None);
+        assert_eq!(named(Some(V1_0), Some(V1_1)).as_deref(), Some(V1_0));
+        assert!(check_logged(Some(V1_1), Some(V1_0), &later).is_ok());
     }
 
     /// `SetClusterVersion` is admitted on what the nodes advertise alone: it is
@@ -1053,6 +1432,7 @@ mod tests {
         let _ok = m
             .run_authorized(SystemCmd::RemoveNode {
                 id: 3,
+                fleet_version: Some(m.state.fleet.version()),
                 proof: Value::Null,
             })
             .unwrap();
@@ -1156,11 +1536,12 @@ mod tests {
         );
     }
 
-    /// What the newest shipped release (`git show <tag>:` this file) advertises: any other feature
-    /// must need more, or a node of that release passes the gate and stops on an entry it cannot decode.
+    /// A feature the newest published release lacks (`git show <tag>:` this file) needs more than
+    /// that release advertises: else its nodes pass the gate, and stop on the entry or apply it
+    /// otherwise.
     #[test]
     fn features_outside_the_shipped_list_need_more_than_it_advertises() {
-        const SHIPPED: [&str; 16] = [
+        const SHIPPED: [&str; 26] = [
             "clusterVersion",
             "foundingUntilVoters",
             "operatorSecretLimits",
@@ -1177,16 +1558,37 @@ mod tests {
             "changeWaits",
             "deploymentSignUp",
             "unitJoin",
+            "ringReplayEvents",
+            "jointAccounts",
+            "visitorPresence",
+            "visitorEvents",
+            "visitorBodies",
+            "appNames",
+            "openApps",
+            "secretLimitsPerOrg",
+            "embedPages",
+            "embedSites",
         ];
-        for &f in FEATURES.iter().filter(|f| !SHIPPED.contains(&f.name())) {
+        for &f in FEATURES {
+            let above = check(Some(NEWEST_SHIPPED), &[f]).is_err();
             assert_eq!(
-                compare_versions(f.since(), NEWEST_SHIPPED),
-                std::cmp::Ordering::Greater,
-                "{f:?} needs {} and a shipped node advertises {NEWEST_SHIPPED}",
+                above,
+                !SHIPPED.contains(&f.name()),
+                "{f:?} needs {} and a node of {NEWEST_RELEASE} advertises {NEWEST_SHIPPED}",
                 f.since()
             );
-            assert!(check(Some(NEWEST_SHIPPED), &[f]).is_err(), "{f:?}");
         }
+    }
+
+    /// The release pin moves with each cut: the shipped list above moves with it.
+    #[test]
+    fn the_shipped_list_is_the_pinned_releases() {
+        let pin = include_str!("../../../../.github/upgrade-from");
+        let pinned = pin.lines().find(|l| !l.is_empty() && !l.starts_with('#'));
+        assert!(
+            pinned.is_some_and(|p| p == NEWEST_RELEASE || p.starts_with("hard-cutover:")),
+            "{pinned:?} is pinned: set NEWEST_RELEASE, NEWEST_SHIPPED and SHIPPED to that release's"
+        );
     }
 
     /// This build supports every feature it knows and its own release.
@@ -1206,21 +1608,6 @@ mod tests {
         );
         let names: std::collections::BTreeSet<&str> = FEATURES.iter().map(|f| f.name()).collect();
         assert_eq!(names.len(), FEATURES.len());
-    }
-
-    /// A feature the newest published release does not implement is gated above what that
-    /// release advertises: otherwise its nodes log the version and never apply the feature.
-    #[test]
-    fn a_new_feature_needs_more_than_the_newest_shipped_release_advertises() {
-        for f in &FEATURES[KNOWN_TO_IT..] {
-            assert_eq!(
-                compare_versions(f.since(), NEWEST_SHIPPED),
-                std::cmp::Ordering::Greater,
-                "{} is gated at {}, which a shipped release advertises",
-                f.name(),
-                f.since()
-            );
-        }
     }
 
     /// Logging the version that brings `DeploymentQuotaPayer` counts a deployment

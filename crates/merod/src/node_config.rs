@@ -9,8 +9,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use calimero_node::system::{Authority, Deployers, Deployments, SignUp};
-use clap::Args;
-use serde::{Deserialize, Serialize};
+use clap::{Args, ValueEnum};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// SHA-256 of the empty string.
 const EMPTY_SHA256: [u8; 32] = [
@@ -67,6 +68,22 @@ fn sign_up(s: &str) -> Result<SignUp, String> {
         "closed" => Ok(SignUp::Closed),
         other => Err(format!("{other:?}: expected open, invite or closed")),
     }
+}
+
+/// The file's half of a flag's `range(1..)`, which clap checks on flags and variables alone.
+fn at_least_one<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    match Option::<u64>::deserialize(d)? {
+        Some(0) => Err(D::Error::custom("must be at least 1")),
+        n => Ok(n),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppReadLease {
+    Auto,
+    On,
+    Off,
 }
 
 #[derive(Clone, Debug, Default, Args, Serialize, Deserialize)]
@@ -132,16 +149,20 @@ pub struct NodeArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sys_read_lease_ms: Option<u64>,
     /// Whether an app's leader serves strong reads from a read lease instead of a majority
-    /// round per read: `on`, `off`, or `auto` (on only where the clock source is `tsc`)
+    /// round per read: `on`, `off`, or `auto` (on only where the clock source is `tsc`; then the
+    /// organizations' and session groups take it too)
     /// [default: auto].
-    #[arg(long, env = "MEROD_APP_READ_LEASE", value_parser = ["auto", "on", "off"])]
+    #[arg(long, env = "MEROD_APP_READ_LEASE")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub app_read_lease: Option<String>,
+    pub app_read_lease: Option<AppReadLease>,
     /// How many applied entries a group's log grows between snapshots
     /// [default: 1000]: the fixed cadence, or with a size-aware one
     /// (`--snapshot-scale-bytes`) the cadence of a state within one scale unit.
     #[arg(long, env = "MEROD_SNAPSHOT_EVERY", value_parser = clap::value_parser!(u64).range(1..))]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "at_least_one",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub snapshot_every: Option<u64>,
     /// Make each group's snapshot cadence size-aware: the state size in bytes
     /// one snapshot interval covers [default: 16777216, 16 MiB]. A group
@@ -157,13 +178,27 @@ pub struct NodeArgs {
     /// node holds reads through (they share one database). `calimero_db_block_cache_bytes`
     /// shows its use.
     #[arg(long, env = "MEROD_BLOCK_CACHE_MIB", value_parser = clap::value_parser!(u64).range(1..))]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "at_least_one",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub block_cache_mib: Option<u64>,
     /// The most the node database's memtables hold, every group's together, before they
     /// flush, in MiB [default: 256]. `calimero_db_memtable_bytes` shows their use.
     #[arg(long, env = "MEROD_WRITE_BUFFER_MIB", value_parser = clap::value_parser!(u64).range(1..))]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "at_least_one",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub write_buffer_mib: Option<u64>,
+    /// The most the node database's write-ahead log takes on disk before the memtables it
+    /// covers flush, in MiB [default: 256]. `calimero_db_wal_bytes` shows its use.
+    #[arg(long, env = "MEROD_MAX_WAL_MIB", value_parser = clap::value_parser!(u64).range(1..))]
+    #[serde(
+        deserialize_with = "at_least_one",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_wal_mib: Option<u64>,
     /// Accounts this node creates per minute [default: 30], a minute's worth at once; past
     /// it a sign-up is refused `429 RATE_LIMITED` with `Retry-After`. Account creation is a
     /// replicated system write, so each node bounds its rate; invited sign-ups count.
@@ -223,9 +258,30 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_REPLICAS")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replicas: Option<usize>,
+    /// Where this node writes encrypted backups of the groups it leads, every
+    /// 60 seconds. Set it on every node: a group led by a node without it is
+    /// not backed up.
     #[arg(long, env = "MEROD_BACKUP_DIR")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup_dir: Option<PathBuf>,
+    /// The state file of the program that uploads `--backup-dir`, outside that
+    /// directory. With it the node deletes the bytes of files no backup needs
+    /// only once they are uploaded, and deletes uploaded backups older than the
+    /// newest complete one.
+    #[arg(long, env = "MEROD_BACKUP_UPLOAD_STATE")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_upload_state: Option<PathBuf>,
+    /// The address that program gets its upload links from (on Calimero Cloud mdma's), exactly
+    /// as `url` in its state file; not the bucket's. While the file names it and says that the
+    /// bucket answered in the last 7 days, the node writes each app's log entries every minute
+    /// instead of its whole state.
+    #[arg(
+        long,
+        env = "MEROD_BACKUP_UPLOAD_URL",
+        requires = "backup_upload_state"
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_upload_url: Option<String>,
     /// The recovery disk: backups sealed to the public key of whoever
     /// upgrades each app (the operator, or the app's owner), which open with
     /// that key alone, so they outlive every mero-kms. A mounted plain
@@ -252,7 +308,9 @@ pub struct NodeArgs {
     /// Found the cluster again from the backups in this directory (with
     /// `--bootstrap`, on an empty data directory): its cluster key from the
     /// copy this release's mero-kms opens, its system state from the newest
-    /// system backup. Every node of the cluster backed up must be stopped.
+    /// system backup. It must hold every node's backups: one node's own has old
+    /// files, or none, of the groups others led. Every node of the cluster
+    /// backed up must be stopped.
     #[arg(long, env = "MEROD_RESTORE_FROM")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_from: Option<PathBuf>,
@@ -380,6 +438,7 @@ impl NodeArgs {
             ("--metrics-listen", self.metrics_listen.is_some()),
             ("--replicas", self.replicas.is_some()),
             ("--backup-dir", self.backup_dir.is_some()),
+            ("--backup-upload-state", self.backup_upload_state.is_some()),
             ("--recovery-dir", self.recovery_dir.is_some()),
             ("--recover-from", self.recover_from.is_some()),
             ("--restore-from", self.restore_from.is_some()),
@@ -469,6 +528,7 @@ impl NodeArgs {
             snapshot_scale_bytes: self.snapshot_scale_bytes.or(base.snapshot_scale_bytes),
             block_cache_mib: self.block_cache_mib.or(base.block_cache_mib),
             write_buffer_mib: self.write_buffer_mib.or(base.write_buffer_mib),
+            max_wal_mib: self.max_wal_mib.or(base.max_wal_mib),
             sign_ups_per_minute: self.sign_ups_per_minute.or(base.sign_ups_per_minute),
             sealed_handshakes_per_second: self
                 .sealed_handshakes_per_second
@@ -483,6 +543,8 @@ impl NodeArgs {
             metrics_listen: self.metrics_listen.or(base.metrics_listen),
             replicas: self.replicas.or(base.replicas),
             backup_dir: self.backup_dir.or(base.backup_dir),
+            backup_upload_state: self.backup_upload_state.or(base.backup_upload_state),
+            backup_upload_url: self.backup_upload_url.or(base.backup_upload_url),
             recovery_dir: self.recovery_dir.or(base.recovery_dir),
             tls_extra_roots: self.tls_extra_roots.or(base.tls_extra_roots),
             recover_from: self.recover_from.or(base.recover_from),
@@ -533,17 +595,20 @@ pub fn raft_config(
     }
 }
 
-/// The memory the node's database may use (`--block-cache-mib`, `--write-buffer-mib`): each
-/// left out keeps [`calimero_log::store::MemoryBudget::default`]'s.
+/// What the node's database may use (`--block-cache-mib`, `--write-buffer-mib`,
+/// `--max-wal-mib`): each left out keeps [`calimero_log::store::MemoryBudget::default`]'s.
 pub fn memory_budget(
     block_cache_mib: Option<u64>,
     write_buffer_mib: Option<u64>,
+    max_wal_mib: Option<u64>,
 ) -> calimero_log::store::MemoryBudget {
     let base = calimero_log::store::MemoryBudget::default();
     let bytes = |mib: u64| usize::try_from(mib.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX);
     calimero_log::store::MemoryBudget {
         block_cache_bytes: block_cache_mib.map_or(base.block_cache_bytes, bytes),
         write_buffer_bytes: write_buffer_mib.map_or(base.write_buffer_bytes, bytes),
+        max_wal_bytes: max_wal_mib
+            .map_or(base.max_wal_bytes, |mib| mib.saturating_mul(1024 * 1024)),
     }
 }
 
@@ -624,6 +689,8 @@ fn is_ip(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+
     use super::*;
 
     /// Left out, the snapshot schedule is the log's default (size-aware); a
@@ -651,11 +718,100 @@ mod tests {
 
     #[test]
     fn the_memory_flags_size_the_database_caches() {
-        let default = memory_budget(None, None);
+        let default = memory_budget(None, None, None);
         assert_eq!(default, calimero_log::store::MemoryBudget::default());
-        let set = memory_budget(Some(64), Some(32));
+        let set = memory_budget(Some(64), Some(32), Some(16));
         assert_eq!(set.block_cache_bytes, 64 * 1024 * 1024);
         assert_eq!(set.write_buffer_bytes, 32 * 1024 * 1024);
+        assert_eq!(set.max_wal_bytes, 16 * 1024 * 1024);
+    }
+
+    #[derive(clap::Parser)]
+    struct Flags {
+        #[command(flatten)]
+        node: NodeArgs,
+    }
+
+    const AT_LEAST_ONE: [&str; 4] = [
+        "snapshot-every",
+        "block-cache-mib",
+        "write-buffer-mib",
+        "max-wal-mib",
+    ];
+
+    /// RocksDB and Raft read a 0 as something else than "none": the log's cap as "choose one".
+    #[test]
+    fn a_zero_is_refused_from_the_flag_and_from_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(dir.path());
+        for name in AT_LEAST_ONE {
+            let given = |n: u32| Flags::try_parse_from(["merod", &format!("--{name}={n}")]);
+            assert!(given(1).is_ok(), "{name}");
+            assert!(given(0).is_err(), "--{name}=0 is refused");
+
+            let stored = |n: u32| {
+                std::fs::write(&file, format!("{name} = {n}\n")).unwrap();
+                read(&file)
+            };
+            assert!(stored(1).is_ok(), "{name}");
+            let e = stored(0).expect_err(name).to_string();
+            assert!(e.contains(name) && e.contains("at least 1"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_read_lease_is_auto_on_or_off_from_the_flag_and_from_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(dir.path());
+        let given = |v: &str| Flags::try_parse_from(["merod", &format!("--app-read-lease={v}")]);
+        let stored = |v: &str| {
+            std::fs::write(&file, format!("app-read-lease = \"{v}\"\n")).unwrap();
+            read(&file)
+        };
+        for (v, want) in [
+            ("auto", AppReadLease::Auto),
+            ("on", AppReadLease::On),
+            ("off", AppReadLease::Off),
+        ] {
+            assert!(given(v).is_ok(), "{v}");
+            assert_eq!(stored(v).unwrap().app_read_lease, Some(want));
+        }
+        for v in ["of", "Off", "false", ""] {
+            assert!(given(v).is_err(), "--app-read-lease={v} is refused");
+            let e = stored(v).expect_err(v).to_string();
+            assert!(e.contains("app-read-lease"), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_files_sizes_survive_the_merge_with_the_flags() {
+        let text: String = AT_LEAST_ONE.map(|name| format!("{name} = 7\n")).concat();
+        let file: NodeArgs = toml::from_str(&text).unwrap();
+        let of = |a: &NodeArgs| {
+            [
+                a.snapshot_every,
+                a.block_cache_mib,
+                a.write_buffer_mib,
+                a.max_wal_mib,
+            ]
+        };
+        assert_eq!(of(&NodeArgs::default().over(file.clone())), [Some(7); 4]);
+        let given = Flags::try_parse_from(["merod", "--max-wal-mib=9"]).unwrap();
+        assert_eq!(
+            of(&given.node.over(file)),
+            [Some(7), Some(7), Some(7), Some(9)]
+        );
+    }
+
+    #[test]
+    fn the_uploaders_state_file_comes_from_its_variable_and_from_the_file() {
+        let flags = <Flags as clap::CommandFactory>::command();
+        let of = (flags.get_arguments()).find(|a| a.get_id() == "backup_upload_state");
+        let env = of.and_then(clap::Arg::get_env).unwrap();
+        assert_eq!(env, "MEROD_BACKUP_UPLOAD_STATE");
+        let file: NodeArgs = toml::from_str("backup-upload-state = \"/up.json\"").unwrap();
+        let merged = NodeArgs::default().over(file).backup_upload_state;
+        assert_eq!(merged, Some(PathBuf::from("/up.json")));
     }
 
     #[test]

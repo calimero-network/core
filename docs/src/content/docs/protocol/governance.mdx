@@ -953,7 +953,7 @@ The design and its reasons are above; a module's own detail is in its `//!` doc,
 
 Code: `system::Governance`, `Authority`, shared with clients in `calimero_client::attest`.
 
-- The first leader writes `SystemCmd::Genesis` before any account exists (`CreateAccount` waits for it); a second genesis is refused.
+- The founder writes `SystemCmd::Genesis` before any account exists (`CreateAccount` waits for it); a second genesis is refused.
 - Every receipt-key quote binds it (`receipt_key_binding(key, governance, cluster, node)`, `AttestationDoc::governance`), so `verify_app_cluster` proves it.
 - `Node::attest_issuer` requires that bound form.
   It takes a peer's unbound `receipt-key.v2` quote only while the logged cluster version is below `RECEIPT_KEY_BOUND_SINCE` (`takes_unbound_receipt_key`).

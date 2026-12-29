@@ -13,11 +13,12 @@ use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use calimero_log::Group;
+use futures_util::future::BoxFuture;
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::stream_slot;
+use super::calls::{passed_on, stream_slot};
 use super::{gate, still_admitted, Principal};
 use crate::action_streams::{Frame, Refused, Subscription};
 use crate::app::AppMachine;
@@ -41,7 +42,7 @@ pub(super) async fn stream(
     let copy = node.hosted(&app_id);
     match open(&node, copy.as_deref(), &app_id, &id, &account) {
         Ok(sub) => {
-            let events = judged(node, p, app_id, events(sub)).map(move |e| {
+            let events = judged(events(sub), admits(node, p, app_id)).map(move |e| {
                 let _held = &slot;
                 Ok::<_, Infallible>(e)
             });
@@ -51,11 +52,12 @@ pub(super) async fn stream(
         }
         Err(Refused::Absent) => {
             let relayed = relay_any(&node, copy.is_some(), &app, &id, &account).await?;
-            let body =
-                axum::body::Body::from_stream(judged(node, p, app_id, relayed).map(move |b| {
+            let body = axum::body::Body::from_stream(
+                passed_on(relayed, admits(node, p, app_id)).map(move |b| {
                     let _held = &slot;
                     b
-                }));
+                }),
+            );
             Ok(sse_response(body))
         }
         Err(refused) => Err(refusal(&refused)),
@@ -220,33 +222,39 @@ fn events(sub: Subscription) -> impl Stream<Item = Event> {
         })
 }
 
-/// `items` while `p` still reaches `app_id` ([`still_admitted`]): judged again before the
-/// first item [`REJUDGE_EVERY`] after the last judgment, so a token stream costs no round each.
-fn judged<T>(
-    node: Arc<Node>,
-    p: Principal,
-    app_id: String,
-    items: impl Stream<Item = T>,
-) -> impl Stream<Item = T> {
+/// Whether `p` still reaches `app_id` ([`still_admitted`]): judged again on the first call
+/// [`REJUDGE_EVERY`] after the last judgment, so a token stream costs no round for each item.
+fn admits(node: Arc<Node>, p: Principal, app_id: String) -> impl Fn() -> BoxFuture<'static, bool> {
     let judged_at = Arc::new(Mutex::new(Instant::now()));
+    move || {
+        let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
+        let judged_at = Arc::clone(&judged_at);
+        Box::pin(async move {
+            let due = judged_at
+                .lock()
+                .map_or(true, |at| at.elapsed() >= REJUDGE_EVERY);
+            if due {
+                if !still_admitted(&node, &p, &app_id).await {
+                    return false;
+                }
+                if let Ok(mut at) = judged_at.lock() {
+                    *at = Instant::now();
+                }
+            }
+            true
+        })
+    }
+}
+
+/// `items` up to the first that `admits` refuses.
+fn judged<T>(
+    items: impl Stream<Item = T>,
+    admits: impl Fn() -> BoxFuture<'static, bool>,
+) -> impl Stream<Item = T> {
     items
         .then(move |item| {
-            let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
-            let judged_at = Arc::clone(&judged_at);
-            async move {
-                let due = judged_at
-                    .lock()
-                    .map_or(true, |at| at.elapsed() >= REJUDGE_EVERY);
-                if due {
-                    if !still_admitted(&node, &p, &app_id).await {
-                        return None;
-                    }
-                    if let Ok(mut at) = judged_at.lock() {
-                        *at = Instant::now();
-                    }
-                }
-                Some(item)
-            }
+            let admitted = admits();
+            async move { admitted.await.then_some(item) }
         })
         .take_while(|item| ready(item.is_some()))
         .filter_map(ready)

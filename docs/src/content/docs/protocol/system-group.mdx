@@ -14,6 +14,7 @@ not one app's own data:
 | --- | --- |
 | `nodes`, `removed_nodes`, `node_epoch` | Every registered node (id, base URL, zone, role: `replica`, or `job` for a node that only runs compute, and a job node's pool); the ids removed for good; a counter per id that moves with each registration or removal |
 | `apps`, `next_group` | The app directory (each instance's bundle and release, owner, organization, grants, confirm methods, replicas, group, metadata, last upgrade) and the next app group number |
+| `waiting_moves`, `moved_out`, `moved_in` | In an organization's own group: the apps judged to move into it that their source has yet to let go, which nothing else reads, where each app that left it went, and by which move each app came. On root, `moved_in` holds the apps whose new organization has yet to report them ([Moving an app](/protocol/instance-lifecycle/#moving-an-app-to-another-organization)) |
 | `bundles` | Bundle hash → size, uploader, and the release it ships in (the WASM itself is in the blob store) |
 | `packages`, `package_origins` | Installed packages (pinned signer, installers, and every release: `.mpk` hash and size, source, services, compute components, declared outbound prefixes); the web origins each package registered |
 | `accounts`, `credentials`, `activity` | Accounts with their passkeys, labels, aliases and passkey times; credential id → account; each account's recent sign-ins and step-ups |
@@ -25,6 +26,9 @@ not one app's own data:
 | `quotas`, `org_quotas` | The cluster's limits and per-payer overrides |
 | `pools`, `price_table`, `compute`, `released_runs`, `run_served`, … | The compute queue: pools of job nodes, prices, each app's run slots, and the fairness counters ([Compute actions](/protocol/compute-actions/)) |
 | `app_file_bytes`, `payer_file_bytes` | Sealed-file bytes charged per app and per payer |
+| `earlier_groups` | By app: the latest 16 groups it ran on before a restore or an undo, noted from cluster version 1.0.16 on, for a report of a difference in one |
+| `differences` | By app group: where the states of an app's replicas differed, until the operator decides which was right, and the nodes decisions named wrong ([State digests](/protocol/replication/#state-digests)) |
+| `founding_id` | What tells this founding of the cluster from its others, drawn as it is founded again; absent in a cluster never founded again ([The founding id](/protocol/storage/#the-founding-id)) |
 | `governance` | Who holds which decision, fixed at genesis ([Deployment governance](/protocol/governance/)) |
 | `operator_releases`, `operator_outbound` | The operator's approvals, where governance gives it those decisions |
 | `release_deadlines` | The operator's end-of-new-work deadline per mero-tee release ([Release deadlines](/protocol/governance/#release-deadlines)) |
@@ -100,9 +104,9 @@ So `apply` first runs `system::authorize`:
 | Command | Must carry |
 | --- | --- |
 | `SetReleaseApproval`, `TransferApp`, `DeleteOrg`, `UpgradeApp` (an owner's), `SetOutboundApproval` (an org's or account's), `StartUpgradeRun` (an account's), `BindPublisher`, `AddPasskey`, `RemovePasskey`, `CreateApiKey`, `SetOrgRole`, `RemoveOrgMember`, `SetTeamMember`, `RemoveTeamMember`, `SetTeamMembers`, `RemoveTeamMembers`, `SetCapabilities`, `SetDefaultCapabilities`, `CreateInvite` | The actor's passkey **consent**: `{ subject, method, args, nonce, assertion }`, where the assertion signs `confirm_challenge(subject, method, args, nonce)` with user verification, under a passkey the actor's account holds in the state |
-| `SetOperatorRelease`, `UpgradeApp { by_operator }`, `SetOutboundApproval` (cluster scope), `StartUpgradeRun` (the operator's), `SetReleaseDeadline`, `RegisterNode`, `RemoveNode`, `SetQuotas`, `SetOrgQuotas`, `SetPools`, `SetPriceTable`, `SetReplicas`, `RestoreApp`, `SetDeploymentsGranted`, `SetClusterOwner`, deployer grants and the sign-up policy (until the cluster's owner is named), `SetBackupKey` (the operator's own key), `ImportHolder` | The **operator's signature** (Ed25519, under `operator_key`) over `"calimero.operator.v1\0" ‖ cluster ‖ 0 ‖ subject ‖ 0 ‖ method ‖ 0 ‖ args ‖ 0 ‖ nonce ‖ 0` ([Operator](/protocol/operator/)) |
+| `SetOperatorRelease`, `UpgradeApp { by_operator }`, `SetOutboundApproval` (cluster scope), `StartUpgradeRun` (the operator's), `SetReleaseDeadline`, `RegisterNode`, `RemoveNode`, `SetQuotas`, `SetOrgQuotas`, `SetPools`, `SetPriceTable`, `SetReplicas`, `DecideDifference`, `RestoreApp`, `SetDeploymentsGranted`, `SetClusterOwner`, deployer grants and the sign-up policy (until the cluster's owner is named), `SetBackupKey` (the operator's own key), `ImportHolder` | The **operator's signature** (Ed25519, under `operator_key`) over `"calimero.operator.v1\0" ‖ cluster ‖ 0 ‖ subject ‖ 0 ‖ method ‖ 0 ‖ args ‖ 0 ‖ nonce ‖ 0` ([Operator](/protocol/operator/)) |
 | `RedeemInvite` | A signature by the invite's own key, derived from the token (`seed = SHA-256("calimero.invite.v1\0" ‖ token)`), over `"calimero.invite-redeem.v1\0" ‖ invite key (hex) ‖ 0 ‖ account ‖ 0 ‖ now`: the log keeps only the public key, so only a node the redeemer gave the token to can redeem it |
-| `Genesis` | Nothing: the first leader writes it once, before any account, with the configured peers (`nodes`); every later node is registered by the operator |
+| `Genesis` | Nothing: the founder writes it once, before any account, with the configured peers (`nodes`); every later node is registered by the operator |
 | `UpgradeApp { run }` | Nothing of its own: the run it names must exist in the app's organization, be started by the same party, not be finished, name the app, and the bundle must be a service of the run's release |
 
 The statement must say what the command does (the subject, `__approve_release`
@@ -118,9 +122,12 @@ A new passkey is approved by one the account already has: the consent is
 checked against the passkeys as they stand, without the new one. An API key's
 consent binds its record and the hash of the key, so the log cannot record
 another key under it. A replica move writes `SetReplicas` twice under one
-signature over its target: first the union of the current and the target set
-(which needs the signature unspent and leaves it so), then the target (which
-spends it); the union replayed after the move is refused.
+signature over its target: first the union of the current and the target set,
+which spends the signature and records the move, then the target, which applies
+only while the app's record still names that move
+([Replica moves](/protocol/replication/#replica-moves)). Below cluster version
+1.0.14 the union needs the signature unspent and leaves it so, and the target
+spends it.
 
 Sessions carry their proofs too:
 
@@ -172,7 +179,7 @@ older state cannot both win.
 
 ## Genesis fixes the rules
 
-The first node to lead the system group writes `SystemCmd::Genesis` with the
+The founder (`--bootstrap`), whichever node leads the system group, writes `SystemCmd::Genesis` with the
 [governance](/protocol/governance/) it was configured with and its own mero-tee
 release. `CreateAccount` is refused until genesis has applied, and `Genesis` is
 refused once it has, or once any account exists. A node restarted with other
@@ -219,8 +226,9 @@ Registering a job node is refused (`409 CLUSTER_NOT_UPGRADED`) until every repli
 Every node runs a reconcile loop (on each applied system entry, on a follow-up
 kick, and every 500 ms). On the system leader it also:
 
-- writes `Genesis` if nothing has (the configured `--peers` come with it, as
-  `Genesis { nodes }`; reconcile registers nobody after that);
+- does none of this before `Genesis` is applied or a restored state is in place (the founder
+  writes `Genesis`, leader or not; the configured `--peers` come with it, as
+  `Genesis { nodes }`, and reconcile registers nobody after that);
 - adds every registered replica node that is not in the system group as a **learner**
   ([Replication](/protocol/replication/#joining-nodes)), once it attests its transport key as a cluster node (a job node registered as a replica never does, so it is never admitted) and supports the logged cluster version;
 - raises the [cluster version](/protocol/upgrades/#the-cluster-version) once every registered node supports a newer one (`SetClusterVersion`);
@@ -247,7 +255,8 @@ three strengths:
   waits up to 2 seconds to apply it. Every request that carries a credential,
   every gated request without one, and every client call on the app's leader
   read the state this way, so a revocation or removal committed through any
-  node holds before the next request anywhere.
+  node holds before the next request anywhere. The organization's group is read
+  the same way (`Node::org_fresh`).
 
 ### One round per request
 
@@ -259,6 +268,9 @@ index the round named (`Principal::sys_index`, `CallRequest::sys_index` on
 index (`Node::sys_fresh_from`) instead of asking the system leader again. A
 client's call or strong view costs one round, about one round trip to the
 system leader, wherever it enters and wherever the app's leader is.
+Its roles, teams and members are in the organization's own group, which root's index says nothing about: the call also carries how far the entry node applied that group (`CallRequest::org_index`), and the app's leader waits to be as far before it judges the caller.
+A view a node hands to another replica carries both indexes the same way, and a synchronous call to another app the second.
+Both are what the entry node had applied when it judged, which can be past the index its round named, so a grant it saw is a grant the leader sees.
 `calimero_system_read_rounds_total` in `/ops/metrics` counts the rounds each
 node begins.
 
@@ -280,9 +292,25 @@ Why the carried index is as fresh as a round of the leader's own:
    ordered it either way too.
 
 If a replica cannot apply the index within 2 seconds, a round of its own would
-name an index at least as high, which it could not apply either; the check goes
-ahead best effort, as `sys_fresh` does. Calls nobody's request started (timers,
-deliveries, actions) carry no index and run a round of their own.
+name an index at least as high, which it could not apply either: whatever judges
+a caller answers `503` (`NOT_CAUGHT_UP` for a call or a view), never on the older copy.
+A request that carries no index (a delivery, an action) is judged after a round the leader
+runs itself, and work of the node's own is tried again until it catches up.
+That holds for a run that serves nobody too (a timer, a delivery, a call as another app), as its code may read anyone's roles and teams: a due tick stays due, and an action that waits is not charged, uses up no attempt and holds none of its developer's running slots (`Node::start_actions` waits once per app).
+A replica that does not lead the app names the leader before it waits, and a view goes on to the app's other replicas when the first could not catch up.
+An app's gate waits longer, up to 5 seconds however many groups it asks (`Config::gate_wait`): nothing of the call has started, and an election with what follows it fits.
+A node that asks a group's leader and learns of a newer one before the answer asks that one instead, within the same wait.
+An organization's group that cannot confirm its leader holds up the rounds sent together with its own once, for at most half a second; from then on it is asked on its own until it answers ([Rounds of several groups](/protocol/reads/#rounds-of-several-groups)).
+A normal election takes 1.2 to 2.4 seconds, which can be longer than the 2 second wait of the other checks: a client may then see one `503`.
+mero-js and the Kotlin and Swift clients send a call with an idempotency key, or a view, again after a `503` until the request carries a passkey approval.
+The Rust client does so when the caller gave it no passkey for the request, and also asks again for the export of one file.
+mero-py sends a call with an idempotency key again to the same node, then to the next one it knows, and a view or another read only to the next node.
+When a node named as holding the app or organization answers `503` to a read, the Kotlin and Swift clients send it once more, to the node in use.
+What a client does not send again is the caller's to send again.
+A call whose groups name no leader within its gate's wait is answered `503` too, and nothing of it has run.
+`calimero_catch_up_failures_total` counts the waits that failed, by family of group.
+All of this holds once every node runs a release with it.
+Regressions: `org_standing::*`.
 
 ## Writes
 
@@ -299,7 +327,7 @@ behind it. A follower that receives
 ### Judged before it is proposed
 
 Every refused command that reaches the log costs every node an entry, an
-fsync and, every thousand entries, a snapshot of the whole system state. So
+fsync and, once enough log has been written, a snapshot of the whole system state. So
 before it proposes, `Node::sys_write` judges the command read-only on the
 state it would apply to (`system::prejudge`): its proof (`system::authorize`),
 the new-work refusal, and the authority rules of the commands any signed-in
@@ -432,7 +460,7 @@ team it names) spends no use (`RedeemInvite { free_when_unchanged }`, which the 
 absent in an entry an earlier release logged, which replays spending one).
 The fleet carries the operator's signature (`cluster / __register_node { id, addr, zone }`,
 `__remove_node { id }`, `__set_quotas { quotas }`, `__set_pools { pools }`, `__set_price_table {
-table }`, `__set_joint_accounts { allowed }`, `__set_org_quotas { payer, quotas }`; `<app> / __set_replicas { replicas }`, one signature
+table }`, `__set_joint_accounts { allowed }`, `__set_org_quotas { payer, quotas }`; `<app> / __digest_difference { group, index, seen, right }`; `<app> / __set_replicas { replicas }`, one signature
 for both of a move's writes: the union applies with it unspent, the target spends it).
 The configured peers come with `Genesis { nodes }`; `reconcile` registers nobody.
 The consent page (`consent_page::act`) logs the same consent as the API, its assertion made on the

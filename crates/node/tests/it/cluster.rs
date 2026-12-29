@@ -20,9 +20,13 @@ use reqwest::Method;
 mod apps;
 mod attestation;
 mod calls;
+mod cluster_key;
 mod cluster_version;
+mod differences;
+mod founding;
 mod frontends;
 mod governance;
+mod leads;
 mod membership;
 mod metrics;
 mod ops;
@@ -31,8 +35,10 @@ mod packages;
 mod placement;
 mod presence;
 mod private_releases;
+mod proof;
 mod raft;
 mod release_approvals;
+mod removal;
 mod sessions;
 mod system_group;
 mod upgrades;
@@ -50,7 +56,7 @@ struct Starting {
 impl Cluster {
     /// Start one more node, not a founder: it knows the cluster's addresses
     /// but joins only once the operator registers it (`/ops/nodes`).
-    async fn join(&mut self) -> usize {
+    pub(crate) async fn join(&mut self) -> usize {
         self.join_with(|_| {}).await
     }
 
@@ -148,9 +154,15 @@ impl Cluster {
         joined
     }
 
+    /// Stop node `i` as a crash does: its groups first, so it hands no lead on.
+    pub async fn crash(&mut self, i: usize) {
+        self.nodes[i].as_ref().unwrap().node.engine.shutdown().await;
+        self.stop(i).await;
+    }
+
     /// Stop node `i` and start it again on its data directory, as a restart
     /// (or a rolling upgrade of its binary) does.
-    async fn restart(&mut self, i: usize) {
+    pub(crate) async fn restart(&mut self, i: usize) {
         self.stop(i).await;
         self.start_again(i).await;
     }

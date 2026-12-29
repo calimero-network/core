@@ -1,0 +1,49 @@
+name: Upgrade path cache
+
+# Fills the cache that ci-checks.yml's `Upgrade path` restores on storage-perf's PRs, which
+# can read a cache of their base branch. Master's holds no build of today's release profile.
+# The key does not cover the release profile: after a change of it, delete the old entry.
+# Delete this file when storage-perf is merged.
+
+on:
+  push:
+    branches: [storage-perf]
+    paths:
+      - "**/Cargo.toml"
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/upgrade-path-cache.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upgrade-path-cache
+  cancel-in-progress: true
+
+jobs:
+  fill:
+    name: Fill the upgrade path cache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          targets: wasm32-wasip2
+          shared-key: upgrade-path
+          save-if: "true"
+          cache-on-failure: "false"
+
+      # With other settings cargo could use none of the cache, so they are read from the job.
+      - name: Build merod and meroctl as the upgrade path does
+        run: |
+          settings=$(yq -e '.jobs.upgrade-path.steps[] | select(.name == "Upgrade path") | .env
+            | to_entries | .[] | select(.key == "CARGO_*") | .key + "=" + .value' .github/workflows/ci-checks.yml)
+          echo "$settings"
+          env $settings cargo build --release -p merod -p meroctl

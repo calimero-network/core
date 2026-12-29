@@ -21,11 +21,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use calimero_primitives::limits::MAX_ENTRY_BYTES;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BundleRecord, Deployer, DeployerGrant, Deployment, Governance, Grantee, OrgQuotas,
-    PackageRecord, PoolConfig, PublisherBinding, Quotas, Rejection, SystemState,
+    BundleRecord, Deployer, DeployerGrant, Deployment, Governance, Grantee, MovedOut, OrgQuotas,
+    PackageRecord, PoolConfig, PublisherBinding, Quotas, Rejection, SystemCmd, SystemState,
 };
 use crate::types::{AppId, AppInvite, AppRecord, NodeRecord, Org, OrgId};
 
@@ -163,7 +164,7 @@ impl ClusterRecords {
 
 /// Whether two records are the same, by what they serialize to: what a replica
 /// or a mirror holds is what the log carried.
-fn same<T: Serialize>(a: &T, b: &T) -> bool {
+pub(super) fn same<T: Serialize>(a: &T, b: &T) -> bool {
     serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
 }
 
@@ -275,16 +276,42 @@ pub fn root_diff(
     out
 }
 
-/// The part of [`root_diff`] that scans root's registries whole (the other
-/// organizations they name, packages, bundles, nodes, deployments, publishers,
-/// origins, the cluster's records): skipped when the caller knows the replica
-/// already matched root at root's current index.
-fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mut Vec<RootRecord>) {
-    // Other organizations root's registries name: deployment owners and the
-    // organizations releases serve. Never this tenant's own record, which is
-    // its own.
-    let named: BTreeSet<&OrgId> = root
-        .deployments
+/// Another organization's record as root has it, but in each run root does not call finished the
+/// apps this replica (`held`) noted as moved stay so: root hears of a move here from the run's
+/// own organization, once the run comes back to it.
+fn keep_moved(mut org: Org, held: Option<&Org>) -> Org {
+    let open = org.upgrade_runs.iter_mut().filter(|(_, r)| !r.finished);
+    for (id, run) in open {
+        let moved = held.and_then(|h| h.upgrade_runs.get(id)).map(|r| &r.done);
+        for app in moved.into_iter().flatten() {
+            if run.apps.contains(app) && !run.done.contains(app) {
+                let _failure = run.failed.remove(app);
+                run.done.push(app.clone());
+            }
+        }
+    }
+    org
+}
+
+/// Keeps in `records` a sync brings the apps their open runs moved on the replica as it is when
+/// they are written: an app may have moved since they were worked out.
+pub fn keep_moved_since(records: &mut [RootRecord], held: &SystemState) {
+    for record in records {
+        if let RootRecord::Org {
+            id,
+            record: Some(org),
+        } = record
+        {
+            **org = keep_moved((**org).clone(), held.orgs.records.get(id));
+        }
+    }
+}
+
+/// The organizations root's registries name, deployment owners and the organizations releases
+/// serve: every tenant's replica of root holds their records, and with them their runs.
+#[must_use]
+pub fn named_orgs(root: &SystemState) -> BTreeSet<&OrgId> {
+    root.deployments
         .records
         .values()
         .filter_map(|d| match &d.owner {
@@ -298,8 +325,25 @@ fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mu
                 .flat_map(|p| p.versions.values())
                 .flat_map(|v| v.orgs.iter()),
         )
-        .filter(|o| o.as_str() != own)
-        .collect();
+        .collect()
+}
+
+/// The packages as a tenant keeps them ([`PackageRecord::tenant_view`]). A whole record an
+/// earlier release brought there counts as the same: nodes of both releases in one cluster do
+/// not send it back and forth.
+fn tenant_packages(of: &BTreeMap<String, PackageRecord>) -> BTreeMap<String, PackageRecord> {
+    let views = of.iter().map(|(name, p)| (name.clone(), p.tenant_view()));
+    views.collect()
+}
+
+/// The part of [`root_diff`] that scans root's registries whole (the other
+/// organizations they name, packages, bundles, nodes, deployments, publishers,
+/// origins, the cluster's records): skipped when the caller knows the replica
+/// already matched root at root's current index.
+fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mut Vec<RootRecord>) {
+    // Never this tenant's own record, which is its own.
+    let mut named = named_orgs(root);
+    named.retain(|o| o.as_str() != own);
     let held: BTreeMap<OrgId, Org> = tenant
         .orgs
         .records
@@ -309,7 +353,10 @@ fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mu
         .collect();
     let source: BTreeMap<OrgId, Org> = named
         .into_iter()
-        .filter_map(|id| root.orgs.records.get(id).map(|o| (id.clone(), o.clone())))
+        .filter_map(|id| {
+            let o = root.orgs.records.get(id)?;
+            Some((id.clone(), keep_moved(o.clone(), held.get(id))))
+        })
         .collect();
     out.extend(
         diff_map(&held, &source)
@@ -320,9 +367,12 @@ fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mu
             }),
     );
     out.extend(
-        diff_map(&tenant.packages.records, &root.packages.records)
-            .into_iter()
-            .map(|(name, record)| RootRecord::Package { name, record }),
+        diff_map(
+            &tenant_packages(&tenant.packages.records),
+            &tenant_packages(&root.packages.records),
+        )
+        .into_iter()
+        .map(|(name, record)| RootRecord::Package { name, record }),
     );
     out.extend(
         diff_map(&tenant.packages.bundles, &root.packages.bundles)
@@ -484,7 +534,7 @@ pub enum TenantRecord {
         /// Gone from this organization to another (`ReleaseApp`): root
         /// re-homes it rather than deleting it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        moved_to: Option<OrgId>,
+        moved_to: Option<MovedOut>,
     },
     AppInvite {
         key: String,
@@ -493,7 +543,7 @@ pub enum TenantRecord {
 }
 
 /// The part of an organization's record root mirrors: all of it, but its own
-/// metadata stands in as a placeholder of the same size. Only the organization's
+/// metadata stands in as a placeholder of the same size, and the moves waiting in it are named. Only the organization's
 /// readers use the metadata itself, and every node reads it from the tenant group
 /// it holds (`Node::org_of`); other organizations' tenants read only its size,
 /// for the per-account metadata bound (`state_caps::check_metadata`). So a
@@ -501,9 +551,13 @@ pub enum TenantRecord {
 /// Members' metadata stays whole: root-side readers name members by it (the
 /// consent page).
 #[must_use]
-pub fn root_view(org: &crate::types::Org) -> crate::types::Org {
+pub fn root_view(org: &crate::types::Org, tenant: &SystemState) -> crate::types::Org {
+    let waiting = tenant.apps.waiting_moves.iter();
     crate::types::Org {
         metadata: same_size(&org.metadata),
+        arriving: waiting
+            .map(|(app, w)| (w.judged.nonce.clone(), app.clone()))
+            .collect(),
         ..org.clone()
     }
 }
@@ -526,9 +580,9 @@ fn same_size(v: &serde_json::Value) -> serde_json::Value {
 #[must_use]
 pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<TenantRecord> {
     let mut out = Vec::new();
-    let held = root.orgs.records.get(org);
-    let source = tenant.orgs.records.get(org).map(root_view);
-    let org_changed = match (held, &source) {
+    let org_held = root.orgs.records.get(org);
+    let source = (tenant.orgs.records.get(org)).map(|o| root_view(o, tenant));
+    let org_changed = match (org_held, &source) {
         (Some(h), Some(t)) => !same(h, t),
         (None, None) => false,
         _ => true,
@@ -546,9 +600,15 @@ pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<T
             .map(|(id, a)| (id.clone(), a.clone()))
             .collect()
     };
+    let (mut held, holds) = (of_org(root), of_org(tenant));
+    // One root was handed is reported once, though root's record of it is the same.
+    held.retain(|id, _| !(root.apps.moved_in.contains_key(id) && holds.contains_key(id)));
     out.extend(
-        diff_map(&of_org(root), &of_org(tenant))
+        diff_map(&held, &holds)
             .into_iter()
+            // Root may name this organization once the source let the app go: it is not gone.
+            .filter(|(id, _)| !tenant.apps.waiting_moves.contains_key(id))
+            .filter(|(id, record)| record.is_some() || !never_came(id, root, tenant))
             .map(|(id, record)| TenantRecord::App {
                 moved_to: record
                     .is_none()
@@ -580,6 +640,24 @@ pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<T
             .map(|(key, record)| TenantRecord::AppInvite { key, record }),
     );
     out
+}
+
+/// Whether root was handed app `id` by a move that `tenant`, its new organization, holds no trace
+/// of: one that went back to a state from before the move did not delete the app.
+fn never_came(id: &str, root: &SystemState, tenant: &SystemState) -> bool {
+    let by = root.apps.moved_in.get(id);
+    by.is_some_and(|by| tenant.apps.moved_in.get(id) != Some(by))
+}
+
+/// What root's mirror stands at after one computed against `base` applied: always further on, so
+/// a mirror computed before it and applied after is refused, whatever index the group is at.
+#[must_use]
+pub fn mirrored_after(root: &SystemState, base: u64, through: u64) -> u64 {
+    if root.cluster_brings(super::cluster_version::Feature::WaitingMoves) {
+        through.max(base.saturating_add(1))
+    } else {
+        through.max(base)
+    }
 }
 
 /// Apply a `MirrorTenant` on root: refused for an organization root no longer
@@ -632,19 +710,22 @@ pub fn apply_mirror(
                 if !s.apps.records.get(&id).is_some_and(|a| a.org == *org) {
                     continue;
                 }
-                if !s.tenant_groups.contains_key(&to) {
+                if !s.tenant_groups.contains_key(to.to()) {
                     s.remove_app(&id);
                     continue;
                 }
                 let held = s.apps.app_file_bytes.get(&id).copied().unwrap_or(0);
                 s.set_app_file_bytes(&id, 0);
                 if let Some(a) = s.apps.records.get_mut(&id) {
-                    a.org.clone_from(&to);
+                    a.org.clone_from(to.to());
                 }
                 s.set_app_file_bytes(&id, held);
                 s.repay_slots(&id);
                 s.forget_app_origins(&id);
                 s.forget_operator_grants(&Grantee::App(id.clone()));
+                if let MovedOut::By { nonce, .. } = to {
+                    let _by = s.apps.moved_in.insert(id, nonce);
+                }
             }
             TenantRecord::App {
                 id,
@@ -654,6 +735,7 @@ pub fn apply_mirror(
                 // Deleted on its tenant: root's own records of it go too.
                 if s.apps.records.get(&id).is_some_and(|a| a.org == *org) {
                     s.remove_app(&id);
+                    let _known = s.apps.moved_in.remove(&id);
                 }
             }
             TenantRecord::App { id, record, .. } => {
@@ -677,7 +759,13 @@ pub fn apply_mirror(
                 if record.is_some() {
                     let _held = s.deployments.instance_reservations.remove(&id);
                 }
+                let ran_on = held.map(|h| h.group);
                 put(&mut s.apps.records, id.clone(), record.map(|a| *a));
+                let _known = s.apps.moved_in.remove(&id);
+                if let Some(group) = ran_on {
+                    s.note_left_group(&id, group);
+                }
+                s.follow_replicas(&id);
                 if handed_on {
                     s.forget_app_origins(&id);
                     s.forget_operator_grants(&Grantee::App(id.clone()));
@@ -688,7 +776,8 @@ pub fn apply_mirror(
             TenantRecord::AppInvite { key, record } => put(&mut s.apps.app_invites, key, record),
         }
     }
-    let _prev = s.mirrored.insert(org.clone(), through.max(base));
+    let mirrored = mirrored_after(s, base, through);
+    let _prev = s.mirrored.insert(org.clone(), mirrored);
     Ok(())
 }
 
@@ -749,6 +838,31 @@ pub fn named_accounts(cmd: &super::SystemCmd, root: &SystemState) -> BTreeSet<St
         walk(&v, root, &mut out);
     }
     out
+}
+
+/// A sync that one log entry cannot hold.
+#[derive(Clone, Copy, Debug)]
+pub struct Oversized<'a> {
+    pub size: usize,
+    /// The one record it carries, when that is a package's: the others go without it.
+    pub package: Option<&'a str>,
+}
+
+/// Whether `sync` is larger than one log entry.
+#[must_use]
+pub fn oversized(sync: &SystemCmd) -> Option<Oversized<'_>> {
+    let size = super::encode_cmd(sync).map_or(0, |bytes| bytes.len());
+    if size <= MAX_ENTRY_BYTES {
+        return None;
+    }
+    let package = match sync {
+        SystemCmd::SyncTenantRoot { records, .. } => match records.as_slice() {
+            [RootRecord::Package { name, .. }] => Some(name.as_str()),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some(Oversized { size, package })
 }
 
 /// Split `records` into runs that each serialize under [`SYNC_ENTRY_BYTES`]
@@ -834,6 +948,92 @@ mod tests {
             "{narrow:?}"
         );
         assert!(root_diff(&tenant, &root, "acme", &named, true, None).len() > 1);
+    }
+
+    /// A sync keeps the apps a replica noted as moved by another organization's run while root has
+    /// that run open, and nothing else of the replica's; it then finds nothing more to bring.
+    /// Once root calls the run finished, or has it no more, root's record is taken whole.
+    #[test]
+    fn a_sync_keeps_what_an_open_run_moved_here() {
+        let org = |runs: serde_json::Value| -> Org {
+            serde_json::from_value(serde_json::json!({
+                "orgId": "pub", "name": "Pub", "members": {}, "teams": {}, "createdAt": 1,
+                "upgradeRuns": runs,
+            }))
+            .unwrap()
+        };
+        let run = |done: &[&str], failed: serde_json::Value, finished: bool| {
+            serde_json::json!({
+                "runId": "r", "package": "p", "version": "2.0.0", "by": "a", "startedAt": 1,
+                "apps": ["a1", "a2", "a3"], "done": done, "failed": failed, "finished": finished,
+            })
+        };
+        let mut root = SystemState::default();
+        let package = serde_json::json!({
+            "name": "p", "signerId": "did:key:z", "owner": "a", "versions": { "1.0.0": {
+                "version": "1.0.0", "mpk": "m", "mpkSize": 1, "source": "upload",
+                "services": { "": "b" }, "installedBy": "a", "installedAt": 0, "orgs": ["pub"],
+            } },
+        });
+        let package = serde_json::from_value(package).unwrap();
+        let _prev = root.packages.records.insert("p".into(), package);
+        let mut tenant = SystemState::default();
+        let none = serde_json::json!({});
+        let sync = |tenant: &mut SystemState, runs: serde_json::Value, at: u64| {
+            let mut root = root.clone();
+            let _prev = root.orgs.records.insert("pub".into(), org(runs));
+            let diff = |tenant: &_| root_diff(tenant, &root, "acme", &BTreeSet::new(), true, None);
+            apply_sync(tenant, "acme", at - 1, at, diff(tenant)).unwrap();
+            assert!(diff(tenant).is_empty(), "sync {at} is not the last");
+            tenant.orgs.records["pub"].upgrade_runs.clone()
+        };
+        let open = |done: &[&str], failed| serde_json::json!({ "r": run(done, failed, false) });
+        let _first = sync(&mut tenant, open(&[], none.clone()), 1);
+        let hold = |tenant: &mut SystemState, moved: &[&str]| {
+            let held = tenant.orgs.records.get_mut("pub").unwrap();
+            let r = held.upgrade_runs.get_mut("r").unwrap();
+            r.done = moved.iter().map(|a| (*a).to_owned()).collect();
+            r.failed = [("a3".to_owned(), serde_json::json!("here"))].into();
+        };
+        // `other` is no app of the run.
+        hold(&mut tenant, &["a1", "other"]);
+        let failed = serde_json::json!({ "a1": "late" });
+        let kept = sync(&mut tenant, open(&["a2"], failed), 2);
+        assert_eq!(kept["r"].done, ["a2", "a1"]);
+        assert!(kept["r"].failed.is_empty(), "{kept:?}");
+
+        let finished = serde_json::json!({ "r": run(&["a2"], none.clone(), true) });
+        let ended = sync(&mut tenant, finished, 3);
+        assert_eq!(ended["r"].done, ["a2"]);
+        let _again = sync(&mut tenant, open(&[], none), 4);
+        hold(&mut tenant, &["a1"]);
+        assert!(sync(&mut tenant, serde_json::json!({}), 5).is_empty());
+    }
+
+    /// A tenant gets a package's releases with their names and without the rest of their metadata,
+    /// and one that holds them whole, from an earlier release, is sent nothing.
+    #[test]
+    fn a_tenant_keeps_of_a_releases_metadata_its_name() {
+        let mut root = SystemState::default();
+        let record: PackageRecord = serde_json::from_value(serde_json::json!({
+            "name": "p", "signerId": "did:key:z", "owner": "a", "versions": { "1.0.0": {
+                "version": "1.0.0", "mpk": "m", "mpkSize": 1, "source": "upload",
+                "services": { "": "b" }, "installedBy": "a", "installedAt": 0,
+                "metadata": { "name": "P", "icon": "i", "guide": "g" },
+            } },
+        }))
+        .unwrap();
+        let _prev = root.packages.records.insert("p".into(), record.clone());
+        let mut tenant = SystemState::default();
+        let diff = |tenant: &_| root_diff(tenant, &root, "acme", &BTreeSet::new(), true, None);
+        let first = diff(&tenant);
+        apply_sync(&mut tenant, "acme", 0, 1, first).unwrap();
+        let kept = &tenant.packages.records["p"].versions["1.0.0"];
+        assert_eq!(kept.metadata, serde_json::json!({ "name": "P" }));
+        assert_eq!(kept.services, record.versions["1.0.0"].services);
+        assert!(diff(&tenant).is_empty());
+        let _whole = tenant.packages.records.insert("p".into(), record);
+        assert!(diff(&tenant).is_empty());
     }
 
     /// With the accounts root changed since the replica last matched it known, a diff reads

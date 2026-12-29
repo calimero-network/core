@@ -808,6 +808,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hpke",
+ "proptest",
  "reqwest 0.12.28",
  "ring",
  "serde",
@@ -941,15 +942,18 @@ dependencies = [
  "futures-util",
  "hex",
  "imbl",
+ "libc",
  "openraft",
  "ring",
  "rocksdb",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "zstd-sys",
 ]
 
 [[package]]
@@ -3800,6 +3804,7 @@ dependencies = [
  "shlex 2.0.1",
  "tar",
  "tempfile",
+ "time",
  "tokio",
  "toml",
  "url",
@@ -6609,7 +6614,6 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]

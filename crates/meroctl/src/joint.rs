@@ -72,6 +72,10 @@ pub enum JointCmd {
         instance: String,
         #[arg(long)]
         version: String,
+        /// Go on where no restore point can be taken: there is no undo then. Each member approves
+        /// it with the upgrade.
+        #[arg(long)]
+        without_restore_point: bool,
         #[command(flatten)]
         with: ApproveWith,
     },
@@ -170,6 +174,7 @@ pub async fn run(cmd: JointCmd, env: &Env) -> eyre::Result<Value> {
             account,
             instance,
             version,
+            without_restore_point,
             with,
         } => {
             let app = env.app(&instance).await?;
@@ -181,6 +186,7 @@ pub async fn run(cmd: JointCmd, env: &Env) -> eyre::Result<Value> {
                 migrate: None,
                 move_lineage: None,
                 joint_account: Some(account),
+                without_restore_point: without_restore_point.then_some(true),
             };
             let mut pk = with.load()?;
             let sent = apps.upgrade(&app, body, pk.get()).await;

@@ -1,14 +1,17 @@
 //! Sweeping the segments of sealed files that no app references.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use super::{off_workers, Node};
+use crate::backup::SegmentHash;
+use crate::types::AppId;
 
 /// How long a segment no app references stays before it is deleted: an upload's or a push's
 /// segments reach a node before the entry that lists them.
@@ -17,7 +20,43 @@ pub const SEGMENT_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 pub const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// Segments fetched at most per repair pass, one at a time: a pass moves at most 256 MiB.
-const REPAIR_PER_PASS: usize = 16;
+pub(super) const REPAIR_PER_PASS: usize = 16;
+
+/// How long a peer has to give a segment an entry just listed.
+const LISTED_WAIT: Duration = Duration::from_secs(5);
+/// How often such a segment is asked for, and the pause between: a peer that has not applied the
+/// entry yet does not serve it.
+const LISTED_TRIES: usize = 5;
+const LISTED_PAUSE: Duration = Duration::from_millis(500);
+
+/// The segments applied entries listed, by app, until this node looked whether it holds them.
+#[derive(Default)]
+pub(crate) struct NewlyListed {
+    by_app: Mutex<BTreeMap<AppId, Vec<String>>>,
+    added: Notify,
+}
+
+impl NewlyListed {
+    pub(crate) fn add(&self, app: &AppId, hashes: Vec<String>) {
+        let mut by_app = (self.by_app.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        by_app.entry(app.clone()).or_default().extend(hashes);
+        drop(by_app);
+        self.added.notify_one();
+    }
+
+    /// Waits for entries to list new segments and takes them.
+    pub(crate) async fn next(&self) -> BTreeMap<AppId, Vec<String>> {
+        loop {
+            let listed = std::mem::take(
+                &mut *(self.by_app.lock()).unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            if !listed.is_empty() {
+                return listed;
+            }
+            self.added.notified().await;
+        }
+    }
+}
 
 /// The `listed` hashes not in `stored`, once each.
 fn missing(listed: Vec<String>, stored: &HashSet<String>) -> HashSet<String> {
@@ -25,7 +64,11 @@ fn missing(listed: Vec<String>, stored: &HashSet<String>) -> HashSet<String> {
 }
 
 /// Adds `hashes` to `wanted`, with each of `peers` not yet there to ask for them.
-fn want(wanted: &mut HashMap<String, Vec<String>>, hashes: HashSet<String>, peers: &[String]) {
+pub(super) fn want(
+    wanted: &mut HashMap<String, Vec<String>>,
+    hashes: HashSet<String>,
+    peers: &[String],
+) {
     for hash in hashes {
         let asked = wanted.entry(hash).or_default();
         for peer in peers {
@@ -37,7 +80,10 @@ fn want(wanted: &mut HashMap<String, Vec<String>>, hashes: HashSet<String>, peer
 }
 
 /// Up to `max` of `wanted` that have a peer to ask: one with none cannot be fetched.
-fn to_fetch(wanted: HashMap<String, Vec<String>>, max: usize) -> Vec<(String, Vec<String>)> {
+pub(super) fn to_fetch(
+    wanted: HashMap<String, Vec<String>>,
+    max: usize,
+) -> Vec<(String, Vec<String>)> {
     (wanted.into_iter())
         .filter(|(_, peers)| !peers.is_empty())
         .take(max)
@@ -119,7 +165,7 @@ impl Node {
             let Some(g) = self.replica_group(&app) else {
                 continue;
             };
-            let listed = g.read_local(|m, _| m.listed_segments());
+            let listed = g.read_local(|m, _| m.listed_segments().cloned().collect());
             want(
                 &mut wanted,
                 missing(listed, &stored),
@@ -143,6 +189,73 @@ impl Node {
         if repaired > 0 || missed > 0 {
             info!(repaired, missed, "segment repair pass");
         }
+    }
+
+    /// Fetches the `listed` segments this node lacks: a push need not have reached it. One that no
+    /// replica gives within `LISTED_TRIES` is left to the repair pass.
+    pub(crate) async fn fetch_listed(&self, listed: BTreeMap<AppId, Vec<String>>) {
+        let mut wanted: Vec<(String, Vec<String>)> = Vec::new();
+        for (app_id, hashes) in listed {
+            if let Some(app) = self.sys(|s| s.apps.records.get(&app_id).cloned()) {
+                let peers = self.other_replicas(&app);
+                wanted.extend(hashes.into_iter().map(|hash| (hash, peers.clone())));
+            }
+        }
+        let mut silent = HashSet::new();
+        for left in (0..LISTED_TRIES).rev() {
+            let mut missed = Vec::new();
+            if left == 0 {
+                silent.clear();
+            }
+            for (hash, peers) in wanted {
+                if !self.fetch_from_one(&hash, &peers, &mut silent).await {
+                    missed.push((hash, peers));
+                }
+            }
+            if missed.is_empty() || left == 0 {
+                return;
+            }
+            wanted = missed;
+            tokio::time::sleep(LISTED_PAUSE).await;
+        }
+    }
+
+    /// Whether segment `hash` is settled: held here, listed no more, or given by one of `peers`.
+    /// `silent` is [`Self::fetch_in_turn`]'s.
+    async fn fetch_from_one(
+        &self,
+        hash: &str,
+        peers: &[String],
+        silent: &mut HashSet<String>,
+    ) -> bool {
+        let lacks = off_workers(|| !self.engine.has_segment(hash).unwrap_or(false));
+        if !lacks || !self.holds_segment(hash) {
+            return true;
+        }
+        self.fetch_in_turn(hash, peers, silent).await
+    }
+
+    /// Whether one of `peers` gave segment `hash`, kept here after. A peer that takes longer than
+    /// [`LISTED_WAIT`] joins `silent`, whose nodes are not asked.
+    pub(super) async fn fetch_in_turn(
+        &self,
+        hash: &str,
+        peers: &[String],
+        silent: &mut HashSet<String>,
+    ) -> bool {
+        for peer in peers {
+            if silent.contains(peer) {
+                continue;
+            }
+            match tokio::time::timeout(LISTED_WAIT, self.ask_segment(peer, hash)).await {
+                Ok(Ok(Some(bytes))) => return self.keep_segment(hash, bytes).await.is_ok(),
+                Ok(Ok(None) | Err(_)) => {}
+                Err(_) => {
+                    let _new = silent.insert(peer.clone());
+                }
+            }
+        }
+        false
     }
 
     /// [`Self::repair_segments`], ended when `stop` is cancelled.
@@ -173,9 +286,10 @@ impl Node {
         self.sweep_segments_at(Instant::now());
     }
 
-    /// Deletes the stored segments no app hosted here lists and nothing pins, once unlisted for
+    /// Deletes the stored segments no app hosted here lists, no undo needs
+    /// (`held_for_undo`) and nothing pins, once unlisted for
     /// [`SEGMENT_GRACE`] since first seen so (the earliest `now` a sweep saw it unlisted at); a pin
-    /// restarts that time.
+    /// restarts that time, and a backup that waits to copy the segment only puts off its deletion.
     pub fn sweep_segments_at(&self, now: Instant) {
         let stored = match self.engine.list_segments() {
             Ok(stored) => stored,
@@ -188,17 +302,22 @@ impl Node {
             warn!("the hosted apps could not be read: segments not swept");
             return;
         }
+        let for_undo = self.held_for_undo();
         let mut seen = self
             .segment_sweep
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let backups = self.held_for_backups();
+        let mut held = 0_u64;
         let present: HashSet<&String> = stored.iter().collect();
+        self.placed
+            .retain(|h| present.contains(&h.to_owned()) && !self.holds_segment(h));
         seen.unreferenced.retain(|h, _| present.contains(h));
         for hash in &stored {
             let pinned = (self.pinned_segments.lock())
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains_key(hash);
-            if pinned || self.holds_segment(hash) {
+            if pinned || for_undo.contains(hash) || self.holds_segment(hash) {
                 let _gone = seen.unreferenced.remove(hash);
                 continue;
             }
@@ -209,7 +328,24 @@ impl Node {
                 .entry(hash.clone())
                 .and_modify(|first| *first = (*first).min(now))
                 .or_insert(now);
+            if backups
+                .as_ref()
+                .is_none_or(|b| SegmentHash::parse(hash).is_some_and(|h| b.contains(&h)))
+            {
+                held += 1;
+                continue;
+            }
             if now.saturating_duration_since(first) < SEGMENT_GRACE {
+                continue;
+            }
+            #[cfg(feature = "testing")]
+            if let Some(then) = crate::testing::BEFORE_SEGMENT_DELETION.get(&self.config.data_dir) {
+                then();
+            }
+            // Pinned meanwhile, by an undo's check: it stays, and a pin waits for this deletion.
+            let pins =
+                (self.pinned_segments.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+            if pins.contains_key(hash) {
                 continue;
             }
             match self.disk().delete_segment(hash) {
@@ -220,6 +356,7 @@ impl Node {
                 Err(e) => warn!(segment = %hash, error = %e, "segment not deleted"),
             }
         }
+        self.backup_files.held.store(held, Ordering::Relaxed);
     }
 }
 

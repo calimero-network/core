@@ -642,4 +642,23 @@ mod tests {
             assert_eq!(quiet.is_quiet(7), quiet_after, "started at {now}");
         }
     }
+
+    #[test]
+    fn a_peers_restart_wakes_only_its_groups_and_the_same_answer_again_none() {
+        let quiet = Quiet::new(1);
+        quiet.peer_started(2, 100);
+        for (group, peer) in [(1, 2), (2, 2), (3, 3)] {
+            let led = Led {
+                term: 1,
+                index: 1,
+                members: vec![(peer, String::new())],
+            };
+            let _prev = quiet.state().led.insert(group, led);
+        }
+        let awake = || (1..=3).filter(|g| !quiet.is_quiet(*g)).collect::<Vec<_>>();
+        quiet.peer_started(2, 100);
+        assert_eq!(awake(), [0; 0], "the same start");
+        quiet.peer_started(2, 200);
+        assert_eq!(awake(), [1, 2], "it restarted");
+    }
 }

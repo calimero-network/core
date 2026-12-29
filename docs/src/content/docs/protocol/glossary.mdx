@@ -97,7 +97,7 @@ what sealed sessions are opened to.
 requests and framed responses. See [Networking](/protocol/networking/).
 
 **Cluster key (K_c)** — What every node of a cluster, on any release, seals its
-data with: the founding node's K_r, kept wrapped under each node's own K_r and
+data with: a new key the founding node makes, kept wrapped under each node's own K_r and
 handed to new nodes by attestation. See [Encryption](/protocol/encryption/#the-cluster-key-k_c).
 
 **Cluster secret** — `HMAC-SHA256(K_c, "calimero.cluster.v1|" ‖ cluster)`, presented by peers on internal

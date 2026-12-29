@@ -40,7 +40,7 @@ holds the API document and the docs to the same words).
 | (new) `login`, `logout [--all]`, `whoami`, `attest [node\|app INSTANCE]` | file passkeys on dev clusters; cluster verification | `/auth/*`, `/attestation` |
 | (new) `attest release [--file F --nonce N]` | verify a `merod attest` release attestation (no session, no sealed channel) | `/attestation/release` |
 | (new) `proxy [--listen ADDR] [--allow-remote] [--openapi FILE]` | the API as plain HTTP on loopback, each request through the attested, sealed `Transport` (`proxy.rs`) | every route; `GET /openapi.json` |
-| (new) `ops ...` | the operator, `--ops-token`: status, cluster, metrics, placement, add-node, remove-node, move, backup, restore, backup-key, recovery-keygen, recover, pools/set-pools, prices/set-prices, quotas/set-quotas, release, outbound, packages/install/uninstall, upgrade, upgrade-org | `/ops/*` |
+| (new) `ops ...` | the operator, `--ops-token`: status, cluster, metrics, placement, add-node, remove-node, move, backup, build, restore, backup-key, recovery-keygen, recover, pools/set-pools, prices/set-prices, quotas/set-quotas, release, outbound, packages/install/uninstall, upgrade, upgrade-org | `/ops/*` |
 
 Dropped, with no meaning here: `context sync`, `group sync` (Raft replicates),
 `context identity`, `account pair-*`/`seal-to`/`device-init` (a passkey is the
@@ -54,7 +54,7 @@ device), `peers` (no gossip), `tee fleet-join` (`ops add-node`).
   or app names the nodes that hold it, and the next requests about it go there
   ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
 - Sessions are kept per node URL in `{home}/meroctl/sessions.json` (0600) and
-  refreshed when they expire. An instance argument is an alias of the account or
+  refreshed when they expire or a node refuses them; each refreshed session is saved before it is used (`Home::save_refreshes`). An instance argument is an alias of the account or
   an id (`Env::app`).
 - What an owner approves (`instance update`, `instance transfer`, `org delete`, approvals,
   update policies (`org|instance upgrade-policy` with a flag), `instance approve-update`,

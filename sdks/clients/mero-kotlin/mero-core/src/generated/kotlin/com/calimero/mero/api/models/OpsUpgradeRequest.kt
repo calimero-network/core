@@ -37,6 +37,7 @@ import kotlinx.serialization.Contextual
  * @param version 
  * @param service 
  * @param migrate 
+ * @param withoutRestorePoint 
  * @param operatorProof 
  */
 @Serializable
@@ -57,6 +58,9 @@ data class OpsUpgradeRequest (
 
     @SerialName(value = "migrate")
     val migrate: kotlin.String? = null,
+
+    @SerialName(value = "withoutRestorePoint")
+    val withoutRestorePoint: kotlin.Boolean? = null,
 
     @SerialName(value = "operatorProof")
     val operatorProof: OperatorProof? = null

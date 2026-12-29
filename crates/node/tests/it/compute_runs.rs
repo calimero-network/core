@@ -8,6 +8,7 @@
 use crate::common;
 use common::UploadBytes as _;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calimero_client::types::{AppCreateRequest, ViewsRequestConsistency};
@@ -20,7 +21,7 @@ use calimero_node::component::{
 };
 use calimero_node::files::noise_seed;
 use calimero_node::job_wire::{Report, ReportStatus, ReportUsage};
-use calimero_node::node::{ComputeLimits, PeerBlobs, JOB_CONTROL_TIMEOUT, JOB_POLL};
+use calimero_node::node::{CallRequest, ComputeLimits, PeerBlobs, JOB_CONTROL_TIMEOUT, JOB_POLL};
 use calimero_node::types::Caller;
 use calimero_node::{Config, Node};
 use common::{mpk_with, signed_up, typed, wire, Cluster, JobNode, PUBLISHER};
@@ -152,6 +153,24 @@ impl Rig {
             .await
             .unwrap();
         r.result.as_str().unwrap().to_owned()
+    }
+
+    /// [`Self::begin`] as the app's leader takes it from a node that admitted the caller just
+    /// before an outage.
+    async fn begin_admitted(&self, method: &str, args: Value) -> String {
+        let account = self.alice.auth().me().await.map(wire).unwrap()["accountId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let sys_index = Some(self.leader().system.applied());
+        self.outage(true);
+        let caller = Caller::Account { account };
+        let req = CallRequest {
+            sys_index,
+            ..CallRequest::new(self.app.clone(), method.to_owned(), args, caller)
+        };
+        let out = self.leader().call_component(&req).await.unwrap();
+        out.result.as_str().unwrap().to_owned()
     }
 
     fn record(&self, run: &str) -> RunRecord {
@@ -366,6 +385,37 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(calimero_identity::sha256(bytes))
 }
 
+/// A run record an attempt could not read ends the attempt only: the run in full reads it again,
+/// and its next read of the app's records does not end on the attempt's fault.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_record_unreadable_in_an_attempt_is_read_again_in_full() {
+    let rig = Rig::start(&[]).await;
+    let file = rig.upload(&input()).await;
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    let leader = rig.c.app_leader(&rig.app).unwrap();
+    let node = Arc::clone(&rig.c.nodes[leader].as_ref().unwrap().node);
+    let ample = Duration::from_secs(30);
+    node.set_attempt_limits(calimero_node::node::AttemptLimits {
+        host_calls: ample,
+        clock: ample,
+        ..Default::default()
+    });
+    node.forget_cuts();
+    let good = node.swap_run_row(&rig.app, &run, b"not cbor").unwrap();
+    let (healer, app, id) = (Arc::clone(&node), rig.app.clone(), run.clone());
+    let (healed, was_healed) = std::sync::mpsc::channel();
+    node.on_next_cut(move || {
+        let bad = healer.swap_run_row(&app, &id, &good);
+        healed.send(bad).unwrap();
+    });
+    let args = json!({ "run": run, "job": "none" });
+    let answer = rig.begin("cancelBoth", args).await;
+    assert_eq!(was_healed.try_recv().unwrap().unwrap(), b"not cbor");
+    assert_eq!(node.last_cut()["kind"], "HostDenied", "{}", node.last_cut());
+    assert_eq!(answer, calimero_app_host::NO_SUCH_JOB);
+    assert!(rig.record(&run).cancel_requested);
+}
+
 /// The output the `digest` fixture writes: the input XOR the run's seeded random stream.
 fn expected_output(plain: &[u8], seed: [u8; 32]) -> Vec<u8> {
     let mut rng = ChaCha20Rng::from_seed(seed);
@@ -381,13 +431,35 @@ fn expected_output(plain: &[u8], seed: [u8; 32]) -> Vec<u8> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_ends_with_its_output_usage_and_one_result() {
     let rig = Rig::start(&[JOB_A, JOB_B]).await;
+    // Its runs are cut on the async worker, and take effect once all the same.
+    let nodes = || rig.c.nodes.iter().flatten().map(|n| &n.node);
+    for n in nodes() {
+        n.set_attempt_limits(calimero_node::node::AttemptLimits {
+            host_calls: Duration::ZERO,
+            ..Default::default()
+        });
+    }
+    let cut = || nodes().map(|n| n.attempts()[1]).sum::<u64>();
+    common::egress::activate(&rig.c).await;
     let plain = input();
     let file = rig.upload(&plain).await;
+    let (units, _) = common::call_units(&rig.c, &rig.alice, &rig.app).await;
+    let before = cut();
     let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
 
     let outcome = rig.outcome(&run).await;
     assert_eq!(outcome["status"], "done", "{outcome}");
     assert_eq!(outcome["attempt"], 1);
+    assert_eq!(cut() - before, 2, "the call that starts it and its result");
+    // A unit each for the same two: the attempts cut count for none.
+    crate::harness::poll::eventually(WAIT, "the result method's call units", || async {
+        let (book, kinds) = common::call_units(&rig.c, &rig.alice, &rig.app).await;
+        let counted = kinds.get("followup") == Some(&1);
+        (book == units + 2 && counted)
+            .then_some(())
+            .ok_or((units, book, kinds))
+    })
+    .await;
     let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &run);
     let expected = sha256_hex(&expected_output(&plain, seed));
     assert_eq!(outcome["sha256"], json!(expected));
@@ -682,6 +754,136 @@ async fn a_second_run_of_an_org_waits_for_the_first_final() {
     assert_eq!(outcome["reason"], "fuel", "{outcome}");
 }
 
+/// A run whose job is done waits for a stuck organization without its place, which another
+/// customer's run may need: nothing computes for it any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_finished_run_of_a_stuck_organization_holds_no_place() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let run = rig.begin("startRun", json!({ "method": "spin" })).await;
+    rig.until("the run runs", || !rig.record(&run).attempts.is_empty())
+        .await;
+    let leader = rig.leader();
+    let org = leader.sys(|s| s.apps.records[&rig.app].org.clone());
+    let group = leader.sys(|s| s.tenant_groups[&org]);
+    let dir = leader.config.data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, group);
+    let change = tokio::spawn({
+        let orgs = rig.c.client(0);
+        orgs.use_session(rig.alice.session().await.unwrap()).await;
+        async move {
+            let _late = orgs.orgs().metadata(&org, json!({ "after": 1 })).await;
+        }
+    });
+    let freed = tokio::time::timeout(Duration::from_secs(40), async {
+        while rig.slots() > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let open = rig.record(&run).state.is_active();
+    calimero_log::testing::release_apply(&dir, group);
+    assert!(freed.is_ok(), "it kept its place");
+    assert!(open, "it ended before its organization was known");
+    let rec = until_ended(&rig, &run, 60).await;
+    assert_eq!(rec.final_.unwrap().outcome, failed(FailedReason::Timeout));
+    change.await.unwrap();
+}
+
+/// A report the leader holds ends the run its own way though the run's ceiling passed before
+/// the leader could commit it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_held_report_ends_the_run_past_its_ceiling() {
+    const POLL: Duration = Duration::from_secs(1);
+    let rig = Rig::start(&[JOB_A]).await;
+    rig.limits(ComputeLimits {
+        poll: POLL,
+        deadline_grace: Duration::from_secs(1),
+        outage_credit: Duration::from_secs(1),
+        ..test_limits()
+    });
+    let file = rig.upload(&input()).await;
+    for n in rig.c.nodes.iter().flatten() {
+        n.node.conflict_finals(true);
+    }
+    let run = rig
+        .begin("startDigestBrief", json!({ "inputs": [file] }))
+        .await;
+    let leader = rig.leader();
+    let conflicts = || leader.conflicts.load(std::sync::atomic::Ordering::Relaxed);
+    rig.until("the final conflicted", || conflicts() > 0).await;
+    let seen = conflicts();
+    leader.advance_clock(60_000);
+    rig.until("the ceiling passed", || conflicts() > seen).await;
+    // Between two polls, so no attempt at a final is under way.
+    let mut last = conflicts();
+    loop {
+        tokio::time::sleep(POLL / 4).await;
+        let now = conflicts();
+        if now == last {
+            break;
+        }
+        last = now;
+    }
+    for n in rig.c.nodes.iter().flatten() {
+        n.node.conflict_finals(false);
+    }
+    let rec = until_ended(&rig, &run, 60).await;
+    assert_eq!(rec.final_.unwrap().outcome, FinalOutcome::Done);
+}
+
+/// A run past its ceiling with a report its leader could not commit ends as reported whenever the
+/// organization comes back, right after a wait for it failed too: that round proposes nothing else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_held_report_stands_when_the_organization_comes_back_past_the_ceiling() {
+    // Longer than a wait for the organization, so there is a pause between two of them.
+    const POLL: Duration = Duration::from_secs(4);
+    let rig = Rig::start(&[JOB_A]).await;
+    rig.limits(ComputeLimits {
+        poll: POLL,
+        deadline_grace: Duration::from_secs(1),
+        outage_credit: Duration::from_secs(1),
+        ..test_limits()
+    });
+    let file = rig.upload(&input()).await;
+    let conflict = |on| {
+        for n in rig.c.nodes.iter().flatten() {
+            n.node.conflict_finals(on);
+        }
+    };
+    conflict(true);
+    let args = json!({ "inputs": [file] });
+    let run = rig.begin("startDigestBrief", args).await;
+    let leader = rig.leader();
+    let conflicts = || leader.conflicts.load(std::sync::atomic::Ordering::Relaxed);
+    rig.until("the final conflicted", || conflicts() > 0).await;
+    let org = leader.sys(|s| s.apps.records[&rig.app].org.clone());
+    let group = leader.sys(|s| s.tenant_groups[&org]);
+    let dir = leader.config.data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, group);
+    let change = tokio::spawn({
+        let orgs = rig.c.client(0);
+        orgs.use_session(rig.alice.session().await.unwrap()).await;
+        async move {
+            let _late = orgs.orgs().metadata(&org, json!({ "after": 1 })).await;
+        }
+    });
+    let failures = || calimero_node::metrics::catch_up_failures_of("tenant");
+    let mut seen = failures();
+    for past in [false, true] {
+        rig.until("a wait for the organization failed", || failures() > seen)
+            .await;
+        seen = failures();
+        if !past {
+            conflict(false);
+            leader.advance_clock(60_000);
+        }
+    }
+    calimero_log::testing::release_apply(&dir, group);
+    let rec = until_ended(&rig, &run, 60).await;
+    assert_eq!(rec.final_.unwrap().outcome, FinalOutcome::Done);
+    change.await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_stranger_sees_a_runs_record_without_file_hashes() {
     let rig = Rig::start_with(&[JOB_A], json!({ "grants": [{ "kind": "anyone" }] })).await;
@@ -915,6 +1117,53 @@ async fn a_staged_output_is_committed_when_its_job_node_vanishes_after_reporting
     assert_eq!(counted, 2 * INPUT_LEN as u64, "the output is charged once");
 }
 
+/// An output stored for the voters of then is stored again for those of now, before the run ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_output_stored_before_a_raise_needs_a_majority_of_the_new_voters() {
+    let rig = Rig::start_configured(&[JOB_A], json!({}), |cfg| cfg.replicas = 1).await;
+    let at = rig.c.app_leader(&rig.app).unwrap();
+    let others: Vec<usize> = (0..3).filter(|i| *i != at).collect();
+    let ops = rig.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let (ops, app) = (&ops, &rig.app);
+    let place = |on: Vec<usize>| async move {
+        let nodes: Vec<u64> = on.iter().map(|i| *i as u64 + 1).collect();
+        (ops.ops())
+            .set_replicas(app, nodes, Some(&common::operator_sign))
+            .await
+            .unwrap()
+    };
+    let node = |i: usize| &rig.c.nodes[i].as_ref().unwrap().node;
+    let file = rig.upload(&input()).await;
+    node(at).conflict_finals(true);
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    rig.until("the final conflicted after its outputs were staged", || {
+        (node(at).conflicts).load(std::sync::atomic::Ordering::Relaxed) > 0
+    })
+    .await;
+    node(at).stop_move_at(Some("voting"), false);
+    let refused = async {
+        rig.until("the new nodes were given the app's files", || {
+            node(at).move_held_at() == Some("voting")
+        })
+        .await;
+        // Not after the raise: a voter can take the output before the raise is answered.
+        for i in &others {
+            node(*i).set_peer_blobs(PeerBlobs::Refuse);
+        }
+        node(at).stop_move_at(None, false);
+    };
+    let (_raised, ()) = tokio::join!(place(vec![at, others[0], others[1]]), refused);
+    node(at).conflict_finals(false);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(rig.record(&run).final_.is_none(), "one node has the output");
+    for i in &others {
+        node(*i).set_peer_blobs(PeerBlobs::Accept);
+    }
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["status"], "done", "{outcome}");
+}
+
 fn series(metrics: &str, name: &str) -> f64 {
     metrics
         .lines()
@@ -1087,8 +1336,9 @@ async fn a_granted_run_is_not_refused_for_waiting_through_an_outage() {
         queued_timeout: Duration::from_secs(3),
         ..test_limits()
     });
-    rig.outage(true);
-    let run = rig.begin("startRun", json!({ "method": "burn" })).await;
+    let run = rig
+        .begin_admitted("startRun", json!({ "method": "burn" }))
+        .await;
     tokio::time::sleep(Duration::from_secs(9)).await;
     assert!(
         rig.record(&run).state.is_active(),
@@ -1223,8 +1473,19 @@ async fn a_push_that_never_succeeds_ends_the_run_by_timeout_at_the_ceiling() {
     assert_eq!(rec.final_.unwrap().outcome, failed(FailedReason::Timeout));
 }
 
+/// Past its ceiling a run ends once its result method can read its organization as it is now:
+/// it stays open while the system group is out, and ends as it would have then.
+async fn ends_after_the_outage(rig: &Rig, run: &str, reason: FailedReason) {
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let rec = rig.record(run);
+    assert!(rec.state.is_active(), "ended on an old copy: {rec:?}");
+    rig.outage(false);
+    let rec = until_ended(rig, run, 40).await;
+    assert_eq!(rec.final_.unwrap().outcome, failed(reason));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_leader_whose_system_reads_fail_forever_still_ends_the_run_at_the_ceiling() {
+async fn a_run_past_its_ceiling_in_an_outage_ends_when_the_system_group_answers() {
     let rig = Rig::start(&[JOB_A]).await;
     rig.limits(ComputeLimits {
         deadline_grace: Duration::from_secs(1),
@@ -1235,22 +1496,22 @@ async fn a_leader_whose_system_reads_fail_forever_still_ends_the_run_at_the_ceil
     rig.until("the run runs", || !rig.record(&run).attempts.is_empty())
         .await;
     rig.outage(true);
-    let rec = until_ended(&rig, &run, 40).await;
-    assert_eq!(rec.final_.unwrap().outcome, failed(FailedReason::Timeout));
+    ends_after_the_outage(&rig, &run, FailedReason::Timeout).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_granted_run_no_job_node_takes_is_refused_at_the_ceiling_whatever_the_outage() {
-    let rig = Rig::start(&[JOB_A]).await;
+async fn a_granted_run_no_job_node_takes_in_an_outage_is_refused_when_the_system_group_answers() {
+    let mut rig = Rig::start(&[JOB_A]).await;
     rig.limits(ComputeLimits {
         queued_timeout: Duration::from_secs(3),
         outage_credit: Duration::from_secs(3),
         ..test_limits()
     });
-    rig.outage(true);
-    let run = rig.begin("startRun", json!({ "method": "burn" })).await;
-    let rec = until_ended(&rig, &run, 40).await;
-    assert_eq!(rec.final_.unwrap().outcome, failed(FailedReason::Refused));
+    let run = rig
+        .begin_admitted("startRun", json!({ "method": "burn" }))
+        .await;
+    rig.jobs.remove(0).running.stop().await;
+    ends_after_the_outage(&rig, &run, FailedReason::Refused).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1612,6 +1873,8 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             compute_bundle: compute,
             job_delivery: None,
             base_index: base,
+            restore_point: None,
+            ts_ms: 0,
         };
         let _answer = g
             .write(
@@ -1643,6 +1906,7 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             opened: None,
             page_key: false,
             ring_events: false,
+            event_budget: None,
             judged: false,
             via: None,
             max_usage: None,

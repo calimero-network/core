@@ -419,6 +419,34 @@ class CalimeroClientTest {
         }
 
     @Test
+    fun `resumes after an event with the rest of its entry, or a restored app's events`() =
+        runBlocking {
+            val cluster =
+                Cluster({ _, _ ->
+                    Answer(
+                        200,
+                        listOf("content-type" to "text/event-stream"),
+                        listOf("4:0", "4:1", "5:0").map { "id: $it\nevent: Posted\ndata: 1\n\n" },
+                    )
+                })
+
+            suspend fun after(
+                id: String,
+                count: Int,
+            ) = withTimeout(5_000) {
+                cluster
+                    .client()
+                    .events("app-1", after = id)
+                    .take(count)
+                    .toList()
+                    .map { it.id }
+            }
+            assertEquals(listOf("4:1", "5:0"), after("4:0", 2))
+            assertEquals(listOf("4:0", "4:1", "5:0"), after("50:0", 3))
+            assertEquals(listOf("4:0", "4:1", "5:0"), after("5:0", 3))
+        }
+
+    @Test
     fun `asks for consent and reads where the page sent the person back`() =
         runBlocking {
             val code = confirmationCode("r1")

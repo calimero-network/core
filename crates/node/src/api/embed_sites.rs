@@ -41,14 +41,15 @@ pub(super) struct EmbedSites {
 /// The instance `app_id`, when `account` manages it (its owner, or an admin of its
 /// organization), judged on fresh state: `404` for one it does not reach, `403` for one it
 /// reaches.
-async fn managed(node: &Node, account: &str, app_id: &str) -> Result<AppRecord, ApiError> {
+async fn managed(
+    node: &Node,
+    account: &str,
+    app_id: &str,
+    sys_index: Option<u64>,
+) -> Result<AppRecord, ApiError> {
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(app_id).await?;
-    let org = node.org_of(&app.org);
-    let manages = node.sys(|s| {
-        fresh_record(s, &app).is_some_and(|app| s.manages_app(app, account, org.as_ref()))
-    });
-    if !manages {
+    let app = node.app_caught_up(app_id, sys_index).await?;
+    if !manages_app(node, &app, Some(account)) {
         let refused = ApiError::forbidden(
             "only the instance's owner or an admin of its organization names the websites that may frame its pages",
         );
@@ -75,7 +76,7 @@ async fn embed_sites_get(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    let app = managed(&node, &actor, &app_id).await?;
+    let app = managed(&node, &actor, &app_id, p.sys_index).await?;
     let sites = app.embed_sites.clone();
     Ok(answer(&node, &app, sites))
 }
@@ -92,7 +93,7 @@ async fn embed_sites_set(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    let app = managed(&node, &actor, &app_id).await?;
+    let app = managed(&node, &actor, &app_id, p.sys_index).await?;
     if let Some(refused) = embed_sites_refusal(&body.sites) {
         return Err(ApiError::bad_request(refused.code(), &refused.message()));
     }

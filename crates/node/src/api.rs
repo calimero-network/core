@@ -12,6 +12,8 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -38,7 +40,9 @@ use tracing::{info, warn};
 use crate::app::{AppMachine, Status};
 use crate::attest::{kms_report_data, report_data, AttestationDoc};
 use crate::error::ApiError;
-use crate::node::{CallRequest, Issuer, JobAttestError, Node, ViewRequest};
+use crate::node::{
+    CallRequest, EventPlace, Issuer, JobAttestError, Node, Releases, ViewRequest, SYS_FRESH_RETRY,
+};
 use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};
 use crate::system::{
@@ -46,7 +50,7 @@ use crate::system::{
     Deployments, PackageRef, RefreshGrant, SignUp, SignUpInvite, SystemCmd, SystemState, OPERATOR,
 };
 use crate::types::{
-    now_secs, Access, Account, ApiKeyRecord, AppId, Caller, Invite, NodeRole, OrgRole,
+    now_secs, Access, Account, ApiKeyRecord, AppId, Caller, EventRecord, Invite, NodeRole, OrgRole,
     RefreshRecord, TeamJoin,
 };
 
@@ -94,6 +98,7 @@ pub(crate) mod app_export;
 pub(crate) use app_export::{clear_leftovers, export_app_as};
 pub(crate) use joint::{accept_joint_as, approve_joint_as, joint_accounts_of};
 mod backup_keys;
+mod builds;
 mod bytes_egress;
 mod call_body;
 pub(crate) use bytes_egress::{may_set_bytes_egress, named, set_bytes_egress, EGRESS_UNCONFIRMED};
@@ -114,7 +119,7 @@ mod joint;
 mod limits;
 #[cfg(test)]
 mod openapi;
-mod ops;
+pub(crate) mod ops;
 mod orgs;
 mod origins;
 mod packages;
@@ -145,7 +150,7 @@ pub(crate) use approvals::{
 use approvals::app_set_egress;
 pub(crate) use apps::judge_adds;
 pub(crate) use exports::ExportLimits;
-pub(crate) use internal::peer;
+pub(crate) use internal::request_peer;
 pub(crate) use limits::ApiLimits;
 pub(crate) use orgs::{
     create_invite, create_org, delete_org, redeem_invite, remove_member, remove_member_teams,
@@ -774,10 +779,12 @@ pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
 /// know is looked up again on fresh state: a package installed or an origin
 /// registered through another node a moment ago is not in this node's copy of
 /// the directory until it applies that entry.
-async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
-    let origin = calimero_identity::claimed_origin(client_data_json)?;
+async fn claimed_app(node: &Node, client_data_json: &str) -> Result<Option<AppOrigin>, ApiError> {
+    let Some(origin) = calimero_identity::claimed_origin(client_data_json) else {
+        return Ok(None);
+    };
     if let Some(app) = app_origin(node, &origin) {
-        return Some(app);
+        return Ok(Some(app));
     }
     // The cluster's own origins are no app's: nothing to look up again.
     if node
@@ -787,11 +794,11 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
         .any(|o| o.trim_end_matches('/') == origin)
         || node.api_origins().contains(&origin)
     {
-        return None;
+        return Ok(None);
     }
     // As `begin_rp_id` does for the begin.
-    let _fresh = node.sys_fresh().await;
-    app_origin(node, &origin)
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    Ok(app_origin(node, &origin))
 }
 
 /// Why a passkey held to an app's site approves nothing on the cluster's own pages
@@ -882,40 +889,36 @@ impl Principal {
             .ok_or_else(|| ApiError::unauthenticated("sign in first"))
     }
 
-    /// Whether `gate`, which admitted this principal to `app_id` with method `*`, still
+    /// Whether `gate`, which admitted this principal to `app` with method `*`, still
     /// would on `s`, the facts that can change since judged again: the session not ended
     /// and its passkey, origin and issuing release still holding; the API key not revoked
     /// or expired; the account still reaching the app. What cannot change (a signature, the
     /// key's own scope) is not. A visitor opens only an event stream ([`EVENTS_GATE`]), and is
     /// still admitted while its public link admits visitors to `app_id`. A session token's
     /// own expiry does not end a stream: it is a refresh, not a revocation. For a stream,
-    /// through [`still_admitted`].
+    /// through [`still_admitted`]. `app` and `org` are the records the organization's own group
+    /// holds.
     fn admitted_on(
         &self,
-        s: &SystemState,
-        app_id: &str,
-        now: u64,
+        node: &Node,
+        app: &crate::types::AppRecord,
         org: Option<&crate::types::Org>,
     ) -> bool {
-        let Some(app) = s.apps.records.get(app_id) else {
-            return false;
-        };
+        let now = now_secs();
         if let Caller::Visitor { link, .. } = &self.caller {
-            return s
-                .public_link_admits(link, now)
-                .is_some_and(|(a, _)| a.app_id == app_id);
+            return app.access.admitting_link(link, org, now).is_some();
         }
-        let credential = match (&self.session, &self.api_key) {
+        let credential = |s: &SystemState| match (&self.session, &self.api_key) {
             (Some(c), _) => {
                 !s.sessions.is_revoked(&c.session)
                     && c.passkey
                         .as_ref()
                         .is_none_or(|k| s.accounts.credentials.get(k).as_ref() == Some(&c.account))
-                    && self.origin_admits(s, Some(app_id))
+                    && self.origin_admits(s, Some(&app.app_id))
                     && self
                         .issuer_release
                         .as_ref()
-                        .is_none_or(|r| s.release_may_hold(app, Some(r)))
+                        .is_none_or(|r| s.release_may_hold_in(app, Some(r), org))
             }
             (None, Some(k)) => {
                 k.expires_at > now
@@ -926,7 +929,8 @@ impl Principal {
             }
             (None, None) => !matches!(self.caller, Caller::Visitor { .. }),
         };
-        credential && self.reaches(s, app, org)
+        let site = self.site();
+        node.sys(credential) && admitted_by(node, (app, org), self.caller.account(), site.as_ref())
     }
 
     /// Whether this principal reaches `app` on `s`: through a grant to its account, or, a
@@ -1020,7 +1024,7 @@ impl Principal {
     /// or one below it, so an app's frontend runs its own channels.
     /// Who may do the change itself is judged where it applies, as for any
     /// session; this only keeps the session to its package's teams.
-    pub(crate) fn within_team(
+    pub(crate) async fn within_team(
         &self,
         node: &Node,
         org: &str,
@@ -1038,6 +1042,7 @@ impl Principal {
         if !node.sys(|s| self.origin_admits(s, None)) {
             return Err(refused());
         }
+        crate::node::require_caught_up(node.org_fresh_from(self.sys_index, org).await)?;
         let (own, app_team, apps) = node.sys_with_org(org, |s, o| {
             let Some((package, app_team)) = o
                 .and_then(|o| o.package_of_team(team))
@@ -1108,7 +1113,9 @@ impl Principal {
         // it may hold the data: a node on an unapproved release cannot mint
         // its way into an app.
         if let Some(release) = &self.issuer_release {
-            if !node.sys(|s| s.release_may_hold(app, Some(release))) {
+            if !node.sys_with_org(&app.org, |s, org| {
+                s.release_may_hold_in(app, Some(release), org)
+            }) {
                 return Err(ApiError::unauthenticated(
                     "this session was signed by a node whose release is not approved for this app; sign in again",
                 ));
@@ -1266,7 +1273,15 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// refuses ([`Node::leased`]): a key, session, passkey or origin made through another node
 /// a moment ago is never refused for the lease.
 async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
-    node.leased(|| credential_once(node, headers)).await
+    let judged = node.leased(|| credential_once(node, headers)).await;
+    // Judging it asks the system leader, which may say that this node was removed.
+    node.refuse_once_removed()?;
+    // A leased round may predate the request: what the route judges next takes its own.
+    let own_round = node.leases_credentials();
+    Ok(judged?.map(|p| Principal {
+        sys_index: p.sys_index.filter(|_| !own_round),
+        ..p
+    }))
 }
 
 /// [`credential`], judged once on the rounds the current lease allows.
@@ -1274,6 +1289,7 @@ async fn credential_once(node: &Node, headers: &HeaderMap) -> Result<Option<Prin
     let Some(token) = bearer(headers) else {
         return Ok(None);
     };
+    node.refuse_once_removed()?;
     if let Some(rest) = token.strip_prefix(public_links::VISITOR_PREFIX) {
         return public_links::visitor(node, rest).await.map(Some);
     }
@@ -1283,9 +1299,17 @@ async fn credential_once(node: &Node, headers: &HeaderMap) -> Result<Option<Prin
     let (claims, issuer) = signed_session(node, token).await?;
     // A session's revocation is its session group's, judged at that group's
     // read index; root's round and the group's run together, as a refresh's do.
-    let ((sys_index, _sys_caught_up), _session_caught_up) =
-        futures_util::future::join(node.sys_fresh_index(), node.session_fresh(&claims.session))
-            .await;
+    let (sys_index, session_caught_up) =
+        futures_util::future::join(root_applied(node), node.session_fresh(&claims.session)).await;
+    let sys_index = sys_index?;
+    crate::node::require_caught_up(session_caught_up)?;
+    // Root's copy, read while the session's group is not open here, knows no end of it.
+    let home = crate::system::shard::ShardId::Session(crate::system::shard::session_shard(
+        &claims.session,
+    ));
+    if node.writes_to(&home).is_none() {
+        return Err(auth::behind());
+    }
     let issuer_release = session_issuer_serves(node, &claims, issuer)?;
     // Root's too: a cluster founded again from its backups holds the sessions
     // revoked before it on root (`system::fold_sessions`).
@@ -1317,9 +1341,20 @@ async fn credential_once(node: &Node, headers: &HeaderMap) -> Result<Option<Prin
         api_key: None,
         issuer_release,
         consent_page: false,
-        sys_index,
+        sys_index: Some(sys_index),
         joint_member: None,
     }))
+}
+
+/// The index of root this node applied as of now (or as of the lease, inside an access check):
+/// what a credential is judged at, or `503`. An election is waited out for the check's wait.
+async fn root_applied(node: &Node) -> Result<u64, ApiError> {
+    let caught_up = match node.sys_fresh_index().await {
+        (Some(_), caught_up) => caught_up,
+        (None, _) => node.sys_caught_up().await,
+    };
+    crate::node::require_caught_up(caught_up)?;
+    Ok(node.system.applied())
 }
 
 /// An API key's length: `cal_` and 32 random bytes in unpadded base64url
@@ -1391,18 +1426,12 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
     if node.api_limits.unknown_api_keys().holds(&hash) {
         return Err(unknown());
     }
-    let (sys_index, caught_up) = node.sys_fresh_index().await;
-    let find = |s: &SystemState| s.accounts.api_keys.get(&hash).cloned();
-    let found = if caught_up {
-        node.sys(find)
-    } else {
-        node.sys_until(find).await
-    };
-    let Some(rec) = found else {
+    let sys_index = root_applied(node).await?;
+    let Some(rec) = node.sys(|s| s.accounts.api_keys.get(&hash).cloned()) else {
         // Remembered as unknown only on a round of its own: a leased index can predate a
         // key made through another node a moment ago, and `credential` looks again
         // (https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh).
-        if caught_up && crate::node::access_lease().is_zero() {
+        if crate::node::access_lease().is_zero() {
             node.api_limits.unknown_api_keys().add(hash);
         }
         return Err(unknown());
@@ -1419,7 +1448,7 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
         api_key: Some(rec),
         issuer_release: None,
         consent_page: false,
-        sys_index,
+        sys_index: Some(sys_index),
         joint_member: None,
     })
 }
@@ -1712,7 +1741,7 @@ fn session_answer(
 // ---------------------------------------------------------------- public
 
 async fn health(State(node): State<Arc<Node>>) -> Json<Health> {
-    let s = node.system.status();
+    let s = node.system_status();
     Json(Health {
         ok: true,
         node: node.config.node_id,
@@ -1786,12 +1815,8 @@ async fn attestation(
     };
     let app_hash: [u8; 32] = match (&q.app, &q.app_hash) {
         (Some(app), _) => {
-            // In the clear and without a credential, so judged as an anonymous
-            // `GET /apps/{app}` is: on the cluster's latest system state,
-            // and an app nobody anonymous may reach answers as one that does not
-            // exist, so the bound hash never says that a private app exists or
-            // which release it runs. Read at once after the round: an unknown id
-            // does not wait for the directory to name it.
+            // Asked without a credential, and only a signed-in account reaches an app: every
+            // app answers as one that does not exist.
             let _fresh = node.sys_fresh().await;
             let org = node
                 .sys(|s| s.apps.records.get(app).map(|a| a.org.clone()))
@@ -1819,7 +1844,7 @@ async fn attestation(
             // app placed here runs is refused, so a quote naming it says the node runs it.
             // Only a bundle's own hash, which only those who hold the bundle know, finds
             // it; a guess learns nothing.
-            let _fresh = node.sys_fresh().await;
+            let caught_up = node.sys_fresh().await;
             let wanted = hex::encode(hash);
             let me = node.config.node_id;
             let runs = node.sys(|s| {
@@ -1829,6 +1854,7 @@ async fn attestation(
                     .any(|a| a.bundle == wanted && a.replicas.contains(&me))
             });
             if !runs {
+                crate::node::require_caught_up(caught_up)?;
                 return Err(ApiError::not_found("no app here runs this bundle"));
             }
             hash
@@ -1837,6 +1863,10 @@ async fn attestation(
     };
     if q.purpose.as_deref() == Some("jobs") {
         return Err(ApiError::not_found("this node is not a job node"));
+    }
+    #[cfg(feature = "testing")]
+    if crate::testing::attestation_busy(&node.config.public_url) {
+        return Err(crate::attest::QuoteError::Busy.into());
     }
     #[cfg(feature = "testing")]
     if let Some(delay) = crate::testing::attestation_delay(&node.config.public_url) {
@@ -1938,7 +1968,7 @@ async fn check_assertion_for(
     any_app: bool,
 ) -> Result<(String, Option<AppOrigin>), ApiError> {
     let app = claimed_app(node, &assertion.client_data_json)
-        .await
+        .await?
         .filter(|a| any_app || bound == Some(a.package.as_str()));
     let (owner, cred, site) = node
         .sys_until(|s| {
@@ -2019,9 +2049,20 @@ fn session_use(node: &Node, now: u64) -> BTreeMap<String, (usize, u64)> {
     // wherever it is revoked.
     let mut seen: BTreeMap<String, (String, u64)> = BTreeMap::new();
     let mut revoked: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut take = |s: &SystemState| {
+    let live = |s: &SystemState| {
+        let tokens = s.sessions.refresh.values();
+        tokens.filter(|r| r.expires_at > now).collect::<Vec<_>>()
+    };
+    // Judged with root's lock released: a session group's writer takes the two the other way round.
+    let mut moved: std::collections::BTreeSet<String> =
+        node.sys(|s| live(s).into_iter().map(|r| r.session).collect());
+    moved.retain(|session| node.session_moved(session));
+    let mut take = |s: &SystemState, root: bool| {
         revoked.extend(s.sessions.revoked_sessions.iter().cloned());
-        for r in s.sessions.refresh.values().filter(|r| r.expires_at > now) {
+        for r in live(s) {
+            if root && moved.contains(&r.session) {
+                continue;
+            }
             let at = r.issued_at();
             let _prev = seen
                 .entry(r.session.clone())
@@ -2029,9 +2070,9 @@ fn session_use(node: &Node, now: u64) -> BTreeMap<String, (usize, u64)> {
                 .or_insert((r.account.clone(), at));
         }
     };
-    node.sys(&mut take);
+    node.sys(|s| take(s, true));
     for g in node.hosted_sessions() {
-        g.read_local(|m, _| take(&m.state));
+        g.read_local(|m, _| take(&m.state, false));
     }
     let mut out: BTreeMap<String, (usize, u64)> = BTreeMap::new();
     for (session, (account, at)) in seen {
@@ -2124,72 +2165,62 @@ fn init_state(state: &crate::app::AppState) -> Option<Result<(), Value>> {
     }
 }
 
-/// Whether `account` holds a read-only row in the team `app` belongs to
-/// (checked again against the latest system state before saying yes: at or
-/// past `sys_index`, the index the request's round named, else a round's).
-/// The record is read again from that state (`fresh_record`): the one in hand
-/// can predate a change of its access or owner.
-pub async fn read_only_in(
-    node: &Node,
-    app: &crate::types::AppRecord,
-    account: Option<&str>,
-    sys_index: Option<u64>,
-) -> bool {
+/// Whether `account` holds a read-only row in the team `app` belongs to, as this node
+/// applied it: the caller made it fresh. The record is read again from that state
+/// (`own_record`): the one in hand can predate a change of its access or owner. One that is
+/// gone or in another organization is written by nobody.
+pub fn read_only_in(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
     let Some(a) = account else {
         return false;
     };
-    // The caller's team membership lives in the app's organization on its own
-    // shard (its tenant group), not in this root state, so read it there
-    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    let check = || {
-        node.sys_with_org(&app.org, |s, org| {
-            let Some(app) = fresh_record(s, app) else {
-                return false;
-            };
-            // Only through teams: a name, or the whole organization, writes.
-            let teams = app.access.teams();
-            if teams.is_empty() || a == app.owner || app.access.org_wide() || app.access.names(a) {
-                return false;
-            }
-            org.is_some_and(|o| teams.iter().all(|t| !o.writes_team(a, t)))
-        })
+    let Some(app) = own_record(node, app) else {
+        return true;
     };
-    check() && {
-        node.sys_fresh_from(sys_index).await;
-        check()
-    }
+    (node.org_of(&app.org)).is_some_and(|o| o.only_reads(a, &app))
 }
 
-/// `app`'s record as `s` holds it. A handler reads the record (`Node::app`) before
-/// `gate` makes the request's read-index round, so on a follower behind, the one in
-/// hand can predate an owner, organization or access change committed through another
-/// node; every check made after `gate` reads it again here. `None`: deleted since.
+/// `app`'s record as its organization's own group holds it now ([`Node::authoritative_app`]),
+/// for every check made after a request's rounds: the one in hand can predate an owner or access
+/// change. `None`: deleted since, or in another organization than the one that was waited for.
 /// Regression: `a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfer`.
-fn fresh_record<'s>(
-    s: &'s SystemState,
+pub(crate) fn own_record(
+    node: &Node,
     app: &crate::types::AppRecord,
-) -> Option<&'s crate::types::AppRecord> {
-    s.apps.records.get(&app.app_id)
+) -> Option<crate::types::AppRecord> {
+    let now = node.authoritative_app(&app.app_id);
+    now.filter(|now| now.org == app.org)
 }
 
-/// Whether `account` may reach `app`, judged on the app's record as applied
-/// now. Handlers read the record before `principal` makes its fresh system
-/// read, so the record in hand can predate a grant or revocation committed
-/// through another node; this reads it again.
-fn reaches(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
-    let org = node.org_of(&app.org);
-    node.sys(|s| fresh_record(s, app).is_some_and(|now| s.may_reach(now, account, org.as_ref())))
-}
-
-/// As [`reaches`], for whoever `p` is: a site session reaches its instance through its site grant.
-fn principal_reaches(node: &Node, app: &crate::types::AppRecord, p: Option<&Principal>) -> bool {
-    let org = node.org_of(&app.org);
-    node.sys(|s| {
-        fresh_record(s, app).is_some_and(|now| match p {
-            Some(p) => p.reaches(s, now, org.as_ref()),
-            None => s.may_reach(now, None, org.as_ref()),
-        })
+/// Whether `account`, or a `site` session, may reach `app`, judged on the app's record as
+/// applied now ([`own_record`]).
+pub(crate) fn reaches(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    account: Option<&str>,
+    site: Option<&crate::origins::SiteSession>,
+) -> bool {
+    own_record(node, app).is_some_and(|app| {
+        let org = node.org_of(&app.org);
+        admitted_by(node, (&app, org.as_ref()), account, site)
     })
+}
+
+/// As [`reaches`], for whoever `p` is: `404` when it does not, `503` once the app left the
+/// organization that was waited for.
+fn require_reached(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    p: Option<&Principal>,
+) -> Result<(), ApiError> {
+    let app = own_record(node, app).ok_or_else(crate::node::not_caught_up)?;
+    let account = p.and_then(|p| p.caller.account());
+    let site = p.and_then(Principal::site);
+    let org = node.org_of(&app.org);
+    if admitted_by(node, (&app, org.as_ref()), account, site.as_ref()) {
+        Ok(())
+    } else {
+        Err(ApiError::not_found("no such app"))
+    }
 }
 
 async fn gate(
@@ -2214,7 +2245,7 @@ async fn presence_gate(
     headers: &HeaderMap,
     app: &crate::types::AppRecord,
 ) -> Result<Principal, ApiError> {
-    node.leased(|| gate_once(node, headers, app, "*", false, true))
+    node.gated(|| gate_once(node, headers, app, "*", false, true))
         .await
 }
 
@@ -2228,7 +2259,7 @@ async fn gate_for(
     // Under the read-index lease, and again on rounds of its own when it refuses
     // ([`Node::leased`]): a grant, membership, public link or release approval committed
     // through another node within the lease is honoured at once.
-    node.leased(|| gate_once(node, headers, app, method, write, false))
+    node.gated(|| gate_once(node, headers, app, method, write, false))
         .await
 }
 
@@ -2244,53 +2275,45 @@ async fn gate_once(
 ) -> Result<Principal, ApiError> {
     // The organization's own state (members, roles, teams) lives in its tenant group, which
     // root's round in `credential` does not cover: both rounds run together.
-    let (p, _org_fresh) = tokio::join!(credential(node, headers), node.org_fresh(&app.org));
-    let p = p?;
-    if p.as_ref().is_some_and(Principal::upgrade_key) {
+    let (p, org_fresh) = tokio::join!(credential(node, headers), node.org_fresh(&app.org));
+    let Some(mut p) = p? else {
+        return Err(ApiError::unauthenticated("sign in to use this app"));
+    };
+    if p.upgrade_key() {
         return Err(upgrade_key_only());
     }
+    // Access is judged on the cluster's latest system state (a read index): a removal or
+    // revocation committed through another node holds before the next request, read or write,
+    // and a grant is seen at once. A copy that lags judges nothing (`credential` required root's).
+    // Moved to another organization since the caller read it: that one was not waited for.
+    let moved = node.app(&app.app_id).await?.org != app.org;
+    let here = !moved && !node.left_unseen(&app.app_id) && !node.reads_org_remotely(&app.org);
+    crate::node::require_caught_up(org_fresh && here)?;
     // A visitor through a public link: its instance's methods only, whatever its access (the
     // ABI's `public` flag is judged where the call runs), and its presence where the release
     // allows it.
-    if let Some(v) = p
-        .as_ref()
-        .filter(|p| matches!(p.caller, Caller::Visitor { .. }))
-    {
+    if matches!(p.caller, Caller::Visitor { .. }) {
         if presence {
-            public_links::visitor_presence_gate(node, v, app).await?;
+            public_links::visitor_presence_gate(node, &p, app).await?;
         } else {
-            public_links::visitor_gate(node, v, app, method).await?;
+            public_links::visitor_gate(node, &p, app, method).await?;
         }
-        return Ok(v.clone());
-    }
-    if let Some(p) = &p {
-        p.within(node, app)?;
+        p.sys_index = Some(node.system.applied());
+        return Ok(p);
     }
     let method = if method == EVENTS_GATE { "*" } else { method };
-    let account = p.as_ref().and_then(|p| p.caller.account());
-    // Access is judged on the cluster's latest system state (a read index): a
-    // removal or revocation committed through another node holds before the
-    // next request, read or write, and a grant is seen at once, never judged
-    // on lagging local state. `principal` already read fresh
-    // for a request that carries a credential.
-    let sys_index = match &p {
-        Some(p) => p.sys_index,
-        None => node.sys_fresh_index().await.0,
-    };
-    let reached = p.is_some() && principal_reaches(node, app, p.as_ref());
-    if !reached {
-        return Err(if p.is_none() {
-            ApiError::unauthenticated("sign in to use this app")
-        } else {
-            ApiError::not_found("no such app")
-        });
-    }
+    p.within(node, app)?;
+    require_reached(node, app, Some(&p))?;
     // A read-only row refuses what writes: a blob upload here, a call that
-    // would write at commit (`Node::call_local`); v1 discarded such writes.
-    if write && method == "__blob" && read_only_in(node, app, account, sys_index).await {
+    // would write at commit (`Node::call_local`); v1 discarded such writes. Under a lease the
+    // row may be gone already: refused here, the check runs again on rounds of its own.
+    if write
+        && (method == "__blob" || !crate::node::access_lease().is_zero())
+        && read_only_in(node, app, p.caller.account())
+    {
         return Err(ApiError::forbidden("read-only in this team"));
     }
-    if let Some(k) = p.as_ref().and_then(|p| p.api_key.as_ref()) {
+    if let Some(k) = &p.api_key {
         if write && k.read_only {
             return Err(ApiError::forbidden("read-only API key"));
         }
@@ -2301,15 +2324,9 @@ async fn gate_once(
             return Err(ApiError::forbidden("API key not scoped to this method"));
         }
     }
-    Ok(p.unwrap_or(Principal {
-        caller: Caller::Public,
-        session: None,
-        api_key: None,
-        issuer_release: None,
-        consent_page: false,
-        sys_index,
-        joint_member: None,
-    }))
+    // Under a lease this node can be past its round, and what it judged on with it.
+    p.sys_index = Some(node.system.applied());
+    Ok(p)
 }
 
 #[derive(Deserialize)]
@@ -2406,7 +2423,9 @@ async fn step_up(
                     .zip(BOUND_TEAM_STEP_UPS.iter().find(|(m, _)| *m == method))
                     .zip(args.get("team").and_then(Value::as_str));
                 match own_team {
-                    Some(((org, (_, reach)), team)) => p.within_team(node, org, team, *reach)?,
+                    Some(((org, (_, reach)), team)) => {
+                        p.within_team(node, org, team, *reach).await?
+                    }
                     None => p.unbound()?,
                 }
             }
@@ -2526,23 +2545,77 @@ async fn step_up(
 }
 
 /// For a stream `gate` let open: whether `p` would still be admitted to `app_id`
-/// (`Principal::admitted_on`), judged on fresh system state: a read-index round begun
-/// now, applied here ([`Node::sys_caught_up`]), so it holds every system write committed
-/// before what the stream is about to send, a removal or revocation committed through
-/// another node included. False ends the stream, as does a replica that cannot catch up in
-/// `Config::read_wait`; the subscriber opens it again through `gate`. Every stream judges
-/// each batch it sends with it (`local_events` with the same round, the presence stream,
-/// an event stream proxied from another replica), never only
-/// when it opened. Regressions: `a_removed_member_stops_receiving_presence`,
+/// (`Principal::admitted_on`), judged on fresh state ([`fresh_app`]), so it holds every
+/// change to its credential, the app or the organization committed before what the stream is
+/// about to send, a removal or revocation committed through another node included. False ends
+/// the stream, as does a replica that cannot catch up in `Config::read_wait`; the subscriber
+/// opens it again through `gate`. Every stream judges each batch it sends, never only when it
+/// opened: the presence and action streams with this, an event stream with
+/// [`fresh_app_for_events`]. Regressions: `a_removed_member_stops_receiving_presence`,
 /// `a_revoked_key_or_session_stops_its_event_and_presence_streams`,
 /// `a_removed_member_stops_receiving_a_runs_events`.
 pub(crate) async fn still_admitted(node: &Node, p: &Principal, app_id: &str) -> bool {
-    let org = node
-        .sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
-    node.sys_caught_up().await
-        && node.sys(|s| p.admitted_on(s, app_id, now_secs(), org.as_ref()))
-        && session_live(node, p).await
+    matches!(fresh_app(node, Some(p), app_id).await, Ok(Some(_)))
+}
+
+/// What a stream is judged on: the app and its organization.
+type Reached = (crate::types::AppRecord, Option<crate::types::Org>);
+
+/// This node could not judge: it did not catch up in `Config::read_wait`.
+struct Behind;
+
+/// [`fresh_app`] for an event stream, which keeps its place while it waits: a node behind is
+/// asked again until [`EVENTS_JUDGED_WITHIN`], a refusal ends the stream at once.
+async fn fresh_app_for_events(node: &Node, p: Option<&Principal>, app_id: &str) -> Option<Reached> {
+    let judged = async {
+        loop {
+            match fresh_app(node, p, app_id).await {
+                Ok(reached) => return reached,
+                Err(Behind) => tokio::time::sleep(SYS_FRESH_RETRY).await,
+            }
+        }
+    };
+    let limit = node.events_judged_within(EVENTS_JUDGED_WITHIN);
+    tokio::time::timeout(limit, judged).await.ok().flatten()
+}
+
+/// The app and its organization for a stream about to send, on rounds begun now; `None` when the
+/// app is gone or `p` is not admitted to it, [`Behind`] past one `Config::read_wait` for all.
+async fn fresh_app(
+    node: &Node,
+    p: Option<&Principal>,
+    app_id: &str,
+) -> Result<Option<Reached>, Behind> {
+    let judged = async {
+        loop {
+            let session = async {
+                match p {
+                    Some(p) => session_live(node, p).await,
+                    None => true,
+                }
+            };
+            let (session, (caught_up, waited)) =
+                tokio::join!(session, node.caught_up_on(app_id, None, None));
+            if p.is_some_and(|p| session_revoked(node, p)) {
+                return Ok(None);
+            }
+            if !(session && caught_up) {
+                return Err(Behind);
+            }
+            // Moved while the session was waited for: its new organization is waited for too.
+            let app = match node.authoritative_app(app_id) {
+                Some(app) if waited.as_ref() == Some(&app.org) => app,
+                None if node.app_here(app_id).is_none() => return Ok(None),
+                _ => continue,
+            };
+            let org = node.org_of(&app.org);
+            let admitted = p.is_none_or(|p| p.admitted_on(node, &app, org.as_ref()));
+            return Ok(admitted.then_some((app, org)));
+        }
+    };
+    tokio::time::timeout(node.config.read_wait, judged)
+        .await
+        .unwrap_or(Err(Behind))
 }
 
 /// Whether `p`'s session (if it is one) is still unrevoked where its records
@@ -2552,34 +2625,44 @@ pub(crate) async fn session_live(node: &Node, p: &Principal) -> bool {
     let Some(c) = p.session.as_ref() else {
         return true;
     };
-    let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
-    node.session_fresh(&c.session).await
-        && !node.session_sys(&c.session, revoked)
-        && !node.sys(revoked)
+    node.session_fresh(&c.session).await && !session_revoked(node, p)
 }
 
-/// How many events that reached this replica together one freshness round
-/// ([`Node::sys_caught_up`]) in `local_events` covers.
-pub const MAX_EVENT_BATCH: usize = 256;
+/// Whether `p`'s session (if it is one) is revoked in what this node applied.
+fn session_revoked(node: &Node, p: &Principal) -> bool {
+    p.session.as_ref().is_some_and(|c| {
+        let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
+        node.session_sys(&c.session, revoked) || node.sys(revoked)
+    })
+}
 
-/// The app's events from `from`, then live. A component's event carries its
-/// audience and goes to `subscriber` (`None`: anonymous) only if the system
-/// state says it still reaches the app and is in the audience, so a member removed
+/// How many events, or presence updates that arrived together, one freshness round
+/// (`fresh_app`) covers.
+pub const MAX_EVENT_BATCH: u32 = 256;
+const EVENTS_JUDGED_WITHIN: Duration = Duration::from_secs(10); // longer than most elections last
+
+/// The app's events from `from`, then live, all read from the event ring: a stream keeps its
+/// place in it and reads on when the ring grows, by an entry or a snapshot.
+/// A component's event carries its audience and goes to `subscriber` (`None`: anonymous) only
+/// if the system state says it still reaches the app and is in the audience, so a member removed
 /// from the org or the team stops receiving at once. That state is fresh for each
-/// event: a read-index round begun after the event reached this replica, applied
-/// here ([`Node::sys_caught_up`]), so it holds every system write committed before
-/// the event's entry was, a removal committed on other nodes included, though this
-/// replica's system log lags its app log (the two are different logs). One round
-/// covers the backlog, and one each batch of live events that arrived together (at
-/// most [`MAX_EVENT_BATCH`]). When this replica cannot catch up in
-/// `Config::read_wait`, the stream ends: the subscriber resumes from the last id it
-/// got, judged afresh. With `principal` (a stream opened here, not one a peer asks for:
+/// event: read-index rounds on root and the organization's group begun after the event
+/// reached this replica, applied here ([`fresh_app`]), so it holds every change committed
+/// before the event's entry was, a removal committed on other nodes included, though this
+/// replica's copies of those groups lag its app log (they are different logs). One round
+/// covers what the stream reads at once (at most [`MAX_EVENT_BATCH`] and
+/// `app::MAX_EVENTS_READ_BYTES`). While this replica cannot catch up the stream sends nothing
+/// and tries again ([`fresh_app_for_events`]); past that it ends, and the subscriber resumes
+/// from the last id it got, judged afresh.
+/// With `principal` (a stream opened here, not one a peer asks for:
 /// that peer judges its own), the same state judges the credential that opened it
 /// ([`still_admitted`]), so a revoked API key or an ended session ends it. An event of an
-/// app on wasmer has no audience and goes out as before. Regressions:
+/// app on wasmer has no audience and goes out as before. When the ring no longer holds an
+/// event the stream has yet to send, an `events-reset` frame says so ahead of what follows.
+/// Regressions: `an_open_stream_gets_the_events_a_snapshot_brought`,
 /// `an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_replica`,
 /// `a_revoked_key_or_session_stops_its_event_and_presence_streams`.
-fn local_events(
+async fn local_events(
     node: &Arc<Node>,
     app_id: &str,
     from: u64,
@@ -2587,23 +2670,14 @@ fn local_events(
     visitor: Option<String>,
     principal: Option<Principal>,
     peer_judged: bool,
-) -> Option<impl Stream<Item = Result<Event, Infallible>>> {
-    let g = node.hosted_even_empty(app_id)?;
-    let (backlog, rx) = g.read_local(|m, _| {
-        let rx = m.events_tx.subscribe();
-        (m.events_from(from), rx)
-    });
-    let last = backlog.last().map(|e| (e.index, e.seq));
-    let live = tokio_stream::wrappers::BroadcastStream::new(rx)
-        .filter_map(|r| async move { r.ok() })
-        .filter(move |e| {
-            let fresh = last.is_none_or(|l| (e.index, e.seq) > l);
-            async move { fresh }
-        });
-    let batches = futures_util::stream::once(std::future::ready(backlog))
-        .chain(live.ready_chunks(MAX_EVENT_BATCH));
+) -> Result<Option<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let Some(g) = node.hosted_even_empty(app_id) else {
+        return Ok(None);
+    };
+    let place = node.event_place(&g, app_id, from).await?;
+    let batches = unsent_events(node, app_id, &g, place);
     let (node, app) = (Arc::clone(node), app_id.to_owned());
-    let judged = batches.then(move |batch| {
+    let judged = batches.then(move |(missing, batch)| {
         let (node, app, subscriber) = (Arc::clone(&node), app.clone(), subscriber.clone());
         let (principal, visitor) = (principal.clone(), visitor.clone());
         async move {
@@ -2611,65 +2685,93 @@ fn local_events(
                 && visitor.is_none()
                 && batch.iter().all(|e| e.audience.is_none())
             {
-                return Some(batch);
+                return Some((missing, batch));
             }
             // Every event of the batch is here already: a round begun now names an
-            // index at or past every system write committed before any of them.
-            if !node.sys_caught_up().await {
-                return None;
-            }
-            if let Some(p) = principal.as_ref() {
-                if !session_live(&node, p).await {
-                    return None;
-                }
-            }
-            let org = node
-                .sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()))
-                .and_then(|o| node.org_of(&o));
-            node.sys(|s| {
-                if principal
-                    .as_ref()
-                    .is_some_and(|p| !p.admitted_on(s, &app, now_secs(), org.as_ref()))
-                {
-                    return None;
-                }
-                Some(
-                    batch
-                        .into_iter()
-                        .filter(|e| match (&e.audience, visitor.as_deref()) {
-                            // A visitor hears only what is addressed to it, or its own run's
-                            // `caller` events; its link is judged above, or by the peer that
-                            // asked.
-                            (None, Some(_)) => false,
-                            (Some(audience), Some(key)) => {
-                                SystemState::visitor_hears(audience, e.visitor.as_deref(), key)
-                            }
-                            (None, None) => true,
-                            // Reach is judged already: above, or by the peer that asked.
-                            (Some(audience), None) => s.apps.records.get(&app).is_some_and(|a| {
-                                let (from, to) = (e.caller.as_deref(), subscriber.as_deref());
-                                if principal.is_some() || peer_judged {
-                                    s.hears(a, audience, from, to, org.as_ref())
-                                } else {
-                                    s.receives(a, audience, from, to, org.as_ref())
-                                }
-                            }),
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            })
+            // index at or past every change committed before any of them.
+            let (app, org) = fresh_app_for_events(&node, principal.as_ref(), &app).await?;
+            // Reach is judged already: above, or by the peer that asked.
+            let reached = principal.is_some()
+                || peer_judged
+                || admitted_by(&node, (&app, org.as_ref()), subscriber.as_deref(), None);
+            let heard = node.sys(|s| {
+                batch
+                    .into_iter()
+                    .filter(|e| match (&e.audience, visitor.as_deref()) {
+                        // A visitor hears only what is addressed to it, or its own run's `caller`
+                        // events; its link is judged above, or by the peer that asked.
+                        (None, Some(_)) => false,
+                        (Some(audience), Some(key)) => {
+                            SystemState::visitor_hears(audience, e.visitor.as_deref(), key)
+                        }
+                        (None, None) => true,
+                        (Some(audience), None) => {
+                            let (from, to) = (e.caller.as_deref(), subscriber.as_deref());
+                            reached && s.hears(&app, audience, from, to, org.as_ref())
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            });
+            Some((missing, heard))
         }
     });
     let stream = judged
         .take_while(|batch| std::future::ready(batch.is_some()))
-        .flat_map(|batch| futures_util::stream::iter(batch.unwrap_or_default()));
-    let stream = stream.map(|e| {
-        Ok(Event::default()
-            .id(format!("{}:{}", e.index, e.seq))
-            .event(e.kind.clone())
-            .data(serde_json::to_string(&e.data).unwrap_or_default()))
-    });
-    Some(stream)
+        .flat_map(|batch| {
+            let (missing, events) = batch.unwrap_or_default();
+            // No id: an app's own event always has one, whatever its name.
+            let reset = missing.then(|| Event::default().event("events-reset").data("{}"));
+            let events = events.into_iter().map(|e| {
+                Event::default()
+                    .id(format!("{}:{}", e.index, e.seq))
+                    .event(e.kind)
+                    .data(serde_json::to_string(&e.data).unwrap_or_default())
+            });
+            futures_util::stream::iter(reset.into_iter().chain(events).map(Ok))
+        });
+    Ok(Some(stream))
+}
+
+/// The events of `app_id` after `place` as this replica's ring comes to hold them, each batch
+/// with whether some before it are gone. Ends when the app leaves `group` here.
+fn unsent_events(
+    node: &Arc<Node>,
+    app_id: &str,
+    group: &calimero_log::Group<AppMachine>,
+    place: EventPlace,
+) -> impl Stream<Item = (bool, Vec<EventRecord>)> {
+    let (node, app, group) = (Arc::clone(node), app_id.to_owned(), group.id());
+    let EventPlace {
+        from,
+        next,
+        ring,
+        other_log,
+    } = place;
+    futures_util::stream::unfold(
+        (ring, next, other_log),
+        move |(mut ring, mut next, reset)| {
+            let (node, app) = (Arc::clone(&node), app.clone());
+            async move {
+                if reset {
+                    return Some(((true, Vec::new()), (ring, next, false)));
+                }
+                loop {
+                    if next >= *ring.borrow_and_update() {
+                        ring.changed().await.ok()?;
+                        continue;
+                    }
+                    let unsent = {
+                        let g = node.hosted_even_empty(&app).filter(|g| g.id() == group)?;
+                        g.read_local(|m, _| m.events_since(from, next, MAX_EVENT_BATCH))
+                    };
+                    next = unsent.next;
+                    if unsent.missing || !unsent.events.is_empty() {
+                        return Some(((unsent.missing, unsent.events), (ring, next, false)));
+                    }
+                }
+            }
+        },
+    )
 }
 
 /// How a refusal names the release an app would run: `{package}@{version}`,
@@ -2715,7 +2817,12 @@ async fn org_consent(
 /// The single source of a logged command's time: this node's clock (tests move it with
 /// `Node::advance_clock`), stamped once and replicated with the command.
 pub(crate) fn command_time(node: &Node) -> u64 {
-    node.app_clock().now_ms() / 1000
+    command_time_ms(node) / 1000
+}
+
+/// [`command_time`] in milliseconds, for a command that is compared with such times.
+pub(crate) fn command_time_ms(node: &Node) -> u64 {
+    node.app_clock().now_ms()
 }
 
 // ---------------------------------------------------------------- internal (peers)
@@ -2725,9 +2832,18 @@ pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     bool::from(subtle::ConstantTimeEq::ct_eq(a, b))
 }
 
-/// How many cluster-key requests one node judges at once (each verifies a
+/// How many nodes that ask for the cluster key one node attests at once (each verifies a
 /// quote, which in TDX mode fetches a release); past it, `429`.
 pub const MAX_CONCURRENT_KEY_RELEASES: usize = 4;
+
+/// How many cluster-key requests one node holds at once, most of them waiting for a system leader's
+/// answer (`KEY_ROUNDS_WAIT`) in a round they share; past it, `429`.
+pub const MAX_HELD_KEY_REQUESTS: usize = 64;
+
+/// How long a node asked for the cluster key goes on asking for a system leader: one request that is
+/// lost and an election, well under the 30 s the asker waits.
+pub(crate) const KEY_ROUNDS_WAIT: Duration =
+    crate::node::FORWARD_TIMEOUT.saturating_add(calimero_log::ELECTION_WAIT);
 
 /// How often, at most, `internal_raft` warns that it accepted a Raft message
 /// without an addressee: a peer on an earlier release sends one per heartbeat.
@@ -2822,19 +2938,29 @@ fn grants_admit(
     if !tuned!(node, GRANTS_INSIDE, true) {
         return false;
     }
-    let Some(app) = node.authoritative_app(&app.app_id) else {
-        return false;
-    };
-    let org = node.org_of(&app.org);
-    let account_reaches = match (account, org.as_ref()) {
+    let app = node.authoritative_app(&app.app_id);
+    app.is_some_and(|app| {
+        let org = node.org_of(&app.org);
+        admitted_by(node, (&app, org.as_ref()), account, site)
+    })
+}
+
+/// [`grants_admit`] on the records of an app and its organization the latter's own group holds.
+fn admitted_by(
+    node: &Node,
+    (app, org): (&crate::types::AppRecord, Option<&crate::types::Org>),
+    account: Option<&str>,
+    site: Option<&crate::origins::SiteSession>,
+) -> bool {
+    let account_reaches = match (account, org) {
         (Some(a), Some(o)) if o.role(a).is_none() && !app.access.anyone() => {
-            let holder = guest_holder_of(node, &app);
+            let holder = guest_holder_of(node, app);
             (o.personal && app.access.names(a))
                 || (holder.access.names(a) && node.sys(|s| s.guests_allowed(&holder, Some(o))))
         }
-        _ => node.sys(|s| s.may_reach(&app, account, org.as_ref())),
+        _ => node.sys(|s| s.may_reach(app, account, org)),
     };
-    account_reaches || site.is_some_and(|x| node.sys(|s| s.site_reaches(&app, x)))
+    account_reaches || site.is_some_and(|x| node.sys(|s| s.site_reaches(app, x)))
 }
 
 /// Whether a caller is inside `app` for bytes egress: whoever may handle its files
@@ -2850,13 +2976,27 @@ fn inside_app(
 
 /// Whether `account` may manage `app`'s data (its owner, of an organization's
 /// app while a member of it, or an admin of its organization): delete its
-/// blobs ([`crate::system::SystemState::manages_app`]). Judged on the record as applied
-/// now ([`fresh_record`]), not the one in hand.
+/// blobs ([`crate::system::SystemState::manages_app`]). Judged on the app's and the
+/// organization's own records ([`Node::authoritative_app`]), not root's mirror of them.
 fn manages_app(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
-    let org = node.org_of(&app.org);
-    account.is_some_and(|a| {
-        node.sys(|s| fresh_record(s, app).is_some_and(|app| s.manages_app(app, a, org.as_ref())))
-    })
+    account.is_some_and(|a| manages_each(node, std::slice::from_ref(app), a) == [true])
+}
+
+/// [`manages_app`] of each of `apps`, their organizations read once each.
+pub(crate) fn manages_each(
+    node: &Node,
+    apps: &[crate::types::AppRecord],
+    account: &str,
+) -> Vec<bool> {
+    let mut orgs = HashMap::new();
+    let manages = |app: &crate::types::AppRecord| {
+        let Some(app) = node.authoritative_app(&app.app_id) else {
+            return false;
+        };
+        let org = (orgs.entry(app.org.clone())).or_insert_with(|| node.org_of(&app.org));
+        node.sys(|s| s.manages_app(&app, account, org.as_ref()))
+    };
+    apps.iter().map(manages).collect()
 }
 
 // ---------------------------------------------------------------- ops (mdma)
@@ -2914,7 +3054,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
             s.packages.bundles.values().map(|b| b.size).sum::<u64>(),
         )
     });
-    let system = node.system.status();
+    let system = node.system_status();
     let hosted: Vec<(String, calimero_log::Status)> = node
         .sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>())
         .into_iter()
@@ -2960,10 +3100,60 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "App groups this node leads.",
         hosted.iter().filter(|(_, s)| s.is_leader).count() as u64,
     );
+    let (open, waiting) = (node.open_differences(), node.unreported_differences());
+    let differing: std::collections::BTreeSet<_> = open.keys().chain(waiting.keys()).collect();
+    gauge(
+        "calimero_apps_differing",
+        "App groups, also ones their app left, whose replicas' states differed and that wait for the operator's decision, though the replicas agree again; the same on every node.",
+        differing.len() as u64,
+    );
+    gauge(
+        "calimero_differences_full",
+        "Those of `calimero_apps_differing` that differed more often than their record shows: only a decision that no replica was right closes one.",
+        open.values().chain(waiting.values()).filter(|r| r.full).count() as u64,
+    );
+    let now = crate::types::now_ms();
+    let not_compared = node.apps_not_compared();
+    gauge(
+        "calimero_apps_not_compared",
+        "Apps this node leads whose state it could not compare with every other voter's for over an hour, so nobody can say whether they differ (0 below the cluster version that records differences).",
+        not_compared.iter().filter(|n| n.is_long(now)).count() as u64,
+    );
     gauge(
         "calimero_segments_missing",
         "File segments the apps hosted here list that this node did not hold at its last completed repair pass (not updated when a pass ends early).",
         node.segments_missing.load(Ordering::Relaxed),
+    );
+    let (waiting, held, lost) = node.backup_files.counts();
+    if let Some(waiting) = waiting {
+        gauge(
+            "calimero_backup_segments_waiting",
+            "File segments backups in the backup directory list that are not copied there yet.",
+            waiting,
+        );
+    }
+    gauge(
+        "calimero_backup_segments_held",
+        "File segments no app lists any more that this node keeps only until a backup copied them, at its last sweep.",
+        held,
+    );
+    if let Some(checked) = node.backups_checked() {
+        let (groups, good) = checked.counts();
+        gauge(
+            "calimero_backup_groups_not_good",
+            "Groups this node backs up whose newest backup is not good, at its last backup pass (GET /ops/status says why).",
+            (groups - good) as u64,
+        );
+        gauge(
+            "calimero_backup_pieces_on",
+            "1 while this node backs its apps up as their log entries, 0 while as whole states.",
+            u64::from(node.backs_apps_up_in_pieces()),
+        );
+    }
+    gauge(
+        "calimero_backup_pieces_stopped",
+        "1 while the apps' log entries are backed up no more: the backup directory's disk is nearly full.",
+        u64::from(node.pieces_stopped()),
     );
     gauge(
         "calimero_event_streams",
@@ -2989,6 +3179,31 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "calimero_system_learners",
         "System group learners.",
         system.learners.len() as u64,
+    );
+    let (allowed, on, blockers) = node.read_lease_state();
+    gauge(
+        "calimero_read_lease_allowed",
+        "App groups only: 0 when the operator switched their read lease off (--app-read-lease off), 1 otherwise.",
+        u64::from(allowed),
+    );
+    gauge(
+        "calimero_read_lease_on",
+        "App groups only: 1 while this node lets the app groups it leads serve strong reads from a lease, without a round to the followers.",
+        u64::from(on),
+    );
+    let _r = writeln!(
+        out,
+        "# HELP calimero_read_lease_blocked Always 1: a node that can vote in an app group and keeps this node's automatic read lease off, by why (other_clock_source: it answered with a clock source other than tsc; no_answer: it gave no answer that counts).\n# TYPE calimero_read_lease_blocked gauge"
+    );
+    for (peer, reason) in &blockers {
+        let _r = writeln!(
+            out,
+            "calimero_read_lease_blocked{{peer=\"{peer}\",reason=\"{reason}\"}} 1"
+        );
+    }
+    let _r = writeln!(
+        out,
+        "# HELP calimero_backup_segments_lost_total File segments of deleted files that were gone before a backup listing them had them: that backup does not restore whole.\n# TYPE calimero_backup_segments_lost_total counter\ncalimero_backup_segments_lost_total {lost}"
     );
     let _r = writeln!(
         out,
@@ -3074,16 +3289,25 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
             s.group, s.applied
         );
     }
+    let _r = writeln!(
+        out,
+        "# HELP calimero_removed_node_still_member On the system group's leader: a node removed from the fleet that is still in the system group, or a voter of a tenant or session group; present only until it is in none. The log says why it waits.\n# TYPE calimero_removed_node_still_member gauge"
+    );
+    for id in node.uncommitted_removals() {
+        let _r = writeln!(out, "calimero_removed_node_still_member{{node=\"{id}\"}} 1");
+    }
     // Raft per group (the system group as `system`), disk, then requests.
     let mut samples = vec![crate::metrics::raft_sample(
         "system".to_owned(),
         &node.system,
+        &system,
     )];
     for app in node.sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>()) {
         if let Some(g) = node.hosted_even_empty(&app) {
             samples.push(crate::metrics::raft_sample(
-                g.status().group.to_string(),
+                g.id().to_string(),
                 &g,
+                &g.status(),
             ));
         }
     }
@@ -3245,7 +3469,7 @@ async fn scope_report(
             };
             in_scope
                 && (s.may_reach(a, Some(account), org_recs.get(&a.org))
-                    || s.may_upgrade(a, account))
+                    || s.approves_upgrades_at(org_recs.get(&a.org), account))
                 && bound.is_none_or(|pkg| {
                     report::release_of_app(s, a, Reader::Account(account))
                         .is_some_and(|r| r.package == pkg)
@@ -3317,8 +3541,7 @@ pub(crate) enum AppScope {
 
 /// `409`: a write that only this release, or a newer one, understands, refused while
 /// a registered node runs an older release or could not be attested
-/// (`Node::nodes_behind_release`). Today: a non-zero `maxFuelPerDeveloperPerDay`. One
-/// code for every such gate, so the version gate on new entry shapes can share it.
+/// (`Node::require_current_release`, whose callers are what it refuses).
 pub const UPGRADE_PENDING: &str = "UPGRADE_PENDING";
 
 /// `409`: a command (or a field of one) that a node of the cluster does not
@@ -3367,6 +3590,12 @@ pub(crate) fn owner_holds(
 struct OperatorProofBody {
     nonce: String,
     signature: String,
+}
+
+/// The future `make` makes, on the heap and never in its caller's frame: in a debug build a match
+/// that awaits many futures has a frame with room for every one of them.
+pub(crate) fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+    Box::pin(make())
 }
 
 /// `421 NOT_LEADER`: send it to the group's leader at `leader_url`, node `leader` where it
@@ -3540,6 +3769,10 @@ pub fn router(node: Arc<Node>) -> Router {
         )
         .route("/ops/served-origins", get(origins::ops_served))
         .route("/ops/nodes/{id}/receipt-key", get(account_proof::ops_receipt_key))
+        .route(
+            "/ops/apps/{app}/build",
+            get(builds::ops_build_status).post(builds::ops_build),
+        )
         .route("/ops/apps/{app}/restore", post(restore::ops_restore))
         .route("/ops/recover", post(restore::ops_recover))
         .route("/recover/holder", post(restore::recover_holder))
@@ -3731,9 +3964,7 @@ async fn known_caller(
         operator(&node, req.headers())
     } else if path.starts_with("/internal/") && path != CLUSTER_KEY_ROUTE {
         let key = req.extensions().get::<calimero_sealed::PeerKey>().copied();
-        peer(&node, req.headers(), key.map(Extension))
-            .await
-            .map(drop)
+        internal::known_peer(&node, path, req.headers(), key.map(Extension)).await
     } else {
         Ok(())
     };
@@ -3812,11 +4043,7 @@ async fn admit(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let path = req.uri().path();
-    let exempt = path.starts_with("/internal")
-        || path.starts_with("/ops")
-        || path == "/health"
-        || path == "/attestation";
+    let clients = is_a_clients(req.uri().path());
     if let Some(refusal) = crate::connections::turned_away(&req) {
         return refusal;
     }
@@ -3827,7 +4054,7 @@ async fn admit(
             reserved.proven();
         }
     }
-    let Some(limit) = node.inflight.as_ref().filter(|_| !exempt) else {
+    let Some(limit) = node.inflight.as_ref().filter(|_| clients) else {
         return next.run(req).await;
     };
     let Ok(_permit) = Arc::clone(limit).try_acquire_owned() else {
@@ -3838,6 +4065,14 @@ async fn admit(
         .into_response();
     };
     next.run(req).await
+}
+
+/// Whether `path` is a client's: not the cluster's own, the operator's, health or attestation.
+fn is_a_clients(path: &str) -> bool {
+    !(path.starts_with("/internal")
+        || path.starts_with("/ops")
+        || path == "/health"
+        || path == "/attestation")
 }
 
 /// A new id people type as an argument (accounts, apps, organizations, teams,

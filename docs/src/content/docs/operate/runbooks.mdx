@@ -37,7 +37,7 @@ learner of the system group once it is registered.
    Registering a node is an operator decision: the node answers `428
    OPERATOR_SIGNATURE_REQUIRED` and meroctl signs it with the operator key, as
    it does for `ops remove-node`, `ops move` and `ops set-quotas`. Only the
-   nodes in the first leader's `--peers` are registered without it, at genesis.
+   nodes in the founder's `--peers` are registered without it, at genesis.
 
 3. The system leader adds it as a learner; the log shows `a registered node
    joined the system group`. `meroctl ops status` lists it under the system
@@ -96,13 +96,43 @@ and grow:
    ops move APP --replicas ...` with a set that leaves it out (run against the
    app's leader). The node refuses to be removed while an app keeps a replica on it.
 
+   Add a replacement first when fewer than three nodes would be left: the system group and each
+   tenant and session group keep three voters only while three nodes can vote.
+
 2. Remove it, against the system leader (another node answers `421 NOT_LEADER`
    with `details.leaderUrl`): `meroctl --ops-token T --operator-key-file F ops remove-node ID`
    (`DELETE /ops/nodes/{id}`). It leaves the directory and the system group; a
    registered learner takes its vote while fewer than 3 voters are left.
+   If the request ends after the node left the directory and before it left the system group, send
+   it again: it goes on from there. The leader also finishes such a removal on its own.
+   A `503` that says the node cannot leave the system group yet changed nothing, and nothing goes
+   on by itself: it names the voters that do not answer, or the learner that would take the vote
+   and is behind. Bring those back, or remove that learner first, then send the request again.
+   Remove several nodes one after the other: while one removed earlier still votes in the system
+   group, the next voter is refused with `503`, which names that node. A node without a vote (a
+   learner) can go at any time.
+   When the `503` goes on naming the same tenant or session groups, see whether it also names nodes
+   that do not answer: a vote that moves to one of them waits until that node answers, or is
+   removed. A node is named when it did not answer the system leader within a short wait, so check
+   that it is really down. Then start it again, or remove it the same way, and send the request
+   again. When the removals of the two nodes wait for each other, start the silent one.
+   When it names no such node, restart the node being removed.
 
-3. Stop the process and retire its data disk. Only a signed `ops add-node`
+3. Go on once the request answered `200`: the system group's committed membership then
+   names the node no more, and no tenant or session group votes on it. After any other answer, or none, the node may still count in the
+   group's majority: do not stop it yet, and send the request again to the leader there is
+   now. Sent again after the node left, it answers `200`.
+   While the `200` does not come, keep the node running, and see that every other voter, and the
+   learner that takes the vote, runs and is reached by the others and by the node being removed:
+   the change needs a majority of the voters without the node too. If the others run and reach
+   each other, and the link from the node being removed to one of them cannot be restored, restart
+   the node being removed, so that the others can elect. Then send the request to the new leader.
+   While the node is still in a group, the leader's `calimero_removed_node_still_member`
+   names it, and its log usually says what the removal waits for.
+
+4. Stop the process and retire its data disk. Only a signed `ops add-node`
    brings it back.
+   A machine with an empty disk always gets a new id, also while a removal is unfinished.
 
 </Steps>
 
@@ -124,30 +154,100 @@ and grow:
 
 3. The leader hands the new nodes the app's bundle and blobs, adds them as
    learners, waits, switches the voters to the new set, and records it. The
-   answer is the group's new status.
+   answer is the group's new status. A large app takes minutes: meroctl may stop
+   waiting while the move goes on.
+
+4. Check that it ended: `meroctl ops placement` shows the app on the nodes you named, without `moving`.
+   If it names others, a restore or an undo took the move's place: send the move again.
+   While it shows `moving: true`, send the same move again: `409
+   MOVE_IN_PROGRESS` means it still runs; otherwise it was cut short, and this
+   finishes it. An unfinished move does not go on by itself.
+   After any `503` or lost answer send it again too, also when `moving` is absent.
+   Then compare the app's `replicas` in `ops placement` with the nodes you named: while they differ, the move is not recorded.
+   They can differ after the app went to another organization during the move, and the app can be unreachable until the move is sent again; any node takes it.
+   Name the nodes the app went to: a move onto others is refused `409 APP_ELSEWHERE` with the ids of the nodes the app is on. Waiting does not change that answer.
+   Where it answers `503` again, send it to a voter of the organization's group: `GET /ops/groups` on any node that holds the group lists its voters.
+   While the app is being restored the move is left to the group's leader; where that one cannot take it, send the restore again, naming the same backup (`--backup <name>`).
+   If it is refused as used already (the app came back to an organization it had left), sign it anew.
+
+5. If it runs for hours, a new node takes entries more slowly than the app writes
+   them. Stop `merod` on that node: the move ends `503` after 120 s, with the
+   voters unchanged. Then send a move onto other nodes.
 
 </Steps>
 
-Refusals: `TOO_FEW` (fewer than `min(3, nodes in the cluster)` replicas),
+Refusals: `TOO_FEW` (fewer than `min(3, nodes in the cluster)` replicas, unless a majority of the app's group confirms that exactly those nodes vote in it now and the app is not being restored),
 `DUPLICATE_REPLICA`, `UNKNOWN_NODE` (an id not registered), `403` naming a node
 whose release the app's owner has not approved, `NOT_HOSTED` when the node
 asked does not hold the app, or `409 MOVE_IN_PROGRESS` while another move of
-the app runs (retry once it answers). Repeating a move is safe: a move to the
+the app runs (retry once it answers). `409 APP_ELSEWHERE` and `409
+APP_GROUP_SPLIT` say where the app is, and sending the same move again answers
+the same. Repeating a move is safe: a move to the
 set the app already has answers `unchanged: true`.
+
+### `409 APP_GROUP_SPLIT`
+
+Two groups run under the app's id, each led by its own majority; the answer names each leader and the nodes in its group.
+Move nothing, restore nothing and keep every node's data directory: one of the groups holds the app's data, and a move sent to the other could end it.
+The nodes keep their copies by themselves.
+Collect `meroctl ops status` from each leader the answer names and the newest backup of the app, and report it: which group holds the data is decided by hand.
+
+### Remove a copy left behind
+
+A node that was away while an app moved to nodes it never knew keeps its old copy.
+It warns once a minute: `a copy of an app's group stays`, with the group, its present members and the nodes the copy knows.
+
+<Steps>
+
+1. Send the app's last move again, onto the nodes the app is on.
+   Go on only if it answers `unchanged: true`: the group's leader was confirmed then.
+   On `409 APP_GROUP_SPLIT` stop here.
+   If the app is on fewer than three nodes, stop and report it.
+
+2. Compare the nodes the copy knows with those the app was on before.
+   If the app was never on them, the copy is of another group: handle it as `409 APP_GROUP_SPLIT`.
+
+3. Make sure that the copy is not the app's data: a group that lost its leader leaves the same warning and the same answers so far.
+   Run `meroctl ops status` against the node with the copy, and find the app's entry under `items`: `status.group` is the group, `status.voters` the voters the copy knows.
+   Learners do not count, as they never held a vote. If the entry shows no voters, stop.
+   Then run it against each of the other voters, twice, at least five minutes apart: a node that has just started may not list a copy it holds yet.
+   Such a node passes only if it ran the whole time and both answers no longer list the group, or list it with its present members.
+   One that lists it with other members, or with none, still holds an old copy.
+   One that cannot be asked, logs `could not start a kept app group`, or got an empty data directory since, does not pass either.
+   Go on only if those that pass are a majority of all the voters the copy knows, the node with the copy counted among the voters but never as one that passes.
+   Of three voters both others must pass; of two or fewer no majority is possible.
+   Without that majority stop, and handle it as `409 APP_GROUP_SPLIT`.
+
+4. Run `meroctl ops backup` on the app's leader, or confirm that the app has a recent backup, and keep the older ones.
+
+5. Move the app so that the node is among its replicas, in the place of one of them, and wait until the move ended.
+   The app may elect a new leader once meanwhile; send a move that ends with an error again.
+
+6. Move it back. The node now knows the group's members, and deletes its copy.
+
+</Steps>
+
+Do this for one node at a time, with every step again for each.
+
+Never delete the node's data directory for this: it holds the node's copies of other apps too.
 
 ## Back up app state
 
-With `--backup-dir` set, every node writes, every 60 seconds, a snapshot of
+Set `--backup-dir` on every node: a group is backed up by the node that leads it, so one led by
+a node without it is not backed up. Each node then writes, every 60 seconds, a snapshot of
 each app group it leads that has moved since its last one:
 `{backup-dir}/{app-id}/{index:020}.{group}.{snapshot-id}.snap`, with its
-manifest beside it (`….snap.manifest`). The system group's leader writes the
+manifest beside it (`….snap.manifest`). Each organization's group is written the same
+way by the node that leads it, under `tenant-{org}/`. The system group's leader writes the
 system group's the same way, under `{backup-dir}/system/` (accounts and
 passkeys, organizations and teams, packages, the app directory, governance,
 the operator key), with the code the directory names (`code/{hash}`, sealed).
 Every node also keeps the cluster key K_c wrapped under its own release's
 storage key, once per release (`cluster-key/{release}`). Force a backup now on
-a node with `meroctl ops backup` (it answers `{ written }`); `meroctl ops
+a node with `meroctl ops backup` (it answers `{ written, filesWaiting }`); `meroctl ops
 backup --all` backs up every group the node holds, leader or not.
+Either answers once the states are written. `filesWaiting` is how many pieces of apps'
+files the node's backups still lack: its own pass, once a minute, copies them. Ask again until it is 0.
 
 - Snapshots are the Raft snapshot files as written, sealed frame by frame under
   the cluster key K_c. The manifest names the app, group, log index, the
@@ -156,11 +256,120 @@ backup --all` backs up every group the node holds, leader or not.
   app and the file name. Only a node holding this cluster's K_c, on any
   release, opens either.
 - Only leaders write, so collect `--backup-dir` from every node into one
-  place; the newest file per app (and under `system/`) is the newest backup.
+  place. While a cluster is being upgraded to the first release whose organizations are backed
+  up by their own leaders, the system group's leader still backs up those it holds. Never mix in backups from before the cluster was last founded again:
+  its log indexes start over, and which file is the newest is then not clear
+  ([Found a cluster again](#found-a-cluster-again-from-its-backups)).
+  Each restore moves an app to a new group, whose log starts over too: the second number in a
+  file's name is its group, and indexes compare only within one.
   Copy the manifest with its file: a backup without one is taken only as a
   pre-manifest backup (below). Keep `cluster-key/` and `code/` with them:
   without a kept cluster key no new node can open any of it.
+- Check them with `meroctl ops status` on every node: `backups.keyCopy.good`
+  says the cluster key's copy for that node's release opens, and
+  `backups.good` equals `backups.groups` when the last pass backed up every group
+  it covered and those backups open ([what it checks](/protocol/operator/#backups)).
+  `groups: 0` means nothing was checked: the node leads no group. A group that is
+  not good says why in its `backup.reason`, in `ops status` for an app and in `ops
+  groups` for the rest: `failed` (the disk is full, say), `stopped` or `behind` ask
+  for a look at the node's log (`behind` is also a group whose leader did not answer,
+  as on the survivors of a lost majority), `unreadable` for another look after the
+  next two passes (the node writes its own last backup again; a file that stays
+  damaged is one it does not replace: move it away, unless `ops backup` fails and names
+  the group: then its snapshot does not open either, and it needs a newer one, which the
+  node takes as the group goes on writing; the app's `segments/.waiting`, which the log
+  line `does not read` names, is also moved away), and
+  `unclear` for moving older backups away. `files` means some bytes of the app's
+  files are not in the directory yet: a pass copies them for 20 seconds at most and
+  rests between them, so an app with many takes several passes, and 100 GiB
+  about four hours at 130 MB a second, twice as long on a disk half as fast. The metric
+  `calimero_backup_segments_waiting` counts what is still to be copied, for older
+  backups too. One that does not fall has one of three causes, while state backups go on:
+  less than 15 % of the directory's disk is free (log line `the backup directory's disk is low`);
+  the directory takes no files (log line `the bytes of an app's files were not backed up`, with the app);
+  or no replica gives bytes this node lacks (no log line: look at the other replicas' `/health` and `calimero_segments_missing`).
+  The metric is absent without `--backup-dir`, and after a start until the node read what waits.
+  It is absent too while a `segments/.waiting` does not read: backups and copying go on, but the node deletes no file bytes until it reads or is moved away.
+  The node keeps
+  the bytes of a deleted file for a backup that waits for them, for 7 days at most and
+  only while 15 % of its data disk is free; after that
+  `calimero_backup_segments_lost_total` rises, and a restore of a backup that lists them is refused and names the nearest
+  complete one. It reads the node's own directory, not
+  where you copied it, and does not read again the file contents in `segments/` or
+  the code in `code/` it wrote before. It tells of the last pass only: after `ops backup
+  --all` on a survivor, ask again until it answers `filesWaiting: 0`, and read that command's answer, or the status within a minute, before the
+  next pass, which covers only the groups the node leads, replaces it. A key copy that
+  is not good is never overwritten: move `cluster-key/{release}` away and the
+  next backup writes a new one.
+- An app's directory holds the bytes of its files too, sealed, in `segments/`: copy
+  it with the backups, and delete from a copy only what the node's own directory no
+  longer holds. The node drops a segment once no backup left in its directory may
+  need it, so delete old backups (`.snap` and `.manifest`) and leave `segments/` to it.
+- Without an uploader the node deletes no backup, however old. Each one of an app that changed is one more
+  whole copy of its state, so the directory grows for as long as anything is written. Delete old
+  backups by age, never the newest of an app, and watch the free space of the directory's disk:
+  the node has no metric for the directory's size.
+- Where an uploader copies the directory and `--backup-upload-state` names its state file, the node
+  drops such a segment only once that file says it is uploaded, and deletes old backups by itself:
+  those uploaded and written before the newest complete one
+  ([the rule](/protocol/operator/#backups)). So look for an older backup where the uploader
+  put it, not on the node. When its `parts.at` stands still, `keptBefore` does
+  too: what was written since stays, and the directory grows. After 7 days no segment is deleted
+  at all, and the log says `counts no file bytes as uploaded` with `kind="tooOld"`. Backups go on, and
+  copying does until the disk is low. Look at the file with `jq .parts`, and get the
+  uploader going again; the next passes then clean up. If you stop using an uploader for good, start the
+  node without `--backup-upload-state`: it then drops a segment as soon as no backup may need it, and
+  deletes no backup.
 - Copy them off the machine; the directory stands in for object storage.
+  A file whose name starts with `.` or ends in `.tmp` is unfinished or the node's own
+  note: skip it. Every other file is complete and sealed once it is there, and the node
+  does not change it afterwards. A manifest appears just before its snapshot and is
+  final once that is there: copy a manifest only then, and the two together.
+
+### Packs of entries
+
+With `--backup-upload-state` and `--backup-upload-url` a node writes each app's log entries every
+minute instead of its state ([Pieces](/protocol/operator/#pieces)). `backup.reason` of an app in `ops
+status` then says what is wrong, beside the reasons above:
+
+- `failed`: the app could not be read, or no pack could be written three times in a row (log line `no
+  pack of the apps' entries could be written`). Look for a full or read-only disk. The entries wait in
+  the log and go into the next pack.
+- `gap`: the node has no full copy that the app's packs go on from. It has just begun to write for the
+  app, or entries left the log before they were in a pack, or the copy went from the directory.
+  The node writes one at once (10 minutes after one went), and minutes from then on can be built from its files; those in the gap cannot.
+  A new app, a restored one and one with a new leader say so for a minute or two.
+  Where it stays, look for `a full copy was not written` in the log.
+- `differs`: the replicas have different states ([A replica's state differs](#a-replicas-state-differs)).
+- `notProven`: for 10 minutes no majority of the app's voters confirmed a state, or this node could not
+  catch up with the system group. Or for two minutes no majority said where the app's log ends, and
+  its newest minutes cannot be built. Look for voters that are down or far behind.
+- `lowDisk`: less than 15 % of the backup directory's disk is free, and no entries are written for any
+  app (`calimero_backup_pieces_stopped` is 1), or a full copy that is due would leave less than 5 %.
+  See that the program that takes the files away runs, or make room. Until then an app's
+  minutes can be built only up to about two after its last pack or full copy. If the log was cut meanwhile, a `gap` follows.
+
+`backups.pieces` of `ops status` (and the metric `calimero_backup_pieces_on`) says whether the node writes
+packs. One that still writes whole states takes far more storage.
+`backups.piecesFault` says why it does, and the log warns once (`apps are backed up as whole states`):
+
+- `noUploader`: one of the two settings is missing.
+- `otherUrl`: the state file's `url` is not `--backup-upload-url` to the letter. The setting is the address
+  the program gets its upload links from, not the bucket's.
+- `uploaderSilent`: the state file does not read, is not of format 1, or its `answeredAt` is older than 7
+  days or in the future.
+- `clusterVersion`: a node of the cluster runs an older release.
+
+A node that has begun with packs goes on with them whatever `piecesFault` says, and warns once too (`the
+packs of the apps' entries are not known to be taken away`).
+
+Once the state file's `answeredAt` is more than an hour old, or `piecesFault` names the program, the node
+begins no full copy until the program is answered again, except for an app that has none its packs go on from.
+Packs are written down to 15 % of free disk, so nothing is lost before that, but a restore replays more.
+
+The node looks every minute whether each app's newest full copy is there in its full size, and writes
+another when it is not. Damage that keeps the size shows only when the copy is read: a build or a
+restore refuses the copy, and the next one is written when it is due.
 
 ### Schedule, RPO and RTO
 
@@ -170,7 +379,7 @@ backup --all` backs up every group the node holds, leader or not.
   and memberships made after the system backup are lost when a cluster is
   founded again. Copy `--backup-dir` off every node at least as often as
   you can afford to lose; keep several generations per app (the files are
-  named by index, so a plain sync keeps them all) and prune by age.
+  named by index, so a sync that deletes nothing at its target keeps them all) and prune by age.
 - **RTO** (how long a restore takes) is about the time to read the backup
   once on the seed and stream it once to each other replica: seconds for
   megabytes, minutes for gigabytes. The app answers `409 APP_RESTORING`
@@ -179,8 +388,9 @@ backup --all` backs up every group the node holds, leader or not.
   downgraded, and a bad release is otherwise only fixed forward), take a
   backup by hand: `meroctl ops backup` on the app's leader.
 - Test a restore regularly, on a development cluster or on a scratch app.
-- Before a release upgrade, check that `cluster-key/` holds a copy for the new
-  release (a node of it writes one once it joined): a cluster can be founded
+- During a release upgrade, before the last node of the old release goes, check
+  that `cluster-key/` holds a copy for the new release that opens (a node of it
+  writes one once it joined, and reports it as `backups.keyCopy`): a cluster can be founded
   again only on a release that kept one and whose mero-kms still serves.
 
 ## Restore an app
@@ -190,12 +400,18 @@ the app wrote after the backup is gone, and it runs the bundle the backup's
 state ran (an upgrade made since is undone with it). Use it for an app whose
 state a bad release or a bad write corrupted, or one whose replicas were lost.
 
+A restore waits for every node the app's record names.
+If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end it](#move-an-apps-replicas) first, or move the app onto running nodes while it still has a leader.
+
 <Steps>
 
 1. Pick the backup: `{backup-dir}/{app}/{name}` and its `.manifest`, the
    newest one before the damage. Put both into the `--backup-dir` of a node
    that holds app replicas, under `{backup-dir}/{app}/` (the node that wrote
-   it already has them). That node will seed the restore and become the
+   it already has them, unless it deleted them as [uploaded](#back-up-app-state): bring them
+   back, and restore soon, as they may go again once they are uploaded again). For an app with files, put the files of `segments/` under
+   `{backup-dir}/{app}/segments/` too, without those whose names start with a dot: they are
+   the notes of the node that wrote them. That node will seed the restore and become the
    app's first replica.
 
 2. Restore, against that node:
@@ -204,7 +420,20 @@ state a bad release or a bad write corrupted, or one whose replicas were lost.
    meroctl --operator-key-file operator.key ops restore <app> [--backup <name>]
    ```
 
-   Without `--backup` the node takes its newest backup of the app. A restore
+   Without `--backup` the node takes its newest backup of the app's present group:
+   the one at the highest log index. It refuses (`400 BAD_BACKUP`, with the file)
+   where that one has no manifest that opens, or another was written later: name one
+   then. Right after a restore, or an undo that moved the app, the present group has none yet (`404
+   BACKUP_NOT_FOUND`): name one of an earlier group.
+
+   While an earlier restore of the app is not done, it takes the backup that restore
+   took, and answers `409` on a node that does not hold it.
+   While the app waits for its backup after the cluster was founded again, or an earlier
+   restore from a recovery file is not done, it takes the newest of the group backed up last.
+   Name the backup when the cluster was founded again into its old backup directory.
+   A backup of the group a restore is filling is never taken.
+
+   The answer names the backup taken. A restore
    is an operator decision: the node answers `428 OPERATOR_SIGNATURE_REQUIRED`
    over `<app> / __restore_app / { backup, sha256 }` and meroctl signs it.
 
@@ -214,19 +443,40 @@ state a bad release or a bad write corrupted, or one whose replicas were lost.
    release reads its format (`409 UNKNOWN_BACKUP_FORMAT`), a `merod` no newer
    than this node's wrote it (`409 BACKUP_FROM_NEWER_RELEASE`), the bundle its
    state runs is still installed (`409 BUNDLE_GONE`: install that release
-   again), and every node runs this release (`409 UPGRADE_PENDING`).
+   again), and every node runs this
+   release (`409 UPGRADE_PENDING`).
 
-4. The node puts every segment the backup's files list in its own store,
-   from the nodes hosting the app now, so any node that holds the backup can
+4. The node puts every segment the backup's files list in its own store, from
+   `segments/` beside the backup, else from the nodes hosting the app now, so any node that holds the backup can
    take the restore, a replica of the app or not (`409
-   RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is on no
-   node that serves it).
+   RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is in neither: the
+   answer names the nearest complete backup, if there is one. Where nodes gave no
+   usable answer, send the restore again. Bytes that are lost for good get that answer too
+   as long as a node that will not come back is still registered: remove that node, or
+   choose an older backup by name).
+   Then its data disk must have room for the restored state (`409 NO_DISK_SPACE`): nothing was logged or
+   changed, so free some and send the restore again, or restore on another node.
 
-5. The app moves to a new group: the node seeds it from the backup alone,
-   then adds the app's other replicas, which copy the restored state, and
+5. The node reads the app's present secret values, before the app moves and once
+   more after: the app keeps them. If the answer has `secretsAsOf`, the second read
+   failed: set again any secret changed around that time. A `503` may still apply
+   later. Where the app's group does not confirm them (its replicas
+   were lost, say), nothing is restored: `409 PRESENT_SECRETS_UNREACHABLE`. Bring its
+   replicas back, or add `--use-backup-secrets` to restore with the backup's values,
+   from [the cluster version](/protocol/upgrades/#the-cluster-version) of `presentSecrets`
+   on (`409 FEATURE_NOT_ACTIVE` below it;
+   [why](/protocol/secrets/#a-restore-keeps-the-present-values)).
+
+6. The app moves to a new group: the node seeds it from the backup, with those
+   secret values, then adds the app's other replicas, which copy the restored state, and
    makes them voters. The answer is `{ app, group, rows, backup: { name,
-   index, format, merod, release }, status }`. The old group is dropped on
-   every node. Calls and views answer `409 APP_RESTORING` until then.
+   index, format, merod, release }, status }`, with `useBackupSecrets: true` where you
+   chose that. The old group is dropped on every node. Calls and views answer `409 APP_RESTORING` until then.
+
+7. If the restore took the place of an unfinished move, the app is on the old
+   nodes and the new ones: check its nodes in `GET /ops/placement` and
+   [move it](#move-an-apps-replicas) onto the nodes it should be on (three by
+   default).
 
 </Steps>
 
@@ -234,23 +484,92 @@ If the restore stops half way (the seed restarts, a replica never catches
 up: `503`), the app stays in `APP_RESTORING` until the seed takes it up again,
 30 seconds after it stopped and every 30 seconds after that, while it leads
 the new group, from the backup the restore logged (its log warns `a restore
-that had stopped did not end`). Sending the same restore again also starts it
-over, in a newer group. One move or restore of an app runs at a
-time (`409 MOVE_IN_PROGRESS`).
+that had stopped did not end`).
+Sending the restore again also starts it over, in a newer group.
+On a node with an uploader, look first whether the backup is still in the directory: where the request
+timed out, a clean-up may have come before the restore was known here. Bring it back from the uploads.
+Without a name it takes the same backup again, on a node that holds it; name another
+(`--backup <name>`) to restore from that one.
+The state the app had before the restore is dropped on every node, also while the new group is not filled yet: keep the backup until the restore has ended.
+One move or restore of an app runs at a time (`409 MOVE_IN_PROGRESS`).
+If the restore waits for a node that does not come back,
+[move the app](#move-an-apps-replicas) onto running nodes, the seed among them:
+the restore then ends there.
+The move is accepted between two tries, once the seed holds the backup.
+Send one that is refused `409 MOVE_IN_PROGRESS` again until it is accepted: one try can take
+minutes, as it waits for each replica to catch up.
+A move cut short there (`moving` in `GET /ops/placement`) can hold the restore back until the
+move is sent again; sending the restore again ends that wait too, and the move with it.
+A restore that cannot finish, as when its file or the node that holds it is gone, ends only by another one: restore the app from a backup you name (`ops restore <app> --backup <name>`).
+The same ends an undo that cannot finish. To go on with the state the undo took back instead, name that kept state (`kept` in the undo's answer) on the node that holds it, within its week.
 
 **Versions.** A backup restores on the release that wrote it or any later
 one: a later release reads every earlier backup format and state, and
 refuses, by name, a format it has no reader for. A backup is never restored
 on an older release than the one that wrote it. A backup from before
 manifests (format 0, a lone `.snap` file) restores only into the group it
-was taken from, since nothing seals its file name: take a new backup once
-the cluster runs a release that writes manifests.
+was taken from, and only when you name it, since nothing seals its file name:
+take a new backup once the cluster runs a release that writes manifests. A
+cluster is never founded again from a backup without one.
+
+So a cluster that went back to an older release refuses the backups the newer one
+wrote (`409 BACKUP_FROM_NEWER_RELEASE`, which names that release). Either run
+the newer release again and restore there, or name a backup from before it:
+`ops restore <app> --backup NAME`. What the app wrote after that backup is lost.
 
 **Trust.** A backup is sealed under the cluster key K_c, so only a node of
 the same cluster opens it, whatever its release; the operator holding the
 files reads nothing in them. What the operator can do is choose which
 backup an app goes back to: a restore is a rollback of the app's data, which
 is why it needs the operator's signature, and why the log records it.
+
+### Restore the state of a minute
+
+Where the backup directory holds full copies of an app and packs of its log, an app goes back to a
+minute between two backups: a node builds that state, then restores it
+([The state of a minute](/protocol/operator/#the-state-of-a-minute)). The node that leads an app writes them
+once its uploader works ([Packs of entries](#packs-of-entries)). Without them a build answers
+`404 BACKUP_NOT_FOUND`, that there is nothing to build from: restore a snapshot there, as above.
+
+<Steps>
+
+1. Put the app's directory with `segments/`, and `pieces/`, into the `--backup-dir` of a node that holds
+   app replicas and has memory free for about twice the app's state. Leave out what in `segments/`
+   starts with a dot: those are the notes of the node that wrote them.
+
+2. Build it on that node. The app runs on meanwhile:
+
+   ```bash
+   meroctl ops build <app> --minute 2026-12-24T18:30:00Z
+   ```
+
+   First look at `asOf`: the state holds everything up to that second. At the end of the minute it is
+   the whole minute. Before that, what came after `asOf` may be missing, and where `asOf` is before the
+   minute begins, the state may hold nothing of the minute itself: the pack of that minute was not at
+   hand, or did not read (`unread`). `laterIndex` names an entry the app had by then and the state
+   lacks. Add the missing packs and build again, or take the state as it is. `meroctl` says the same in
+   words, and again when you restore the state.
+
+   `namedUntil` says up to when each node's packs tell of the app. Where that is long before
+   `newestMinute`, look for the later packs that name the app before you rely on `proven`.
+
+   `at` is when the last entry the state holds was applied. Where `holeAfter` is true, entries
+   after it are missing. Where a voter is not in `packsFrom`, its pack of that minute was not at hand,
+   and the minute may have gone on past the last entry: add that pack and build again. A refusal names the nearest minutes to be had.
+
+3. Restore it on the same node, within 24 hours:
+
+   ```bash
+   meroctl --operator-key-file operator.key ops restore <app> --built <name>
+   ```
+
+   A name that ends in `-unproven.snap` is of a state the replicas are not known to have agreed on, and
+   needs `--unproven` in both commands. If the restore stops half way, send it again with the same name.
+
+4. Take the full copies out of the directory again once the app is restored: while one lies there, the
+   node calls the app's backup `unreadable` and deletes no backup or segment of the app.
+
+</Steps>
 
 ## Found a cluster again from its backups
 
@@ -262,7 +581,19 @@ cluster (the cluster identity and every app's keys derive from K_c).
 <Steps>
 
 1. Collect the backups (every node's `--backup-dir`) into one directory:
-   `system/`, `cluster-key/`, `code/` and one directory per app.
+   `system/`, `session-*/`, `tenant-*/`, `cluster-key/`, `code/` and one directory
+   per app. Where nodes were lost, add what `ops backup --all` writes on the survivors.
+   Then copy what you want to found from into a fresh directory, `/backups` below: all of
+   `cluster-key/` and `code/`, and for the system and each session and tenant group one
+   `.snap` file, the newest you want, with its `.snap.manifest`. One file per group leaves
+   no doubt about which is taken, and
+   leaves out backups from before the cluster was last founded again. For each app take
+   several backups, all you have since then, and its whole `segments/` (the nodes' files of
+   one name are the same): the bytes of files follow the backup that lists them, so the
+   newest one may not be complete, least of all in a copy made while the nodes ran. Do not found from one
+   node's directory: it holds only the groups that node backed up, and an organization's file
+   there may be old or missing, which nothing refuses. That organization's pending invites and
+   used proofs are then as of that file; its members, teams and roles are in the system backup.
 
 2. Stop every node of the cluster backed up. A founder refuses to start while
    one still answers, as a node of this cluster, at an address the new
@@ -273,43 +604,118 @@ cluster (the cluster identity and every app's keys derive from K_c).
    cluster key and whose mero-kms still serves:
 
    ```bash
-   merod run --bootstrap --restore-from /backups --backup-dir /backups --peers 1=...,2=...,3=... ...
+   merod run --bootstrap --restore-from /backups --backup-dir /backups-new --peers 1=...,2=...,3=... ...
    ```
+
+   Give every node an empty `--backup-dir`. The new cluster's log indexes start again at
+   1, so beside the old files its own backups would not be clearly the newest: the founder
+   refuses the directory it is founded from, and a node backs up nothing into one that
+   holds a newer system backup than it writes.
+   With an uploader, give each new directory a new `--backup-upload-state` file too: the old one
+   says what is uploaded of the old directory, and the node would take it for the new one's file bytes.
+   The node deletes backups in its `--backup-dir` alone, never in `--restore-from`.
+   Keep `--restore-from` on the founder until every app is restored.
 
    It opens `cluster-key/{release}` with its storage key (`no cluster key in
    ... opens with this node's storage key` names the releases that kept one),
-   forms the system group alone, seeds it with the newest system backup and
-   loads the code. The fleet becomes `--peers`; replica nodes of the old fleet
+   forms the system group alone, seeds it with the newest backups of the system,
+   session and tenant groups and loads the code. While one of those is not good the
+   founder seeds nothing, logs `the cluster is not founded yet`
+   with a code (`BAD_BACKUP` where none is named here) and the file, and tries again:
+
+   - the backup at the highest index has no manifest, or does not open: copy it, or
+     its manifest, again, or move it away to accept the one before it;
+   - the backup written last is not the one at the highest log index (the log names
+     both, with their index and time): one is from before an earlier founding, or
+     from a node that was behind. After an earlier founding keep the one written
+     last; with a survivor's `ops backup --all`, or when the group's leadership moved between
+     nodes whose clocks differ, keep the one at the highest index. Move the other away.
+   - the newest backup was written by a newer release than the founder runs
+     (`BACKUP_FROM_NEWER_RELEASE`, which names that release): found on that release or a
+     newer one, or move the backup and its manifest away to accept the one before it. What
+     was written after that one is lost.
+
+   A group with no backup at all is only warned about: its sessions, or its pending
+   invites, do not come back, and a session ended since may be valid again. One line
+   sums up the organizations: how many there are, how many have no backup
+   (`without_backup`) and the age of the oldest one's (`oldest_backup_secs`). The
+   founder logs the `index` and `written_at` of every backup it used: check them.
+   The fleet becomes `--peers`; replica nodes of the old fleet
    that are not in it are removed, job nodes stay. Start the other `--peers`
-   as in [Add a node](#add-a-node), without `--bootstrap`: they get K_c from
-   the founder and join as learners, and the first two become voters.
+   as in [Add a node](#add-a-node), without `--bootstrap`, each on an empty data
+   directory too, as group ids start again: they get K_c from
+   the founder and join as learners once the restored state is in place, and the
+   first two become voters.
    Do not stop the founder before `system.voters` in `meroctl ops status` shows
    `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
    `voters` for every organization and session group, which get theirs later.
+   Use `--accept-rollback` only when the newest disks are lost: for a planned
+   founding, where mero-kms has seen the old node ids, give the nodes new ones.
 
 4. People sign in again with their passkeys, or refresh their sessions:
    refresh tokens come back with the system state; sessions the old nodes
-   signed answer `401` once.
+   signed answer `401` once. A sign-out made after the session backup used was
+   written (its `written_at` in the founder's log) is undone: ask the people it
+   concerns to sign in and sign out everywhere.
+   Found a cluster with every node on one release: finish an upgrade first.
 
 5. Every app waits for its own backup (`409 APP_RESTORING`, hosted nowhere).
-   Restore each one as in [Restore an app](#restore-an-app), on the founder or
-   any node holding its backup:
+   An app of an organization that a joint account owns cannot be restored, so it does not come back ([Under a joint owner](/protocol/identities/#under-a-joint-owner)).
+   Restore each other one as in [Restore an app](#restore-an-app), on the founder, which
+   finds its backup in `--restore-from`, or on any node holding it in its `--backup-dir`:
 
    ```bash
-   for app in $(ls /backups | grep -v -e system -e cluster-key -e code); do
+   for app in $(ls /backups | grep -vE '^(system|session-.*|tenant-.*|cluster-key|code)$'); do
      meroctl --operator-key-file operator.key ops restore "$app"
    done
    ```
 
+   Compare `backup.name` in each answer with the backups you collected: the first
+   number is the log index, the second the group.
+   Of an app that was in several groups the one backed up last is taken, by the clocks of
+   the nodes that wrote the backups.
+   Where those clocks differ, or a node that was behind wrote the last one, that may be an
+   earlier group: if another holds the state you want, restore again with its name.
+
+   Each app is restored or refused on its own. One refused `409
+   RECOVERY_SEGMENTS_MISSING` lacks bytes of its files in that backup, and nothing was
+   changed: restore it again with `--backup` and the complete backup the answer names. It
+   looks at the three nearest; where it names none, try an older one by name. Where it says
+   that nodes gave no usable answer, send the same restore again.
+
+   Then check each app's nodes in `meroctl ops placement`, and [move](#move-an-apps-replicas) one that is not on the nodes it should be on.
+
+6. An app that was moving to another organization as the system backup was written is in the
+   organization that backup names for it. If its old organization had let it go and it had not
+   arrived yet, it is in the new one without the people who were to come along, and a team of
+   the old one it was shared with reaches it no more: add the people, set who reaches it, and
+   where its owner is no member there, transfer it to one first.
+
 </Steps>
 
-**Trust.** Founding again grants nothing new: K_c reaches the founder only
+What the system backup does not hold of an organization is in the organization's own backup
+(`tenant-<org>/`), and comes back as of that one.
+An organization without one comes back with its members, teams and apps: make its invites
+again, and review its approvals.
+
+If the founder is lost before the last organization is back (its members' changes
+wait until then), found the cluster again from the same backups, every node on an
+empty data directory.
+
+**Trust.** A cluster founded again has the release approvals its backup had: review
+them after every restore, before you add nodes. K_c reaches the founder only
 through a copy wrapped under the K_r of a release, which only a TD of that
 release and cluster name, attested by that release's mero-kms, derives, the
 same bar a node's own disk sets. A backup copied anywhere else opens nowhere.
 Once a release's mero-kms is retired, its copy is dead: carry the key forward
 by letting a node of each new release join before the old one is retired
 (it writes its own copy).
+
+A backup proves what it holds, not that no later one exists. Whoever keeps the
+files can hold the latest back, and the cluster is then founded, or the app
+restored, from the one before, access removed since included. Nothing detects
+that: compare the `written_at` the founder logs with when the last backup was
+due.
 
 ## Recover after every key service is gone
 
@@ -376,7 +782,36 @@ are kept.
 1. Make sure every node of the old cluster is stopped for good: `ops
    recover` is refused while one still answers (`409 OLD_CLUSTER_ANSWERS`).
 
-2. Attach a surviving recovery disk (or a copy of it) to a new node and found
+2. When several recovery disks survive, compare them first. Each holds what its
+   own node had applied, and only the apps that node hosted. Work on copies of
+   the disks, never on an only original. With the copies mounted side by side,
+   print what each file's header says:
+
+   ```bash
+   LC_ALL=C grep -aoEm1 '"group":[0-9]+,"index":[0-9]+,"writtenAt":[0-9]+' \
+     /mnt/*/operator/system.*.rbak /mnt/*/operator/app-*.rbak
+   ```
+
+   - Set aside everything from before the cluster was last founded: whole disks,
+     and on a copy that holds files of both, move each `system.*` and `app-*` file
+     whose `writtenAt` is earlier than that founding out of `operator/`. Each
+     founding starts the `system` log again at a low index under the same `group`,
+     so an older file can show a higher index. An app that was not restored after
+     that founding has only an older file: keep that one, with its `seg-<app>.*`
+     files.
+   - Among the `system` files left, the highest `index` holds the most, at the
+     same index the latest `writtenAt`. Attach the copy of that disk.
+   - Judge each app on its own. Within one `group` the higher `index` holds more.
+     A restore moves an app to a new group whose index starts low: take each
+     group's file with the highest `index` and compare their `writtenAt`; the
+     group where it is latest is the present one.
+   - Where another disk is further for an app, or alone has it, copy that disk's
+     `app-<app>.*` files into `operator/` on the attached copy before you restore
+     the app, and the app's `seg-<app>.*` files from every disk you kept. Copy
+     every `code-*` file the attached copy lacks before `ops recover`.
+   - Note the name and index of the file you chose for `system` and for each app.
+
+3. Attach a copy of that recovery disk to a new node and found
    the cluster on it with the same `--cluster`, governance flags and
    `--operator-key` as before, on an empty data directory:
 
@@ -388,7 +823,7 @@ are kept.
    It forms the system group alone under a new cluster key, writes no
    genesis, and waits.
 
-3. Bring the system state back from your machine:
+4. Bring the system state back from your machine:
 
    ```bash
    meroctl --api https://n1.eu1.example.com/ --ops-token "$OPS_TOKEN" \
@@ -399,27 +834,38 @@ are kept.
    one's signature and the attestation of the node that wrote it under your
    trust flags, opens the newest `system` file's and every `code` file's data
    key with the backup key, and sends only those (`POST /ops/recover`).
+   The answer's `index` must be that of the `system` file you chose. If it is
+   lower, that file was damaged and left out; if it is higher, a file you meant
+   to set aside is still there. In either case start no other node: stop the
+   founder, put the files right from the original disk, and begin again at step 3
+   on an empty data directory.
    People, organizations and packages are back; every app waits for its own
    file (`409 APP_RESTORING`). Start the other `--peers` without
-   `--bootstrap`; they join as on any founding.
+   `--bootstrap`, each on an empty data directory too; they join as on any founding. A recovery disk does not hold all that an
+   organization's own backup does: make the invites again, and review each organization's approvals.
    Do not stop the founder before `system.voters` in `meroctl ops status` shows
    `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
    `voters` for every organization and session group, which get theirs later.
 
-4. Restore each app from its file, signed with the operator key:
+5. Restore each app from its file, signed with the operator key:
 
    ```bash
    meroctl --operator-key-file operator.key ops restore <app> \
      --recovery-key-file operator-backup.key            # the app's newest file
    ```
 
+   With files of several disks side by side, name the one you chose with
+   `--recovery-file <name>`: it is refused if the node cannot read it. The answer's
+   `backup.index` says which state is back.
+
    The app's files (uploads, compute outputs) come back with it: the node
    opens their segments beside the app's file with the old cluster's file key
    the app's file carries, checks each against its hash and stores it as it is
    (`409 RECOVERY_SEGMENTS_MISSING` while one is missing or altered).
 
-5. Check the backup key the restored state names (`meroctl ops backup-key`),
-   and give the new nodes a recovery disk of their own (`--recovery-dir`).
+6. Check the backup key the restored state names (`meroctl ops backup-key`),
+   and give each new node a new, empty recovery disk (`--recovery-dir`) and a
+   new, empty `--backup-dir`, so that no directory holds files of both clusters.
 
 </Steps>
 
@@ -427,7 +873,11 @@ are kept.
 
 Where owners upgrade apps, an organization's apps come back on a cluster
 that does not hold them, from the files under `org-<id>/`. Attach the disk to
-a replica node of that cluster as its `--recovery-dir`; the organization's
+a replica node of that cluster as its `--recovery-dir`; a founder refuses a disk
+that holds files on its first start, so attach it to another node or later. Every registered node
+must be up and run this node's release or a newer one, or be
+[removed](#remove-a-node) first: until then the import answers
+[`409 UPGRADE_PENDING`](#409-upgrade_pending). The organization's
 own device (holding its backup key) lists the headers with
 `GET /ops/recovery-files?holder=org:<id>` through the operator (they hold no
 secret), checks them, opens each file's data key, and sends them in
@@ -440,6 +890,15 @@ the passkeys they had. It is refused when the cluster holds any of them
 already. There is no meroctl command for this side: `calimero_client::recovery`
 has the checks (`verify_header`, `verify_attestation`, `open_key`) and the
 route is the generated client's.
+
+Once the import is logged it runs to its end, whether or not the device stays
+connected, unless the node stops, and it tries every app. If one fails, the
+answer is the first failure and names its app, and the apps that did come back
+are in use already. An app that did not come back answers `409 APP_RESTORING`.
+One whose seed holds the backup already is taken up again by itself. Any other is
+restored from its recovery file (`ops restore <app> --recovery-key-file`): the
+file the import named, on a cluster of any name. Another file of a cluster with
+another name is refused `400 BAD_RECOVERY_FILE`.
 
 Sealed files (uploads) come back with their apps: their segments are on the
 disk beside the app's files, as stored, and a restore refuses (`409
@@ -467,12 +926,20 @@ without a majority: the surviving nodes found the cluster again.
    meroctl --api https://n1.eu1.example.com/ ops backup --all
    ```
 
-   Each survivor writes its system group and every app group it hosts, as
-   far as it applied them, and its copy of the cluster key.
+   Each survivor writes the system group, the session groups, and every
+   organization's and app's group it holds, as far as it applied them, and its
+   copy of the cluster key.
+   Where it refuses because its `--backup-dir` holds a newer system backup, as a directory
+   several nodes share may, start it again with a new one.
+   It answers how many pieces of apps' files are still to be
+   copied (`filesWaiting`): ask again, a minute apart, until it is 0. Where it stays above 0,
+   no survivor may hold those bytes; `ops status` then says `files` for the apps that lack them.
 
-3. Collect the survivors' backups with the regular ones. Per app and for
-   `system/`, the restore takes the newest file by index (the file names
-   sort by it); a survivor that lagged wrote an older one.
+3. Collect the survivors' backups with the regular ones, then keep one file per
+   group (`system/`, each `session-*/`, `tenant-*/` and app): the one at the highest
+   index, which the file names sort by. A survivor that lagged wrote an older state
+   later, and where the file written last is not the one at the highest index nothing is
+   chosen: the founding stops, and a restore asks for a name.
 
 4. Stop the survivors, then [found the cluster again](#found-a-cluster-again-from-its-backups)
    from that directory and restore every app.
@@ -519,12 +986,20 @@ Before you move the cluster to an earlier release, set the limit back to its def
 
 **What refuses with it:** a write that only the receiving node's release, or a newer
 one, understands, while a registered node runs an older release or could not be
-attested. For `set-quotas` that is any change after which `maxFuelPerDeveloperPerDay`,
-a byte cap or a connection cap is not at its default; one that leaves them all at their
-defaults is written as before. The gate comes before the operator is asked to sign.
+attested. These are:
+
+- `ops set-quotas` after which `maxFuelPerDeveloperPerDay`, or a byte, stream or
+  connection cap, is not at its default (one that leaves them all at their defaults is
+  written as before), and one organization's or account's own quotas;
+- `ops set-pools` and `ops set-prices`;
+- `ops restore`, and `POST /recover/holder`
+  ([An organization brings its apps back](#an-organization-brings-its-apps-back));
+- undoing an app's upgrade (`POST /apps/{app}/undo`).
+
+The gate comes before a signature is asked for.
 
 **Why:** a node on an older release would drop what it does not understand from the
-system state it applies, and its snapshots would carry that loss to the other nodes.
+state it applies, and its snapshots would carry that loss to the other nodes.
 
 **What to do:** read `details.release` (the receiving node's release) and
 `details.nodes` (each node behind it, with the release its attestation named, or
@@ -579,6 +1054,20 @@ cluster an organization's admins also bring people in with their organization
 invites. Where the operator has named the cluster's owner (`--deployers
 owner`), the owner runs all of this instead (`/sign-up`, passkey).
 
+## Stop or restart a node
+
+Send the process SIGTERM (systemd and Docker do) and let it finish.
+It [hands the groups it leads to other nodes](/protocol/replication/#handing-leadership-on) while it
+still serves (up to 3 seconds), cuts its event streams, which clients open again at another node,
+lets other open requests finish (up to 2 seconds) and closes its store (up to 10 seconds).
+Give it 20 seconds before it is killed: systemd's default of 90 seconds is enough, Docker's of 10
+is not (`docker stop --time 20`, `stop_grace_period: 20s`).
+A node killed at any point loses no confirmed write; the groups it still led elect a leader, and
+take no writes until then.
+
+Stop one node at a time, and the next one only once the last is back: a group keeps a leader while
+most of its voters run.
+
 ## Upgrade the cluster's release
 
 A new `merod` reaches production as a new mero-tee release (a new image). An
@@ -615,14 +1104,42 @@ app's data moves only to nodes on a release approved for it.
    [`ops move`](#move-an-apps-replicas). A move onto a node whose release the
    app's owner has not approved is refused.
 
+   Retire the earlier release's mero-kms as the last step of the rollout.
+
 5. **Retire the old nodes** once they host no app: remove them
    ([Remove a node](#remove-a-node)), then stop them. Until every old node is
    removed, commands the new release brings are refused `409
    FEATURE_NOT_ACTIVE`; then the system leader raises the [cluster
    version](/protocol/upgrades/#the-cluster-version) (`clusterVersion` in `GET
-   /ops/placement`), and no node of an older release joins again.
+   /ops/placement`), and no node of an older release joins again. Retire the mero-kms
+   of an earlier release when no node runs that release any more.
 
 </Steps>
+
+<Aside type="caution" title="No undo and no restore while the cluster is upgraded">
+  Do not undo an app's upgrade and do not restore an app until the last old node is
+  removed and `clusterVersion` has risen. One made meanwhile may be left with no present
+  secret values to finish with: the app stays in `409 APP_RESTORING` and its seed
+  logs `PRESENT_SECRETS_UNREACHABLE`. For a unit of an organization that a joint
+  account owns there is no way out afterwards, as it takes no restore: the rule is
+  absolute there. Elsewhere, an app undone on its own can be undone again
+  with `--use-backup-secrets`. An app that was undone as a member of a unit cannot:
+  [restore it](#restore-an-app) with `ops restore --use-backup-secrets --backup
+  <name>`, then set its secrets again. The restore takes the release, the state and
+  the secret values of the backup, so:
+
+  - Name a backup from before the upgrade; without `--backup` the node takes the
+    newest of the group backed up last.
+  - An app with a pinned lineage takes no backup of a release older than the one it
+    was upgraded to, also after the undo (`409 LINEAGE_OLDER_RELEASE`). Name a
+    backup taken since the upgrade, or the state the undo kept (`kept` in its answer
+    names the file and the node to send the restore to). The app then runs the
+    release it was upgraded to; what is wrong with that one is fixed by a newer one.
+  - For an app with files, send the restore to a node that held the app before the
+    undo, within a day of it: no other node serves the files' bytes, and a node
+    deletes them 24 hours after it finds no app that lists them. Without them the
+    answer is `409 RECOVERY_SEGMENTS_MISSING` and nothing changes.
+</Aside>
 
 <Aside type="caution" title="Not across a hard cutover">
   A hard-cutover release (its notes list the breaking PR) cannot read what the releases
@@ -746,19 +1263,93 @@ than the leader at the same log index: it applied an entry differently, or a
 row changed on its disk outside the log. The replicas still serve; the one that
 differs answers reads from its own state.
 
+The difference is also recorded in the cluster's root group and stays open, though
+the replicas agree again, until you decide on it. `calimero_apps_differing` counts
+the open ones on every node, and this lists them, with the index, which nodes
+agreed there and who reported it:
+
+```bash
+meroctl ops differences
+```
+
 1. Find which side is wrong: with three replicas, the two that agree hold the
    group's state (`calimero_group_diverged` names only the peers that differ
    from the leader; if it names both followers, the leader is the odd one out).
-2. Move the app off the replica that differs (`ops move`, [Move an app's
+2. Name a replica that was right, by its node id:
+
+   ```bash
+   meroctl ops digest-difference <app> --right 1
+   ```
+
+   It shows the index and each side's nodes and asks before it signs with the
+   operator's key; a script passes `--yes`. Where the app differed at more than one
+   index, name one with `--index` and decide on each. `409 DIFFERENCE_CHANGED`
+   means that a report added to it since you looked: look again.
+
+   The answer lists the replicas to `replace`. It
+   proves nothing (`proven` is `false`) and changes no replica: a state counts as
+   proven by a majority of the voters' digests, not by this decision, and the
+   wrong replicas answer from their own state until the next steps are done. They
+   are not reported again as a new difference; another replica that differs is, and
+   so is one of them after it left the app or agreed again. Where no node is named
+   under `confirmed`, only the nodes that reported the difference say that it was
+   there: a decision closes it, and if a replica still differs it is shown again, and
+   so after each decision, until you move the app off that replica (step 3). Below cluster version
+   1.0.16 no difference is recorded and this answers `409 FEATURE_NOT_ACTIVE`; the
+   steps below work without it.
+3. Move the app off the replica that differs (`ops move`, [Move an app's
    replicas](#move-an-apps-replicas)) to a healthy node: the new replica starts
    from a snapshot of the leader, and the old one drops the group.
-3. If the leader is the one that differs, transfer leadership away first (stop
+4. If the leader is the one that differs, transfer leadership away first (stop
    it briefly, or move its replica), then move it.
-4. Keep the replica's data directory for the bug report before reusing the
+5. Keep the replica's data directory for the bug report before reusing the
    node: `merod inspect` on a stopped copy shows the group's applied index.
 
-The series goes away once a comparison agrees again (after the move, the peer
-is no longer a replica and is no longer compared).
+**No replica was right**, or the app was moved off every node that was
+(`409 RIGHT_SIDE_LEFT`): [restore the app](#restore-an-app) from a backup made
+before the index shown, which puts it into a new group. Then close the old group's
+record. `--none-right` before the restore answers `409 STILL_IN_GROUP`.
+
+Before you close it after any undo or restore, find out which replica the present state came from.
+If that was the wrong one, restore again, from a minute that is proven.
+Until you decide, no backup of the app counts as proven and `ops status` says `differs`, also when the restored
+state is from before the difference; `ops differences` names the earlier group:
+
+```bash
+meroctl ops digest-difference <app> --none-right
+```
+
+A record marked `full` differed more often than it shows; `fullBy` names the nodes that said so.
+While the app runs on the group, decide on each difference it shows, move the app off the
+replicas that were wrong, and then sign the rest off with the same command.
+What still differs is reported again.
+
+**An earlier group of the app**, which it left by a move, a restore or an undo, is decided on
+in the same way, with `--right` or `--none-right`, and `--raft` where more than one group has a
+difference. An item with `logged: false` and `current: false` is only on the node it names
+(`node`): root does not know that the app ran on that group. Close it there, with its `group` as `--raft`:
+
+```bash
+meroctl --node https://node-1.example.cloud ops digest-difference <app> --none-right --raft 42
+```
+
+The `calimero_group_diverged` series goes away once a comparison agrees again
+(after the move, the peer is no longer a replica and is no longer compared). The
+recorded difference goes only with your decision, or when the app is deleted.
+
+### An app is not compared
+
+`calimero_apps_not_compared` above `0`: the node leads apps whose state it could not
+compare with every other voter's for over an hour. Until it did, nobody can say
+that their replicas do not differ. `meroctl ops differences` names each app under
+`notCompared`, with its leader, since when, and the missing node and why:
+
+- `noDigests`: the node is down, cannot be reached, or has no whole copy of the
+  app. Bring it back, or move the app off it ([Move an app's
+  replicas](#move-an-apps-replicas)).
+- `notComparable`: the node lags too far, or its release makes digests of another
+  kind than the leader's. The second is normal during a roll to such a release and
+  ends with it.
 
 ## A group stays stopped
 

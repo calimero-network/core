@@ -9,10 +9,11 @@ import random
 import time
 from pathlib import Path
 
-from upgrade_deep import (DeepCase, anyone, check, decision, eq, host, hosts, install, kv_wasm, new_org, ops,
-                          ops_text, person, refused, rolled_from, same_read, scrub, signed_ops, snap, subset, until)
+from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, host, hosts, install, join, kv_wasm,
+                          new_org, ops, ops_text, person, refused, release_key, rolled_from, same_decisions, same_read,
+                          scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
-from rv2 import HttpError, items, next_page
+from rv2 import CliError, HttpError, items, next_page
 from upgrade_path import case
 
 
@@ -95,19 +96,26 @@ class UpgradePolicies(DeepCase):
 
 def _backup_answer(w, node, every=False):
     """What `POST /ops/backup` (`?all=true` with `every`) answers on `node`. The harness's nodes share one
-    backup directory, so a write racing another's fails with a 500 `No such file or directory`: that is tried
-    again. So is a 500 `raft stopped` from a node of the release rolled from: 1.0.0-rc.42 fails a whole backup
-    for a tenant group it stops holding while the backup runs, which on more than three nodes it drops as a
-    non-holder (https://github.com/calimero-network/core/issues/5961); a new backup lists the groups it holds
-    again. This tree's nodes skip such a group, so there the 500 fails the case."""
+    backup directory, so a write racing another's fails with a 500 `No such file or directory` or `does not open`:
+    that is tried again, and a damaged backup still fails the case after 20 seconds. So is a 500 `raft stopped` from
+    a node of the release rolled from: 1.0.0-rc.42 fails a whole backup for a tenant group it stops holding while
+    the backup runs, which on more than three nodes it drops as a non-holder
+    (https://github.com/calimero-network/core/issues/5961); a new backup lists the groups it holds again. This
+    tree's nodes skip such a group, so there the 500 fails the case. A node runs one asked backup
+    at a time: a case waits for the turn of another."""
     deadline = time.time() + 20
+    turn = time.time() + 60
     path = "ops/backup?all=true" if every else "ops/backup"
     while True:
         try:
             out = ops(w, "POST", path, {}, node=node)
             break
         except HttpError as e:
-            racing = "No such file or directory" in str(e.body)
+            if e.status == 409 and "BACKUP_IN_PROGRESS" in str(e.body) and time.time() < turn:
+                time.sleep(0.25)
+                deadline = time.time() + 20
+                continue
+            racing = any(m in str(e.body) for m in ("No such file or directory", "does not open"))
             dropped = rolled_from(w, node) and "raft stopped" in str(e.body)
             if e.status != 500 or not (racing or dropped) or time.time() > deadline:
                 raise
@@ -252,6 +260,228 @@ class BackupReport(DeepCase):
     def exercise(self, w, s):
         person(w, "bex").call(s["app"], "set", {"key": "k", "value": "before the backup"})
         self._back_up_all(w, s)
+
+
+@case
+class BackupStatus(DeepCase):
+    name = "ops-backup-status"
+    area = "Ops"
+    since = "1.0.0-rc.49"
+    seeds = "an app, then a backup of every group on each node (`POST /ops/backup?all=true`)"
+    verifies = ("`GET /ops/status` on each node after such a backup says the cluster key's copy for its release opens, "
+                "and so does the newest backup of every group it covered, and some node reports the app's")
+
+    def populate(self, w):
+        s = {"app": person(w, "bodil").deploy(kv_wasm(w, self.since), "backup-status")}
+        self.check(w, s)
+        return s
+
+    def check(self, w, s):
+        until("every node's newest backups open", lambda: self._all_good(w, s))
+
+    def _all_good(self, w, s):
+        reported = []
+        for node in w.members():
+            _backup_answer(w, node, every=True)
+            backup, apps, more = None, [], None
+            while True:
+                page = ops(w, "GET", "ops/status" + (f"?{more}" if more else ""), node=node)
+                backup = next((g.get("backup") for g in page["items"] if g["app"] == s["app"]), backup)
+                apps += [g.get("backup") for g in page["items"]]
+                more = next_page(page, "cursor")
+                if more is None:
+                    break
+            found = page["backups"]
+            check(found["keyCopy"] and found["keyCopy"]["good"], f"node {node}'s key copy: {found}")
+            # The node's own pass (the groups it leads) may have ended since the one asked for. An app whose
+            # new files that pass has yet to copy is not good.
+            lack = sum((b or {}).get("reason") == "files" for b in apps)
+            check(found["good"] + lack == found["groups"], f"node {node}'s newest backups: {found}")
+            check(backup is None or backup["good"], f"node {node}'s backup of the app: {backup}")
+            reported += [node] if backup else []
+        check(reported, "no node reports the app's backup")
+
+    def exercise(self, w, s):
+        self.check(w, s)
+
+
+@case
+class BackupFiles(BackupStatus):
+    name = "ops-backup-files"
+    seeds = "an app that keeps a file, then a backup of every group on each node"
+    verifies = ("the backup directory holds the bytes of each file the app keeps, beside its backups, every newest "
+                "backup of the app is good, and the app still answers the file's bytes")
+
+    def _keep(self, w, s, data):
+        s["files"][person(w, "berta").a.put_file(s["app"], data)["id"]] = hashlib.sha256(data).hexdigest()
+
+    def populate(self, w):
+        s = {"app": person(w, "berta").deploy(kv_wasm(w, self.since), "backup-files"), "files": {}}
+        self._keep(w, s, b"kept before the backup")
+        self.check(w, s)
+        return s
+
+    def check(self, w, s):
+        for node in w.members():
+            _backup_answer(w, node, every=True)
+        # Each node's own pass copies them, once a minute.
+        until("the file's bytes are copied", lambda: self._copied(w, s), 150, 2)
+        super().check(w, s)
+        for file_id, sha256 in s["files"].items():
+            eq(person(w, "berta").a.file_info(s["app"], file_id)["sha256"], sha256, f"file {file_id}")
+
+    def _copied(self, w, s):
+        # One sealed file per segment, and each of these files is one segment.
+        kept = (Path(w.fleet.workdir) / "backups" / s["app"] / "segments").glob("[!.]*")
+        eq(len(list(kept)), len(s["files"]), "the segments beside the app's backups")
+
+    def exercise(self, w, s):
+        self._keep(w, s, b"kept after the roll")
+        self.check(w, s)
+
+
+@case
+class UploadedBackups(DeepCase):
+    name = "ops-uploaded-backups"
+    # `ops-backup-pieces` writes the one state file of the uploader too.
+    group = "backup-uploads"
+    area = "Ops"
+    since = "1.0.0-rc.49"
+    seeds = ("an app backed up twice on every node, then an uploader's state file (`MEROD_BACKUP_UPLOAD_STATE`) that "
+             "names the app's backups written until then as uploaded")
+    verifies = ("a later backup deletes the app's uploaded backups and keeps the newest one, which is good, "
+                "and the app answers as before")
+
+    def _files(self, w, s):
+        """The app's backups and their manifests, in the directory the harness's nodes share."""
+        return list((Path(w.fleet.workdir) / "backups" / s["app"]).glob("[!.]*.snap*"))
+
+    def _backups(self, w, s):
+        return {f.name for f in self._files(w, s) if f.name.endswith(".snap")}
+
+    def _set_and_back_up(self, w, s):
+        """One more backup of the app on every node, told apart from the last by the second it was written in."""
+        s["n"] += 1
+        person(w, "ulrike").call(s["app"], "set", {"key": "k", "value": str(s["n"])})
+        time.sleep(1.1)
+        for node in w.members():
+            _backup_answer(w, node, every=True)
+
+    def _clean_up(self, w, s):
+        """Uploads the app's backups as they are now, and waits until they went."""
+        self._set_and_back_up(w, s)
+        old = self._backups(w, s)
+        check(old, "no backup of the app was written")
+        now = int(time.time())
+        done = {f"{s['app']}/{f.name}": [f.stat().st_size, f.stat().st_mtime_ns, now] for f in self._files(w, s)}
+        # No segment counts as uploaded: the other cases' stay.
+        state = {"format": 1, "parts": {"keptBefore": 1, "at": now}, "done": done}
+        path = w.fleet.upload_state
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state))
+        tmp.rename(path)
+
+        def gone():
+            self._set_and_back_up(w, s)
+            left = self._backups(w, s)
+            check(left and not left & old, f"uploaded backups left: {sorted(left & old)} of {sorted(left)}")
+
+        try:
+            until("the uploaded backups are deleted", gone, 60, 1)
+        finally:
+            # Still answering, for the case of the pieces.
+            path.write_text(json.dumps({**state, "url": "https://manager.test", "answeredAt": int(time.time()), "done": {}}))
+
+    def populate(self, w):
+        s = {"app": person(w, "ulrike").deploy(kv_wasm(w, self.since), "uploaded-backups"), "n": 0}
+        self._clean_up(w, s)
+        return s
+
+    def check(self, w, s):
+        eq(person(w, "ulrike").result(s["app"], "get", {"key": "k"}), str(s["n"]), "the app's key")
+        check(self._backups(w, s), "a backup of the app is left")
+
+    def exercise(self, w, s):
+        self._clean_up(w, s)
+        self.check(w, s)
+
+
+@case
+class StateOfAMinute(DeepCase):
+    name = "ops-build-minute"
+    area = "Ops"
+    since = "1.0.0-rc.49"
+    seeds = "an app, and a build of its state at a minute no node backed up, asked of each node"
+    verifies = ("each node refuses the build (`POST /ops/apps/{app}/build`), as nothing of that minute is in its "
+                "backup directory, and `GET` on the same path says so, also of a build asked for before the roll")
+
+    def _last(self, w, s, node):
+        last = ops(w, "GET", f"ops/apps/{s['app']}/build", node=node)
+        check(last["running"] is False and last["minute"] == 0, f"node {node}'s last build: {last}")
+        check(last["error"]["error"] in s["codes"], f"node {node}'s last build: {last}")
+
+    def populate(self, w):
+        # The second once nodes write full copies and packs.
+        s = {"app": person(w, "bente").deploy(kv_wasm(w, self.since), "build-minute"),
+             "codes": ["BACKUP_NOT_FOUND", "MINUTE_NOT_BACKED_UP"]}
+        self.exercise(w, s)
+        return s
+
+    def check(self, w, s):
+        for node in w.members():
+            self._last(w, s, node)
+
+    def exercise(self, w, s):
+        for node in w.members():
+            refused(s["codes"], lambda node=node: ops(w, "POST", f"ops/apps/{s['app']}/build", {"minute": 0}, node=node),
+                    f"node {node} builds a minute nobody backed up")
+            self._last(w, s, node)
+
+
+@case
+class BackupPieces(DeepCase):
+    name = "ops-backup-pieces"
+    group = "backup-uploads"
+    area = "Ops"
+    since = "1.0.0-rc.49"
+    seeds = "an app with a row, then the state file of a program that copies the backups away"
+    verifies = ("the node that backs the app up writes its log entries into a pack, tells the piece and a full copy "
+                "in `GET /ops/status`, and goes on with new pieces after a write")
+
+    def populate(self, w):
+        w.fleet.upload_state.write_text(json.dumps({"format": 1, "url": "https://manager.test",
+                                                   "answeredAt": int(time.time()), "done": {}}))
+        s = {"app": person(w, "bertil").deploy(kv_wasm(w, self.since), "backup-pieces"), "writes": 0}
+        self._write(w, s)
+        self.check(w, s)
+        return s
+
+    def _write(self, w, s):
+        s["writes"] += 1
+        person(w, "bertil").a.call(s["app"], "set", {"key": "k", "value": str(s["writes"])})
+
+    def check(self, w, s):
+        # The nodes' own passes write them, once a minute.
+        until("the app's last entry is in a pack", lambda: self._in_a_pack(w, s), 200, 2)
+
+    def _in_a_pack(self, w, s):
+        found = []
+        for node in w.members():
+            more = None
+            while True:
+                page = ops(w, "GET", "ops/status" + (f"?{more}" if more else ""), node=node)
+                found += [g for g in page["items"] if g["app"] == s["app"] and (g.get("backup") or {}).get("pieces")]
+                more = next_page(page, "cursor")
+                if more is None:
+                    break
+        check(found, "no node backs the app up in pieces")
+        check(any(g["backup"]["index"] == g["status"]["applied"] for g in found), f"the last piece: {found}")
+        packs = (Path(w.fleet.workdir) / "backups" / "pieces").glob("[!.]*.pack")
+        check(list(packs), "no pack in the backup directory")
+
+    def exercise(self, w, s):
+        self._write(w, s)
+        self.check(w, s)
 
 
 @case
@@ -504,6 +734,69 @@ class BackupKeys(DeepCase):
         subset(scrub(rae.get(f"orgs/{s['org']}/backup-key")), s["org_key"], "the organization's backup key")
 
 
+CARRIED_STANDINGS = "1.0.14"  # the cluster version that brings `Feature::CarriedStandings`
+
+
+def _standings_carried(w):
+    version = ops(w, "GET", "ops/placement")["clusterVersion"] or "0.0.0"
+    return release_key(version) >= release_key(CARRIED_STANDINGS)
+
+
+@case
+class CarriedStandings(DeepCase):
+    name = "carried-standings"
+    area = "Organizations"
+    since = "1.0.0-rc.42"
+    seeds = "an organization's app whose admin, no owner, registered a web origin and asked to set the backup key"
+    verifies = ("the admin's changes are answered as before in the mixed cluster and once the cluster version brings "
+                "`carriedStandings` (the entry carries the admin's role), a plain member's are refused throughout, "
+                "and the admin's too once they are made a member; the feature stays off while a node of a release "
+                "without it is in the cluster")
+
+    def populate(self, w):
+        ulf, vito, wim = person(w, "ulf"), person(w, "vito"), person(w, "wim")
+        org = new_org(ulf, "Standing Org")
+        join(ulf, org, vito, role="admin")
+        join(ulf, org, wim)
+        # Only an app of an installed package registers origins.
+        package, version = install(ulf, w, "kv-c-1.0.0.mpk")
+        app = ulf.raw("post", "apps", {"name": "carried-standings", "package": package, "version": version, "org": org})
+        s = {"org": org, "app": app["appId"]}
+        s["admin"] = self._changes(vito, s)
+        s["member"] = self._changes(wim, s)
+        eq(s["admin"]["add origin"], "ok", "an admin registers an origin")
+        check("ok" not in s["member"].values(), f"a member changed them: {s['member']}")
+        return s
+
+    def _changes(self, who, s):
+        site = {"origin": f"https://{who.name}.example.test"}
+        return decisions({
+            "add origin": lambda: who.raw("post", f"apps/{s['app']}/origins", site),
+            "remove origin": lambda: who.raw("delete", f"apps/{s['app']}/origins", site),
+            "backup key": lambda: who.raw("post", f"orgs/{s['org']}/backup-key", {"publicKey": "ab" * 32}),
+        })
+
+    def check(self, w, s):
+        same_decisions(self._changes(person(w, "vito"), s), s["admin"], "the admin's changes")
+        same_decisions(self._changes(person(w, "wim"), s), s["member"], "a member's changes")
+
+    def during_mix(self, w, s):
+        self.check(w, s)
+        oldest = min((w.fleet.health(n)["clusterVersion"] for n in w.members()), key=release_key)
+        if release_key(oldest) < release_key(CARRIED_STANDINGS):
+            check(not _standings_carried(w), "carriedStandings is off while an old node is in the cluster")
+
+    def exercise(self, w, s):
+        until("the cluster version brings carriedStandings", lambda: check(_standings_carried(w), "not yet"),
+              timeout=120)
+        self.check(w, s)
+        ulf, vito = person(w, "ulf"), person(w, "vito")
+        ulf.raw("post", f"orgs/{s['org']}/members", {"account": vito.id, "role": "member"})
+        same_decisions(self._changes(vito, s), s["member"], "the former admin's changes")
+        ulf.raw("post", f"orgs/{s['org']}/members", {"account": vito.id, "role": "admin"})
+        self.check(w, s)
+
+
 UNITS = "calimero_app_units_total{"  # what apps' actions reported they used, per node
 
 
@@ -631,6 +924,98 @@ class StateDigests(DeepCase):
         self.check(w, s)
 
 
+MOVE_STEPS = "1.0.14"  # the cluster version that brings `Feature::ReplicaMoveSteps`
+
+
+@case
+class ReplicaMoves(DeepCase):
+    name = "replica-moves"
+    area = "Ops"
+    since = MOVE_STEPS
+    seeds = "an app on three nodes with a key and a file (a call's byte body), no move of it under way"
+    verifies = ("`GET /ops/placement` names three nodes for it and no move under way (`moving`), and it answers with its "
+                "key and its file (size and SHA-256); on the new release, with five nodes, one of its nodes is replaced "
+                "by one that does not hold it, and it takes writes. With three nodes that move names the nodes it is on "
+                "and changes nothing. From a release before the steps the app is made after the roll, so no move of the "
+                "roll touches it")
+
+    def populate(self, w):
+        ona = person(w, "ona")
+        app = ona.deploy(kv_wasm(w), "moved")
+        ona.call(app, "set", {"key": "kept", "value": "v"})
+        data = random.Random(23).randbytes(70_000)
+        return {"app": app, "file": ona.a.put_file(app, data)["id"], "size": len(data),
+                "sha256": hashlib.sha256(data).hexdigest()}
+
+    def check(self, w, s):
+        ona = person(w, "ona")
+        row = next(a for a in ops(w, "GET", "ops/placement")["apps"] if a["app"] == s["app"])
+        check("moving" not in row, f"a move never ended: {row}")
+        eq(len(row["replicas"]), 3, "the app's nodes")
+        eq(ona.result(s["app"], "get", {"key": "kept"}), "v", "what the app held")
+        info = ona.a.file_info(s["app"], s["file"])
+        eq((info["size"], info["sha256"]), (s["size"], s["sha256"]), "the app's file")
+
+    def exercise(self, w, s):
+        on = hosts(w, s["app"])
+        joins = next((n for n in w.members() if n not in on), on[0])
+        target = [*on[1:], joins]
+        until("the app moves", lambda: w.fleet.operate("move", s["app"], "--replicas", ",".join(map(str, target))), 60)
+        eq(sorted(hosts(w, s["app"])), sorted(target), "the nodes it was moved onto")
+        person(w, "ona").call(s["app"], "set", {"key": "later", "value": "w"})
+        self.check(w, s)
+
+
+DIFFERING = "calimero_apps_differing"
+
+
+@case
+class DigestDifference(DeepCase):
+    name = "digest-difference"
+    area = "Ops"
+    since = "1.0.0-rc.49"
+    seeds = "an app with data on three nodes, whose replicas agree"
+    verifies = ("no node reports a difference between the app's replicas (`GET /ops/differences`, "
+                "`calimero_apps_differing`); the operator's decision on one (`POST /ops/apps/{app}/digest-difference`) is "
+                "answered `NO_DIFFERENCE` by every node once the cluster version records differences, "
+                "`FEATURE_NOT_ACTIVE` before; `meroctl ops differences` asks every node and `meroctl ops "
+                "digest-difference` finds none to sign; the app keeps its data")
+
+    def populate(self, w):
+        petra = person(w, "petra")
+        app = petra.deploy(kv_wasm(w), "agreeing")
+        petra.call(app, "set", {"key": "kept", "value": "v"})
+        return {"app": app}
+
+    def check(self, w, s):
+        app, right = s["app"], host(w, s["app"])
+        ours = [n for n in w.members() if DIFFERING in ops_text(w, "ops/metrics", n)]
+        for node in ours:
+            check(f"\n{DIFFERING} 0\n" in ops_text(w, "ops/metrics", node), f"node {node} reports a difference")
+            eq(ops(w, "GET", "ops/differences", node=node)["items"], [], f"the differences node {node} reports")
+
+        mixed = w.phase == "mixed"
+
+        def answers():
+            path = f"ops/apps/{app}/digest-difference"
+            body = {"group": 1, "index": 1, "seen": "", "right": ""}
+            want = ("NO_DIFFERENCE", "FEATURE_NOT_ACTIVE") if mixed else "NO_DIFFERENCE"
+            for n in ours:
+                refused(want, lambda n=n: ops(w, "POST", path, body, n), f"a decision on no difference at node {n}")
+
+        if ours:
+            until("every node answers a decision", answers, 60)
+        if ours and not mixed:
+            shown = w.fleet.operate("differences")
+            eq((shown["items"], shown["unanswered"]), ([], []), "what meroctl reads of every node")
+            try:
+                said = w.fleet.operate("digest-difference", app, "--right", str(right), "--yes")
+            except CliError as e:
+                said = str(e)
+            check("no such difference" in str(said), f"meroctl's decision on no difference: {said}")
+        eq(person(w, "petra").result(app, "get", {"key": "kept"}), "v", "what the app holds")
+
+
 INVITE_DAYS = 30
 
 
@@ -726,10 +1111,16 @@ class RestoreBackup(DeepCase):
         rowan = person(w, "rowan")
         return {k: rowan.result(s["app"], "get", {"key": k}) for k in s["want"]}
 
+    def _back_up(self, w, app):
+        """Back up on every node; the app's leader, the one that lists it, must hold all it applied in the directory.
+        A snapshot can come late, and a backup another case asks for at the same time can write the file first."""
+        answers = [_backup_answer(w, node) for node in w.members()]
+        check(any(app in out.get("backedUp", []) and app not in [b["subject"] for b in out.get("behind", [])]
+                  for out in answers), f"no node has a whole backup of {app}: {answers}")
+
     def _newest_backup(self, w, app):
         """The newest backup file of `app` in the harness's backup directory (`<dir>/<app>/<name>`)."""
-        files = [f.name for f in (Path(w.fleet.workdir) / "backups" / app).iterdir()
-                 if not f.name.startswith(".") and not f.name.endswith(".manifest")]
+        files = [f.name for f in (Path(w.fleet.workdir) / "backups" / app).glob("[!.]*.snap")]
         check(files, f"no backup of {app} was written")
         return max(files)
 
@@ -739,8 +1130,7 @@ class RestoreBackup(DeepCase):
         rowan.call(app, "set", {"key": "kept", "value": "before the backup"})
         kept = random.Random(21).randbytes(70_000)
         kept_id = rowan.a.put_file(app, kept)["id"]
-        written = sum(_backup(w, node) for node in w.members())
-        check(written > 0, "no node wrote a backup")
+        until("the app backed up", lambda: self._back_up(w, app), 60, 2)
         rowan.call(app, "set", {"key": "lost", "value": "after the backup"})
         lost_id = rowan.a.put_file(app, random.Random(22).randbytes(70_000))["id"]
         s = {"app": app, "want": {"kept": "before the backup", "lost": "after the backup"},
@@ -889,8 +1279,26 @@ not_covered("Operations", "Peers attest each other with a quote over their own n
             "`a_peer_is_attested_with_a_quote_over_its_own_nonce` (`attest.rs`) and "
             "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster/attestation.rs`) cover it on one build")
 
+not_covered("Ops", "A replica move with steps (`MoveStep`) after a roll of three nodes",
+            "it needs a fourth node, which only the path with five has: `replica-moves` moves its app there. "
+            "`component_files/replica_moves.rs` covers the steps, a restart at each and the files on one build")
+
+not_covered("Ops", "A decision that was recorded on a difference between an app's replicas (`DecideDifference`)",
+            "replicas of a healthy build never differ, and no case makes them: a node's store is not written from "
+            "outside, and only a node of the cluster may report a difference. `digest-difference` covers the route, its "
+            "refusals and what every node reports; `cluster/differences.rs` a decision recorded, kept and refused below "
+            "its cluster version on one build")
+
 not_covered("Ops", "A granted run receiving the operator's secret value across the roll (`AppIdentity::operator`)",
             "a value is seen only in a run's outbound request, and the process suite's nodes run without an outbound "
             "echo host to receive one; `ops-operator-secrets` carries the secret, its scope and its grant across the "
             "roll, and `an_operator_secret_reaches_the_instances_its_grants_name` (`component_cluster/secrets.rs`) "
             "covers the value reaching a granted run on one build")
+
+not_covered("Operations", "From which entry on a replica's state came from its log (the group's meta row `installed`)",
+            "nothing a client sees shows it, and a node that starts on a store of an earlier release writes it from the "
+            "index it finds. `a_state_an_earlier_release_left_came_from_where_it_was_found` "
+            "(`crates/log/src/machine/installed.rs`) reads such a store on one build")
+not_covered("Ops", "The state of a minute, built and restored (`POST /ops/apps/{app}/build`, `ops restore --built`)",
+            "it needs full copies and packs, which no node writes yet. `tests/it/builds.rs` writes them from a running "
+            "cluster's log, and covers the build, its restore and a node that restarts on one build")

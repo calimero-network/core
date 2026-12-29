@@ -20,7 +20,8 @@ A request is made only when every gate holds:
    instance (`AppRecord::egress_off`) turned it off (`SystemCmd::SetEgress`, an owner or
    admin; on again only through the consent page). The node wraps every run's client in
    `egress_gated`, which asks before each request and refuses with `EGRESS_OFF`
-   (`OutboundRefusal::EgressOff`) before any other gate, over every approval.
+   (`OutboundRefusal::EgressOff`) before any other gate, over every approval. While the
+   node cannot see which organization the app is in, it refuses with `APP_UNPLACED`.
 5. The run writes (calls, follow-ups, timers; a component's actions, calls, timers and
    deliveries): never a view, `init`, a migration or compute (a compute run
    has no network at all, so the switch never concerns a job node).
@@ -119,8 +120,9 @@ A run made with a `TextSink` (`for_run_counted`'s `texts`) also gets each piece 
   `MAX_AUDIT_INSTANCES`. The node owns one (`Node::outbound_audit`).
 - `egress_gated(inner, EgressCheck, audit, context)`: the egress switch, asked per
   request (so one turned off reaches a run already going), each refusal recorded in
-  the audit as `EgressOff`; test
-  `egress_off_refuses_every_request_whatever_was_approved_until_it_is_on_again`.
+  the audit as `EgressOff`, or as `Refused` for an app the node cannot place; tests
+  `egress_off_refuses_every_request_whatever_was_approved_until_it_is_on_again`,
+  `an_unplaced_app_sends_nothing_and_may_send_again`.
 - `TURNSTILE_VERIFY_URL`: Cloudflare Turnstile's siteverify, for apps that check a
   token from a call (`apps/fixture-captcha`) and for the `turnstile` stand-in.
 - Feature `outbound-testing`: `[outbound.testing] echo` answers `.test` hosts

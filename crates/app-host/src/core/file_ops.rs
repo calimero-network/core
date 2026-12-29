@@ -131,6 +131,7 @@ impl HostCore {
         if self.files.open_count() >= MAX_OPEN_FILES {
             return Ok(Err(FILE_TOO_MANY_OPEN.to_owned()));
         }
+        self.begin_heavy_call()?;
         let sink = match self.provider.create() {
             Ok(sink) => sink,
             Err(error) => return self.file_error(error).map(Err),
@@ -273,6 +274,7 @@ impl HostCore {
         }
         // The node hashes the whole content once to name the file, as a read would.
         self.burn_bytes(usize::try_from(total).unwrap_or(usize::MAX));
+        self.begin_heavy_call()?;
         let file = match self.provider.join(parts) {
             Ok(file) => file,
             Err(error) => return self.file_error(error).map(Err),
@@ -314,6 +316,7 @@ impl HostCore {
         ) {
             return Err(self.denied("bytes.open"));
         }
+        self.begin_heavy_call()?;
         match self.provider.bytes_readable(id) {
             Ok(true) => self.open_reader(id),
             Ok(false) => Ok(Err(EGRESS_OFF.to_owned())),
@@ -364,6 +367,7 @@ impl HostCore {
         if self.files.open_count() >= MAX_OPEN_FILES {
             return Ok(Err(FILE_TOO_MANY_OPEN.to_owned()));
         }
+        self.begin_heavy_call()?;
         let source = match self.provider.open(id) {
             Ok(source) => source,
             Err(error) => return self.file_error(error).map(Err),

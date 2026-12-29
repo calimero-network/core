@@ -83,7 +83,8 @@
     var ids = Object.keys(labels).filter(function (k) { return a.args[k]; }).map(function (k) { return " " + labels[k] + " " + a.args[k] + "."; });
     // Whatever else is approved is shown as it is, so nothing is approved unseen.
     Object.keys(a.args).forEach(function (k) {
-      if (!labels[k] && k !== "release" && a.args[k] !== null) ids.push(" " + k + ": " + JSON.stringify(a.args[k]) + ".");
+      if (k === "withoutRestorePoint" && a.args[k] === true) ids.push(" Without a restore point: this upgrade cannot be undone.");
+      else if (!labels[k] && k !== "release" && a.args[k] !== null) ids.push(" " + k + ": " + JSON.stringify(a.args[k]) + ".");
     });
     return "App " + a.subject + "." + ids.join("");
   }

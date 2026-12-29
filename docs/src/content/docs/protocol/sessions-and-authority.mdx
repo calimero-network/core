@@ -400,12 +400,25 @@ reads only what expired, through the expiry index. Once the cluster version brin
   and its session is not revoked: it is refused either way. Reuse in the case that matters (a copied
   token used by the thief and its holder in turn, one exchange apart) still revokes.
 
+**Expired live tokens.** A sign-in nobody renews leaves its live token in `refresh`. Once the cluster
+version brings `expiredSignIns`, each command that prunes, signs in or opens an app also looks at the
+next `TOKENS_CHECKED` live tokens (`Sessions::forget_expired`) and removes those that expired at least
+`EXPIRED_TOKEN_KEEP_SECS` (a day) ago. Where the last command stopped is in the state
+(`refresh_checked`), and the time is the entry's own (a sign-in's is when its session opened), so every
+replica removes the same ones. That time comes from the clock of the node that wrote the entry: one
+that runs more than a day ahead can have valid tokens forgotten, and those people sign in again. A
+node that is behind and still holds a forgotten token answers that it expired: past its expiry, only
+a token the group recorded as exchanged ends its session.
+
 A session's tokens exchanged before the mark are kept whole until its next exchange past it, which
 trims them to its latest 8, the same on every replica. Before the mark, a session refreshed hourly
 kept a whole record per exchange for 30 days: about 700 for one in steady use, on every replica of
 its group.
 Tests: `system::tests::accounts::a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads`,
 `a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry`,
+`an_expired_sign_in_is_forgotten_by_later_renewals`,
+`expired_sign_ins_are_forgotten_a_page_at_a_time`, `sign_ins_alone_forget_the_expired_ones`,
+`replicas_forget_the_same_expired_sign_ins`,
 `tokens_exchanged_before_the_mark_are_trimmed_by_the_next_exchange_past_it`,
 `reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown`,
 `the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own`,

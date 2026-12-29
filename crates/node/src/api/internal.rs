@@ -5,6 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
+use crate::node::Unidentified;
 
 const INSTALL_POLL: std::time::Duration = std::time::Duration::from_millis(50); // between two looks at a replica that installs
 
@@ -20,7 +21,7 @@ async fn internal_challenge_take(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<TakeChallengeBody>,
 ) -> ApiResult {
-    let _caller = peer(&node, &headers, key).await?;
+    let _caller = request_peer(&node, &headers, key).await?;
     let p = take_local(&node, &body.id)?;
     Ok(Json(
         serde_json::to_value(p).map_err(|e| ApiError::internal(&e.to_string()))?,
@@ -34,7 +35,7 @@ async fn internal_account_take(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<TakeChallengeBody>,
 ) -> ApiResult<Json<crate::account_page::Opening>> {
-    let _caller = peer(&node, &headers, key).await?;
+    let _caller = request_peer(&node, &headers, key).await?;
     crate::account_page::take_opening(&node, &body.id).map(Json)
 }
 
@@ -45,7 +46,7 @@ async fn internal_presence(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(u): Json<crate::presence::Update>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &u.app).await?;
     let _applied = node.presence.apply(&u, crate::types::now_ms());
     Ok(Json(json!({})))
@@ -75,6 +76,123 @@ pub(crate) async fn peer(
     headers: &HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
 ) -> Result<PeerCaller, ApiError> {
+    #[cfg(feature = "testing")]
+    crate::testing::frozen(&node.config.public_url).await;
+    let (key, claimed) = claimed_peer(node, headers, key)?;
+    node.identify_peer(key, claimed)
+        .await
+        .map_err(|e| not_identified(node, claimed, e))
+}
+
+/// [`peer`] for the Raft routes, which also take a node on its way out of the system group
+/// (`Node::is_raft_sender`); [`admit_raft`] holds it to that group.
+async fn raft_sender(
+    node: &Node,
+    headers: &HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+) -> Result<PeerCaller, ApiError> {
+    #[cfg(feature = "testing")]
+    crate::testing::frozen(&node.config.public_url).await;
+    let (key, claimed) = claimed_peer(node, headers, key)?;
+    node.identify_raft_sender(key, claimed)
+        .await
+        .map_err(|e| not_identified(node, claimed, e))
+}
+
+/// The caller of a route that serves a request ([`request_peer`]).
+pub(crate) struct RequestPeer {
+    caller: PeerCaller,
+    /// Whether this node caught up with root since the request came.
+    caught_up: bool,
+}
+
+/// [`peer`] for a route that serves a request: a final refusal only once caught up with root, else
+/// `503`. The routes of Raft, of the system groups' read indexes and of the nodes' own upkeep take
+/// [`peer`].
+pub(crate) async fn request_peer(
+    node: &Node,
+    headers: &HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+) -> Result<RequestPeer, ApiError> {
+    #[cfg(feature = "testing")]
+    crate::testing::frozen(&node.config.public_url).await;
+    let (key, claimed) = claimed_peer(node, headers, key)?;
+    let known = || (node.is_peer(claimed), node.attested_at(claimed));
+    let before = known();
+    let mut identified = node.identify_peer(key, claimed).await;
+    let caught_up = matches!(identified, Err(Unidentified::Refused));
+    if caught_up {
+        crate::node::require_caught_up(node.caught_up_to_refuse().await)?;
+        if known() != before {
+            identified = node.identify_peer(key, claimed).await;
+        }
+    }
+    identified
+        .map(|caller| RequestPeer { caller, caught_up })
+        .map_err(|e| not_identified(node, claimed, e))
+}
+
+/// The routes [`known_peer`] holds to [`peer`], as their handlers do.
+pub(super) const PEER_ROUTES: [&str; 9] = [
+    "/internal/app-members",
+    "/internal/blob/delete",
+    "/internal/clock",
+    "/internal/digests",
+    "/internal/read-index",
+    "/internal/runtime",
+    "/internal/session/index",
+    "/internal/system/index",
+    "/internal/tenant/index",
+];
+
+/// The caller check the handler of `path` makes, made before its body is read.
+pub(super) async fn known_peer(
+    node: &Node,
+    path: &str,
+    headers: &HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+) -> Result<(), ApiError> {
+    if matches!(path, "/internal/raft" | "/internal/raft-batch") {
+        raft_sender(node, headers, key).await.map(drop)
+    } else if PEER_ROUTES.contains(&path) {
+        peer(node, headers, key).await.map(drop)
+    } else {
+        request_peer(node, headers, key).await.map(drop)
+    }
+}
+
+fn not_identified(node: &Node, claimed: calimero_log::NodeId, e: Unidentified) -> ApiError {
+    match e {
+        Unidentified::Refused => refuse_caller(
+            node,
+            claimed,
+            "the calling node's address does not attest the key it proved",
+        ),
+        Unidentified::NotNow => {
+            ApiError::unavailable_now("the calling node cannot be attested now; try again")
+        }
+    }
+}
+
+/// The final refusal of a caller: that it was removed, once it has left, else `why`.
+fn refuse_caller(node: &Node, caller: calimero_log::NodeId, why: &str) -> ApiError {
+    if node.has_left(caller) {
+        return ApiError::new(
+            403,
+            crate::node::CALLER_REMOVED,
+            "the calling node was removed from the cluster",
+        )
+        .with_details(json!({ "applied": node.system.applied() }));
+    }
+    ApiError::forbidden(why)
+}
+
+/// The key a peer request's session proved and the node it claims to be, not yet verified.
+fn claimed_peer(
+    node: &Node,
+    headers: &HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+) -> Result<([u8; 32], calimero_log::NodeId), ApiError> {
     peer_only(node, headers)?;
     let Some(Extension(calimero_sealed::PeerKey(key))) = key else {
         return Err(ApiError::forbidden(
@@ -86,39 +204,52 @@ pub(crate) async fn peer(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok())
         .ok_or_else(|| ApiError::forbidden("name the calling node (x-calimero-node)"))?;
-    node.identify_peer(key, claimed).await.ok_or_else(|| {
-        ApiError::forbidden("the calling node's address does not attest the key it proved")
-    })
+    Ok((key, claimed))
 }
 
-/// The inbound twin of `Node::may_send`: refuse a caller whose verified
-/// release not approved to hold `app`'s data.
+/// The inbound twin of `Node::may_send`: take only a node of this cluster whose verified release is
+/// approved to hold `app`'s data.
 fn caller_may_hold(
     node: &Node,
     caller: &PeerCaller,
     app: &crate::types::AppRecord,
 ) -> Result<(), ApiError> {
-    if node.sys(|s| s.release_may_hold(app, caller.release.as_deref())) {
-        Ok(())
-    } else {
-        Err(ApiError::forbidden(NOT_APPROVED))
+    if !node.sys(|s| s.release_may_hold(app, caller.release.as_deref())) {
+        return Err(ApiError::forbidden(NOT_APPROVED));
     }
+    // Last, so that it is no older than the approval read above.
+    if !node.is_peer(caller.node) {
+        return Err(refuse_caller(node, caller.node, NOT_A_NODE));
+    }
+    Ok(())
 }
 
-/// What [`caller_may_hold`] refuses with.
+/// What [`caller_may_hold`] refuses a release with.
 const NOT_APPROVED: &str = "the calling node's release is not approved for this app's data";
+/// What [`caller_may_hold`] refuses a caller with that is no node of this cluster.
+const NOT_A_NODE: &str = "the calling node is no longer a node of this cluster";
 
-/// [`caller_may_hold`] for an app named by id.
+/// [`caller_may_hold`] for an app named by id. The refusal is final (`403`) only once this node
+/// caught up with root, which may hold an approval or an app not applied here yet; else `503`.
 pub(super) async fn caller_may_hold_app(
     node: &Node,
-    caller: &PeerCaller,
+    peer: &RequestPeer,
     app_id: &str,
 ) -> Result<(), ApiError> {
-    let app = node
-        .sys_until(|s| s.apps.records.get(app_id).cloned())
-        .await
-        .ok_or_else(|| ApiError::forbidden("no such app"))?;
-    caller_may_hold(node, caller, &app)
+    let judge = || {
+        let app = node.sys(|s| s.apps.records.get(app_id).cloned());
+        caller_may_hold(
+            node,
+            &peer.caller,
+            &app.ok_or_else(|| ApiError::forbidden("no such app"))?,
+        )
+    };
+    let judged = judge();
+    if judged.is_ok() || peer.caught_up {
+        return judged;
+    }
+    crate::node::require_caught_up(node.caught_up_to_refuse().await)?;
+    judge()
 }
 
 /// The apps hosted here whose state `holds` what a peer asks for, and whether the state of
@@ -172,21 +303,26 @@ async fn may_have(
 /// (`Node::key_recipient_addr`: registered or a system member; this node's
 /// `--peers` only before genesis), inside a sealed channel to the key the TD
 /// there attests (`cluster_key::deliver`), once the release it attests may hold
-/// every app's data (`Node::may_give_cluster_key`). Refused for another cluster, an
-/// unknown or removed node id, an unapproved release; at most `MAX_CONCURRENT_KEY_RELEASES` at once.
+/// every app's data (`Node::may_give_cluster_key`) and the cluster still has it at that
+/// address. Refused before this node's system group is formed or while this node is behind
+/// that group's leader, or behind what it knows is committed (`503`), for another cluster, an
+/// unknown or removed node id, an unapproved release, or on a node that is not the cluster's; at most
+/// `MAX_CONCURRENT_KEY_RELEASES` at once are attested, and `MAX_HELD_KEY_REQUESTS` held in all.
 async fn internal_cluster_key(
     State(node): State<Arc<Node>>,
     Json(body): Json<crate::cluster_key::Request>,
 ) -> ApiResult {
-    let Ok(_permit) = node.key_releases.try_acquire() else {
-        return Err(ApiError::new(
-            429,
-            "BUSY",
-            "too many cluster-key requests; retry",
-        ));
-    };
+    let busy = || ApiError::new(429, "BUSY", "too many cluster-key requests; retry");
+    let _held = node.key_requests.try_acquire().map_err(|_| busy())?;
+    let attesting = node.key_releases.try_acquire().map_err(|_| busy())?;
     if body.cluster != node.config.cluster {
         return Err(ApiError::forbidden("another cluster"));
+    }
+    // Before then no node is of this cluster, and a founder may still start over under another key.
+    if !matches!(node.system.raft().is_initialized().await, Ok(true)) {
+        return Err(ApiError::unavailable(
+            "this node's system group is not formed yet: ask again",
+        ));
     }
     let id = body.node;
     if node.sys(|s| s.job_nodes().any(|n| n.id == id)) {
@@ -194,11 +330,9 @@ async fn internal_cluster_key(
             "a job node never holds the cluster key",
         ));
     }
-    let Some(addr) = node.key_recipient_addr(id) else {
-        return Err(ApiError::forbidden(
-            "not a node of this cluster: register it (/ops/nodes) first",
-        ));
-    };
+    let unknown =
+        || ApiError::forbidden("not a node of this cluster: register it (/ops/nodes) first");
+    let addr = node.key_recipient_addr(id).ok_or_else(unknown)?;
     let undelivered = |e: eyre::Report| {
         warn!(node = id, error = %format!("{e:#}"), "could not deliver the cluster key");
         ApiError::forbidden("the cluster key could not be delivered to that node's address")
@@ -206,7 +340,27 @@ async fn internal_cluster_key(
     let to = crate::cluster_key::attest_recipient(&node.config, &node.http, &addr)
         .await
         .map_err(undelivered)?;
-    if !node.may_give_cluster_key(&to.release).await {
+    drop(attesting);
+    #[cfg(feature = "testing")]
+    crate::testing::key_request_attested(&node.config.public_url).await;
+    // Without a leader's answer this node goes by what it knows is committed: a cluster without a
+    // majority must still give its key to the replacement that restores it.
+    let (index, fresh) = if node.awaits_the_first_leader() {
+        (None, false)
+    } else {
+        node.sys_caught_up_index(super::KEY_ROUNDS_WAIT).await
+    };
+    node.refuse_clients_once_struck()?;
+    let known = || Some(node.system.metrics().local_committed?.index);
+    if index.or_else(known) > Some(node.system.applied()) {
+        return Err(ApiError::unavailable(
+            "this node has not caught up with the system group: ask again",
+        ));
+    }
+    if node.key_recipient_addr(id).as_ref() != Some(&addr) {
+        return Err(unknown());
+    }
+    if !node.may_give_cluster_key(&to.release, fresh) {
         warn!(node = id, release = %to.release, "no cluster key for a release not every app's approver approved");
         return Err(ApiError::new(
             403,
@@ -237,7 +391,15 @@ async fn internal_raft(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<RaftBody>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    #[cfg(feature = "testing")]
+    crate::testing::raft_delayed(&node.config.public_url).await;
+    let caller = raft_sender(&node, &headers, key).await?;
+    #[cfg(feature = "testing")]
+    if crate::testing::raft_from_held(&node.config.public_url, caller.node) {
+        return Err(ApiError::unavailable(
+            "a test holds this node's Raft messages",
+        ));
+    }
     // The addressee, as the sender checks below check the other end: a message
     // meant for another node (an address now held by another node of this
     // cluster: a reused port, a node moved or replaced) is refused, never
@@ -261,7 +423,9 @@ async fn internal_raft(
         }
     }
     #[cfg(feature = "testing")]
-    if crate::testing::raft_held(&node.config.public_url, body.group) {
+    if crate::testing::raft_held(&node.config.public_url, body.group)
+        || crate::testing::settling_held(&node, body.group, &body.rpc)
+    {
         return Err(ApiError::unavailable(
             "a test holds this group's Raft messages",
         ));
@@ -269,15 +433,24 @@ async fn internal_raft(
     if let calimero_log::RpcRequest::Alive(alive) = &body.rpc {
         // A node's alive notice names no group (calimero_log's `quiet` module): only who
         // sends it is checked, as every Raft message's sender is.
-        if alive.from != caller.node {
+        if alive.from != caller.node || !node.is_peer(caller.node) {
             return Err(ApiError::forbidden(
                 "a Raft message names another node than the one that sent it",
             ));
         }
     } else {
-        admit_raft(&node, &caller, body.group, &body.rpc)?;
+        if let Some(answer) = admit_raft(&node, &caller, body.group, &body.rpc)? {
+            return Ok(Json(serde_json::to_value(answer).unwrap_or_default()));
+        }
     }
+    #[cfg(feature = "testing")]
+    let lost = body.group == crate::node::SYSTEM_GROUP
+        && crate::testing::removal_answer_lost(&node.config.public_url, &body.rpc);
     let r = node.engine.handle_rpc(body.group, body.rpc).await;
+    #[cfg(feature = "testing")]
+    if lost {
+        return Err(ApiError::unavailable("a test lost this answer"));
+    }
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
 }
 
@@ -296,13 +469,13 @@ fn not_addressee(node: &Node, target: calimero_log::NodeId) -> ApiError {
 
 /// Whether `caller` may hand this node `rpc` for `group`: the checks every
 /// Raft message passes, alone (`internal_raft`) or in a batch
-/// (`internal_raft_batch`).
+/// (`internal_raft_batch`). `Some` is the whole answer: the group is handed nothing.
 fn admit_raft(
     node: &Node,
     caller: &PeerCaller,
     group: u64,
     rpc: &calimero_log::RpcRequest,
-) -> Result<(), ApiError> {
+) -> Result<Option<calimero_log::RpcResponse>, ApiError> {
     // openraft takes the sender an RPC names on trust, and a follower takes
     // an append from any node with a higher term: the sender must be the
     // caller, and a member of the group.
@@ -310,6 +483,25 @@ fn admit_raft(
         return Err(ApiError::forbidden(
             "a Raft message names another node than the one that sent it",
         ));
+    }
+    // A node on its way out of the system group: only as the leader this node follows, which stands
+    // for no election and has a snapshot for no one. An append by a lesser vote is told the newer.
+    if !node.is_peer(caller.node) {
+        let system = group == crate::node::SYSTEM_GROUP;
+        let newer = rpc.outdated_append(node.system.metrics().vote);
+        if system && newer.is_some() {
+            return Ok(newer);
+        }
+        let leads = node.system.status().leader == Some(caller.node)
+            && !matches!(
+                rpc,
+                calimero_log::RpcRequest::Vote(_) | calimero_log::RpcRequest::Snapshot(_)
+            );
+        if !(system && leads) {
+            return Err(ApiError::forbidden(
+                "a node leaving the cluster sends only its log, as the system group's leader",
+            ));
+        }
     }
     if crate::system::shard::is_tenant_group(group) || crate::system::shard::is_session_group(group)
     {
@@ -336,6 +528,10 @@ fn admit_raft(
                     app.replicas.contains(&caller.node),
                 ))
             })
+            .or_else(|| {
+                let of = (caller.node, caller.release.as_deref());
+                node.left_group_admits(group, of, rpc)
+            })
             .ok_or_else(|| ApiError::forbidden("no such group"))?;
         if !approved {
             return Err(ApiError::forbidden(NOT_APPROVED));
@@ -355,7 +551,7 @@ fn admit_raft(
     if group == crate::node::SYSTEM_GROUP && node.system_log_held() {
         return Err(ApiError::unavailable("the system log is held by a test"));
     }
-    Ok(())
+    Ok(None)
 }
 
 #[derive(Deserialize)]
@@ -382,7 +578,15 @@ async fn internal_raft_batch(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<RaftBatchBody>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    #[cfg(feature = "testing")]
+    crate::testing::raft_delayed(&node.config.public_url).await;
+    let caller = raft_sender(&node, &headers, key).await?;
+    #[cfg(feature = "testing")]
+    if crate::testing::raft_from_held(&node.config.public_url, caller.node) {
+        return Err(ApiError::unavailable(
+            "a test holds this node's Raft messages",
+        ));
+    }
     if body.target != node.config.node_id {
         return Err(not_addressee(&node, body.target));
     }
@@ -409,17 +613,21 @@ async fn internal_raft_batch(
             &item.rpc,
             calimero_log::RpcRequest::Quiet(_) | calimero_log::RpcRequest::Wake(_)
         );
-        let refused = if heartbeat {
-            admit_raft(&node, &caller, item.group, &item.rpc).err()
+        #[cfg(feature = "testing")]
+        let heartbeat =
+            heartbeat && !crate::testing::heartbeats_held(&node.config.public_url, item.group);
+        let admission = if heartbeat {
+            admit_raft(&node, &caller, item.group, &item.rpc)
         } else {
-            Some(ApiError::bad_request(
+            Err(ApiError::bad_request(
                 "NOT_A_HEARTBEAT",
                 "only heartbeats travel in a batch",
             ))
         };
-        match refused {
-            Some(e) => answers.push(Some(calimero_log::RpcResponse::Error(e.to_string()))),
-            None => {
+        match admission {
+            Err(e) => answers.push(Some(calimero_log::RpcResponse::Error(e.to_string()))),
+            Ok(Some(answer)) => answers.push(Some(answer)),
+            Ok(None) => {
                 answers.push(None);
                 admitted.push((item.group, item.rpc));
             }
@@ -443,15 +651,21 @@ async fn internal_raft_batch(
 /// node answers its client once its own replica applied it. A forwarding node of an earlier
 /// release ignores them
 /// (<https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>).
+/// It waits no longer than [`write_within`]. A session's command is `503` while its group is not
+/// open here: root's log would refuse it, which the node that asked takes for the log's decision.
 async fn internal_system(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
-    Json(cmd): Json<SystemCmd>,
+    Json(mut cmd): Json<SystemCmd>,
 ) -> ApiResult<Response> {
+    let within = write_within(&headers);
+    let deadline = tokio::time::Instant::now() + within;
     // Any node of the cluster may propose; what it proposes is judged where
-    // it applies (`system::authorize` and each command's own checks).
-    let _caller = peer(&node, &headers, key).await?;
+    // it applies (`system::authorize` and each command's own checks), but for what a node says of
+    // its own comparisons (`Node::judge_report`).
+    let caller = request_peer(&node, &headers, key).await?;
+    node.judge_report(caller.caller.node, &mut cmd)?;
     // The leader checks what another node forwards.
     cmd.check_id_lengths().map_err(crate::node::rejected)?;
     // Route to the command's shard, as the local propose path does, so a
@@ -461,12 +675,25 @@ async fn internal_system(
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let shard = node.shard_of(&cmd);
     let bytes = crate::system::encode_cmd(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
+    #[cfg(feature = "testing")]
+    if let Some(refused) = crate::testing::write_refused(&node.config.public_url, &cmd, within) {
+        return Err(refused);
+    }
     // Only the leader answers; a follower refuses rather than forwarding again.
-    let group = node.system_shard(&shard);
-    match group
-        .write(bytes, crate::node::system_write_deadline())
-        .await
+    let Some(group) = node.writes_to(&shard) else {
+        return Err(ApiError::unavailable(
+            "this node has not opened the session's group yet; try again",
+        ));
+    };
+    let written = node.write_shard(&group, &cmd, bytes, deadline).await;
+    #[cfg(feature = "testing")]
+    if written.is_ok()
+        && matches!(cmd, SystemCmd::UseRefresh { .. })
+        && crate::testing::exchange_answer_lost(&node.config.public_url)
     {
+        return Err(ApiError::unavailable("a test lost this answer"));
+    }
+    match written {
         Ok((index, out)) => {
             // This node leads the tenant group: mirror what the command changed
             // to root before answering, as the local propose path does.
@@ -489,6 +716,17 @@ async fn internal_system(
     }
 }
 
+/// How long the node that forwarded a system command waits for it (`node::WRITE_WITHIN_HEADER`):
+/// at most this node's own time, which also holds where the header is missing or unreadable.
+fn write_within(headers: &HeaderMap) -> std::time::Duration {
+    headers
+        .get(crate::node::WRITE_WITHIN_HEADER)
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .map_or(crate::node::SYSTEM_WRITE_TIMEOUT, |ms| {
+            crate::node::SYSTEM_WRITE_TIMEOUT.min(std::time::Duration::from_millis(ms))
+        })
+}
+
 /// A system command another node passed on because it holds no copy of the organization the
 /// command is about (`Node::sys_write`): judged and written here as this node's own write,
 /// never passed on again.
@@ -496,9 +734,10 @@ async fn internal_system_write(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
-    Json(cmd): Json<SystemCmd>,
+    Json(mut cmd): Json<SystemCmd>,
 ) -> ApiResult {
-    let _caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
+    node.judge_report(caller.caller.node, &mut cmd)?;
     node.sys_write_here(&cmd).await.map(Json)
 }
 
@@ -516,7 +755,7 @@ async fn internal_blob_put(
     Json(body): Json<BlobBody>,
 ) -> ApiResult {
     // Content-addressed: a node can store nothing but the bytes of the hash.
-    let _caller = peer(&node, &headers, key).await?;
+    let _caller = request_peer(&node, &headers, key).await?;
     let wasm = body
         .wasm
         .ok_or_else(|| ApiError::bad_request("BAD_REQUEST", "wasm missing"))?;
@@ -547,7 +786,7 @@ async fn internal_blob_get(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<BlobBody>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let peer = request_peer(&node, &headers, key).await?;
     if !crate::job_wire::is_hash(&body.hash) {
         return Err(ApiError::bad_request("BAD_REQUEST", "not a blob hash"));
     }
@@ -556,7 +795,7 @@ async fn internal_blob_get(
     if !node.is_code_blob(&body.hash) {
         let raw: Option<[u8; 32]> = (hex::decode(&body.hash).ok()).and_then(|v| v.try_into().ok());
         let holds = |m: &crate::app::AppMachine| raw.is_some_and(|raw| m.holds_blob(&raw));
-        if may_have(&node, &caller, holds).await? != Some(true) {
+        if may_have(&node, &peer.caller, holds).await? != Some(true) {
             return Err(ApiError::forbidden(
                 "the calling node's release is not approved for an app that holds this blob here",
             ));
@@ -579,7 +818,7 @@ async fn internal_segment_put(
     Path(hash): Path<String>,
     body: Body,
 ) -> ApiResult {
-    let _caller = peer(&node, &headers, key).await?;
+    let _caller = request_peer(&node, &headers, key).await?;
     if body.len() > crate::files::SEGMENT_BYTES
         || crate::node::off_workers(|| hex::encode(sha256(&body))) != hash
     {
@@ -593,7 +832,10 @@ async fn internal_segment_put(
     #[cfg(feature = "testing")]
     let mode = node.peer_blobs_mode();
     #[cfg(feature = "testing")]
-    if mode == crate::node::PeerBlobs::Refuse {
+    if matches!(
+        mode,
+        crate::node::PeerBlobs::Refuse | crate::node::PeerBlobs::RefuseSegments
+    ) {
         return Err(ApiError::unavailable("blob puts are refused"));
     }
     #[cfg(feature = "testing")]
@@ -616,7 +858,7 @@ async fn internal_segment_get(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Path(hash): Path<String>,
 ) -> Result<Response, ApiError> {
-    let caller = peer(&node, &headers, key).await?;
+    let peer = request_peer(&node, &headers, key).await?;
     if !crate::job_wire::is_hash(&hash) {
         return Err(ApiError::bad_request("BAD_REQUEST", "not a segment hash"));
     }
@@ -624,7 +866,7 @@ async fn internal_segment_get(
     if let Some(delay) = crate::testing::segment_read_delay(&node.config.public_url) {
         tokio::time::sleep(delay).await;
     }
-    let allowed = may_have(&node, &caller, |m| m.holds_segment(&hash))
+    let allowed = may_have(&node, &peer.caller, |m| m.holds_segment(&hash))
         .await?
         .ok_or_else(|| ApiError::not_found("no such segment here"))?;
     if !allowed {
@@ -660,7 +902,7 @@ async fn internal_upload(
     (app_id, account): (String, String),
     op: crate::node::UploadOp,
 ) -> ApiResult {
-    let caller = peer(node, headers, key).await?;
+    let caller = request_peer(node, headers, key).await?;
     caller_may_hold_app(node, &caller, &app_id).await?;
     if !crate::node::valid_uploader(&account) {
         return Err(ApiError::bad_request("BAD_REQUEST", "unusable uploader"));
@@ -733,7 +975,7 @@ async fn internal_usage(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<Value>,
 ) -> ApiResult {
-    let _caller = peer(&node, &headers, key).await?;
+    let _caller = request_peer(&node, &headers, key).await?;
     let app_id = body["app"].as_str().unwrap_or_default();
     let (app, g) = node
         .sys(|s| s.apps.records.get(app_id).cloned())
@@ -757,7 +999,7 @@ async fn internal_usage_today(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<Value>,
 ) -> ApiResult {
-    let _caller = peer(&node, &headers, key).await?;
+    let _caller = request_peer(&node, &headers, key).await?;
     let day = body["day"]
         .as_u64()
         .ok_or_else(|| ApiError::bad_request("BAD_REQUEST", "day is a number"))?;
@@ -770,7 +1012,7 @@ async fn internal_storage(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<Value>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     let app = body["app"].as_str().unwrap_or_default();
     caller_may_hold_app(&node, &caller, app).await?;
     let g = node
@@ -779,10 +1021,13 @@ async fn internal_storage(
     // `egress`: the app's bytes egress switch and, with `log`, its egress log instead.
     if body["egress"].as_bool().unwrap_or(false) {
         let log = body["log"].as_bool().unwrap_or(false);
-        let state = g
+        let mut state = g
             .read_strong(|m, _| m.bytes_egress(log))
             .await
             .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+        if !log {
+            node.judge_switch(app, &mut state).await?;
+        }
         return Ok(Json(json!(state)));
     }
     // `strong`: answered only by the app's leader, after it confirmed it leads.
@@ -812,7 +1057,7 @@ async fn internal_last_write(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<LastWriteBody>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &body.app).await?;
     let g = node
         .hosted(&body.app)
@@ -831,7 +1076,7 @@ async fn internal_xcalls(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<LastWriteBody>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &body.app).await?;
     let g = node
         .hosted(&body.app)
@@ -848,7 +1093,7 @@ async fn internal_outbound_log(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<LastWriteBody>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &body.app).await?;
     Ok(Json(
         json!({ "entries": node.outbound_audit.entries(&body.app) }),
@@ -856,8 +1101,8 @@ async fn internal_outbound_log(
 }
 
 /// `internal/restore-point`: a peer asks this replica of `app` to take a restore point
-/// before an upgrade (`take`), whether it holds one and what the app wrote since
-/// (`check`), or to seed the app's undo into `group` from it (`seed`;
+/// before an upgrade (`take`), to keep its newest state before an undo (`keep`), whether it holds one and what the app wrote since
+/// (`check` reads its files first, `look` says how far that is), or to seed the app's undo into `group` from it (`seed`;
 /// `crate::node::restore_points`). App data, so only for a release approved to hold the
 /// app.
 async fn internal_restore_point(
@@ -866,11 +1111,62 @@ async fn internal_restore_point(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<RestorePointBody>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &body.app).await?;
+    #[cfg(feature = "testing")]
+    if body.op == "take" && crate::testing::starting_restore_point(&node.config.data_dir) {
+        let source = json!({ "name": "0", "sha256": "", "index": 0 });
+        let group = node.hosted(&body.app).map(|g| g.id());
+        return Ok(Json(
+            json!({ "node": node.config.node_id, "group": group, "source": source }),
+        ));
+    }
+    #[cfg(feature = "testing")]
+    if body.op == "take" && crate::testing::other_groups_restore_point(&node.config.data_dir) {
+        let source = json!({ "name": "0", "sha256": "", "index": u64::MAX });
+        return Ok(Json(
+            json!({ "node": node.config.node_id, "group": 0, "source": source }),
+        ));
+    }
+    if let Some(request) = &body.request {
+        let left = match (body.op.as_str(), &body.source) {
+            ("holdSecrets", Some(source)) => {
+                let of = (source.as_str(), request.as_str());
+                let held = node.hold_secrets(&body.app, of, body.use_backup_secrets);
+                Some(held.await?)
+            }
+            ("forgetSecrets", None) => {
+                node.forget_secrets_of(&body.app, request).await;
+                None
+            }
+            _ => return Err(ApiError::bad_request("BAD_REQUEST", "no such op")),
+        };
+        return Ok(Json(json!(left)));
+    }
     match (body.op.as_str(), body.file, body.group) {
-        ("take", None, None) => Ok(Json(json!(node.take_restore_point_here(&body.app).await?))),
-        ("check", Some(file), None) => Ok(Json(node.restore_point_here(&body.app, &file)?)),
+        ("secrets", None, Some(group)) => {
+            let here = node.secrets_here(&body.app, group, body.left).await;
+            let here = here.ok_or_else(|| ApiError::unavailable("this replica cannot say"))?;
+            Ok(Json(json!(here)))
+        }
+        ("take", None, None) => {
+            let wait = crate::node::RESTORE_POINT_WAIT;
+            let taken = node.take_restore_point_here(&body.app, wait, body.at_least);
+            let file = taken.await?;
+            let mut answer = json!(file);
+            if file.source.index == 0 {
+                answer[crate::node::NEVER_STARTED] = json!(true);
+            }
+            Ok(Json(answer))
+        }
+        ("keep", None, None) => Ok(Json(json!(
+            node.keep_state_here(&body.app, crate::node::RESTORE_POINT_WAIT)
+                .await?
+        ))),
+        (op @ ("check" | "look"), Some(file), None) => Ok(Json(
+            node.restore_point_here(&body.app, &file, op == "check")
+                .await?,
+        )),
         ("seed", None, Some(group)) => {
             // The asking node saw the undo committed; this one may not have applied it yet.
             let _caught_up = node.sys_fresh().await;
@@ -879,21 +1175,36 @@ async fn internal_restore_point(
         }
         _ => Err(ApiError::bad_request(
             "BAD_REQUEST",
-            "op is take, check with file, or seed with group",
+            "op is take, keep, check or look with file, secrets or seed with group, or holdSecrets or \
+             forgetSecrets with request",
         )),
     }
 }
 
 /// `internal/restore-point`'s body.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct RestorePointBody {
     app: String,
     op: String,
+    /// The index a `take` must reach, once the asking node knows it from an earlier try.
+    #[serde(default)]
+    at_least: Option<u64>,
     #[serde(default)]
     file: Option<crate::types::RestorePointFile>,
     #[serde(default)]
     group: Option<u64>,
+    /// The undo's request, for `holdSecrets` and `forgetSecrets`.
+    #[serde(default)]
+    request: Option<String>,
+    /// The restore point's SHA-256, for `holdSecrets`.
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    use_backup_secrets: bool,
+    /// With `secrets`: a restore gave the app another group than `group`.
+    #[serde(default)]
+    left: bool,
 }
 
 /// `internal/last-write`'s and `internal/xcalls`' body: the app.
@@ -953,12 +1264,11 @@ async fn internal_blob_held(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<HeldBody>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
-    let app = node.app(&body.app).await?;
-    caller_may_hold(&node, &caller, &app)?;
+    let caller = request_peer(&node, &headers, key).await?;
+    caller_may_hold_app(&node, &caller, &body.app).await?;
     let raw = parse_blob_id(&body.id)?;
     let g = node
-        .hosted(&app.app_id)
+        .hosted(&body.app)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
     // `strong`: answered only by the app's leader, after it confirmed it leads.
     let asks = |m: &AppMachine| {
@@ -1061,7 +1371,7 @@ async fn internal_org_read(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<crate::node::org_read::OrgReadRequest>,
 ) -> ApiResult {
-    let _caller = peer(&node, &headers, key).await?;
+    let _caller = request_peer(&node, &headers, key).await?;
     if body.accounts.len() > crate::node::org_read::MAX_ORG_READ_ACCOUNTS {
         return Err(ApiError::new(
             413,
@@ -1073,15 +1383,7 @@ async fn internal_org_read(
             ),
         ));
     }
-    let answer = node
-        .org_read_here(
-            &body.org,
-            &body.accounts,
-            body.invite.as_deref(),
-            body.members,
-        )
-        .await?;
-    Ok(Json(json!(answer)))
+    Ok(Json(json!(node.org_read_here(&body).await?)))
 }
 
 /// Several system-family groups' read indexes in one request, from a follower that asks this
@@ -1131,28 +1433,84 @@ async fn internal_app_index(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(b): Json<AppIndexBody>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &b.app_id).await?;
-    let index = node.app_read_index_here(&b.app_id).await?;
-    Ok(Json(json!({ "index": index })))
+    let (group, index) = node.app_read_index_here(&b.app_id).await?;
+    Ok(Json(json!({ "group": group, "index": index })))
 }
 
-/// Whether this node's clock source is the CPU's own counter (`tsc`), whose rate its host
-/// cannot change: what a peer's `auto` read lease needs of every node (`Node::clocks_trusted`).
+/// Which node this is and whether its clock source is `tsc`, whose rate its host cannot change: a
+/// peer's `auto` read lease needs it of every voter (`Node::clocks_trusted`).
 async fn internal_clock(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
 ) -> ApiResult {
-    let _caller = peer(&node, &headers, key).await?;
-    Ok(Json(
-        json!({ "tsc": crate::node::trusted_clock(&node.config.public_url) }),
-    ))
+    let caller = peer(&node, &headers, key).await?;
+    let id = node.config.node_id;
+    #[cfg(feature = "testing")]
+    let id = crate::testing::clock_answered_as(&node.config.public_url).unwrap_or(id);
+    let tsc = crate::node::trusted_clock(&node.config.public_url);
+    #[cfg(feature = "testing")]
+    crate::testing::clock_answer_goes(&node.config.public_url, caller.node).await;
+    #[cfg(not(feature = "testing"))]
+    let _ = caller;
+    Ok(Json(json!({ "node": id, "tsc": tsc })))
 }
 
-/// This node's state digests of the app groups a peer leads
-/// (`Node::compare_digests`): only of a group the caller is a member of, at most
-/// [`crate::node::digests::DIGEST_GROUPS_PER_ASK`] groups an ask.
+/// The voters and learners of each app group asked about that this node leads, for a peer that
+/// may drop its copy (`Node::out_of`): node ids only, so any node of the cluster may ask.
+async fn internal_app_members(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(ask): Json<AppMembersBody>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    if ask.groups.len() > crate::node::MEMBERS_PER_ASK {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "too many groups in one ask",
+        ));
+    }
+    #[cfg(feature = "testing")]
+    if crate::testing::member_ask_refused(&node.config.data_dir) {
+        return Err(ApiError::unavailable("the answer is refused by a test"));
+    }
+    Ok(Json(json!(node.members_led_here(&ask.groups).await)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppMembersBody {
+    groups: std::collections::BTreeSet<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AwaitLeaderBody {
+    app: String,
+    group: u64,
+}
+
+/// The leader of an app's group is about to add this node, which a move under way names
+/// (`Node::await_app_leader`). `waits` is `false` where this node's own copy may be the only one.
+async fn internal_await_leader(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(b): Json<AwaitLeaderBody>,
+) -> ApiResult {
+    let caller = request_peer(&node, &headers, key).await?;
+    caller_may_hold_app(&node, &caller, &b.app).await?;
+    let waits = node
+        .await_app_leader(&b.app, b.group, caller.caller.node)
+        .await?;
+    Ok(Json(json!({ "waits": waits })))
+}
+
+/// This node's state digests of groups the caller is a member of, at most
+/// [`crate::node::digests::DIGEST_GROUPS_PER_ASK`] an ask.
 async fn internal_digests(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1160,13 +1518,18 @@ async fn internal_digests(
     Json(ask): Json<crate::node::digests::DigestsAsk>,
 ) -> ApiResult {
     let caller = peer(&node, &headers, key).await?;
-    if ask.groups.len() > crate::node::digests::DIGEST_GROUPS_PER_ASK {
+    #[cfg(feature = "testing")]
+    if crate::testing::digests_refused(&node.config.data_dir) {
+        return Err(ApiError::unavailable("the test refuses it"));
+    }
+    let most = crate::node::digests::DIGEST_GROUPS_PER_ASK;
+    if ask.groups.len().max(ask.after.len()) > most {
         return Err(ApiError::bad_request(
             "BAD_REQUEST",
             "too many groups in one ask",
         ));
     }
-    Ok(Json(json!(node.digests_for(caller.node, &ask.groups))))
+    Ok(Json(json!(node.digests_for(caller.node, &ask).await)))
 }
 
 /// This node's runtime (`Config::release`), for a peer judging whether this
@@ -1186,7 +1549,7 @@ async fn internal_call(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(req): Json<CallRequest>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &req.app_id).await?;
     Ok(Json(node.call_here_any(&req).await?))
 }
@@ -1197,10 +1560,19 @@ async fn internal_view(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<Value>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     let req: ViewRequest = serde_json::from_value(body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &format!("malformed view: {e}")))?;
     caller_may_hold_app(&node, &caller, &req.app_id).await?;
+    // Without a copy to catch up, the asking node tries the next replica.
+    node.refuse_without_copy(&node.app(&req.app_id).await?)?;
+    // The view runs on this replica's copies, not on those of the node that admitted its caller.
+    if !node
+        .caught_up_for(&req.app_id, req.sys_index, req.org_index)
+        .await
+    {
+        return Err(crate::node::not_caught_up());
+    }
     let a = node.view_answering(&req, true).await?;
     Ok(Json(serde_json::to_value(a).unwrap_or_default()))
 }
@@ -1217,7 +1589,7 @@ async fn internal_app_ready(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(b): Json<ReadyBody>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &b.app_id).await?;
     let state = node
         .hosted(&b.app_id)
@@ -1263,7 +1635,7 @@ async fn internal_events(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Query(q): Query<InternalEvents>,
 ) -> Result<Response, ApiError> {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &q.app).await?;
     if q.watch {
         let holder = super::watches::holder_from_param(&q.holder)?;
@@ -1277,6 +1649,7 @@ async fn internal_events(
     let subscriber = Some(q.subscriber).filter(|s| !s.is_empty());
     let visitor = Some(q.visitor).filter(|v| !v.is_empty());
     let stream = local_events(&node, &q.app, q.from, subscriber, visitor, None, q.reached)
+        .await?
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())
@@ -1289,7 +1662,7 @@ async fn internal_action_stream(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Query(q): Query<super::actions::InternalStream>,
 ) -> Result<Response, ApiError> {
-    let caller = peer(&node, &headers, key).await?;
+    let caller = request_peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &q.app).await?;
     super::actions::internal(&node, q).await
 }
@@ -1309,6 +1682,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/org-read", post(internal_org_read))
         .route("/internal/app/index", post(internal_app_index))
         .route("/internal/clock", post(internal_clock))
+        .route("/internal/app-members", post(internal_app_members))
+        .route("/internal/await-leader", post(internal_await_leader))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
         .route("/internal/call", post(internal_call))
@@ -1350,4 +1725,31 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/app-ready", post(internal_app_ready))
         .route("/internal/events", get(internal_events))
         .route("/internal/action-stream", get(internal_action_stream))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_write_waits_as_long_as_it_was_given_and_never_past_this_nodes_own_time() {
+        let own = crate::node::SYSTEM_WRITE_TIMEOUT;
+        assert_eq!(write_within(&HeaderMap::new()), own, "missing");
+        for (given, within) in [
+            ("0", Duration::ZERO),
+            ("1500", Duration::from_millis(1500)),
+            ("18446744073709551615", own),
+            ("99999999999999999999999", own),
+            ("-1", own),
+            ("1.5", own),
+            ("soon", own),
+            ("", own),
+        ] {
+            let mut headers = HeaderMap::new();
+            let _none = headers.insert(crate::node::WRITE_WITHIN_HEADER, given.parse().unwrap());
+            assert_eq!(write_within(&headers), within, "{given:?}");
+        }
+    }
 }

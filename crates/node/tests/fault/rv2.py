@@ -251,6 +251,7 @@ class Cluster:
         self.log = log
         self.secret = cluster_secret(cluster)
         self.node_env: dict[int, dict] = {}
+        self.jobs: set[int] = set()  # those that are job nodes
         #: The merod each node starts with; `restart(i, binary)` changes one.
         self.binaries: dict[int, str] = {i: binary or MEROD for i in self.ids}
         self.registry = registry
@@ -282,6 +283,10 @@ class Cluster:
         self.dir(i).mkdir(parents=True, exist_ok=True)
         out = open(self.workdir / f"node{i}.log", "ab") if self.log else subprocess.DEVNULL
         env = dict(os.environ)
+        # No program copies the backups away until a case writes this file.
+        if i not in self.jobs:  # a job node holds no backups, and refuses to start with these
+            env.update(MEROD_BACKUP_UPLOAD_STATE=str(self.workdir / "uploaded.json"),
+                       MEROD_BACKUP_UPLOAD_URL="https://manager.test")
         env.update(self.node_env.get(i, {}))
         # Its own session: a signal to the runner's process group does not reach the node, and
         # stop_all (atexit, SIGINT, SIGTERM) kills every child the runner started.

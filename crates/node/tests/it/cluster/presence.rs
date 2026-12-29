@@ -117,3 +117,58 @@ async fn presence_reaches_every_node_and_expires() {
         );
     }
 }
+
+/// A stream that missed members leaving gets everyone present again, so it shows none of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_that_missed_members_leaving_no_longer_shows_them() {
+    // Members are published on node 0 itself, so it serves the stream.
+    let c = Cluster::start_dense(1).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (app, _) = deploy(&alice, "doc", kv_wasm(), json!({})).await;
+    let node = c.nodes[0].as_ref().unwrap().node.clone();
+    let publish = |account: &str, seq: u64, state: Option<&str>| {
+        let update = calimero_node::presence::Update {
+            app: app.clone(),
+            account: account.to_owned(),
+            device: "d".to_owned(),
+            seq,
+            state: state.map(str::to_owned),
+            to: Vec::new(),
+            visitor: false,
+        };
+        let _applied = (node.presence).apply(&update, calimero_node::types::now_ms());
+    };
+    let guests: Vec<String> = (0..50).map(|i| format!("guest{i}")).collect();
+    guests.iter().for_each(|g| publish(g, 1, Some("01")));
+    let mut stream = Box::pin(alice.presence_stream(&app).await.unwrap());
+    let mut shown = std::collections::BTreeMap::new();
+    let mut leaving = true;
+    let caught_up = async {
+        while shown.get("carol") != Some(&json!("ff")) {
+            let (_, kind, data) = stream.next().await.unwrap();
+            if kind == "snapshot" {
+                shown.clear();
+            }
+            for d in data.as_array().unwrap_or(&vec![data.clone()]) {
+                let account = d["account"].as_str().unwrap().to_owned();
+                let _was = match &d["state"] {
+                    Value::Null => shown.remove(&account),
+                    state => shown.insert(account, state.clone()),
+                };
+            }
+            if std::mem::take(&mut leaving) {
+                assert_eq!(shown.len(), guests.len());
+                // Far more than the stream holds, faster than it reads.
+                for (seq, guest) in (0..5_000).zip(guests.iter().cycle()) {
+                    publish(guest, 2, None);
+                    publish("carol", seq, Some("00"));
+                }
+                publish("carol", 5_000, Some("ff"));
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), caught_up)
+        .await
+        .unwrap();
+    assert_eq!(shown.len(), 1, "every guest left: {shown:?}");
+}

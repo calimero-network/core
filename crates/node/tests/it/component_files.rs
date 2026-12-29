@@ -21,11 +21,12 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::blobs::BlobRecord;
 use calimero_node::node::{CallRequest, PeerBlobs, SEGMENT_GRACE};
 use calimero_node::types::Caller;
-use common::{signed_up, stream, typed, wire, Cluster};
+use common::{cut_log, signed_up, stream, typed, wire, Cluster};
 use serde_json::{json, Value};
 
 mod bytes_bodies;
 mod joins;
+mod replica_moves;
 mod streamed_views;
 mod xcall_bytes;
 
@@ -64,6 +65,12 @@ fn more_time(cfg: &mut calimero_node::Config) {
     if let Some(b) = cfg.budget.as_mut() {
         b.wall_clock = Duration::from_secs(30);
     }
+}
+
+/// A node's configuration for apps on one replica, as one made while the cluster had one node.
+fn alone(cfg: &mut calimero_node::Config) {
+    more_fuel(cfg);
+    cfg.replicas = 1;
 }
 
 async fn start() -> Fixture {
@@ -135,7 +142,11 @@ impl Fixture {
     /// Writes a file through node 0; answers its id, the plaintext SHA-256 and the
     /// entry's index.
     async fn put(&self, len: usize, seed: u64) -> (String, String, u64) {
-        let r = self.clients[0]
+        self.put_through(0, len, seed).await
+    }
+
+    async fn put_through(&self, i: usize, len: usize, seed: u64) -> (String, String, u64) {
+        let r = self.clients[i]
             .apps()
             .call(
                 &self.app,
@@ -148,7 +159,11 @@ impl Fixture {
             .await
             .unwrap();
         let id = r.result["id"].as_str().unwrap().to_owned();
-        let _cached = self.segments_of(&id);
+        // A leader that stepped down right after its answer no longer serves its copy.
+        self.until("a node serves the file's record", || {
+            self.find_segments(&id).is_some()
+        })
+        .await;
         (id, r.result["sha256"].as_str().unwrap().to_owned(), r.index)
     }
 
@@ -202,7 +217,7 @@ impl Fixture {
     /// The app's blob record of file `id` on node `i`.
     fn mark(&self, i: usize, id: &str) -> Option<BlobRecord> {
         let raw = <[u8; 32]>::try_from(hex::decode(id).unwrap()).unwrap();
-        let g = self.node(i).hosted(&self.app)?;
+        let g = self.node(i).hosted_even_empty(&self.app)?;
         g.read_local(|m, _| m.state.component.blobs.records.get(&raw).cloned())
     }
 
@@ -597,11 +612,7 @@ async fn a_file_no_replica_holds_cannot_be_read() {
     let f = start().await;
     let (id, _sha, index) = f.put(100_000, 5).await;
     f.read_on(0, &id, index).await.unwrap();
-    for i in 0..3 {
-        for h in f.segments_of(&id) {
-            f.node(i).engine.delete_segment(&h).unwrap();
-        }
-    }
+    f.c.forget_segments(&f.segments_of(&id));
     let e = f.read_on(1, &id, index).await.unwrap_err();
     assert!(e.contains("not available"), "{e}");
 }
@@ -675,6 +686,57 @@ async fn a_call_fails_retryably_when_a_majority_cannot_take_the_files() {
         .await
         .unwrap();
     assert!(r.index > applied);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_that_takes_no_file_in_time_fails_no_call_and_is_waited_for_once() {
+    // The silent replica's connections outlast the whole push.
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_time(cfg);
+        calimero_node::testing::shared_http_timeout(&cfg.data_dir, Duration::from_secs(30));
+    };
+    let f = start_with(Cluster::start_with(3, configure).await).await;
+    let silent = (0..3).find(|i| *i != f.leader()).unwrap();
+    f.node(silent).set_peer_blobs(PeerBlobs::Delay(60_000));
+    let pushes = f.node(f.leader()).file_pushes();
+    let before = f.node(silent).blob_puts_seen();
+    let (id, _sha, _index) = f.put(40 * MIB, 5).await;
+    assert_eq!(f.segments_of(&id).len(), 3);
+    assert_eq!(f.node(f.leader()).file_pushes(), pushes + 1);
+    let sent = f.node(silent).blob_puts_seen() - before;
+    assert!(
+        sent <= 2,
+        "it was late with the first two, then sent {sent}"
+    );
+}
+
+/// A replica that hangs costs a row of calls one wait, not one a call, and lacks nothing after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hanging_replica_is_not_waited_for_by_every_call() {
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_time(cfg);
+        calimero_node::testing::shared_http_timeout(&cfg.data_dir, Duration::from_secs(30));
+    };
+    let f = start_with(Cluster::start_with(3, configure).await).await;
+    let silent = (0..3).find(|i| *i != f.leader()).unwrap();
+    f.node(silent).set_peer_blobs(PeerBlobs::Delay(60_000));
+    let before = f.node(silent).blob_puts_seen();
+    let started = std::time::Instant::now();
+    let mut ids = Vec::new();
+    for seed in 200..210 {
+        ids.push(f.put(6_000, seed).await.0);
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "ten calls took {took:?}");
+    assert!(f.node(silent).blob_puts_seen() > before, "it was sent none");
+    f.node(silent).set_peer_blobs(PeerBlobs::Accept);
+    ids.push(f.put(6_000, 210).await.0);
+    for id in &ids {
+        crate::harness::poll::until(Duration::from_secs(20), "it holds every file", || {
+            f.holders(id).contains(&silent)
+        })
+        .await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -885,6 +947,18 @@ async fn as_node(
     path: &str,
     body: Vec<u8>,
 ) -> u16 {
+    answer_as_node(f, from, to, method, path, body).await.0
+}
+
+/// [`as_node`] with what was answered.
+async fn answer_as_node(
+    f: &Fixture,
+    from: usize,
+    to: usize,
+    method: reqwest::Method,
+    path: &str,
+    body: Vec<u8>,
+) -> (u16, String) {
     let channel = calimero_sealed::client::SealedTransport::identified_as(
         f.c.urls[to].parse().unwrap(),
         reqwest::Client::new(),
@@ -908,12 +982,8 @@ async fn as_node(
     if !body.is_empty() {
         request = request.body(body);
     }
-    channel
-        .execute(request.build().unwrap())
-        .await
-        .unwrap()
-        .status()
-        .as_u16()
+    let answer = channel.execute(request.build().unwrap()).await.unwrap();
+    (answer.status().as_u16(), answer.text().await.unwrap())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1048,6 +1118,42 @@ async fn a_conflicting_entry_removes_the_files_stored_for_it() {
     .await;
 }
 
+/// A call whose group stops taking proposals once its file is stored is answered `503`, and its
+/// bytes are neither charged nor kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_refused_as_its_groups_proposals_end_leaves_no_file() {
+    let f = start().await;
+    let node = Arc::clone(&f.c.nodes[f.leader()].as_ref().unwrap().node);
+    let (before, charged, applied) = (f.blob_counts(), f.charged().await, f.applied());
+    let req = CallRequest::new(
+        f.app.clone(),
+        "putFile".to_owned(),
+        json!({ "len": "100000", "seed": "41" }),
+        Caller::Account {
+            account: f.account().await,
+        },
+    );
+    let (reached, release) = node.hold_next_file_push();
+    // In a task of its own: the call holds its thread while it stores the file.
+    let called = tokio::spawn({
+        let node = Arc::clone(&node);
+        async move { node.call_component(&req).await }
+    });
+    reached.notified().await;
+    assert!(f.charged().await > charged, "the file is counted");
+    node.hosted(&f.app).unwrap().end_proposals();
+    release.notify_one();
+    let e = called.await.unwrap().unwrap_err();
+    assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"), "{e}");
+    f.until_charged(charged).await;
+    f.until("the refused call left its bytes behind", || {
+        f.sweep_past_grace();
+        f.blob_counts() == before
+    })
+    .await;
+    assert_eq!(f.applied(), applied, "nothing was logged");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_bytes_being_pushed_are_bounded_across_calls() {
     let f = start().await;
@@ -1148,18 +1254,95 @@ async fn a_replica_move_hands_the_files_to_the_joining_node() {
         .collect();
     let ops = f.c.client(leader as usize - 1);
     ops.use_api_key("ops-secret").await;
+    let joined = f.c.nodes[spare as usize - 1].as_ref().unwrap();
+    // An upload needs only a majority of the nodes, so its push may have missed this one.
+    let before = joined.node.blob_puts_seen();
     let _moved = ops
         .ops()
         .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))
         .await
         .unwrap();
-    let joined = f.c.nodes[spare as usize - 1].as_ref().unwrap();
     for h in f.segments_of(&id) {
         assert!(joined.node.engine.get_segment(&h).unwrap().is_some());
     }
-    // The bundle at upload, then the bundle and the file handed over once: the second
-    // hand-over sends nothing the node already holds.
-    assert_eq!(joined.node.blob_puts_seen(), 3);
+    // The bundle and the file, once each: the second hand-over sends nothing the node
+    // already holds.
+    assert_eq!(joined.node.blob_puts_seen() - before, 2);
+}
+
+/// A move onto fewer nodes leaves every file on each of them, one it never got included: files
+/// reach a majority of the replicas, not all of them, and the nodes that leave delete theirs.
+/// Here the leader and a follower that stay both lack it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_onto_fewer_nodes_brings_each_the_files_it_lacks() {
+    let five = |cfg: &mut calimero_node::Config| {
+        more_fuel(cfg);
+        cfg.replicas = 5;
+    };
+    let f = start_with(Cluster::start_with(5, five).await).await;
+    let (id, _sha, _index) = f.put(150_000, 30).await;
+    let segments = f.segments_of(&id);
+    f.until("every replica holds the file", || f.holders(&id).len() == 5)
+        .await;
+    let leader = f.leader();
+    let stay = [leader, (leader + 1) % 5, (leader + 2) % 5];
+    for i in &stay[..2] {
+        for h in &segments {
+            f.node(*i).engine.delete_segment(h).unwrap();
+        }
+    }
+    let ops = f.c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let to = stay.iter().map(|i| *i as u64 + 1).collect();
+    let _moved = ops
+        .ops()
+        .set_replicas(&f.app, to, Some(&common::operator_sign))
+        .await
+        .unwrap();
+    let holders = f.holders(&id);
+    assert!(stay.iter().all(|i| holders.contains(i)), "{holders:?}");
+}
+
+/// A move whose last hand-over fails is refused with the node that leaves still in the app's set
+/// and voting, so its copies stay; the retry ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_keeps_the_old_replicas_until_every_file_is_handed_over() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (id, _sha, _index) = f.put(150_000, 30).await;
+    let leader = f.leader();
+    let on = (f.node(leader)).sys(|s| s.apps.records[&f.app].replicas.clone());
+    let joins = (1..=4).find(|n| !on.contains(n)).unwrap();
+    let target: Vec<u64> = (1..=4).filter(|n| *n != leader as u64 + 1).collect();
+    let ops = f.c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let set = || {
+        let ops = ops.ops();
+        let (app, target) = (&f.app, target.clone());
+        async move {
+            ops.set_replicas(app, target, Some(&common::operator_sign))
+                .await
+        }
+    };
+    let replicas = || {
+        f.node(leader)
+            .sys(|s| s.apps.records[&f.app].replicas.len())
+    };
+    f.node(leader).stop_move_at(Some("handing over"), true);
+    let e = set().await.unwrap_err();
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    assert_eq!(replicas(), 4, "the old nodes are still the app's");
+    let voters = f.node(leader).hosted(&f.app).unwrap().status().voters;
+    assert!(voters.contains(&(leader as u64 + 1)), "and still vote");
+    for h in f.segments_of(&id) {
+        f.node(joins as usize - 1)
+            .engine
+            .delete_segment(&h)
+            .unwrap();
+    }
+    f.node(leader).stop_move_at(None, false);
+    let _moved = set().await.unwrap();
+    assert_eq!(replicas(), 3);
+    assert!(f.holders(&id).contains(&(joins as usize - 1)));
 }
 
 /// A replica set that swaps the app's leader for the node that holds no replica, and that node.
@@ -1248,7 +1431,7 @@ async fn a_replica_move_retried_after_its_voter_change_timed_out_still_hands_the
     let want: std::collections::BTreeSet<u64> = target.iter().copied().collect();
     let ops = f.c.client(leader);
     ops.use_api_key("ops-secret").await;
-    f.node(leader).set_move_voters_wait(Duration::ZERO);
+    f.node(leader).set_request_wait(Duration::ZERO);
     let e = ops
         .ops()
         .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))
@@ -1267,7 +1450,7 @@ async fn a_replica_move_retried_after_its_voter_change_timed_out_still_hands_the
     for h in f.segments_of(&id) {
         joined.engine.delete_segment(&h).unwrap();
     }
-    f.node(leader).set_move_voters_wait(Duration::from_secs(20));
+    f.node(leader).set_request_wait(Duration::from_secs(20));
     let _moved = ops
         .ops()
         .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))
@@ -1318,23 +1501,10 @@ async fn a_snapshot_install_carries_the_marks() {
         .unwrap();
     let id = r.result["id"].as_str().unwrap().to_owned();
     let index = r.index;
-    for _ in 0..300 {
-        let _r = writer
-            .apps()
-            .call(
-                &f.app,
-                "putFile",
-                Some(json!({ "len": "1", "seed": "1" })),
-                None,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
+    for i in [leader, (leader + 2) % 3] {
+        let g = f.node(i).hosted(&f.app).unwrap();
+        cut_log(&g, index).await;
     }
-    let g = f.node(leader).hosted(&f.app).unwrap();
-    g.snapshot_now().await.unwrap();
-    drop(g);
 
     f.c.restart(lagging, |cfg| cfg.raft.snapshot_every = 1_000_000)
         .await;
@@ -1344,11 +1514,9 @@ async fn a_snapshot_install_carries_the_marks() {
         let group = f.node(lagging).hosted(&f.app);
         let installed = group.as_ref().is_some_and(|g| {
             g.applied() >= target
-                && f.node(lagging)
-                    .engine
-                    .snapshot_file(g.id())
-                    .unwrap()
-                    .is_some_and(|(index, _, _)| index > lagging_applied)
+                && g.metrics()
+                    .snapshot
+                    .is_some_and(|l| l.index > lagging_applied)
         });
         if installed {
             break;
@@ -1618,8 +1786,11 @@ async fn an_upload_past_the_quota_is_refused_and_leaves_nothing() {
 async fn a_call_creating_a_file_past_the_quota_fails_and_logs_nothing() {
     let f = start().await;
     f.set_file_quota(10_000).await;
+    common::egress::activate(&f.c).await;
     let (_id, _sha, _index) = f.put(6_000, 1).await;
     assert_eq!(f.charged().await, 6_000);
+    let units = common::call_units(&f.c, &f.clients[0], &f.app).await;
+    assert!(units.0 > 0, "the first call's: {units:?}");
     let (before, applied) = (f.blob_counts(), f.applied());
     let pushes = f.node(f.leader()).file_pushes();
     let e = f.clients[0]
@@ -1642,6 +1813,11 @@ async fn a_call_creating_a_file_past_the_quota_fails_and_logs_nothing() {
     );
     assert_eq!(f.blob_counts(), before, "nothing was stored");
     assert_eq!(f.applied(), applied, "nothing was logged");
+    assert_eq!(
+        common::call_units(&f.c, &f.clients[0], &f.app).await,
+        units,
+        "a run refused after it ran has no call units"
+    );
     f.until("the mark reaches every replica", || f.marks() == 3)
         .await;
     assert_eq!(f.charged().await, 6_000);
@@ -1836,17 +2012,91 @@ async fn a_repair_pass_restores_the_segments_a_follower_lost_and_it_serves_the_f
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_follower_that_applied_the_record_but_never_got_the_segments_is_repaired() {
+async fn a_follower_no_push_reached_fetches_the_segments_once_it_applied_the_entry() {
     let f = start().await;
     let follower = (0..3).find(|i| *i != f.leader()).unwrap();
     f.node(follower).set_peer_blobs(PeerBlobs::Refuse);
+    let (id, _sha, _index) = f.put(500_000, 6).await;
+    // No repair pass runs within a test: the next is minutes away.
+    f.until("the follower fetched the file", || {
+        f.holders(&id).contains(&follower)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_asks_again_for_the_segments_no_replica_served_at_first() {
+    let f = start().await;
+    let follower = (0..3).find(|i| *i != f.leader()).unwrap();
+    f.node(follower).set_peer_blobs(PeerBlobs::Refuse);
+    let others = || (0..3).filter(|i| *i != follower);
+    for i in others() {
+        f.node(i).set_peer_blobs(PeerBlobs::ServeWrong);
+    }
     let (id, _sha, index) = f.put(500_000, 6).await;
     applied_on(&f, follower, index).await;
-    f.node(follower).set_peer_blobs(PeerBlobs::Accept);
-    assert!(f.mark(follower, &id).is_some());
-    assert!(!f.holders(&id).contains(&follower), "the push got through");
-    f.node(follower).repair_segments().await;
-    assert!(f.holders(&id).contains(&follower));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!f.holders(&id).contains(&follower));
+    for i in others() {
+        f.node(i).set_peer_blobs(PeerBlobs::Accept);
+    }
+    f.until("the follower fetched the file", || {
+        f.holders(&id).contains(&follower)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_replica_holds_up_the_fetch_of_new_segments_once() {
+    // The silent replica's connections outlast the test.
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_time(cfg);
+        calimero_node::testing::shared_http_timeout(&cfg.data_dir, Duration::from_secs(60));
+    };
+    let f = start_with(Cluster::start_with(3, configure).await).await;
+    let follower = (0..3).find(|i| *i != f.leader()).unwrap();
+    f.node(follower).set_peer_blobs(PeerBlobs::Refuse);
+    let app = f.node(0).sys(|s| s.apps.records[&f.app].clone());
+    let asked_first = (app.replicas.iter().map(|n| *n as usize - 1))
+        .find(|i| *i != follower)
+        .unwrap();
+    f.node(asked_first)
+        .set_peer_blobs(PeerBlobs::DelayServe(60_000));
+    let (id, _sha, index) = f.put(40 * MIB, 6).await;
+    applied_on(&f, follower, index).await;
+    assert_eq!(f.segments_of(&id).len(), 3);
+    // 5 s of the 10 this waits: with every segment it would be 15 s.
+    f.until("the follower fetched the file", || {
+        f.holders(&id).contains(&follower)
+    })
+    .await;
+}
+
+/// A replica too slow with one segment may be the only one that has the next: the last try asks it
+/// again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_slow_once_is_asked_again_at_the_last_try() {
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_time(cfg);
+        calimero_node::testing::shared_http_timeout(&cfg.data_dir, Duration::from_secs(60));
+    };
+    let f = start_with(Cluster::start_with(3, configure).await).await;
+    let leader = f.leader();
+    let (follower, third) = ((leader + 1) % 3, (leader + 2) % 3);
+    f.node(follower).set_peer_blobs(PeerBlobs::Refuse);
+    f.node(third).set_peer_blobs(PeerBlobs::ServeWrong);
+    f.node(leader).set_peer_blobs(PeerBlobs::DelayServe(60_000));
+    let (id, _sha, index) = f.put(100_000, 8).await;
+    applied_on(&f, follower, index).await;
+    // The request it hangs on is with the leader by now; the next one is served at once.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    f.node(leader).set_peer_blobs(PeerBlobs::Accept);
+    crate::harness::poll::until(
+        Duration::from_secs(20),
+        "the follower fetched the file",
+        || f.holders(&id).contains(&follower),
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2074,4 +2324,68 @@ async fn a_stop_ends_a_pass_that_waits_on_a_slow_replica() {
         began.elapsed() < Duration::from_secs(3),
         "the pass ignored the stop"
     );
+}
+
+/// An idle app's segments stay on the recovery disk however old they are, when another app of
+/// its holder is written and the holder's directory is pruned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_apps_old_segments_stay_on_the_recovery_disk() {
+    use calimero_node::system::{Authority, BackupHolder};
+
+    let c = Cluster::start_with(3, |cfg| {
+        more_fuel(cfg);
+        cfg.governance.app_upgrades = Authority::Operator;
+    })
+    .await;
+    let f = start_with(c).await;
+    let (id, _sha, index) = f.put(1000, 1).await;
+    applied_on(&f, 0, index).await;
+    let bundle = f.node(0).sys(|s| s.apps.records[&f.app].bundle.clone());
+    let other = f.clients[0]
+        .apps()
+        .create(typed(json!({ "name": "other", "bundle": bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let ops = f.c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let (_secret, public) = calimero_node::recovery_disk::new_keypair();
+    let _set = ops
+        .ops()
+        .set_backup_key(&hex::encode(public), Some(&common::operator_sign))
+        .await
+        .unwrap();
+
+    let node = f.node(0);
+    let dir = node.config.recovery_dir.clone().unwrap();
+    let at = calimero_node::recovery_disk::holder_dir(&dir, &BackupHolder::Operator);
+    let hash = f.segments_of(&id)[0].clone();
+    let segment = at.join(format!("seg-{}.{hash}", f.app));
+    f.until("node 0 did not get the segment", || {
+        node.engine.get_segment(&hash).unwrap().is_some()
+    })
+    .await;
+    for _ in 0..100 {
+        let _pass = node.write_recovery().await.unwrap();
+        if segment.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let days = |n: u64| Duration::from_secs(n * 24 * 3600);
+    let old = std::time::SystemTime::now() - days(30);
+    let file = std::fs::File::options().write(true).open(&segment).unwrap();
+    file.set_modified(old).unwrap();
+
+    let args = json!({ "len": "10", "seed": "2" });
+    let call = f.clients[0]
+        .apps()
+        .call(&other, "putFile", Some(args), None, None, None);
+    let index = call.await.unwrap().index;
+    f.until("the other app's write was not applied", || {
+        f.c.applied_on(0, &other) >= index
+    })
+    .await;
+    assert!(node.write_recovery().await.unwrap().written > 0);
+    assert!(segment.exists(), "the idle app still lists it");
 }

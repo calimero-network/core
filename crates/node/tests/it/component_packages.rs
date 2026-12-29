@@ -9,7 +9,7 @@
 
 use crate::common;
 use crate::common::code;
-use crate::harness::poll::{settles, EVENTUALLY};
+use crate::harness::poll::{settles, until, EVENTUALLY};
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -17,6 +17,7 @@ use std::time::Duration;
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::Client;
 use calimero_identity::testing::SoftAuthenticator;
+use calimero_log::testing::BuildPoint;
 use calimero_node::types::{Components, Executor};
 use common::{
     home_org, mpk_named_service, mpk_needing, mpk_parts, mpk_with, signed_up, typed, wire, Cluster,
@@ -928,6 +929,149 @@ async fn switching_components_on_upgrade_is_refused() {
     assert_eq!(e.code(), Some("COMPONENTS_CHANGED"), "{e}");
 }
 
+/// A run to a release that changes only the compute component of an app with both moves the app's
+/// group too, so the next upgrade is judged on the code it runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_to_a_release_that_changes_only_compute_code_switches_the_apps_group() {
+    let (c, owner, mut pk) = compute_cluster().await;
+    let both = common::components("fixture-compute");
+    let job = both.compute.clone().unwrap();
+    let job2 = patched(&job, |a| a["build"] = json!(2));
+    install(&owner, "1.0.0", &both.app, Some(&job)).await;
+    install(&owner, "1.0.1", &both.app, Some(&job2)).await;
+    let main3 = patched(&both.app, |a| a["build"] = json!(3));
+    install(&owner, "1.0.2", &main3, Some(&job2)).await;
+    let app = create(&owner, "1.0.0").await;
+    let org = home_org(&owner).await;
+    let to = typed(json!({ "package": "com.test.compute", "version": "1.0.1" }));
+    let run = owner.orgs().upgrade(&org, to, Some(&mut pk)).await;
+    let run = run.map(wire).unwrap();
+    let run = common::finished_run(&owner, &org, run["runId"].as_str().unwrap()).await;
+    assert!(common::run_apps(&run, "failed").is_empty(), "{run}");
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let recorded = node.app(&app).await.unwrap().compute_bundle;
+    assert_eq!(recorded, Some(sha256_hex(&job2)));
+    let to = typed(json!({ "version": "1.0.2" }));
+    let up = owner.apps().upgrade(&app, to, Some(&mut pk)).await;
+    assert_eq!(up.map(wire).unwrap()["status"], "ok");
+}
+
+/// The compute component of `app` as its record names it and as its group runs it, on node 0.
+async fn compute_of(c: &Cluster, app: &str) -> (Option<String>, Option<String>) {
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let runs = (node.hosted(app))
+        .and_then(|g| g.read_local(|m, _| m.state.component.head.compute_bundle.clone()));
+    (node.app(app).await.unwrap().compute_bundle, runs)
+}
+
+/// The restore points of `app` the nodes hold.
+fn restore_points(c: &Cluster, app: &str) -> std::collections::BTreeSet<std::path::PathBuf> {
+    let nodes = c.nodes.iter().flatten();
+    let dirs = nodes.map(|r| r.node.config.data_dir.join("restore-points").join(app));
+    let files = dirs.filter_map(|d| std::fs::read_dir(d).ok()).flatten();
+    files.map(|f| f.unwrap().path()).collect()
+}
+
+/// Undoes the upgrade of `app` to a release that changed only its compute component: the app's
+/// record and its group are back on `was`.
+async fn undone_to(c: &Cluster, owner: &Client, pk: &mut SoftAuthenticator, app: &str, was: &[u8]) {
+    let undone = owner.apps().undo(app, None, None, Some(pk)).await;
+    let undone = undone.map(wire).unwrap();
+    assert_eq!(undone["restored"], true, "{undone}");
+    let was = Some(sha256_hex(was));
+    let both = || compute_of(c, app);
+    settles(EVENTUALLY, "back on its code", (was.clone(), was), both).await;
+}
+
+/// An upgrade that changes only the compute component is undone on the app's group as in its
+/// record, so the next release is judged on the code it runs. Sent again, it takes no other
+/// restore point.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_that_changes_only_compute_code_is_undone_on_the_apps_group_too() {
+    let (c, owner, mut pk) = compute_cluster().await;
+    let both = common::components("fixture-compute");
+    let job = both.compute.clone().unwrap();
+    let job2 = patched(&job, |a| a["build"] = json!(2));
+    let main3 = patched(&both.app, |a| a["build"] = json!(3));
+    install(&owner, "1.0.0", &both.app, Some(&job)).await;
+    install(&owner, "1.0.1", &both.app, Some(&job2)).await;
+    install(&owner, "1.0.2", &main3, Some(&job)).await;
+    let app = create(&owner, "1.0.0").await;
+    let to = |version: &str| typed(json!({ "version": version }));
+    let _up = (owner.apps().upgrade(&app, to("1.0.1"), Some(&mut pk)).await).unwrap();
+    let taken = restore_points(&c, &app);
+    let _again = (owner.apps().upgrade(&app, to("1.0.1"), Some(&mut pk)).await).unwrap();
+    assert_eq!(restore_points(&c, &app), taken, "sent again");
+    undone_to(&c, &owner, &mut pk, &app, &job).await;
+    let up = owner.apps().upgrade(&app, to("1.0.2"), Some(&mut pk)).await;
+    assert_eq!(up.map(wire).unwrap()["status"], "ok");
+}
+
+/// ... and so is one that applied on its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_on_its_own_that_changes_only_compute_code_is_undone_on_the_apps_group_too() {
+    let (c, owner, mut pk) = compute_cluster().await;
+    let both = common::components("fixture-compute");
+    let job = both.compute.clone().unwrap();
+    let job2 = patched(&job, |a| a["build"] = json!(2));
+    install(&owner, "1.0.0", &both.app, Some(&job)).await;
+    let app = create(&owner, "1.0.0").await;
+    let policy = typed(json!({ "autoApply": "noDestinations", "holdHours": 24 }));
+    let set = owner
+        .apps()
+        .policy_set(&app, Some(Some(policy)), Some(&mut pk));
+    let _set = set.await.unwrap();
+    install(&owner, "1.0.1", &both.app, Some(&job2)).await;
+    for r in c.nodes.iter().flatten() {
+        r.node.advance_clock(25 * 3600 * 1000);
+    }
+    let new = Some(sha256_hex(&job2));
+    let both = || compute_of(&c, &app);
+    let wait = Duration::from_secs(60);
+    settles(wait, "updated on its own", (new.clone(), new), both).await;
+    let record = owner.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(record["lastUpgrade"]["auto"], true, "{record}");
+    undone_to(&c, &owner, &mut pk, &app, &job).await;
+}
+
+/// An upgrade that changed the compute component and kept no restore point file has no undo; one to
+/// the same code, and one of a compute-only app, are undone without a file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_of_the_compute_component_without_a_restore_point_file_has_no_undo() {
+    let (c, owner, mut pk) = compute_cluster().await;
+    let both = common::components("fixture-compute");
+    let job = both.compute.clone().unwrap();
+    let job2 = patched(&job, |a| a["build"] = json!(2));
+    install(&owner, "1.0.0", &both.app, Some(&job)).await;
+    install(&owner, "1.0.1", &both.app, Some(&job)).await;
+    install(&owner, "1.0.2", &both.app, Some(&job2)).await;
+    install_compute_only(&owner, "1.0.0", &job).await.unwrap();
+    install_compute_only(&owner, "1.0.1", &job2).await.unwrap();
+    let app = create(&owner, "1.0.0").await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    for id in [&app, &create_compute_only(&owner, "1.0.0").await] {
+        let to = typed(json!({ "version": "1.0.1" }));
+        let _up = (owner.apps().upgrade(id, to, Some(&mut pk)).await).unwrap();
+        let undone = owner.apps().undo(id, None, None, Some(&mut pk)).await;
+        assert_eq!(undone.map(wire).unwrap()["restored"], true, "{id}");
+        let compute = node.app(id).await.unwrap().compute_bundle;
+        assert_eq!(compute, Some(sha256_hex(&job)), "{id}");
+    }
+
+    let recorded = common::upgrade_only_recorded(node, &app, "1.0.2", &mut pk);
+    let _ok = node.sys_write(&recorded).await.unwrap();
+    let view = owner.apps().undo_view(&app).await.map(wire).unwrap();
+    assert_eq!(view["available"], false, "{view}");
+    let code = "RESTORE_POINT_UNAVAILABLE";
+    assert_eq!(view["reason"]["code"], code, "{view}");
+    let e = owner.apps().undo(&app, None, None, Some(&mut pk)).await;
+    let e = e.unwrap_err();
+    assert_eq!(e.code(), Some(code), "{e}");
+    assert!(e.to_string().contains("upgraded to another release"), "{e}");
+    let compute = node.app(&app).await.unwrap().compute_bundle;
+    assert_eq!(compute, Some(sha256_hex(&job2)), "nothing moved");
+}
+
 /// A release whose component imports a function the world no longer has is refused at upload
 /// as a bad bundle that names the import.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1304,6 +1448,43 @@ async fn an_upgrade_needing_a_newer_runtime_than_a_replica_has_is_refused_and_re
         .map(wire)
         .unwrap();
     assert_eq!(up["status"], "ok", "{up}");
+}
+
+/// ... also where the app gets such a replica while the upgrade waits for its restore point.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_moved_to_an_older_runtime_meanwhile_is_not_upgraded() {
+    let (c, owner, mut pk, app, _on_old) = mixed_runtimes().await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let group = node(0).sys(|s| s.apps.records[&app].group);
+    let before = node(0).app(&app).await.unwrap().bundle;
+    let args = json!({ "key": "k", "value": "v" });
+    let written = (owner.apps()).call(&app, "set", Some(args), None, None, None);
+    let _written = written.await.unwrap();
+    let dirs: Vec<_> = (0..4).map(|i| node(i).config.data_dir.clone()).collect();
+    for dir in &dirs {
+        calimero_log::testing::hold_build(dir, group, BuildPoint::Read);
+    }
+    let body = typed(json!({ "version": "1.1.0" }));
+    let apps = owner.apps();
+    let moved = async {
+        until(EVENTUALLY, "a snapshot build waits", || {
+            (dirs.iter()).any(|dir| calimero_log::testing::build_waiting(dir, group))
+        })
+        .await;
+        let ops = c.client(c.app_leader(&app).unwrap());
+        ops.use_api_key("ops-secret").await;
+        let path = format!("ops/apps/{app}/replicas");
+        let _moved = common::ops_signed(&ops, &path, json!({ "replicas": [1, 2, 4] }))
+            .await
+            .unwrap();
+        for dir in &dirs {
+            calimero_log::testing::release_build(dir, group);
+        }
+    };
+    let (up, ()) = tokio::join!(apps.upgrade(&app, body, Some(&mut pk)), moved);
+    let e = up.unwrap_err();
+    assert_eq!(e.code(), Some("RUNTIME_TOO_OLD"), "{e}");
+    assert_eq!(node(0).app(&app).await.unwrap().bundle, before);
 }
 
 /// Placement never puts an app on a node whose runtime is below its release's

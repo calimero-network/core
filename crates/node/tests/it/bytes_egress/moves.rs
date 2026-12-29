@@ -75,9 +75,8 @@ async fn declaring_again_after_a_release_that_does_not_needs_a_fresh_turn_on() {
 
 /// The switch ends with a move as soon as the organization's own record says so, before root's
 /// mirror of it does: no stream, view or call reads bytes on the old consent.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_moved_app_is_off_while_roots_mirror_still_names_the_old_epoch() {
-    let mut w = open(true).await;
+async fn a_moved_app_is_off_while_roots_mirror_still_names_the_old_epoch_in(lag: Lag) {
+    let mut w = open_with(true, |cfg| lag.configure(cfg)).await;
     set(&mut w, true).await;
     assert_eq!(stream(&w, &w.carol[0]).await.unwrap(), file_bytes());
     let target = s(&w
@@ -87,19 +86,30 @@ async fn a_moved_app_is_off_while_roots_mirror_still_names_the_old_epoch() {
         .await
         .map(wire)
         .unwrap()["orgId"]);
-    hold_mirrors(&w.c, true);
-    let _moved = w
-        .alice
-        .apps()
-        .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
-        .await
-        .unwrap();
+    let moving = lagging(&mut w, &target, lag).await;
     let node = w.c.nodes[0].as_ref().unwrap().node.clone();
     assert_eq!(
         node.sys(|s| s.apps.records[&w.app].org.clone()),
         w.org,
         "root's mirror must still lag"
     );
+    if lag == Lag::LetGo {
+        // Side by side: the client repeats what is refused for now.
+        let streams = w.carol.iter().chain([&w.alice]).map(|c| stream(&w, c));
+        let (streams, view, call) = tokio::join!(
+            futures_util::future::join_all(streams),
+            read_view(&w, &w.alice),
+            read_call(&w, &w.alice)
+        );
+        assert!(streams.iter().all(Result::is_err), "served by nobody yet");
+        assert!(view.is_err() && call.is_err(), "served by nobody yet");
+        moving.ends().await;
+        for client in &w.carol {
+            not_found(stream(&w, client).await, "moved");
+        }
+        egress_off(read_view(&w, &w.alice).await, "a view");
+        return;
+    }
     for client in &w.carol {
         not_found(stream(&w, client).await, "moved, mirror behind");
     }
@@ -112,14 +122,27 @@ async fn a_moved_app_is_off_while_roots_mirror_still_names_the_old_epoch() {
         "turned on in the target"
     );
     assert_eq!(read_view(&w, &w.alice).await.unwrap(), read_ok());
-    hold_mirrors(&w.c, false);
+    moving.ends().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_moved_app_is_off_while_roots_mirror_still_names_the_old_epoch() {
+    a_moved_app_is_off_while_roots_mirror_still_names_the_old_epoch_in(Lag::Landed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_moved_app_is_off_while_roots_mirror_still_names_the_old_epoch_while_it_moves() {
+    a_moved_app_is_off_while_roots_mirror_still_names_the_old_epoch_in(Lag::LetGo).await;
 }
 
 /// A node that applied the source letting the app go and not the target taking it holds no
 /// record of it but root's mirror, which still says on: it serves nothing from that.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_node_between_the_two_halves_of_a_move_does_not_trust_roots_mirror() {
-    let mut w = open_with(true, |cfg| cfg.read_wait = SHORT_READ_WAIT).await;
+async fn a_node_between_the_two_halves_of_a_move_does_not_trust_roots_mirror_in(lag: Lag) {
+    let mut w = open_with(true, |cfg| {
+        lag.configure(cfg);
+        cfg.read_wait = SHORT_READ_WAIT;
+    })
+    .await;
     set(&mut w, true).await;
     let target = s(&w
         .alice
@@ -135,16 +158,20 @@ async fn a_node_between_the_two_halves_of_a_move_does_not_trust_roots_mirror() {
     let node = w.c.nodes[behind].as_ref().unwrap().node.clone();
     let tenant = node.sys(|st| st.tenant_groups[&target]);
     let dir = w.c.configs[behind].data_dir.clone();
-    hold_mirrors(&w.c, true);
     calimero_log::testing::hold_apply(&dir, tenant);
-    let _moved = w
-        .alice
-        .apps()
-        .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
-        .await
-        .unwrap();
+    let moving = lagging(&mut w, &target, lag).await;
     let got = stream(&w, &w.carol[behind]).await;
     calimero_log::testing::release_apply(&dir, tenant);
-    hold_mirrors(&w.c, false);
+    moving.ends().await;
     got.expect_err("a stream on a node between the halves of the move");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_between_the_two_halves_of_a_move_does_not_trust_roots_mirror() {
+    a_node_between_the_two_halves_of_a_move_does_not_trust_roots_mirror_in(Lag::Landed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_between_the_two_halves_of_a_move_does_not_trust_roots_mirror_while_it_moves() {
+    a_node_between_the_two_halves_of_a_move_does_not_trust_roots_mirror_in(Lag::LetGo).await;
 }

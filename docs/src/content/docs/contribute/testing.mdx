@@ -129,8 +129,8 @@ a bug: it stays dense only with a link to the issue.
 
 ### Seeded faults (`calimero-log`)
 
-`crates/log/tests/sim.rs` runs one group on three engines over the in-memory
-transport and, for each seed, a plan of 30 steps drawn from it: writes,
+`crates/log/tests/sim.rs` runs two groups on three engines over the in-memory
+transport and, for each seed, a plan of 30 steps drawn from it: writes to both groups,
 crashes (half of them losing the writes not yet synced, as power loss would),
 restarts, a node partitioned off, messages dropped or delayed, and snapshot
 builds with log purges that make a lagging or restarted node install a
@@ -509,6 +509,14 @@ the latest published one, against this tree:
 
 </Steps>
 
+**Snapshots between releases.** The roll never leaves an old node behind a new leader's log cut, so the three-node job then runs `crates/node/tests/fault/upgrade_snapshots.py`.
+It starts a cluster of both releases, stops one replica of an app until the others have cut the log past it, and starts it again: once with a leader on this tree and a follower on the pinned release, once the other way round.
+The returning node takes no snapshot of its own, so `calimero_group_snapshot_index` past what it had applied proves that the leader's arrived.
+In between, a node on this tree that has cut its log and keeps no snapshot file goes back to the pinned release, which makes its own snapshot and goes on.
+
+**A stop beside the release.** The same job runs `crates/node/tests/fault/upgrade_stops.py`: a node on this tree leads an app whose other replicas run the pinned release, and stops on SIGTERM.
+One of them must lead the app within 2 seconds, sooner than an election would have it.
+
 What is written and checked lives in cases, `upgrade_cases/NN_*.py`, each a
 `Case` with `seed`, `mixed`, `verify` and `extend` steps (the
 [module's docstring](https://github.com/calimero-network/core/blob/master/crates/node/tests/fault/upgrade_path.py)
@@ -870,6 +878,7 @@ PRs and in the queue, where it passes when `plan` skips everything. On master it
 a push, `master is red: E2E nightly` for the nightly. `clients against merod
 (mero-swift)` builds `merod` on macOS from the `release` cache group, which the
 nightly run saves: rust-cache keys by OS, so the Linux save never reaches it.
+Like `build-release` it builds without fat LTO, except on the nightly.
 
 The jobs:
 
@@ -1105,7 +1114,9 @@ A property test beside a known-answer vector stays: whoever changes the derivati
 
 Scaling guards and criterion benches are described in
 [`docs/benchmarking.md`](https://github.com/calimero-network/core/blob/master/docs/benchmarking.md);
-none of them fails a PR (the storage cost gate went with SDK 0.12's storage crate).
+none of them fails a PR except the storage cost gate: the `Storage cost` job of `ci-checks.yml`
+fails when a kind of app state takes more than 5% more disk per billed byte than
+`crates/node/benches/storage-cost-baseline.json` records (`scripts/check-storage-cost.py --update` rewrites it).
 `.github/workflows/benchmarks.yml` runs them nightly on master and on a PR
 labelled `run-benchmarks`: the criterion benches per
 crate (`calimero-log`'s append and commit, `calimero-sealed`'s request round

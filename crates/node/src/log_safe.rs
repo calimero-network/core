@@ -91,7 +91,7 @@ fn http_kind(e: &reqwest::Error) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::io;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
     use tracing_subscriber::fmt::MakeWriter;
 
@@ -122,8 +122,13 @@ pub(crate) mod tests {
         }
     }
 
+    /// With one subscriber alone, a line another test's thread reaches first stays off for all.
+    static SECOND: LazyLock<tracing::Dispatch> =
+        LazyLock::new(|| tracing::Dispatch::new(tracing_subscriber::registry()));
+
     /// What `f` logs at INFO and above (merod's production level), and its result.
     pub(crate) fn logged<R>(f: impl FnOnce() -> R) -> (R, String) {
+        LazyLock::force(&SECOND);
         let out = Captured::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(out.clone())

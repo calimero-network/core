@@ -24,13 +24,14 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.PackageRef
+import com.calimero.mero.api.models.UpgradeAfterUndo
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone).
+ * The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone), with `useBackupSecrets` where the restore point's secret values were chosen. `afterUndo`: on an upgrade that failed after an undo, when that was and the release undone.
  *
  * @param from 
  * @param to 
@@ -47,6 +48,8 @@ import kotlinx.serialization.Contextual
  * @param approvedBy 
  * @param auto 
  * @param undo 
+ * @param useBackupSecrets 
+ * @param afterUndo 
  */
 @Serializable
 
@@ -96,7 +99,13 @@ data class Upgrade (
     val auto: kotlin.Boolean? = null,
 
     @SerialName(value = "undo")
-    val undo: kotlin.Boolean? = null
+    val undo: kotlin.Boolean? = null,
+
+    @SerialName(value = "useBackupSecrets")
+    val useBackupSecrets: kotlin.Boolean? = null,
+
+    @SerialName(value = "afterUndo")
+    val afterUndo: UpgradeAfterUndo? = null
 
 ) {
 

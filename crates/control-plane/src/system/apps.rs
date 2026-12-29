@@ -14,6 +14,7 @@
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
 )]
+use super::shard::{tenant_app_groups, TENANT_APP_GROUP_BLOCK};
 use super::*;
 
 /// The apps area's tables. [`SystemState`] holds them flattened (`apps`), so the state's rows
@@ -31,9 +32,16 @@ pub struct Apps {
     pub delegations: TrackedMap<AccountId, BTreeMap<AppId, BTreeMap<AppId, Vec<String>>>>,
     /// Tenant-owned: apps this tenant let go to another organization
     /// (`ReleaseApp`), with that organization, so root's mirror re-homes them
-    /// rather than deleting them (`tenant_sync`). Kept until the next one.
+    /// rather than deleting them (`tenant_sync`). Kept until the app is back.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
-    pub moved_out: TrackedMap<AppId, OrgId>,
+    pub moved_out: TrackedMap<AppId, MovedOut>,
+    /// Tenant-owned: the moves into this organization that did not land yet.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub waiting_moves: TrackedMap<AppId, WaitingMove>,
+    /// By which move an app came: on root until its new organization first reports it, there since
+    /// it landed. An app root was handed by a move its organization knows nothing of is not deleted.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub moved_in: TrackedMap<AppId, String>,
     /// Instance invites ([`crate::types::AppInvite`]), by the token's Ed25519 public key:
     /// whoever redeems one becomes a guest of its instance. Left out when empty, so a
     /// state from before reads and writes as it did.
@@ -45,18 +53,37 @@ pub struct Apps {
     /// `app_file_bytes` summed per payer, kept in step by `set_app_file_bytes`.
     #[serde(default)]
     pub payer_file_bytes: TrackedMap<String, u64>,
+    /// Root-owned: the differences between apps' replicas, by app group
+    /// (`system/differences.rs`). Left out when empty, so a state from before reads and writes as
+    /// it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub differences: TrackedMap<u64, DifferenceRecord>,
+    /// Root-owned: the groups an app ran on before a restore or an undo, the latest
+    /// `MAX_EARLIER_GROUPS`. Left out when empty, as `differences`.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub earlier_groups: TrackedMap<AppId, BTreeSet<u64>>,
 }
 
 impl Apps {
+    /// App `app_id`, unless a move of it waits here: what an earlier move left of it is not in use.
+    #[must_use]
+    pub fn in_use(&self, app_id: &str) -> Option<&AppRecord> {
+        (self.records.get(app_id)).filter(|_| !self.waiting_moves.contains_key(app_id))
+    }
+
     /// Read `store`: each field as it holds it ([`SystemState::attach`]).
     pub(super) fn attach(&mut self, store: &rows::Store) {
         self.records = TrackedMap::load(store, "apps");
         self.next_group = Tracked::load(store, "next_group");
         self.delegations = TrackedMap::load(store, "delegations");
         self.moved_out = TrackedMap::load(store, "moved_out");
+        self.waiting_moves = TrackedMap::load(store, "waiting_moves");
+        self.moved_in = TrackedMap::load(store, "moved_in");
         self.app_invites = TrackedMap::load(store, "app_invites");
         self.app_file_bytes = TrackedMap::load(store, "app_file_bytes");
         self.payer_file_bytes = TrackedMap::load(store, "payer_file_bytes");
+        self.differences = TrackedMap::load(store, "differences");
+        self.earlier_groups = TrackedMap::load(store, "earlier_groups");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -65,9 +92,13 @@ impl Apps {
         self.next_group.flush("next_group", store);
         self.delegations.flush("delegations", store);
         self.moved_out.flush("moved_out", store);
+        self.waiting_moves.flush("waiting_moves", store);
+        self.moved_in.flush("moved_in", store);
         self.app_invites.flush("app_invites", store);
         self.app_file_bytes.flush("app_file_bytes", store);
         self.payer_file_bytes.flush("payer_file_bytes", store);
+        self.differences.flush("differences", store);
+        self.earlier_groups.flush("earlier_groups", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -76,9 +107,24 @@ impl Apps {
         self.next_group.write("next_group", out);
         self.delegations.write_all("delegations", out);
         self.moved_out.write_all("moved_out", out);
+        self.waiting_moves.write_all("waiting_moves", out);
+        self.moved_in.write_all("moved_in", out);
         self.app_invites.write_all("app_invites", out);
         self.app_file_bytes.write_all("app_file_bytes", out);
         self.payer_file_bytes.write_all("payer_file_bytes", out);
+        self.differences.write_all("differences", out);
+        self.earlier_groups.write_all("earlier_groups", out);
+    }
+
+    /// The highest group an app holds in the block of the tenant served by group `tenant_group`,
+    /// or the block's start. An app keeps its group in another organization (`MoveApp`), so
+    /// every app is looked at, whosever it is.
+    #[must_use]
+    pub fn highest_group_of(&self, tenant_group: u64) -> u64 {
+        let start = tenant_app_groups(tenant_group);
+        let block = start..start.saturating_add(TENANT_APP_GROUP_BLOCK);
+        let held = self.records.values().map(|a| a.group);
+        held.filter(|g| block.contains(g)).max().unwrap_or(start)
     }
 }
 
@@ -95,6 +141,41 @@ const NO_SUCH_UPGRADE_RUN: Rejection =
 /// A replica set names one node twice.
 const NODE_NAMED_TWICE: Rejection =
     Rejection::new(RejectionKind::Rejected, "a node is named twice");
+/// A replica move without its step, on a cluster whose version brings them.
+pub(super) const MOVE_NAMES_NO_STEP: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a replica move names its step from this cluster version on: send the move again",
+);
+/// A replica move's step where the log does not hold the cluster version that brings them.
+pub(super) const MOVE_STEPS_TOO_EARLY: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the cluster version does not bring a replica move's steps yet: send the move again",
+);
+/// The end of a replica move another move or a restore took the place of.
+pub const MOVE_REPLACED: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "another move or a restore of this app replaced this move",
+);
+/// A move to another organization in the form of another cluster version than the logged one.
+const MOVE_OF_ANOTHER_VERSION: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the cluster version changed while the app moved: send the move again",
+);
+/// A move of an app into an organization where one of it waits.
+pub const MOVE_WAITS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a move of this app into that organization is still under way and ends within a minute: look where the app is then",
+);
+/// The source does not hold what the target judged.
+pub const CHANGED_WHILE_MOVING: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the app or who reaches it changed while it moved, so it stays where it is: send the move again",
+);
+/// A move the source did not let the app go for.
+pub const MOVE_ENDED: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the move did not complete and the app stays where it was: send the move again",
+);
 /// The command names a bundle the directory does not hold.
 const UNKNOWN_BUNDLE: Rejection = Rejection::new(RejectionKind::Rejected, "unknown bundle");
 /// An app of that id exists already.
@@ -386,6 +467,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             actor,
             consent,
             bring_members,
+            ..
         } => {
             let (statement, used) = proofs.fresh(proofs.consent_of(actor, consent)?)?;
             let args = move_app_args(to_org, *bring_members);
@@ -500,20 +582,37 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         SystemCmd::SetReplicas {
             app_id,
             replicas,
+            step,
             proof,
-        } => authorize_replicas(proofs, app_id, replicas, proof),
+        } => authorize_replicas(proofs, app_id, replicas, step.as_ref(), proof),
+        SystemCmd::DecideDifference {
+            app_id,
+            group,
+            index,
+            seen,
+            right,
+            proof,
+            ..
+        } => {
+            let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+            let args = differences::difference_args(*group, *index, seen, right.as_deref());
+            proofs.states(&statement, app_id, "__digest_difference", &|a| *a == args)?;
+            Ok(Some(used))
+        }
         SystemCmd::RestoreApp {
             app_id,
             source,
             proof,
             bundle,
             compute_bundle,
+            use_backup_secrets,
             ..
         } => {
             let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+            let code = (bundle.as_str(), compute_bundle.as_deref());
             let args = proofs
                 .s
-                .restore_args(app_id, source, bundle, compute_bundle.as_deref());
+                .restore_args(app_id, source, code, *use_backup_secrets);
             proofs.states(&statement, app_id, "__restore_app", &|a| *a == args)?;
             Ok(Some(used))
         }
@@ -703,23 +802,41 @@ fn authorize_invite_redemption(
     Ok(Some(used))
 }
 
-/// A `SetReplicas`: the operator's signature over the move's target, which
-/// the target spends and the union before it needs unspent.
+/// A `SetReplicas`: the operator's signature over the move's target, for each of the move's
+/// writes ([`MoveStep`]). Without a step the target spends it, and the union before leaves it.
 fn authorize_replicas(
     proofs: &Proofs<'_>,
     app_id: &str,
     replicas: &[u64],
+    step: Option<&MoveStep>,
     proof: &Value,
 ) -> Result<Option<String>, Rejection> {
-    // A move writes the replicas twice under one signature over its
-    // target (`api::move_replicas`): first the union of the current
-    // set and the target, so every node of both starts the group,
-    // then the target. The target spends the proof; the union, as
-    // computed here from the state it applies to, needs it unspent
-    // and leaves it so. Replaying the union after the move is
-    // refused (the proof is spent), and so is any other set.
     let state = proofs.s;
-    let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+    let steps = state.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);
+    // So no write without a step applies after one with a step, in any log.
+    if step.is_some() && !steps {
+        return Err(MOVE_STEPS_TOO_EARLY);
+    }
+    let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
+    if step.is_none() && (steps || app.moving.is_some()) {
+        return Err(MOVE_NAMES_NO_STEP);
+    }
+    let (statement, id) = proofs.operator(proof)?;
+    // The move under way goes on with the signature it spent; nothing else does.
+    let under_way = step.is_some() && app.moving.as_ref() == Some(&id);
+    if step == Some(&MoveStep::Finish) && !under_way {
+        return Err(MOVE_REPLACED);
+    }
+    let (statement, used) = if under_way {
+        (statement, id)
+    } else {
+        proofs.fresh((statement, id))?
+    };
+    if let Some(MoveStep::Begin { org, epoch }) = step {
+        if !under_way && (app.org != *org || app.replicas_epoch != *epoch) {
+            return Err(MOVE_REPLACED);
+        }
+    }
     let target: BTreeSet<u64> = serde_json::from_value(statement.args()["replicas"].clone())
         .map_err(|_| CONSENT_FOR_ANOTHER_CHANGE)?;
     let args = json!({ "replicas": target });
@@ -728,21 +845,13 @@ fn authorize_replicas(
     if wanted.len() != replicas.len() {
         return Err(NODE_NAMED_TWICE);
     }
-    if wanted == target {
-        return Ok(Some(used));
+    let union: BTreeSet<u64> = app.replicas.iter().chain(&target).copied().collect();
+    match step {
+        Some(MoveStep::Begin { .. }) if wanted == union => Ok(Some(used)),
+        Some(MoveStep::Finish) | None if wanted == target => Ok(Some(used)),
+        None if wanted == union => Ok(None),
+        _ => Err(CONSENT_FOR_ANOTHER_CHANGE),
     }
-    let current = state
-        .apps
-        .records
-        .get(app_id)
-        .ok_or(NO_SUCH_APP)?
-        .replicas
-        .iter();
-    let union: BTreeSet<u64> = current.copied().chain(target).collect();
-    if wanted == union {
-        return Ok(None);
-    }
-    Err(CONSENT_FOR_ANOTHER_CHANGE)
 }
 
 /// Load what a `MoveApp` carries for the target's tenant group to judge it:
@@ -772,6 +881,36 @@ fn moved_in(
         state.hold_account(account);
     }
     Some((app_loaded, source_loaded))
+}
+
+/// Apply a `LandApp`: answers where the app went, `null` where it stayed. One whose move does not
+/// wait here any more answers as that move ended.
+fn end_waiting_move(
+    state: &mut SystemState,
+    org: &str,
+    app_id: &str,
+    nonce: &str,
+    released: bool,
+) -> Result<Value, Rejection> {
+    let waits = state.apps.waiting_moves.get(app_id);
+    let Some(waiting) = waits.filter(|w| w.judged.nonce == nonce).cloned() else {
+        return Ok(state.apps.records.get(app_id).map_or(
+            Value::Null,
+            |app| json!({ "org": app.org, "grants": app.access }),
+        ));
+    };
+    if !state.orgs.records.contains_key(org) {
+        return Err(NO_SUCH_ORG);
+    }
+    let _ended = state.apps.waiting_moves.remove(app_id);
+    if !released {
+        return Ok(Value::Null);
+    }
+    let _back = state.apps.moved_out.remove(app_id);
+    let _by = (state.apps.moved_in).insert(app_id.to_owned(), nonce.to_owned());
+    let WaitingMove { judged, actor, .. } = waiting;
+    let _new = (state.apps.records).insert(app_id.to_owned(), judged.app.clone());
+    state.land_app(&judged, org, &actor)
 }
 
 /// Apply a command of this area by its own rules, its proof already
@@ -811,6 +950,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             if !ours {
                 return Err(NO_SUCH_RUN);
             }
+            if error.is_some() && state.run_did(&run_id, &app_id) {
+                return Ok(json!({ "stale": true }));
+            }
             state.note_run(Some(&run_id), &app_id, error);
             Ok(Value::Null)
         }
@@ -848,8 +990,25 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             source,
             accounts,
             payer,
+            waits,
             ..
         } => {
+            let whole = app.is_some() && source.is_some();
+            if waits != state.cluster_brings(cluster_version::Feature::WaitingMoves)
+                || (waits && !whole)
+            {
+                return Err(MOVE_OF_ANOTHER_VERSION);
+            }
+            if state.apps.waiting_moves.contains_key(&app_id) {
+                return Err(MOVE_WAITS);
+            }
+            // A copy that a move of an earlier cluster version left here, the source holding the app
+            // still: the move is judged without it, and the app lands in its place.
+            let here = state.apps.records.get(&app_id).map(|a| &a.org);
+            let comes = app.as_ref().is_some_and(|a| a.org != to_org);
+            let left = (waits && comes && here == Some(&to_org))
+                .then(|| state.apps.records.remove(&app_id))
+                .flatten();
             // Root's accounting, loaded for the judgment and put back after.
             let held = payer.map(|p| {
                 let p = *p;
@@ -864,14 +1023,31 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             // the source dropped after (its own tenant lets the app go,
             // `ReleaseApp`), the app kept where the move put it.
             let scratch = moved_in(state, &app_id, app, source, accounts);
-            let moved = state.move_app(&app_id, &to_org, bring_members, &nonce, &actor);
+            let judged = state.judge_move(&app_id, &to_org, bring_members, &actor, nonce);
+            let moved = if waits {
+                judged.map(|judged| {
+                    let answer = json!(judged);
+                    let waiting = WaitingMove {
+                        to: to_org.clone(),
+                        judged,
+                        actor,
+                    };
+                    let _none = state.apps.waiting_moves.insert(app_id.clone(), waiting);
+                    answer
+                })
+            } else {
+                judged.and_then(|judged| state.land_app(&judged, &to_org, &actor))
+            };
             if let Some((app_loaded, source_loaded)) = scratch {
                 if let Some(org) = source_loaded {
                     let _gone = state.orgs.records.remove(&org);
                 }
-                if app_loaded && moved.is_err() {
+                if app_loaded && (waits || moved.is_err()) {
                     let _gone = state.apps.records.remove(&app_id);
                 }
+            }
+            if let Some(left) = left {
+                let _back = state.apps.records.insert(app_id.clone(), left);
             }
             if let Some((files, payers, compute)) = held {
                 let _loaded = state.apps.app_file_bytes.replace(files);
@@ -884,19 +1060,83 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             app_id,
             to_org,
             actor,
+            bring_members,
+            judged,
             ..
-        } => state.release_moved_app(&app_id, &to_org, &actor),
+        } => {
+            let to = match judged {
+                Some(judged) => {
+                    state.check_judged(&app_id, &judged, bring_members)?;
+                    let nonce = judged.nonce;
+                    MovedOut::By { to: to_org, nonce }
+                }
+                None => MovedOut::To(to_org),
+            };
+            state.release_moved_app(&app_id, to, &actor)
+        }
+        SystemCmd::KeepApp { app_id, nonce, .. } => {
+            let kept = state.apps.records.get_mut(&app_id).map(|app| {
+                app.replicas_epoch += 1;
+            });
+            let by = |m: &MovedOut| matches!(m, MovedOut::By { nonce: by, .. } if *by == nonce);
+            let released = kept.is_none() && state.apps.moved_out.get(&app_id).is_some_and(by);
+            Ok(json!({ "released": released }))
+        }
+        SystemCmd::LandApp {
+            org,
+            app_id,
+            nonce,
+            released,
+        } => end_waiting_move(state, &org, &app_id, &nonce, released),
         SystemCmd::DeleteApp {
             app_id,
             actor,
             members,
         } => delete_app(state, app_id, actor, members),
         SystemCmd::SetReplicas {
-            app_id, replicas, ..
+            app_id,
+            replicas,
+            step,
+            proof,
+        } => set_replicas(state, app_id, replicas, step, &proof),
+        SystemCmd::ReportDifference {
+            app_id,
+            group,
+            index,
+            version,
+            digests,
+            more,
+            founding,
+            agreed,
+            confirmed,
+            by,
+            at,
         } => {
-            let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
-            app.replicas = replicas;
-            Ok(Value::Null)
+            let of = (app_id, group, founding.as_deref());
+            let said = (by, at, confirmed);
+            differences::report(state, of, (index, version), &digests, agreed, said, more)
+        }
+        SystemCmd::NoteAgreement {
+            group,
+            index,
+            mut nodes,
+            by,
+        } => {
+            let _new = nodes.insert(by);
+            differences::note_agreement(state, group, index, &nodes)
+        }
+        SystemCmd::DecideDifference {
+            app_id,
+            group,
+            index,
+            seen,
+            right,
+            record,
+            at,
+            ..
+        } => {
+            let (right, record) = (right.as_deref(), record.map(|r| *r));
+            differences::decide(state, (&app_id, group), index, &seen, right, record, at)
         }
         SystemCmd::RestoreApp {
             app_id,
@@ -904,9 +1144,24 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             bundle,
             compute_bundle,
             source,
+            use_backup_secrets,
+            left,
             ..
-        } => restore_app(state, app_id, replicas, (bundle, compute_bundle), source),
-        SystemCmd::FinishRestore { app_id, group } => finish_restore(state, app_id, group),
+        } => {
+            state.leaves(&app_id, left)?;
+            let restore = crate::types::PendingRestore {
+                seed: replicas.first().copied(),
+                source: Some(source),
+                use_backup_secrets,
+                secrets_as_of: left.and_then(|l| l.secrets_as_of),
+            };
+            restore_app(state, app_id, replicas, (bundle, compute_bundle), restore)
+        }
+        SystemCmd::FinishRestore {
+            app_id,
+            group,
+            secrets_confirmed,
+        } => finish_restore(state, app_id, (group, secrets_confirmed)),
         SystemCmd::SetAccess {
             app_id,
             access,
@@ -994,6 +1249,8 @@ fn create_app(
     *state.apps.next_group = state.apps.next_group.max(1) + 1;
     app.group = *state.apps.next_group;
     app.restore = None;
+    app.moving = None;
+    app.replicas_epoch = 0;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
     let out = json!({ "appId": app.app_id, "group": app.group, "replicas": app.replicas });
     // Made where root applies it: the instance counts itself against its deployment's cap
@@ -1266,6 +1523,7 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         class,
         auto,
         restore_point,
+        group,
     } = cmd
     else {
         // SAFETY: `apply` sends only an `UpgradeApp` here.
@@ -1289,7 +1547,7 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         state.auto_update_gate(
             app,
             release.as_ref(),
-            &bundle,
+            (&bundle, compute_bundle.as_deref()),
             class.as_ref(),
             at,
             restore_point.as_ref(),
@@ -1308,6 +1566,15 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
     };
     if !allowed {
         return Err(NOT_AN_UPGRADE_APPROVER.into());
+    }
+    if let (Some(ran_on), Some(app)) = (group, state.apps.records.get(&app_id)) {
+        let taken_of = (restore_point.as_ref()).and_then(|p| Some(p.file.as_ref()?.group));
+        if ran_on != app.group
+            || app.restore.is_some()
+            || taken_of.is_some_and(|of| of != app.group)
+        {
+            return Err(UPGRADED_GROUP_GONE);
+        }
     }
     // Only a deployment's managers decide which release its instances
     // run: an owner, an organization's or publisher's run and a unit's
@@ -1356,7 +1623,14 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
             .find_map(|o| o.upgrade_runs.get(run_id))
             .ok_or(NO_SUCH_UPGRADE_RUN)?;
         let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
-        state.run_may_move(upgrade_run, app)?;
+        // The app's present group, checked above, runs this other code already: the record follows.
+        let runs_there = group.is_some()
+            && app.components.is_app()
+            && (bundle != app.bundle || compute_bundle != app.compute_bundle);
+        match state.run_may_move(upgrade_run, app) {
+            Err(RUN_UNDONE) if runs_there => {}
+            judged => judged?,
+        }
     }
     // A run moves an app only to a release its owner may use.
     if run.is_some() {
@@ -1411,7 +1685,12 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
         .as_ref()
         .and_then(|r| state.packages.records.get(&r.package))
         .map(|p| p.signer_id.clone());
+    let keeps_point = state.cluster_brings(super::cluster_version::Feature::WholeUndos);
+    let judges_file = state.cluster_brings(super::cluster_version::Feature::NamedRestorePoints);
+    let unit = (state.unit_of_member(run.as_deref(), &app_id)).filter(|_| keeps_point);
     if let Some(app) = state.apps.records.get_mut(&app_id) {
+        let recorded =
+            app.bundle == bundle && app.compute_bundle == compute_bundle && app.release == release;
         if person_saw && handed_over.is_some() {
             app.owner_seen_at = Some(at);
         }
@@ -1433,21 +1712,29 @@ fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejecti
             approved_by,
             auto,
             undo: false,
+            use_backup_secrets: false,
+            after_undo: None,
         });
         // The restore point it took is the app's one undo, replacing any before;
-        // without one, the app keeps none (an undo would skip this upgrade).
-        app.restore_point = restore_point.map(|taken| crate::types::RestorePoint {
-            from_bundle: app.bundle.clone(),
-            from_compute: app.compute_bundle.clone(),
-            from_release: app.release.clone(),
-            to_bundle: bundle.clone(),
-            to_release: release.clone(),
-            at,
-            by,
-            run: run.clone(),
-            file: taken.file,
-            undone_at: None,
-        });
+        // without one, the app keeps none (an undo would skip this upgrade). Recorded a second
+        // time, as through two nodes at once, the upgrade keeps the one it has.
+        if !(keeps_point && recorded) {
+            // A file of an app whose record names the code already is of the code before that.
+            let same_code = app.bundle == bundle && app.compute_bundle == compute_bundle;
+            let point = restore_point.map(|taken| crate::types::RestorePoint {
+                from_bundle: app.bundle.clone(),
+                from_compute: app.compute_bundle.clone(),
+                from_release: app.release.clone(),
+                to_bundle: bundle.clone(),
+                to_release: release.clone(),
+                at,
+                by,
+                run: run.clone(),
+                file: taken.file.filter(|_| !(judges_file && same_code)),
+                undone_at: None,
+            });
+            app.set_restore_point(point, unit);
+        }
         if moved_to.is_some() {
             app.lineage = moved_to;
         } else if let (Some(l), Some(to)) = (app.lineage.as_mut(), release.as_ref()) {
@@ -1503,7 +1790,8 @@ fn check_upgrade_authority(
 }
 
 /// Record an upgrade that failed, unless it was an update on its own that
-/// another move of the app made stale.
+/// another move of the app made stale. A run's failure on an app an undo took back is noted
+/// on the run alone.
 fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejection> {
     let SystemCmd::UpgradeFailed {
         app_id,
@@ -1535,6 +1823,18 @@ fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Reje
             return Ok(json!({ "stale": true }));
         }
     }
+    if run.as_deref().is_some_and(|r| state.run_did(r, &app_id)) {
+        return Ok(json!({ "stale": true }));
+    }
+    let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
+    let whole_undos = state.cluster_brings(super::cluster_version::Feature::WholeUndos);
+    let last = app.last_upgrade.as_ref().filter(|_| whole_undos);
+    let undone = last.is_some_and(|u| u.undo) || state.undone_since(run.as_deref(), app);
+    if run.is_some() && undone {
+        state.note_run(run.as_deref(), &app_id, Some(error));
+        return Ok(Value::Null);
+    }
+    let after_undo = last.and_then(crate::types::UpgradeRecord::last_undo);
     let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     app.last_upgrade = Some(crate::types::UpgradeRecord {
         from_release: app.release.clone(),
@@ -1552,6 +1852,8 @@ fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Reje
         approved_by: None,
         auto: false,
         undo: false,
+        use_backup_secrets: false,
+        after_undo,
     });
     state.note_run(run.as_deref(), &app_id, Some(error));
     Ok(Value::Null)
@@ -1767,13 +2069,33 @@ fn check_delete(
     Ok(unit)
 }
 
+/// Record a step of an app's replica move; its beginning answers the move's id.
+fn set_replicas(
+    state: &mut SystemState,
+    app_id: AppId,
+    replicas: Vec<u64>,
+    step: Option<MoveStep>,
+    proof: &Value,
+) -> Result<Value, Rejection> {
+    let begins = match step {
+        Some(MoveStep::Begin { .. }) => Some(Proofs { s: state }.operator(proof)?.1),
+        Some(MoveStep::Finish) | None => None,
+    };
+    let counts = state.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);
+    let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
+    app.replicas_epoch += u64::from(counts);
+    app.replicas = replicas;
+    app.moving.clone_from(&begins);
+    Ok(begins.map_or(Value::Null, |id| json!({ "move": id })))
+}
+
 /// Restore an app from a backup into a new group on the replicas named.
 fn restore_app(
     state: &mut SystemState,
     app_id: AppId,
     replicas: Vec<u64>,
     (bundle, compute_bundle): (String, Option<String>),
-    source: crate::types::RestoreSource,
+    restore: crate::types::PendingRestore,
 ) -> Result<Value, Rejection> {
     if !state.packages.bundles.contains_key(&bundle) {
         return Err(RESTORE_BUNDLE_GONE.into());
@@ -1782,9 +2104,9 @@ fn restore_app(
         return Err(COMPUTE_NOT_SHIPPED.into());
     }
     let distinct: BTreeSet<u64> = replicas.iter().copied().collect();
-    let Some(&seed) = replicas.first() else {
+    if replicas.is_empty() {
         return Err(RESTORE_NAMES_REPLICAS);
-    };
+    }
     if distinct.len() != replicas.len()
         || replicas.iter().any(|id| state.replica_node(id).is_none())
     {
@@ -1805,7 +2127,9 @@ fn restore_app(
         .and_then(|l| state.lineage_shipping(l, &bundle, compute_bundle.as_deref()));
     let group = state.apps.next_group.max(1) + 1;
     *state.apps.next_group = group;
+    let counts = state.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);
     let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
+    app.replicas_epoch += u64::from(counts);
     if let (Some(l), Some(r)) = (app.lineage.as_mut(), restored) {
         l.raise_floor(&r);
     }
@@ -1818,30 +2142,39 @@ fn restore_app(
     app.compute_bundle = compute_bundle;
     app.group = group;
     app.replicas = replicas;
+    app.moving = None;
     // The operator's restore replaces the state an undo would go back from.
-    app.restore_point = None;
-    app.restore = Some(crate::types::PendingRestore {
-        seed: Some(seed),
-        source: Some(source),
-    });
+    app.set_restore_point(None, None);
+    app.restore = Some(restore);
     state.forget_moved_app_origins(&app_id);
     Ok(json!({ "group": group }))
 }
 
 /// End an app's restore into `group`, spending an undo's restore point.
-fn finish_restore(state: &mut SystemState, app_id: AppId, group: u64) -> Result<Value, Rejection> {
+fn finish_restore(
+    state: &mut SystemState,
+    app_id: AppId,
+    (group, secrets_confirmed): (u64, bool),
+) -> Result<Value, Rejection> {
     let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     if app.group != group || app.restore.is_none() {
         return Err(NO_RESTORE_UNDER_WAY);
     }
     // An undo's restore is done: its restore point is spent. Only an app an
     // `UndoUpgrade` reverted has one marked undone, so earlier logs replay alike.
-    let source = app.restore.take().and_then(|r| r.source);
+    let restore = app.restore.take();
+    if let Some(r) = &restore {
+        let unsure = r.secrets_as_of.filter(|_| !secrets_confirmed);
+        // One of an earlier restore stays, unless the backup's values took their place.
+        let earlier = app.secrets_as_of.filter(|_| !r.use_backup_secrets);
+        app.secrets_as_of = unsure.or(earlier);
+    }
+    let source = restore.and_then(|r| r.source);
     let spent = app.restore_point.as_ref().is_some_and(|p| {
         p.undone_at.is_some() && p.file.as_ref().map(|f| &f.source) == source.as_ref()
     });
     if spent {
-        app.restore_point = None;
+        app.set_restore_point(None, None);
     }
     Ok(Value::Null)
 }
@@ -2404,6 +2737,21 @@ impl SystemState {
             })
     }
 
+    /// Whether `run` moved `app` already, so that a failure of it noted later (the move's answer
+    /// was lost) changes nothing.
+    fn run_did(&self, run: &str, app: &str) -> bool {
+        self.cluster_brings(super::cluster_version::Feature::CarriedStandings)
+            && self.run_upgraded(run, app)
+    }
+
+    /// Whether `run` upgraded `app`, as this group's copy of the run has it.
+    #[must_use]
+    pub fn run_upgraded(&self, run: &str, app: &str) -> bool {
+        (self.orgs.records.values())
+            .filter_map(|o| o.upgrade_runs.get(run))
+            .any(|r| r.done.iter().any(|a| a == app))
+    }
+
     /// Whether `bundle` and `compute` are what the service release `to` names ships, a compute
     /// component it has not left out.
     fn is_whole_release(&self, to: &PackageRef, bundle: &str, compute: Option<&str>) -> bool {
@@ -2500,8 +2848,8 @@ impl SystemState {
         self.manages_app(app, account, self.orgs.records.get(&app.org))
     }
 
-    /// [`SystemCmd::MoveApp`], judged and applied as one step: every rule is
-    /// checked, and everyone it brings is found, before anything changes.
+    /// The rules of [`SystemCmd::MoveApp`]: every one is checked, and everyone it brings is
+    /// found, before anything changes ([`Self::land_app`]).
     ///
     /// - **Who:** the actor manages the app where it is now
     ///   ([`Self::manages_app`]: a personal app's owner, an organization's
@@ -2534,16 +2882,14 @@ impl SystemState {
     ///   that hold the app now ([`MOVE_RELEASES_DISJOINT`]).
     /// - **Invites:** the source's invites naming the team the app leaves are
     ///   revoked once no app of the source is on that team.
-    fn move_app(
-        &mut self,
+    fn judge_move(
+        &self,
         app_id: &str,
         to_org: &str,
         bring_members: bool,
-        nonce: &str,
         actor: &str,
-    ) -> Result<Value, Rejection> {
-        use crate::types::{caps, OrgMode};
-
+        nonce: String,
+    ) -> Result<JudgedMove, Rejection> {
         let app = self.apps.records.get(app_id).ok_or("no such app")?;
         let from = app.org.clone();
         if from == to_org {
@@ -2563,8 +2909,8 @@ impl SystemState {
         let source = self.orgs.records.get(&from);
         let package = self.package_of(app).map(str::to_owned);
         // A team grant moves only as the package's app team, which the target has its own of.
-        let source_team = match app.access.teams().as_slice() {
-            [] => None,
+        match app.access.teams().as_slice() {
+            [] => {}
             [team] => {
                 let app_team = source
                     .and_then(|o| o.teams.get(*team))
@@ -2573,46 +2919,19 @@ impl SystemState {
                 if !app_team {
                     return Err(MOVE_NEEDS_APP_TEAM.into());
                 }
-                Some((*team).clone())
             }
             _ => return Err(MOVE_NEEDS_APP_TEAM.into()),
-        };
-        let to_app_team = (app.access.org_wide() || source_team.is_some())
-            && package.is_some()
-            && target.mode() != OrgMode::Legacy;
+        }
 
-        // Who comes along: the source's members who reach the app now.
-        let reached: Vec<(AccountId, OrgRole)> = match source {
-            Some(o) if bring_members => o
-                .members
-                .iter()
-                // A joint account joins an organization only as its owner.
-                .filter(|(m, _)| !self.is_joint(m))
-                .filter(|(m, _)| {
-                    self.may_reach(app, Some(m.as_str()), self.orgs.records.get(&app.org))
-                })
-                .map(|(m, r)| (m.clone(), *r))
-                .collect(),
-            _ => Vec::new(),
+        let reached = if bring_members {
+            self.brought_by_a_move(app)
+        } else {
+            Vec::new()
         };
-        // An owner who reaches the app now keeps reaching it on the target's
-        // app team (an owner reaches an app on a team only while in it), so
-        // a move never takes their app away without their consent.
-        let owner_keeps = self
-            .may_reach(
-                app,
-                Some(app.owner.as_str()),
-                self.orgs.records.get(&app.org),
-            )
-            .then(|| app.owner.clone());
-        let joins: Vec<(AccountId, OrgRole)> = reached
-            .iter()
-            .filter(|(m, _)| target.role(m).is_none())
-            .map(|(m, r)| (m.clone(), (*r).min(OrgRole::Member)))
-            .collect();
-        let owner_role = target
-            .role(&app.owner)
-            .or_else(|| joins.iter().find(|(m, _)| *m == app.owner).map(|(_, r)| *r));
+        let owner_role = target.role(&app.owner).or_else(|| {
+            let brought = reached.iter().find(|(m, _)| *m == app.owner);
+            brought.map(|(_, r)| (*r).min(OrgRole::Member))
+        });
         if !owner_role.is_some_and(|r| r >= OrgRole::Member) {
             return Err(MOVE_OWNER_NOT_IN_TARGET.into());
         }
@@ -2675,11 +2994,185 @@ impl SystemState {
             }
         }
 
+        // Below this version every node lands a move as it always did.
+        let read_only = if self.cluster_brings(cluster_version::Feature::WaitingMoves) {
+            self.who_only_reads(app, &reached)
+        } else {
+            BTreeSet::new()
+        };
+        Ok(JudgedMove {
+            app: app.clone(),
+            read_only,
+            reached,
+            owner_reached: self.may_reach(app, Some(&app.owner), source),
+            nonce,
+        })
+    }
+
+    /// Who comes along when `app` moves with its people: its organization's members who reach it
+    /// now, at their role there.
+    fn brought_by_a_move(&self, app: &AppRecord) -> Vec<(AccountId, OrgRole)> {
+        let source = self.orgs.records.get(&app.org);
+        (source.into_iter().flat_map(|o| o.members.iter()))
+            // A joint account joins an organization only as its owner.
+            .filter(|(m, _)| !self.is_joint(m))
+            .filter(|(m, _)| self.may_reach(app, Some(m.as_str()), source))
+            .map(|(m, r)| (m.clone(), *r))
+            .collect()
+    }
+
+    /// Who of `reached` may not write `app`.
+    fn who_only_reads(
+        &self,
+        app: &AppRecord,
+        reached: &[(AccountId, OrgRole)],
+    ) -> BTreeSet<AccountId> {
+        let source = self.orgs.records.get(&app.org);
+        (reached.iter().map(|(m, _)| m))
+            .filter(|m| source.is_some_and(|o| o.only_reads(m, app)))
+            .cloned()
+            .collect()
+    }
+
+    /// On root: whether the source of the move `nonce` of `app_id` from `from` to `to` may let the
+    /// app go. Root names the move, so it deletes neither organization, and the source for the
+    /// app, as the source has reported it since it came there: only then can root hand it on.
+    #[must_use]
+    pub fn may_let_go(&self, app_id: &str, from: &str, to: &str, nonce: &str) -> bool {
+        let there = self.orgs.records.get(to);
+        (self.apps.records.get(app_id)).is_some_and(|a| a.org == from)
+            && !self.apps.moved_in.contains_key(app_id)
+            && self.tenant_groups.contains_key(to)
+            && there.is_some_and(|o| o.arriving.contains_key(nonce))
+    }
+
+    /// Per move that waits here and person it brings, what they hold in the target: whether they
+    /// are a member, in the package's app team, not barred from it, and a member it is not closed
+    /// to.
+    pub(super) fn held_by_who_moves_in(&self) -> BTreeMap<(AppId, AccountId), [bool; 4]> {
+        let mut held = BTreeMap::new();
+        for (app_id, w) in self.apps.waiting_moves.iter() {
+            let Some(org) = self.orgs.records.get(&w.to) else {
+                continue;
+            };
+            let app = &w.judged.app;
+            let team = self.package_of(app).and_then(|p| org.app_team(p));
+            for account in (w.judged.reached.iter().map(|(m, _)| m)).chain([&app.owner]) {
+                let member = org.role(account).is_some();
+                let inside = team.is_some_and(|t| org.in_team(account, &t.team_id));
+                let closed = team.is_some_and(|t| t.join == TeamJoin::Invite);
+                let holds = [
+                    member,
+                    inside,
+                    !team.is_some_and(|t| t.removed.contains(account)),
+                    member && (inside || !closed),
+                ];
+                let _same = held.insert((app_id.clone(), account.clone()), holds);
+            }
+        }
+        held
+    }
+
+    /// Whoever lost any of what they `held` before a command is not brought back by the move:
+    /// every command is judged here, whatever it takes a role or a row away by.
+    pub(super) fn leave_waiting_moves(&mut self, held: &BTreeMap<(AppId, AccountId), [bool; 4]>) {
+        if held.is_empty() {
+            return;
+        }
+        let now = self.held_by_who_moves_in();
+        for ((app_id, account), before) in held {
+            let holds = now.get(&(app_id.clone(), account.clone()));
+            let lost = holds.is_some_and(|now| before.iter().zip(now).any(|(b, n)| *b && !n));
+            let Some(waiting) = lost
+                .then(|| self.apps.waiting_moves.get_mut(app_id))
+                .flatten()
+            else {
+                continue;
+            };
+            let judged = &mut waiting.judged;
+            judged.reached.retain(|(m, _)| m != account);
+            judged.owner_reached &= judged.app.owner != *account;
+        }
+    }
+
+    /// Whether this state, the source's, holds what the target `judged` of `app_id` still.
+    fn check_judged(
+        &self,
+        app_id: &str,
+        judged: &JudgedMove,
+        bring_members: bool,
+    ) -> Result<(), Rejection> {
+        let app = self.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
+        let reached = if bring_members {
+            self.brought_by_a_move(app)
+        } else {
+            Vec::new()
+        };
+        let owner = Some(app.owner.as_str());
+        let owner_reached = self.may_reach(app, owner, self.orgs.records.get(&app.org));
+        let holds = tenant_sync::same(app, &judged.app)
+            && self.who_only_reads(app, &reached) == judged.read_only
+            && reached == judged.reached
+            && owner_reached == judged.owner_reached;
+        holds.then_some(()).ok_or(CHANGED_WHILE_MOVING)
+    }
+
+    /// Puts the app a move `judged` in `to_org`, with its people and its team there.
+    fn land_app(
+        &mut self,
+        judged: &JudgedMove,
+        to_org: &str,
+        actor: &str,
+    ) -> Result<Value, Rejection> {
+        use crate::types::{caps, OrgMode};
+
+        let JudgedMove {
+            app,
+            reached,
+            read_only,
+            nonce,
+            ..
+        } = judged;
+        // While it waited, the target may have taken the role from who moves the app: it then
+        // comes alone, and to the target's owner where its own is no member there.
+        let leads = self.is_org_admin_self(to_org, actor);
+        let app_id = app.app_id.as_str();
+        let from = app.org.clone();
+        let target = (self.orgs.records.get(to_org)).ok_or("no such organization")?;
+        let package = self.package_of(app).map(str::to_owned);
+        let source_team = app.access.teams().first().map(|t| (*t).clone());
+        let to_app_team = (app.access.org_wide() || source_team.is_some())
+            && package.is_some()
+            && target.mode() != OrgMode::Legacy;
+        // Without an app team there, whoever only reads the app would write it: they stay behind.
+        let comes = |m: &AccountId| leads && (to_app_team || !read_only.contains(m));
+        let reached: Vec<&(AccountId, OrgRole)> =
+            reached.iter().filter(|(m, _)| comes(m)).collect();
+        // An owner who reaches the app now keeps reaching it on the target's
+        // app team (an owner reaches an app on a team only while in it), so
+        // a move never takes their app away without their consent.
+        let owner_keeps = (leads && judged.owner_reached).then(|| app.owner.clone());
+        let stays = leads || target.role(&app.owner) >= Some(OrgRole::Member);
+        let heads = |(m, r): (&AccountId, &OrgRole)| (*r == OrgRole::Owner).then(|| m.clone());
+        let new_owner = (!stays).then(|| target.members.iter().find_map(heads));
+        let owner = new_owner.flatten().unwrap_or_else(|| app.owner.clone());
+        let joins: Vec<(AccountId, OrgRole)> = reached
+            .iter()
+            .filter(|(m, _)| target.role(m).is_none())
+            .map(|(m, r)| (m.clone(), (*r).min(OrgRole::Member)))
+            .collect();
+        // Whoever is in the app team there already keeps what they may do in it.
+        let team_there = package.as_deref().and_then(|p| target.app_team(p));
+        let inside = |m: &AccountId| team_there.is_some_and(|t| target.in_team(m, &t.team_id));
+        let new_readers: BTreeSet<AccountId> =
+            read_only.iter().filter(|m| !inside(m)).cloned().collect();
+        let held = self.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
+
         // The team whose invites lose their reason once the app leaves it.
         let leaves_team = source_team.or_else(|| {
             package
                 .as_deref()
-                .and_then(|p| source?.app_team(p))
+                .and_then(|p| self.orgs.records.get(&from)?.app_team(p))
                 .map(|t| t.team_id.clone())
         });
         let team_name = package.as_deref().map(|p| {
@@ -2722,7 +3215,6 @@ impl SystemState {
         // App-team access without an app team to go to: the organization's.
         let mut access = app.access.teams_to_org();
 
-        // Everything is judged: apply.
         let o = self
             .orgs
             .records
@@ -2737,8 +3229,10 @@ impl SystemState {
                 Some(t) => t.team_id.clone(),
                 None => {
                     let id = app_team_id(o, nonce, &package);
-                    let mut members = BTreeMap::new();
-                    let _lead = members.insert(actor.to_owned(), true);
+                    let members = leads
+                        .then(|| (actor.to_owned(), true))
+                        .into_iter()
+                        .collect();
                     let _prev = o.teams.insert(
                         id.clone(),
                         Team {
@@ -2778,7 +3272,12 @@ impl SystemState {
                 .chain(new_team)
             {
                 let _back = t.removed.remove(m);
-                let _row = t.members.entry(m.clone()).or_insert(false);
+                if !t.members.contains_key(m) {
+                    let _row = t.members.insert(m.clone(), false);
+                    if new_readers.contains(m) {
+                        let _reads = t.read_only.insert(m.clone());
+                    }
+                }
             }
             access = access.onto_team(team_id);
         }
@@ -2790,8 +3289,11 @@ impl SystemState {
             }
         }
         self.set_app_file_bytes(app_id, 0);
+        let counts = self.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);
         if let Some(a) = self.apps.records.get_mut(app_id) {
+            a.replicas_epoch += u64::from(counts);
             a.org = to_org.to_owned();
+            a.owner = owner;
             a.access = access.clone();
             a.egress_epoch += 1;
         }
@@ -2841,9 +3343,10 @@ impl SystemState {
     pub fn release_moved_app(
         &mut self,
         app_id: &str,
-        to_org: &str,
+        to: MovedOut,
         actor: &str,
     ) -> Result<Value, Rejection> {
+        let to_org = to.to().clone();
         let app = self.apps.records.get(app_id).ok_or("no such app")?;
         if app.org == to_org {
             return Err("the app is in that organization already".into());
@@ -2865,6 +3368,7 @@ impl SystemState {
                     .map(|t| t.team_id.clone())
             });
         let _gone = self.apps.records.remove(app_id);
+        let _came = self.apps.moved_in.remove(app_id);
         self.apps.app_invites.retain(|_, i| i.app != app_id);
         if let Some(o) = self.orgs.records.get_mut(&from) {
             let _policy = o.app_upgrade_policies.remove(app_id);
@@ -2884,14 +3388,12 @@ impl SystemState {
             }
         }
         let revoked = before_invites - self.orgs.invites.len();
-        // A handful at most wait for root's mirror at once: keep the newest.
-        while self.apps.moved_out.len() >= 64 {
+        // Where targets wait, the note is what lands the app: it stays until the app is back.
+        let kept = self.cluster_brings(cluster_version::Feature::WaitingMoves);
+        while !kept && self.apps.moved_out.len() >= 64 {
             let _oldest = self.apps.moved_out.pop_first();
         }
-        let _prev = self
-            .apps
-            .moved_out
-            .insert(app_id.to_owned(), to_org.to_owned());
+        let _prev = self.apps.moved_out.insert(app_id.to_owned(), to);
         Ok(
             json!({ "appId": app_id, "from": from, "org": to_org, "revokedInvites": revoked as u64 }),
         )

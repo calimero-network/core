@@ -1147,6 +1147,20 @@ export function createRoutes(api: RouteClient) {
       backupKey: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_backup_key']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/ops/backup-key","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_backup_key']['responses'][200]['content']['application/json']>,
       /**
+       * Build the state an app had at a minute.
+       *
+       * `POST /ops/apps/{app}/build` (`ops_build`). **Who:** the ops token.
+       */
+      build: (args: operations['ops_build']['parameters']['path'] & operations['ops_build']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_build']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/ops/apps/{app}/build","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_build']['responses'][200]['content']['application/json']>,
+      /**
+       * How the last build of an app's state went.
+       *
+       * `GET /ops/apps/{app}/build` (`ops_build_status`). **Who:** the ops token.
+       */
+      buildStatus: (args: operations['ops_build_status']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_build_status']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/apps/{app}/build","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_build_status']['responses'][200]['content']['application/json']>,
+      /**
        * The cluster's identity.
        *
        * `GET /ops/cluster` (`ops_cluster`). **Who:** the ops token.
@@ -1200,6 +1214,21 @@ export function createRoutes(api: RouteClient) {
        */
       deploymentsGranted: (args: Partial<NonNullable<operations['ops_deployments_granted']['requestBody']>['content']['application/json']> = {}, options?: MethodOptions): Promise<operations['ops_deployments_granted']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/deployments/granted","pathParams":[],"query":[],"body":"fields","optionalBody":true,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_deployments_granted']['responses'][200]['content']['application/json']>,
+      /**
+       * The differences between apps' replicas.
+       *
+       * `GET /ops/differences` (`ops_differences`). **Who:** the ops token.
+       */
+      differences: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_differences']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/differences","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_differences']['responses'][200]['content']['application/json']>,
+      /**
+       * Decide which state was right where an app's replicas differed.
+       *
+       * `POST /ops/apps/{app}/digest-difference` (`ops_digest_difference`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      digestDifference: (args: operations['ops_digest_difference']['parameters']['path'] & operations['ops_digest_difference']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_digest_difference']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/ops/apps/{app}/digest-difference","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_digest_difference']['responses'][200]['content']['application/json']>,
       /**
        * The control-plane groups on this node.
        *

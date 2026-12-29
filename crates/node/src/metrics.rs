@@ -213,9 +213,9 @@ struct Registry {
     raft_misaddressed: BTreeMap<&'static str, u64>,
     /// Log entries this node could not decode (its group stopped on each), by [`LogKind`].
     undecodable: [u64; LogKind::ALL.len()],
-    /// The root system group's latest snapshot size here.
+    /// The root system group's state size here.
     system_state_bytes: u64,
-    /// Each tenant and session group's latest snapshot size here, by family (`tenant`, `session`) and group: rendered summed per family.
+    /// Each tenant and session group's state size here, by family (`tenant`, `session`) and group: rendered summed per family.
     family_state_bytes: BTreeMap<(&'static str, String), u64>,
     /// Client requests answered `503` at once because the node served as many
     /// as it takes (`api::admit`).
@@ -226,6 +226,8 @@ struct Registry {
     /// Fresh reads of an organization this node holds no copy of, refused rather than judged
     /// on root's mirror (`Node::org_fresh`): a route that should relay and does not.
     fresh_without_copy: u64,
+    /// Waits to catch up on a system-family group that failed, by family.
+    catch_up_failures: BTreeMap<&'static str, u64>,
     job_scratch_refused: u64,
     /// Live views' runs and answers, by [`LiveView`].
     live_views: [u64; LiveView::ALL.len()],
@@ -358,6 +360,17 @@ pub fn fresh_without_copy() {
     registry().fresh_without_copy += 1;
 }
 
+/// Count one wait to catch up on a group of `family` (`root`, `tenant`, `session`) that failed.
+pub fn catch_up_failed(family: &'static str) {
+    *registry().catch_up_failures.entry(family).or_default() += 1;
+}
+
+/// The failed waits on groups of `family` so far (every node of a test process together).
+pub fn catch_up_failures_of(family: &str) -> u64 {
+    let r = registry();
+    r.catch_up_failures.get(family).copied().unwrap_or_default()
+}
+
 /// Count one job node this node sent no work to because its attestation does not keep its runs'
 /// files from the host (no mero-kms disk record, and not in memory).
 pub fn job_scratch_refused() {
@@ -395,8 +408,7 @@ pub fn live_view(what: LiveView) {
     registry().live_views[what as usize] += 1;
 }
 
-/// Note a system-family group's state size: the bytes of its latest snapshot here, which
-/// carries every row of its state (`Node::note_system_state_sizes`, as `/metrics` is read). `family` is `root`, `tenant` or
+/// Note a system-family group's state size: the bytes of its rows here (`Node::note_system_state_sizes`, as `/metrics` is read). `family` is `root`, `tenant` or
 /// `session`, and `group` names the tenant's organization or the session shard (empty for
 /// root). Root's goes to `calimero_system_state_bytes`, as before the control plane was
 /// sharded; every family's to `calimero_system_family_state_bytes`, summed per family, so
@@ -471,6 +483,11 @@ pub fn run_phase(phase: RunPhase, took: Duration) {
 /// Read the process's start time; called once when the node starts serving.
 pub fn mark_started() {
     let _ = *STARTED;
+}
+
+/// When this process started, whole Unix seconds.
+pub(crate) fn started() -> u64 {
+    *STARTED as u64
 }
 
 /// A route template's group: what a dashboard plots side by side.
@@ -776,9 +793,19 @@ pub fn render(out: &mut String) {
     }
     let _w = writeln!(
         out,
-        "# HELP calimero_org_fresh_reads_without_copy_total Fresh reads of an organization this node holds no copy of, refused rather than judged on root's mirror: a route that should relay to a holder and does not. Anything but zero is a bug.\n# TYPE calimero_org_fresh_reads_without_copy_total counter\ncalimero_org_fresh_reads_without_copy_total {}",
+        "# HELP calimero_org_fresh_reads_without_copy_total Fresh reads of an organization this node holds no copy of, refused rather than judged on root's mirror: a route that should relay to a holder and does not, or a request whose node stopped answering from its copy meanwhile. Steady growth is a bug.\n# TYPE calimero_org_fresh_reads_without_copy_total counter\ncalimero_org_fresh_reads_without_copy_total {}",
         r.fresh_without_copy
     );
+    let _w = writeln!(
+        out,
+        "# HELP calimero_catch_up_failures_total Waits to catch up on a system-family group that failed within the read wait, by family (root, tenant: an organization's, session: a session group): a request answered 503, or a run put off, because this node could not tell what the group holds now, or a caller that stopped waiting. GET /ops/groups shows which group has no leader or lags.\n# TYPE calimero_catch_up_failures_total counter"
+    );
+    for (family, n) in &r.catch_up_failures {
+        let _w = writeln!(
+            out,
+            "calimero_catch_up_failures_total{{family=\"{family}\"}} {n}"
+        );
+    }
     let _w = writeln!(
         out,
         "# HELP calimero_job_nodes_refused_unprotected_scratch_total Job node attestations this node refused because the job node keeps its runs' files in the clear on a disk no mero-kms key encrypts (neither --kms-disk-evidence, memory, nor sealed scratch): no work goes to it. Anything but zero is a job node that does not keep its runs' files from the host.\n# TYPE calimero_job_nodes_refused_unprotected_scratch_total counter\ncalimero_job_nodes_refused_unprotected_scratch_total {}",
@@ -810,7 +837,7 @@ pub fn render(out: &mut String) {
     }
     let _w = writeln!(
         out,
-        "# HELP calimero_system_state_bytes The root system group's state size: the bytes of its latest snapshot here, which carries every row of its state; 0 before its first.\n# TYPE calimero_system_state_bytes gauge\ncalimero_system_state_bytes {}",
+        "# HELP calimero_system_state_bytes The root system group's state size: the bytes of its rows here, keys and values as stored.\n# TYPE calimero_system_state_bytes gauge\ncalimero_system_state_bytes {}",
         r.system_state_bytes
     );
     let mut by_family: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
@@ -821,7 +848,7 @@ pub fn render(out: &mut String) {
     }
     let _w = writeln!(
         out,
-        "# HELP calimero_system_family_state_bytes The state this node holds of each system-family group (root, every tenant group, every session group), as the bytes of each one's latest snapshot here, summed by family: how the control plane's size here grows with organizations and sessions.\n# TYPE calimero_system_family_state_bytes gauge"
+        "# HELP calimero_system_family_state_bytes The state this node holds of each system-family group (root, every tenant group, every session group), as the bytes of each one's rows here, summed by family: how the control plane's size here grows with organizations and sessions.\n# TYPE calimero_system_family_state_bytes gauge"
     );
     for (family, (bytes, _)) in &by_family {
         let _w = writeln!(
@@ -984,20 +1011,23 @@ pub struct RaftSample {
     pub stopped: bool,
     /// How many times this node tried to restart the group's core.
     pub restarts: u64,
+    /// How many times this node cut the log past what was still needed, by who needed it.
+    pub holds_broken: [(&'static str, u64); 3],
 }
 
-/// Read `g`'s Raft metrics.
+/// Read `g`'s Raft metrics; `status` says whether this node counts as its leader.
 pub fn raft_sample<M: calimero_log::Machine>(
     group: String,
     g: &calimero_log::Group<M>,
+    status: &calimero_log::Status,
 ) -> RaftSample {
-    let status = g.status();
     let m = g.metrics();
     let last = m.last_log_index.unwrap_or(0);
     let applied = m.last_applied.map_or(0, |l| l.index);
     let follower_lag = m
         .replication
         .iter()
+        .filter(|_| status.is_leader)
         .flatten()
         .filter(|(peer, _)| Some(**peer) != status.leader)
         .map(|(peer, matched)| (*peer, last.saturating_sub(matched.map_or(0, |l| l.index))))
@@ -1017,6 +1047,7 @@ pub fn raft_sample<M: calimero_log::Machine>(
         snapshot: m.snapshot.map(|l| l.index),
         stopped: status.stopped.is_some(),
         restarts: status.restarts,
+        holds_broken: g.holds_broken(),
     }
 }
 
@@ -1114,6 +1145,19 @@ pub fn render_raft(out: &mut String, samples: &[RaftSample]) {
             "calimero_group_restarts_total{{group=\"{}\"}} {}",
             s.group, s.restarts
         );
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_group_log_holds_broken_total Times this node cut the group's log past what was still needed, since more was kept than may be, since the group started here, by who needed it: `snapshot` (a follower being sent one), `follower` or `backup`.\n# TYPE calimero_group_log_holds_broken_total counter"
+    );
+    for s in samples {
+        for (reason, broken) in s.holds_broken {
+            let _w = writeln!(
+                out,
+                "calimero_group_log_holds_broken_total{{group=\"{}\",reason=\"{reason}\"}} {broken}",
+                s.group
+            );
+        }
     }
     family(
         out,
@@ -1252,6 +1296,11 @@ pub fn render_db_memory(out: &mut String, m: &calimero_log::store::DbMemory) {
             "The node database's table readers' memory outside the block cache.",
             m.table_readers_bytes,
         ),
+        (
+            "calimero_db_wal_bytes",
+            "The node database's write-ahead log files on disk, every group's together.",
+            m.wal_bytes,
+        ),
     ] {
         let _w = writeln!(
             out,
@@ -1342,6 +1391,46 @@ mod tests {
             .flat_map(|r| r.split(".route(").skip(1))
             .filter_map(|r| r.trim_start().strip_prefix('"')?.split('"').next())
             .collect()
+    }
+
+    #[test]
+    fn the_broken_holds_render_by_who_held_the_log() {
+        let mut out = String::new();
+        let sample = RaftSample {
+            group: "7".to_owned(),
+            term: 1,
+            leader: true,
+            apply_lag: 0,
+            quorum_ack_ms: None,
+            follower_lag: Vec::new(),
+            snapshot: None,
+            stopped: false,
+            restarts: 0,
+            holds_broken: [("snapshot", 0), ("follower", 2), ("backup", 1)],
+        };
+        render_raft(&mut out, &[sample]);
+        for (reason, count) in [("snapshot", 0), ("follower", 2), ("backup", 1)] {
+            let line = format!(
+                "calimero_group_log_holds_broken_total{{group=\"7\",reason=\"{reason}\"}} {count}\n"
+            );
+            assert!(out.contains(&line), "{line}{out}");
+        }
+    }
+
+    #[test]
+    fn the_wal_gauge_renders_beside_the_memtables() {
+        let mut out = String::new();
+        let m = calimero_log::store::DbMemory {
+            memtable_bytes: 3,
+            wal_bytes: 4096,
+            ..Default::default()
+        };
+        render_db_memory(&mut out, &m);
+        assert!(
+            out.contains("# TYPE calimero_db_wal_bytes gauge\ncalimero_db_wal_bytes 4096\n"),
+            "{out}"
+        );
+        assert!(out.contains("calimero_db_memtable_bytes 3\n"), "{out}");
     }
 
     #[test]

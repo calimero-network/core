@@ -3,7 +3,7 @@
   "info": {
     "title": "Calimero node API",
     "version": "1",
-    "description": "Every route a `merod` node serves, on one HTTP API at its `--listen` address. The route table is `router` in `crates/node/src/api.rs`; this document is generated from the registry next to it (`crates/node/src/api/openapi.rs`), whose tests hold it to that table.\n\n**Requests are sealed.** Only `GET /health` and `GET /attestation` travel in the clear. Every other request goes inside the sealed channel (`calimero-sealed`, wire format v2, Noise NK) to the transport key the node's attestation binds, after the client checked the quote against a mero-tee release it trusts; a TDX node refuses plain requests (a node started with `--dev` accepts them). A generic HTTP tool (curl, Postman, a generated client) therefore reaches only those two routes: use a sealing client (`meroctl`, `calimero-client` for Rust, mero-js `CalimeroClient`, calimero-client-py `CloudClient`), or put such a client's transport under the generated code. The paths, bodies and answers below are what travels inside the channel.\n\n**Errors** answer `{ status, error, message, details? }`: `error` is the code, `details` says more (the challenge of a `412 CONFIRM_REQUIRED`, the statement of a `428 OPERATOR_SIGNATURE_REQUIRED`, `leaderUrl` of a `421 NOT_LEADER`). Each operation lists the codes it raises itself and those its credential implies, per status in `x-calimero-codes` (every error answer is the one `Error` schema); any operation may also answer `400 BAD_REQUEST`, `400 REJECTED`, `421 NOT_LEADER` and `503 UNAVAILABLE`. A request refused before its handler runs has the same shape: a body, query or path parameter that does not parse is `400 BAD_REQUEST`, a body past its limit `413 TOO_LARGE`, a JSON body sent without `Content-Type: application/json` `415 UNSUPPORTED_MEDIA_TYPE`, a path no route has `404 NOT_FOUND` and a method its route does not take `405 METHOD_NOT_ALLOWED`. A route that takes a session may answer `421 WRONG_NODE` (no `details`): try another node. `x-calimero-details` on an error response maps each of its codes that carries `details` to that value's schema, and `x-calimero-error-details` at the root maps every such code: one code, one schema, so a client reads `details` by `error`.\n\n**Pages.** A route that lists a collection takes `?cursor=<opaque>&limit=<number>` (`limit` 1 to 100, default 100; any other value is `400 BAD_LIMIT`) and answers `{ items, next }`, with `next` the `cursor` of the next page and `null` on the last (`GET /orgs/{org}` pages its people inside the record). A cursor is opaque: pass back the `next` as given; an empty one, one that is not base64url or not UTF-8, or one over 512 characters is `400 BAD_CURSOR`.\n\n**Retries.** `x-calimero-retry-safe` marks the operations a client may send again after a `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, an idempotency key). The sealed channel's own `503` (an `Error` with `error: \"busy\"`, outside the envelope: too many sealed requests or sessions at once) carries `Retry-After: 1` on any sealed route, and so does `GET /attestation`'s `503 BUSY` (too many quotes at once); a `503 UNAVAILABLE` of the node may carry it, without `details`. While the node is under load a handshake's `503` also carries `x-calimero-handshake-cookie`: send the same handshake again once with that header before waiting out the `Retry-After`. `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` where it applies only sometimes) and `x-calimero-operator` mark the two-round operations below.\n\n**Numbers** that may exceed 2^53 (fuel, bytes) travel as decimal strings; every other integer is `format: int64` (read it into a 64-bit integer), and stays below 2^53.",
+    "description": "Every route a `merod` node serves, on one HTTP API at its `--listen` address. The route table is `router` in `crates/node/src/api.rs`; this document is generated from the registry next to it (`crates/node/src/api/openapi.rs`), whose tests hold it to that table.\n\n**Requests are sealed.** Only `GET /health` and `GET /attestation` travel in the clear. Every other request goes inside the sealed channel (`calimero-sealed`, wire format v2, Noise NK) to the transport key the node's attestation binds, after the client checked the quote against a mero-tee release it trusts; a TDX node refuses plain requests (a node started with `--dev` accepts them). A generic HTTP tool (curl, Postman, a generated client) therefore reaches only those two routes: use a sealing client (`meroctl`, `calimero-client` for Rust, mero-js `CalimeroClient`, calimero-client-py `CloudClient`), or put such a client's transport under the generated code. The paths, bodies and answers below are what travels inside the channel.\n\n**Errors** answer `{ status, error, message, details? }`: `error` is the code, `details` says more (the challenge of a `412 CONFIRM_REQUIRED`, the statement of a `428 OPERATOR_SIGNATURE_REQUIRED`, `leaderUrl` of a `421 NOT_LEADER`). Each operation lists the codes it raises itself and those its credential implies, per status in `x-calimero-codes` (every error answer is the one `Error` schema); any operation may also answer `400 BAD_REQUEST`, `400 REJECTED`, `421 NOT_LEADER`, `503 UNAVAILABLE` and `503 NODE_REMOVED` (this node left the cluster: send it to another). A request refused before its handler runs has the same shape: a body, query or path parameter that does not parse is `400 BAD_REQUEST`, a body past its limit `413 TOO_LARGE`, a JSON body sent without `Content-Type: application/json` `415 UNSUPPORTED_MEDIA_TYPE`, a path no route has `404 NOT_FOUND` and a method its route does not take `405 METHOD_NOT_ALLOWED`. A route that takes a session may answer `421 WRONG_NODE` (no `details`): try another node. `x-calimero-details` on an error response maps each of its codes that carries `details` to that value's schema, and `x-calimero-error-details` at the root maps every such code: one code, one schema, so a client reads `details` by `error`.\n\n**Pages.** A route that lists a collection takes `?cursor=<opaque>&limit=<number>` (`limit` 1 to 100, default 100; any other value is `400 BAD_LIMIT`) and answers `{ items, next }`, with `next` the `cursor` of the next page and `null` on the last (`GET /orgs/{org}` pages its people inside the record). A cursor is opaque: pass back the `next` as given; an empty one, one that is not base64url or not UTF-8, or one over 512 characters is `400 BAD_CURSOR`.\n\n**Retries.** `x-calimero-retry-safe` marks the operations a client may send again after a `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, an idempotency key). The sealed channel's own `503` (an `Error` with `error: \"busy\"`, outside the envelope: too many sealed requests or sessions at once) carries `Retry-After: 1` on any sealed route, and so does `GET /attestation`'s `503 BUSY` (too many quotes at once); a `503 UNAVAILABLE` of the node may carry it, without `details`. While the node is under load a handshake's `503` also carries `x-calimero-handshake-cookie`: send the same handshake again once with that header before waiting out the `Retry-After`. `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` where it applies only sometimes) and `x-calimero-operator` mark the two-round operations below.\n\n**Numbers** that may exceed 2^53 (fuel, bytes) travel as decimal strings; every other integer is `format: int64` (read it into a 64-bit integer), and stays below 2^53.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -58,8 +58,23 @@
     "APP_ERROR": {
       "$ref": "#/components/schemas/AppError"
     },
+    "APP_BETWEEN_GROUPS": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "BACKUP_FROM_NEWER_RELEASE": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "BACKUP_GAP": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "BAD_BACKUP": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
     "BAD_BUNDLE": {
       "$ref": "#/components/schemas/ServiceRefused"
+    },
+    "BUILD_IN_PROGRESS": {
+      "$ref": "#/components/schemas/BuildRefused"
     },
     "BYTES_UNAVAILABLE": {
       "$ref": "#/components/schemas/RetryAfter"
@@ -81,6 +96,18 @@
     },
     "FOLLOW_UP_FAILED": {
       "$ref": "#/components/schemas/FollowUpFailed"
+    },
+    "FOUNDING_NOT_CLEAR": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "MINUTE_NOT_BACKED_UP": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "NOT_PROVEN": {
+      "$ref": "#/components/schemas/BuildRefused"
+    },
+    "OTHER_DIGEST_VERSION": {
+      "$ref": "#/components/schemas/BuildRefused"
     },
     "FILES_UNAVAILABLE": {
       "$ref": "#/components/schemas/RetryAfter"
@@ -2958,7 +2985,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "An app's events as server-sent events",
-        "description": "Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again. A public link's visitor opens it where the instance's release declares `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes one token of the link's rate.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
+        "description": "Committed events from index `from`, then live ones, each to its audience. `from` = 2^53 - 1 asks for live events only; a lower one past the app's newest entry is an index of the log from before a restore, and the stream starts with `events-reset`. When the node may no longer have an event the stream has yet to send, a frame says `event: events-reset` (`{}`, no id) ahead of what follows: read the state again. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again. A public link's visitor opens it where the instance's release declares `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes one token of the link's rate.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
         "security": [
           {
             "session": []
@@ -3140,7 +3167,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Export the whole app",
-        "description": "The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app or whose copy is behind) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; one that cannot show within 2 s that it holds every write confirmed before the request answers `503 NOT_CAUGHT_UP`, and another replica may answer; `503` too from one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -3339,7 +3366,7 @@
             }
           },
           "503": {
-            "description": "`BUSY`; `UNAVAILABLE`: the cluster cannot answer now",
+            "description": "`BUSY`; `NOT_CAUGHT_UP`; `UNAVAILABLE`: the cluster cannot answer now",
             "content": {
               "application/json": {
                 "schema": {
@@ -3349,6 +3376,7 @@
             },
             "x-calimero-codes": [
               "BUSY",
+              "NOT_CAUGHT_UP",
               "UNAVAILABLE"
             ]
           }
@@ -3983,7 +4011,7 @@
             }
           },
           "503": {
-            "description": "`TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `TIMEOUT`: a `RetryAfter`.",
+            "description": "`NOT_CAUGHT_UP`; `TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `TIMEOUT`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3992,6 +4020,7 @@
               }
             },
             "x-calimero-codes": [
+              "NOT_CAUGHT_UP",
               "TIMEOUT",
               "UNAVAILABLE"
             ],
@@ -9007,7 +9036,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "The upgrade an app may undo",
-        "description": "`apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
+        "description": "`apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering, and no check having found a file of it missing); else `reason` says why. It reads no file: each app's `files` says how far the check is that an undo starts, and only `checked` that all are there. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo may lose: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
         "security": [
           {
             "session": []
@@ -9101,7 +9130,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Undo an app's last upgrade",
-        "description": "An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (`apps[].lostWrites`, as `GET` showed it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Each app keeps the secret values it had when the undo started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is undone, unless `useBackupSecrets` (in the step-up's arguments too, as `useBackupSecrets: true`, only then) takes the restore point's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -9128,6 +9157,12 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "withoutKeptState": {
+                    "type": "boolean"
+                  },
+                  "useBackupSecrets": {
+                    "type": "boolean"
+                  },
                   "confirm": {
                     "$ref": "#/components/schemas/Confirm"
                   }
@@ -9205,7 +9240,7 @@
             ]
           },
           "409": {
-            "description": "`FEATURE_NOT_ACTIVE`; `NO_RESTORE_POINT`; `OUTSIDE_LINEAGE`; `RESTORE_POINT_UNAVAILABLE`; `UNDO_NOT_AS_NAMED`; `UNDO_RELEASE_GONE`; `UNDO_STALE`; `UNDO_WINDOW_PASSED`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
+            "description": "`APP_GROUP_CHANGED`; `FEATURE_NOT_ACTIVE`; `NEWEST_STATE_NOT_KEPT`; `NO_RESTORE_POINT`; `OUTSIDE_LINEAGE`; `PRESENT_SECRETS_UNREACHABLE`; `RESTORE_POINT_UNAVAILABLE`; `UNDO_NOT_AS_NAMED`; `UNDO_RELEASE_GONE`; `UNDO_STALE`; `UNDO_WINDOW_PASSED`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9214,9 +9249,12 @@
               }
             },
             "x-calimero-codes": [
+              "APP_GROUP_CHANGED",
               "FEATURE_NOT_ACTIVE",
+              "NEWEST_STATE_NOT_KEPT",
               "NO_RESTORE_POINT",
               "OUTSIDE_LINEAGE",
+              "PRESENT_SECRETS_UNREACHABLE",
               "RESTORE_POINT_UNAVAILABLE",
               "UNDO_NOT_AS_NAMED",
               "UNDO_RELEASE_GONE",
@@ -9397,7 +9435,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Upgrade an app instance",
-        "description": "To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = \"create\"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = \"create\"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one. With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -9443,6 +9481,9 @@
                     "type": "string"
                   },
                   "moveLineage": {
+                    "type": "boolean"
+                  },
+                  "withoutRestorePoint": {
                     "type": "boolean"
                   },
                   "jointAccount": {
@@ -9533,7 +9574,7 @@
             ]
           },
           "409": {
-            "description": "`CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`; `LINEAGE_OLDER_RELEASE`; `OUTSIDE_DEPLOYMENT`; `OUTSIDE_LINEAGE`; `OUTSIDE_UNIT_RANGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`.",
+            "description": "`APP_RESTORING`; `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`; `LINEAGE_OLDER_RELEASE`; `OUTSIDE_DEPLOYMENT`; `OUTSIDE_LINEAGE`; `OUTSIDE_UNIT_RANGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`; `UPGRADED_GROUP_GONE`; `UPGRADE_IN_PROGRESS`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9542,6 +9583,7 @@
               }
             },
             "x-calimero-codes": [
+              "APP_RESTORING",
               "CONFLICT",
               "FEATURE_NOT_ACTIVE",
               "JOINT_APPROVALS_NEEDED",
@@ -9551,6 +9593,8 @@
               "OUTSIDE_UNIT_RANGE",
               "RELEASE_DEADLINE",
               "RUNTIME_TOO_OLD",
+              "UPGRADED_GROUP_GONE",
+              "UPGRADE_IN_PROGRESS",
               "USES_NOT_INSTALLED"
             ],
             "x-calimero-details": {
@@ -9661,7 +9705,7 @@
             ]
           },
           "503": {
-            "description": "`UNAVAILABLE`: the cluster cannot answer now",
+            "description": "`RESTORE_POINT_NOT_TAKEN`; `UNAVAILABLE`: the cluster cannot answer now",
             "content": {
               "application/json": {
                 "schema": {
@@ -9670,6 +9714,7 @@
               }
             },
             "x-calimero-codes": [
+              "RESTORE_POINT_NOT_TAKEN",
               "UNAVAILABLE"
             ]
           }
@@ -10197,6 +10242,9 @@
                 "properties": {
                   "version": {
                     "type": "string"
+                  },
+                  "withoutRestorePoint": {
+                    "type": "boolean"
                   },
                   "confirm": {
                     "$ref": "#/components/schemas/Confirm"
@@ -21067,6 +21115,505 @@
         }
       }
     },
+    "/ops/apps/{app}/build": {
+      "post": {
+        "operationId": "ops_build",
+        "tags": [
+          "Ops"
+        ],
+        "x-calimero-group": "ops",
+        "summary": "Build the state an app had at a minute",
+        "description": "From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore { built }`.\n\n**Who:** the ops token.",
+        "security": [
+          {
+            "opsToken": []
+          }
+        ],
+        "x-calimero-who": "the ops token",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "minute": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "founding": {
+                    "type": "string"
+                  },
+                  "unproven": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "minute"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateBuilt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_BACKUP`; `BAD_REQUEST`: the request is malformed. `details` of `BAD_BACKUP`: a `BuildRefused`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_BACKUP",
+              "BAD_REQUEST"
+            ],
+            "x-calimero-details": {
+              "BAD_BACKUP": {
+                "$ref": "#/components/schemas/BuildRefused"
+              }
+            }
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          },
+          "404": {
+            "description": "`BACKUP_NOT_FOUND`; `NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BACKUP_NOT_FOUND",
+              "NOT_FOUND"
+            ]
+          },
+          "409": {
+            "description": "`APP_BETWEEN_GROUPS`; `BACKUP_FROM_NEWER_RELEASE`; `BACKUP_GAP`; `BUILD_IN_PROGRESS`; `BUILD_TOO_LARGE`; `BUILD_TOO_LONG`; `FOUNDING_NOT_CLEAR`; `MINUTE_NOT_BACKED_UP`; `NOT_PROVEN`; `NO_BACKUP_DIR`; `OTHER_DIGEST_VERSION`. `details` of `APP_BETWEEN_GROUPS`: a `BuildRefused`, `BACKUP_FROM_NEWER_RELEASE`: a `BuildRefused`, `BACKUP_GAP`: a `BuildRefused`, `BUILD_IN_PROGRESS`: a `BuildRefused`, `FOUNDING_NOT_CLEAR`: a `BuildRefused`, `MINUTE_NOT_BACKED_UP`: a `BuildRefused`, `NOT_PROVEN`: a `BuildRefused`, `OTHER_DIGEST_VERSION`: a `BuildRefused`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "APP_BETWEEN_GROUPS",
+              "BACKUP_FROM_NEWER_RELEASE",
+              "BACKUP_GAP",
+              "BUILD_IN_PROGRESS",
+              "BUILD_TOO_LARGE",
+              "BUILD_TOO_LONG",
+              "FOUNDING_NOT_CLEAR",
+              "MINUTE_NOT_BACKED_UP",
+              "NOT_PROVEN",
+              "NO_BACKUP_DIR",
+              "OTHER_DIGEST_VERSION"
+            ],
+            "x-calimero-details": {
+              "APP_BETWEEN_GROUPS": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "BACKUP_FROM_NEWER_RELEASE": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "BACKUP_GAP": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "BUILD_IN_PROGRESS": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "FOUNDING_NOT_CLEAR": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "MINUTE_NOT_BACKED_UP": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "NOT_PROVEN": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "OTHER_DIGEST_VERSION": {
+                "$ref": "#/components/schemas/BuildRefused"
+              }
+            }
+          },
+          "413": {
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "TOO_LARGE"
+            ]
+          },
+          "415": {
+            "description": "`UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNSUPPORTED_MEDIA_TYPE"
+            ]
+          },
+          "503": {
+            "description": "`NODE_STOPPING`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NODE_STOPPING"
+            ]
+          }
+        }
+      },
+      "get": {
+        "operationId": "ops_build_status",
+        "tags": [
+          "Ops"
+        ],
+        "x-calimero-group": "ops",
+        "summary": "How the last build of an app's state went",
+        "description": "On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. `404 NOT_FOUND` where none was asked for in the last day.\n\n**Who:** the ops token.",
+        "security": [
+          {
+            "opsToken": []
+          }
+        ],
+        "x-calimero-who": "the ops token",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          }
+        }
+      }
+    },
+    "/ops/apps/{app}/digest-difference": {
+      "post": {
+        "operationId": "ops_digest_difference",
+        "tags": [
+          "Ops"
+        ],
+        "x-calimero-group": "ops",
+        "summary": "Decide which state was right where an app's replicas differed",
+        "description": "Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more, so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group, so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its voters had that state. `503` while nobody can say who votes.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "security": [
+          {
+            "opsToken": []
+          }
+        ],
+        "x-calimero-who": "the ops token",
+        "x-calimero-sealed": true,
+        "x-calimero-operator": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "group": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "index": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "seen": {
+                    "type": "string"
+                  },
+                  "right": {
+                    "type": "string"
+                  },
+                  "operatorProof": {
+                    "$ref": "#/components/schemas/OperatorProof"
+                  }
+                },
+                "required": [
+                  "group",
+                  "seen"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DifferenceDecided"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_OPERATOR_SIGNATURE",
+              "FORBIDDEN"
+            ]
+          },
+          "409": {
+            "description": "`DIFFERENCE_CHANGED`; `FEATURE_NOT_ACTIVE`; `NO_DIFFERENCE`; `RIGHT_SIDE_LEFT`; `STILL_IN_GROUP`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "DIFFERENCE_CHANGED",
+              "FEATURE_NOT_ACTIVE",
+              "NO_DIFFERENCE",
+              "RIGHT_SIDE_LEFT",
+              "STILL_IN_GROUP"
+            ],
+            "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              }
+            }
+          },
+          "413": {
+            "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB or 16,384 values, any body 64 MiB, or the route's own)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "TOO_LARGE"
+            ]
+          },
+          "415": {
+            "description": "`UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNSUPPORTED_MEDIA_TYPE"
+            ]
+          },
+          "428": {
+            "description": "`OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "OPERATOR_SIGNATURE_REQUIRED"
+            ],
+            "x-calimero-details": {
+              "OPERATOR_SIGNATURE_REQUIRED": {
+                "$ref": "#/components/schemas/OperatorSignatureRequired"
+              }
+            }
+          },
+          "503": {
+            "description": "`UNAVAILABLE`: the cluster cannot answer now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAVAILABLE"
+            ]
+          }
+        }
+      }
+    },
     "/ops/apps/{app}/replicas": {
       "post": {
         "operationId": "ops_set_replicas",
@@ -21075,7 +21622,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Move an app's replicas",
-        "description": "Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes, each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "description": "Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
         "security": [
           {
             "opsToken": []
@@ -21176,7 +21723,7 @@
             ]
           },
           "409": {
-            "description": "`MOVE_IN_PROGRESS`; `RUNTIME_TOO_OLD`. `details` of `RUNTIME_TOO_OLD`: a `RuntimeTooOld`.",
+            "description": "`APP_ELSEWHERE`; `APP_GROUP_SPLIT`; `MOVE_IN_PROGRESS`; `RUNTIME_TOO_OLD`. `details` of `RUNTIME_TOO_OLD`: a `RuntimeTooOld`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21185,6 +21732,8 @@
               }
             },
             "x-calimero-codes": [
+              "APP_ELSEWHERE",
+              "APP_GROUP_SPLIT",
               "MOVE_IN_PROGRESS",
               "RUNTIME_TOO_OLD"
             ],
@@ -21267,7 +21816,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Restore an app from its sealed backup",
-        "description": "Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs. The receiving node holds the backup (`backup`, else the newest, in `{backup-dir}/{app}/`) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "description": "Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. `built` names a state built on the receiving node (`POST /ops/apps/{app}/build`) instead of a backup, which is kept for a day; one that nothing proves (`-unproven` in its name, and so in what is signed) is refused `409 NOT_PROVEN` unless `unproven` is sent. The bytes of the app's files come from beside the backup, `{app}/segments` of `--backup-dir` or a node that serves them; `409 RECOVERY_SEGMENTS_MISSING` names what is nowhere. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
         "security": [
           {
             "opsToken": []
@@ -21311,6 +21860,15 @@
                       "key"
                     ]
                   },
+                  "useBackupSecrets": {
+                    "type": "boolean"
+                  },
+                  "built": {
+                    "type": "string"
+                  },
+                  "unproven": {
+                    "type": "boolean"
+                  },
                   "operatorProof": {
                     "$ref": "#/components/schemas/OperatorProof"
                   }
@@ -21332,7 +21890,7 @@
             }
           },
           "400": {
-            "description": "`BAD_BACKUP`; `BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `NOT_A_REPLICA_NODE`; `UNATTESTED_RECOVERY_FILE`",
+            "description": "`BAD_BACKUP`; `BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `NOT_A_REPLICA_NODE`; `UNATTESTED_RECOVERY_FILE`. `details` of `BAD_BACKUP`: a `BuildRefused`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21347,7 +21905,12 @@
               "BAD_REQUEST",
               "NOT_A_REPLICA_NODE",
               "UNATTESTED_RECOVERY_FILE"
-            ]
+            ],
+            "x-calimero-details": {
+              "BAD_BACKUP": {
+                "$ref": "#/components/schemas/BuildRefused"
+              }
+            }
           },
           "401": {
             "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
@@ -21390,7 +21953,7 @@
             ]
           },
           "409": {
-            "description": "`BACKUP_FROM_NEWER_RELEASE`; `BUNDLE_GONE`; `LINEAGE_OLDER_RELEASE`; `MOVE_IN_PROGRESS`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`; `UNKNOWN_BACKUP_FORMAT`; `UPGRADE_PENDING`. `details` of `UPGRADE_PENDING`: a `UpgradePending`.",
+            "description": "`APP_GROUP_CHANGED`; `BACKUP_FROM_NEWER_RELEASE`; `BUNDLE_GONE`; `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `LINEAGE_OLDER_RELEASE`; `MOVE_IN_PROGRESS`; `NOT_PROVEN`; `NO_BACKUP_DIR`; `NO_DISK_SPACE`; `OUTSIDE_LINEAGE`; `PRESENT_SECRETS_UNREACHABLE`; `RECOVERY_SEGMENTS_MISSING`; `UNKNOWN_BACKUP_FORMAT`; `UPGRADE_PENDING`. `details` of `BACKUP_FROM_NEWER_RELEASE`: a `BuildRefused`, `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `NOT_PROVEN`: a `BuildRefused`, `UPGRADE_PENDING`: a `UpgradePending`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21399,17 +21962,32 @@
               }
             },
             "x-calimero-codes": [
+              "APP_GROUP_CHANGED",
               "BACKUP_FROM_NEWER_RELEASE",
               "BUNDLE_GONE",
+              "CONFLICT",
+              "FEATURE_NOT_ACTIVE",
               "LINEAGE_OLDER_RELEASE",
               "MOVE_IN_PROGRESS",
+              "NOT_PROVEN",
               "NO_BACKUP_DIR",
+              "NO_DISK_SPACE",
               "OUTSIDE_LINEAGE",
+              "PRESENT_SECRETS_UNREACHABLE",
               "RECOVERY_SEGMENTS_MISSING",
               "UNKNOWN_BACKUP_FORMAT",
               "UPGRADE_PENDING"
             ],
             "x-calimero-details": {
+              "BACKUP_FROM_NEWER_RELEASE": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              },
+              "NOT_PROVEN": {
+                "$ref": "#/components/schemas/BuildRefused"
+              },
               "UPGRADE_PENDING": {
                 "$ref": "#/components/schemas/UpgradePending"
               }
@@ -21470,7 +22048,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Upgrade an app as the operator",
-        "description": "To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "description": "To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
         "security": [
           {
             "opsToken": []
@@ -21510,6 +22088,9 @@
                   },
                   "migrate": {
                     "type": "string"
+                  },
+                  "withoutRestorePoint": {
+                    "type": "boolean"
                   },
                   "operatorProof": {
                     "$ref": "#/components/schemas/OperatorProof"
@@ -21572,7 +22153,7 @@
             ]
           },
           "409": {
-            "description": "`LINEAGE_OLDER_RELEASE`; `NOT_INSTALLED`; `OUTSIDE_LINEAGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`. `details` of `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`.",
+            "description": "`APP_RESTORING`; `LINEAGE_OLDER_RELEASE`; `NOT_INSTALLED`; `OUTSIDE_LINEAGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`; `UPGRADED_GROUP_GONE`; `UPGRADE_IN_PROGRESS`. `details` of `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21581,11 +22162,14 @@
               }
             },
             "x-calimero-codes": [
+              "APP_RESTORING",
               "LINEAGE_OLDER_RELEASE",
               "NOT_INSTALLED",
               "OUTSIDE_LINEAGE",
               "RELEASE_DEADLINE",
-              "RUNTIME_TOO_OLD"
+              "RUNTIME_TOO_OLD",
+              "UPGRADED_GROUP_GONE",
+              "UPGRADE_IN_PROGRESS"
             ],
             "x-calimero-details": {
               "RELEASE_DEADLINE": {
@@ -21657,6 +22241,19 @@
                 "$ref": "#/components/schemas/OperatorSignatureRequired"
               }
             }
+          },
+          "503": {
+            "description": "`RESTORE_POINT_NOT_TAKEN`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "RESTORE_POINT_NOT_TAKEN"
+            ]
           }
         }
       }
@@ -21669,7 +22266,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Snapshot the apps this node leads",
-        "description": "Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup.\n\n**Who:** the ops token.",
+        "description": "Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or leading while it ran, holds nothing of yet, or left to their leader, which answered while this node's copy was behind (skipped, not an error), and the ones backed up from a snapshot behind what the node applied. It answers once the states are written: `filesWaiting` counts the pieces of files the node's next passes have yet to copy. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.\n\n**Who:** the ops token.",
         "security": [
           {
             "opsToken": []
@@ -21735,6 +22332,19 @@
             },
             "x-calimero-codes": [
               "FORBIDDEN"
+            ]
+          },
+          "409": {
+            "description": "`BACKUP_IN_PROGRESS`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BACKUP_IN_PROGRESS"
             ]
           }
         }
@@ -23017,6 +23627,62 @@
         }
       }
     },
+    "/ops/differences": {
+      "get": {
+        "operationId": "ops_differences",
+        "tags": [
+          "Ops"
+        ],
+        "x-calimero-group": "ops",
+        "summary": "The differences between apps' replicas",
+        "description": "What waits for the operator's decision, though the replicas agree again and also for a group the app left. Every node shows what root's log has; what only the node that found it has yet (`logged: false`) and `notCompared` are the answering node's own.\n\n**Who:** the ops token.",
+        "security": [
+          {
+            "opsToken": []
+          }
+        ],
+        "x-calimero-who": "the ops token",
+        "x-calimero-sealed": true,
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsDifferences"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          }
+        }
+      }
+    },
     "/ops/groups": {
       "get": {
         "operationId": "ops_groups",
@@ -23025,7 +23691,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "The control-plane groups on this node",
-        "description": "Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.\n\n**Who:** the ops token.",
+        "description": "Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.\n\n**Who:** the ops token.",
         "security": [
           {
             "opsToken": []
@@ -30068,7 +30734,7 @@
         ],
         "x-calimero-group": "orgs",
         "summary": "Turn the organization's egress off or on",
-        "description": "`egress: false` turns egress off for every app of the organization: from each app's next outbound request on, nothing leaves the cluster for it, whatever its release declares and whatever an approval (the organization's or the operator's) says, and the organization approves no new outbound host (`409 EGRESS_OFF`). `egress: true` turns it back on, a red change made only on the consent page (`kind: setEgress`); from any other client `403 CONSENT_PAGE_REQUIRED`. The owner or an admin, with a passkey (`412` first); `403` to a member below admin, `404` to anyone outside it.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "`egress: false` turns egress off for every app of the organization: once the node that runs an app has the change, no outbound request leaves the cluster for it, a running action's neither, whatever its release declares and whatever an approval (the organization's or the operator's) says, and the organization approves no new outbound host (`409 EGRESS_OFF`). `egress: true` turns it back on, a red change made only on the consent page (`kind: setEgress`); from any other client `403 CONSENT_PAGE_REQUIRED`. The owner or an admin, with a passkey (`412` first); `403` to a member below admin, `404` to anyone outside it.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -37444,7 +38110,7 @@
             ]
           },
           "409": {
-            "description": "`FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `NO_DISK_SPACE`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37455,12 +38121,17 @@
             "x-calimero-codes": [
               "FEATURE_NOT_ACTIVE",
               "NO_BACKUP_DIR",
+              "NO_DISK_SPACE",
               "OUTSIDE_LINEAGE",
-              "RECOVERY_SEGMENTS_MISSING"
+              "RECOVERY_SEGMENTS_MISSING",
+              "UPGRADE_PENDING"
             ],
             "x-calimero-details": {
               "FEATURE_NOT_ACTIVE": {
                 "$ref": "#/components/schemas/FeatureNotActive"
+              },
+              "UPGRADE_PENDING": {
+                "$ref": "#/components/schemas/UpgradePending"
               }
             }
           },
@@ -38493,6 +39164,9 @@
           },
           "operatorProof": {
             "$ref": "#/components/schemas/OperatorProof"
+          },
+          "withoutRestorePoint": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -38562,6 +39236,9 @@
           },
           "migrate": {
             "type": "string"
+          },
+          "withoutRestorePoint": {
+            "type": "boolean"
           },
           "confirm": {
             "$ref": "#/components/schemas/Confirm"
@@ -39243,6 +39920,14 @@
           },
           "status": {
             "$ref": "#/components/schemas/GroupStatus"
+          },
+          "useBackupSecrets": {
+            "type": "boolean"
+          },
+          "secretsAsOf": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [
@@ -39252,7 +39937,7 @@
           "backup",
           "status"
         ],
-        "description": "An app restored from a backup or a recovery file: its new group, the rows seeded, the backup it came from and the group's status once every replica holds it."
+        "description": "An app restored from a backup or a recovery file: its new group, the rows seeded, the backup it came from and the group's status once every replica holds it. `useBackupSecrets`: the caller chose the backup's secret values. `secretsAsOf`: the app's present ones could not be read again once the restore was logged, so one changed since then (Unix seconds) may have its older value: set it again."
       },
       "AppSecrets": {
         "type": "object",
@@ -39446,6 +40131,216 @@
         ],
         "description": "`GET /orgs/{org}/apps` and `GET /auth/apps`: a page of one approval scope's apps, with the scope's approved releases and the releases the cluster's nodes run."
       },
+      "BuildStatus": {
+        "type": "object",
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "searching": {
+            "type": "boolean"
+          },
+          "minute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "endedAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "built": {
+            "$ref": "#/components/schemas/StateBuilt"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "error": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "details": {
+                "description": "Free-form JSON: its shape is not this API's (see the description around it for whose it is)."
+              }
+            },
+            "required": [
+              "status",
+              "error",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "running",
+          "minute",
+          "startedAt"
+        ],
+        "description": "`GET /ops/apps/{app}/build`: whether the last build of the app's state on this node runs (`running`), whether it still looks through the backup files for what it needs (`searching`), the Unix minute asked for, when it began and ended (Unix seconds), and what it `built` or the `error` it ended with (`NODE_STOPPING`, without `endedAt`: the node stopped before it said how it went)."
+      },
+      "StateBuilt": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "minute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "founding": {
+            "type": "string"
+          },
+          "group": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "term": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "index": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "asOf": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "laterIndex": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "proven": {
+            "type": "boolean"
+          },
+          "notProven": {
+            "type": "string",
+            "enum": [
+              "tooFew",
+              "replicasDiffer",
+              "noPack"
+            ]
+          },
+          "newestMinute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "namedUntil": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "holeAfter": {
+            "type": "boolean"
+          },
+          "packsFrom": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "voters": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "unread": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "why": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file",
+                "why"
+              ]
+            }
+          },
+          "moreUnread": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "missingSegments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "moreMissing": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "segmentsUnchecked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "sha256",
+          "minute",
+          "founding",
+          "group",
+          "term",
+          "index",
+          "at",
+          "asOf",
+          "proven",
+          "newestMinute",
+          "namedUntil",
+          "holeAfter",
+          "packsFrom",
+          "voters",
+          "unread",
+          "moreUnread",
+          "missingSegments",
+          "moreMissing"
+        ],
+        "description": "`POST /ops/apps/{app}/build`: a state that was built. `name` is what a restore names, on the same node; `sha256` is of that file. `founding`, `group`, `term` and `index` say which entry is its last, and `at` when that was applied, as the files say (Unix seconds). `asOf`: up to when the state holds every entry (Unix seconds), at most the end of the minute: where it is before that, later entries of the minute may be missing. `laterIndex`: the last entry the files show to have come before the end of the minute, where the state lacks it. `proven`: a majority of the replicas agreed on this state; not that it is the newest. `notProven`: why it is not: too few replicas confirmed it (`tooFew`), they are known to have had different states (`replicasDiffer`), or no pack at hand names the app's log, so whether they differed is not known (`noPack`). `newestMinute`: the newest Unix minute of a pack at hand that reads, by the clock of the node that wrote it. `namedUntil`: by node, the last Unix minute in which its packs at hand tell of the app; what was found about the app after that is not known here. `holeAfter`: the backups show that the log went on after `index`, and the next entries are missing. `packsFrom`: the nodes whose packs of that minute were at hand; `voters`: the nodes that vote, by the proof the state was judged by (empty: there is none). A voter that is not in `packsFrom` may have known of later entries of that minute. `unread`: the first of the files that may be of the app and were not used, and why; `moreUnread`: how many more there are. `missingSegments`: the first of the segments of the state's files that are neither in this node's store nor in its backup directory, by their names in `segments/`; `moreMissing`: how many more there are. `segmentsUnchecked`: the build's time was over before they were looked for. A restore asks the other nodes for them, and is refused while one is not to be had."
+      },
       "BackupWritten": {
         "type": "object",
         "properties": {
@@ -39471,12 +40366,17 @@
             "items": {
               "$ref": "#/components/schemas/BackupBehind"
             }
+          },
+          "filesWaiting": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [
           "written"
         ],
-        "description": "What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three."
+        "description": "What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, holds nothing of them yet, or left them to their leader, which answered while this node's copy was behind (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. `filesWaiting`: how many pieces of files the backups on this node still wait for, which its next passes copy; left out while that is not known."
       },
       "BackupBehind": {
         "type": "object",
@@ -39503,7 +40403,7 @@
           "index",
           "applied"
         ],
-        "description": "A group `POST /ops/backup` backed up behind what the node applied: the fresh snapshot it asked for did not come in time, so it took the one before (`index`; `null`: the group had none) of what the node had applied (`applied`)."
+        "description": "A group `POST /ops/backup` backed up behind what the node applied: the fresh snapshot it asked for did not come in time, so it took the one before (`index`; `null`: the group had none) of what the node had applied (`applied`). Where no leader confirmed that the node was current, `applied` is `index`."
       },
       "CapabilityCard": {
         "type": "object",
@@ -40257,6 +41157,9 @@
                 },
                 "stopped": {
                   "type": "boolean"
+                },
+                "backup": {
+                  "$ref": "#/components/schemas/GroupBackup"
                 }
               },
               "required": [
@@ -40623,6 +41526,9 @@
                 },
                 "status": {
                   "$ref": "#/components/schemas/GroupStatus"
+                },
+                "backup": {
+                  "$ref": "#/components/schemas/GroupBackup"
                 }
               },
               "required": [
@@ -40683,6 +41589,9 @@
               "anyHost",
               "hosts"
             ]
+          },
+          "backups": {
+            "$ref": "#/components/schemas/BackupsStatus"
           }
         },
         "required": [
@@ -40696,7 +41605,363 @@
           "accounts",
           "rollback"
         ],
-        "description": "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret."
+        "description": "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up."
+      },
+      "BackupsStatus": {
+        "type": "object",
+        "properties": {
+          "checkedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "keyCopy": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "release": {
+                "type": "string"
+              },
+              "writtenAt": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "good": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "release",
+              "writtenAt",
+              "good"
+            ]
+          },
+          "groups": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "good": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pieces": {
+            "type": "boolean"
+          },
+          "piecesFault": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "checkedAt",
+          "keyCopy",
+          "groups",
+          "good",
+          "pieces",
+          "piecesFault"
+        ],
+        "description": "A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. 0 groups: nothing was checked (the node leads no group). `null` and 0 before the first pass. `pieces`: apps are backed up in pieces, not as whole states. `piecesFault` says why not, or why the pieces are not known to be taken away, and is `null` when all is well: `clusterVersion` (the cluster version does not bring pieces yet), `noUploader` (`--backup-upload-state` or `--backup-upload-url` is not set), `otherUrl` (the state file names another address than `--backup-upload-url`) or `uploaderSilent` (the state file does not read, or says no answer of the bucket in the last 7 days)."
+      },
+      "OpsDifferences": {
+        "type": "object",
+        "properties": {
+          "node": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "fresh": {
+            "type": "boolean"
+          },
+          "recorded": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpenDifference"
+            }
+          },
+          "notCompared": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppNotCompared"
+            }
+          }
+        },
+        "required": [
+          "node",
+          "fresh",
+          "recorded",
+          "items",
+          "notCompared"
+        ],
+        "description": "`GET /ops/differences`. `items`: the differences between apps' replicas that wait for the operator's decision; `fresh`: whether this node had caught up with root's log. `recorded`: whether the cluster version records them there (from 1.0.16 on); below it only the node that found one shows it. `notCompared`: the apps this node leads whose state it has not compared with each other voter's since it leads."
+      },
+      "OpenDifference": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "group": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "logged": {
+            "type": "boolean"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "fullBy": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "node": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "node",
+                "at"
+              ]
+            }
+          },
+          "seen": {
+            "type": "string"
+          },
+          "sightings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DifferenceSighting"
+            }
+          }
+        },
+        "required": [
+          "app",
+          "group",
+          "current",
+          "logged",
+          "full",
+          "fullBy",
+          "seen",
+          "sightings"
+        ],
+        "description": "The differences between the replicas of one app group. `current`: the app runs on this group now, else it left it (a restore, an undo). `logged`: root's log has them, so every node shows them and they can be decided on; else only the node that answers has them yet. `full`: it differed more often than `sightings` shows, as the nodes in `fullBy` reported (when: RFC 3339). `seen`: what a decision on all of it signs, that no replica of a group the app left was right, or, once each sighting is decided, that `full` is signed off."
+      },
+      "DifferenceSighting": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "seen": {
+            "type": "string"
+          },
+          "sides": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "digest": {
+                  "type": "string"
+                },
+                "nodes": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                }
+              },
+              "required": [
+                "digest",
+                "nodes"
+              ]
+            }
+          },
+          "reported": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "node": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "node",
+                "at"
+              ]
+            }
+          },
+          "confirmed": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        },
+        "required": [
+          "index",
+          "seen",
+          "sides",
+          "reported",
+          "confirmed"
+        ],
+        "description": "A log index an app's replicas had different states at: the nodes that agreed with each other there with their state digest (hex), the largest side first; the nodes that reported it and when (RFC 3339); and `seen`, which a decision on it signs and which changes when a node is added. `confirmed`: the nodes whose own digest there is as the reports say, by their own word; the digests of the others are the reporters' word. Empty: only the word of the nodes that reported it, and a decision on it settles no node."
+      },
+      "AppNotCompared": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "group": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "since": {
+            "type": "string"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "node": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "why": {
+                  "type": "string",
+                  "enum": [
+                    "noDigests",
+                    "notComparable"
+                  ]
+                }
+              },
+              "required": [
+                "node",
+                "why"
+              ]
+            }
+          }
+        },
+        "required": [
+          "app",
+          "group",
+          "since",
+          "missing"
+        ],
+        "description": "An app whose leader has not compared its state with each other voter's since it leads, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind)."
+      },
+      "GroupBackup": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "writtenAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "good": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pieces": {
+            "type": "object",
+            "properties": {
+              "proven": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "copy": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "copyWrittenAt": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "proven",
+              "copy",
+              "copyWrittenAt"
+            ]
+          }
+        },
+        "required": [
+          "index",
+          "writtenAt",
+          "good",
+          "reason"
+        ],
+        "description": "A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index), `keyCopy`, or, of an app whose log entries are backed up, `gap` (entries are in no pack, and no full copy is after them), `differs` (its replicas have different states), `notProven` (no majority of its voters confirmed a state for 10 minutes) or `lowDisk` (the disk has no room for more). An idle group's backup stays the newest while `index` is what the group applied. `pieces` is there while the app's log entries are backed up every minute: `index` and `writtenAt` are then its last piece's, `proven` the index of the newest state a majority of its voters confirmed, `copy` the index of the node's newest full copy and `copyWrittenAt` when that was written (Unix seconds)."
       },
       "JobCancelled": {
         "type": "object",
@@ -40728,6 +41993,9 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          "moving": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -40735,7 +42003,7 @@
           "group",
           "replicas"
         ],
-        "description": "An app's group and replica nodes."
+        "description": "An app's group and replica nodes; `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones."
       },
       "PlacedNode": {
         "type": "object",
@@ -41100,6 +42368,57 @@
         ],
         "description": "What `POST /ops/apps/{app}/replicas` answers: the app group's status after, and whether the set was already the one asked for."
       },
+      "DifferenceDecided": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "group": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "right": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replace": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "proven": {
+            "type": "boolean"
+          },
+          "next": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "app",
+          "group",
+          "index",
+          "right",
+          "replace",
+          "proven",
+          "next"
+        ],
+        "description": "What `POST /ops/apps/{app}/digest-difference` answers: what was decided, the replicas of the app whose state was another there (`replace`), that nothing is proven by it (`proven`, always `false`), and what the operator does next (`next`)."
+      },
       "RunList": {
         "type": "object",
         "properties": {
@@ -41276,10 +42595,54 @@
           "restored": {
             "type": "boolean"
           },
+          "overtaken": {
+            "type": "boolean"
+          },
           "apps": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/UndoPart"
+            }
+          },
+          "kept": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "app": {
+                  "type": "string"
+                },
+                "node": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "backup": {
+                  "type": "string"
+                },
+                "index": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "app",
+                "node",
+                "backup",
+                "index"
+              ]
+            }
+          },
+          "useBackupSecrets": {
+            "type": "boolean"
+          },
+          "secretsAsOf": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         },
@@ -41287,9 +42650,10 @@
           "app",
           "groups",
           "restored",
-          "apps"
+          "apps",
+          "kept"
         ],
-        "description": "What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, and each app reverted."
+        "description": "What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, each app reverted, `overtaken: true` where a later undo or restore gave an app another group since, and the newest state each had (`kept`): for a week an operator can restore it by its name `backup` on node `node`. `useBackupSecrets`: the caller chose the restore points' secret values. `secretsAsOf`: the apps restored whose record has that field, each with its value."
       },
       "UndoView": {
         "type": "object",
@@ -45287,6 +46651,46 @@
         ],
         "description": "`details` of a `409 PART_CONFLICT`, `409 PART_OUT_OF_ORDER` or `409 UPLOAD_INCOMPLETE`: the part the upload expects next."
       },
+      "BuildRefused": {
+        "type": "object",
+        "properties": {
+          "nearest": {
+            "type": "object",
+            "properties": {
+              "before": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "after": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "before",
+              "after"
+            ]
+          },
+          "foundings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "building": {
+            "type": "string"
+          }
+        },
+        "description": "`details` of a refused `POST /ops/apps/{app}/build`: the `nearest` Unix minutes before and after that can be had (`null`: none found), the `foundings` whose files are at hand (`FOUNDING_NOT_CLEAR`), or the app that is being built (`BUILD_IN_PROGRESS`)."
+      },
       "RetryAfter": {
         "type": "object",
         "properties": {
@@ -47021,6 +48425,39 @@
               "code",
               "message"
             ]
+          },
+          "files": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "notChecked",
+                  "waiting",
+                  "reading",
+                  "checked",
+                  "missing"
+                ]
+              },
+              "read": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "of": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "state",
+              "read",
+              "of"
+            ]
           }
         },
         "required": [
@@ -47037,7 +48474,7 @@
           "lostWrites",
           "unavailable"
         ],
-        "description": "One app an undo reverts: the release it leaves (`from`) and returns to (`to`, `toBundle`), when it was upgraded and by whom (`auto`: on its own), until when it may be undone, its restore point, and what the undo loses (`lostWrites`: the app group's entries since the restore point, its last write, and `any`: whether it wrote since the upgrade, read from a majority of the replicas the app is on now, the furthest counting, never from the restore point's node alone; each of them `null` when nobody can say, never `false` for writes it cannot see; `lostWrites` itself `null` while the restore point's node does not answer, which `unavailable` then says)."
+        "description": "One app an undo reverts: the release it leaves (`from`) and returns to (`to`, `toBundle`), when it was upgraded and by whom (`auto`: on its own), until when it may be undone, its restore point, and what the undo may lose (`lostWrites`: the app group's entries since the restore point, its last write, and `any`: whether it may have written since the upgrade, as a change of the group's leader counts too, so only `false` is exact; read from a majority of the replicas the app is on now, the furthest counting, never from the restore point's node alone; each of them `null` when nobody can say, never `false` for writes it cannot see; `lostWrites` itself `null` while the restore point's node does not answer, which `unavailable` then says), and how far the check of the restore point's files is (`files`: `read` of its `of` segments, `waiting` while its node checks those of other apps; an undo starts it, and only it finds one `missing`)."
       },
       "OutboundAuditEntry": {
         "type": "object",
@@ -47166,6 +48603,11 @@
             "type": "string",
             "pattern": "^(0|[1-9][0-9]*)$",
             "description": "an unsigned 64-bit integer as a decimal string, exact past 2^53"
+          },
+          "callUnits": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "description": "an unsigned 64-bit integer as a decimal string, exact past 2^53"
           }
         },
         "required": [
@@ -47177,7 +48619,7 @@
           "bytesWritten",
           "events"
         ],
-        "description": "What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only."
+        "description": "What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only, and `callUnits` weighs the logged runs (one each, more for a heavy one; views are not in it; left out while there are none, as an older node leaves it)."
       },
       "RunFile": {
         "type": "object",
@@ -48039,6 +49481,14 @@
                   "sha256",
                   "index"
                 ]
+              },
+              "useBackupSecrets": {
+                "type": "boolean"
+              },
+              "secretsAsOf": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
               }
             }
           },
@@ -48083,6 +49533,19 @@
               "signerId",
               "floor"
             ]
+          },
+          "moving": {
+            "type": "string"
+          },
+          "replicasEpoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "secretsAsOf": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           },
           "embedSites": {
             "type": "array",
@@ -48233,6 +49696,25 @@
           },
           "undo": {
             "type": "boolean"
+          },
+          "useBackupSecrets": {
+            "type": "boolean"
+          },
+          "afterUndo": {
+            "type": "object",
+            "properties": {
+              "at": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "release": {
+                "$ref": "#/components/schemas/PackageRef"
+              }
+            },
+            "required": [
+              "at"
+            ]
           }
         },
         "required": [
@@ -48242,7 +49724,7 @@
           "by",
           "ok"
         ],
-        "description": "The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone)."
+        "description": "The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone), with `useBackupSecrets` where the restore point's secret values were chosen. `afterUndo`: on an upgrade that failed after an undo, when that was and the release undone."
       },
       "Package": {
         "type": "object",

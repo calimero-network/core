@@ -94,8 +94,8 @@ pub(super) async fn visitor(node: &Node, rest: &str) -> Result<Principal, ApiErr
     crate::proof::verify_visitor(&link, key, at, signature, now_secs())
         .map_err(ApiError::unauthenticated)?;
     // Only a credential whose signature holds costs a read-index round.
-    let (sys_index, _caught_up) = node.sys_fresh_index().await;
-    if !node.sys(|s| s.public_link(&link).is_some()) {
+    let sys_index = super::root_applied(node).await?;
+    if !node.knows_link(&link) {
         return Err(ApiError::unauthenticated(crate::system::PUBLIC_LINK_GONE));
     }
     Ok(Principal {
@@ -107,7 +107,7 @@ pub(super) async fn visitor(node: &Node, rest: &str) -> Result<Principal, ApiErr
         api_key: None,
         issuer_release: None,
         consent_page: false,
-        sys_index,
+        sys_index: Some(sys_index),
         joint_member: None,
     })
 }
@@ -136,7 +136,7 @@ pub(super) async fn visitor_gate(
             "a visitor through a public link calls only the instance's public methods",
         ));
     }
-    let rate = admitting_link(node, link, app)?;
+    let rate = admitting_link(node, link, app)?.rate_per_minute;
     take_visit(node, link, key, rate)
 }
 
@@ -154,7 +154,7 @@ pub(super) async fn visitor_presence_gate(
     let Caller::Visitor { link, key } = &p.caller else {
         return Ok(());
     };
-    let rate = admitting_link(node, link, app)?;
+    let rate = admitting_link(node, link, app)?.rate_per_minute;
     if !open_to_visitors(node, &app.app_id, |v| v.presence).await {
         return Err(ApiError::new(
             403,
@@ -166,16 +166,11 @@ pub(super) async fn visitor_presence_gate(
     take_visit(node, link, key, rate)
 }
 
-/// Whether a visitor of `link` is still admitted to `app_id`'s presence, on fresh system state
-/// ([`crate::api::still_admitted`] for a member): its link still admits visitors to that
-/// instance, whose release still lets them use presence. False ends its presence stream.
-pub(super) async fn visitor_still_present(node: &Node, link: &str, app_id: &str) -> bool {
-    node.sys_caught_up().await
-        && node.sys(|s| {
-            s.public_link_admits(link, now_secs())
-                .is_some_and(|(a, _)| a.app_id == app_id)
-        })
-        && open_to_visitors(node, app_id, |v| v.presence).await
+/// Whether visitor `p` is still admitted to `app_id`'s presence, as [`still_admitted`] judges any
+/// stream: its link still admits visitors to that instance, whose release still lets them use
+/// presence. False ends its presence stream.
+pub(super) async fn visitor_still_present(node: &Node, p: &Principal, app_id: &str) -> bool {
+    still_admitted(node, p, app_id).await && open_to_visitors(node, app_id, |v| v.presence).await
 }
 
 /// What a visitor may do on `app`'s `/events` stream ([`crate::api::EVENTS_GATE`]): as
@@ -190,7 +185,7 @@ async fn visitor_events_gate(
     key: &str,
     app: &crate::types::AppRecord,
 ) -> Result<(), ApiError> {
-    let rate = admitting_link(node, link, app)?;
+    let rate = admitting_link(node, link, app)?.rate_per_minute;
     if !open_to_visitors(node, &app.app_id, |v| v.events).await {
         return Err(ApiError::new(
             403,
@@ -232,14 +227,8 @@ pub(super) async fn visitor_body_gate(
         ));
     }
     node.require_logged(crate::system::cluster_version::Feature::VisitorBodies)?;
-    let admitted = node.sys(|s| {
-        s.public_link_admits(link, now_secs())
-            .filter(|(a, _)| a.app_id == app.app_id)
-            .map(|(_, l)| (l.max_body_bytes, l.rate_per_minute))
-    });
-    let Some((link_max, rate)) = admitted else {
-        return Err(crate::node::link_no_longer_admits());
-    };
+    let link_terms = admitting_link(node, link, app)?;
+    let (link_max, rate) = (link_terms.max_body_bytes, link_terms.rate_per_minute);
     if link_max == 0 {
         return Err(ApiError::forbidden(
             "this public link takes no request body from a visitor",
@@ -274,8 +263,9 @@ async fn open_to_visitors(
     app_id: &str,
     declared: impl Fn(&calimero_bundle::BundleVisitors) -> bool,
 ) -> bool {
+    let named = node.authoritative_app(app_id).and_then(|a| a.release);
     let release = node.sys(|s| {
-        let r = s.apps.records.get(app_id)?.release.clone()?;
+        let r = named?;
         let v = s
             .packages
             .records
@@ -294,19 +284,28 @@ async fn open_to_visitors(
         .is_some_and(|v| declared(&v))
 }
 
-/// The rate of `link`, on fresh state, when it admits visitors to `app`.
-fn admitting_link(node: &Node, link: &str, app: &crate::types::AppRecord) -> Result<u32, ApiError> {
-    let admitted = node.sys(|s| {
-        s.public_link_admits(link, now_secs())
-            .map(|(a, l)| (a.app_id.clone(), l.rate_per_minute))
-    });
-    let Some((of, rate)) = admitted else {
-        return Err(crate::node::link_no_longer_admits());
-    };
-    if of != app.app_id {
-        return Err(ApiError::not_found("no such app"));
-    }
-    Ok(rate)
+/// `link`, on the state the gate waited for, while it admits visitors to `app`
+/// ([`Node::admitting_link`]); `503` once the app left the organization that was waited for.
+fn admitting_link(
+    node: &Node,
+    link: &str,
+    app: &crate::types::AppRecord,
+) -> Result<crate::types::LinkGrant, ApiError> {
+    let here = node.authoritative_app(&app.app_id);
+    let here = here
+        .filter(|a| a.org == app.org)
+        .ok_or_else(crate::node::not_caught_up)?;
+    node.admitting_link(&here, link).ok_or_else(|| {
+        // Only which refusal it is: another instance's link meets an app it may not know of.
+        let of_another = |s: &crate::system::SystemState| {
+            s.public_link(link)
+                .is_some_and(|(a, _)| a.app_id != app.app_id)
+        };
+        if node.sys(of_another) {
+            return ApiError::not_found("no such app");
+        }
+        crate::node::link_no_longer_admits()
+    })
 }
 
 /// A token from the visitor `key`'s bucket of `link`, at `rate` a minute.
@@ -532,7 +531,7 @@ pub(crate) async fn create_public_link(
     body: PublicLinkBody,
 ) -> ApiResult<Json<PublicLinkMade>> {
     let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let _app = node.app_caught_up(&app_id, p.sys_index).await?;
     let _app = may_create_public_link(node, &actor, &app_id).await?;
     let now = now_secs();
     let rate = public_link_terms(
@@ -609,8 +608,7 @@ pub(super) async fn public_link_list(
     let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let app = node.app(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     p.within(&node, &app)?;
     let now = now_secs();
     let org = node.org_of(&app.org);
@@ -683,7 +681,7 @@ pub(crate) async fn revoke_public_link(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult<Json<Done>> {
     let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let _app = node.app_caught_up(&app_id, p.sys_index).await?;
     let _app = may_revoke_public_link(node, &actor, &app_id, &link).await?;
     let args = json!({ "linkKey": link });
     let consent = consent(node, p, &app_id, "__revoke_public_link", &args, confirm).await?;
@@ -718,9 +716,8 @@ pub(super) async fn public_link_bodies(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     let max_body_bytes = link_body_terms(body.max_body_bytes)?;
-    let app = node.app(&app_id).await?;
     let org = node.org_of(&app.org);
     node.sys(|s| {
         if !s.may_reach(&app, Some(&actor), org.as_ref()) || app.access.link(&link).is_none() {

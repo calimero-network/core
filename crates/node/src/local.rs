@@ -98,6 +98,8 @@ pub struct Options {
     pub registry: Option<String>,
     /// Every node's Raft timing and snapshot schedule.
     pub raft: calimero_log::Config,
+    /// How old a refresh token is before a refresh exchanges it (`Config::refresh_rotate_after`).
+    pub refresh_rotate_after: Duration,
     /// The operator key's seed: genesis records its public key, and the cluster signs its job
     /// nodes' registration with it. `None` founds a cluster with no operator, which takes no
     /// job node.
@@ -119,6 +121,7 @@ impl Options {
             apps_domain: "localhost".into(),
             registry,
             raft: calimero_log::Config::default(),
+            refresh_rotate_after: crate::api::REFRESH_ROTATE_AFTER,
             operator_seed: None,
             job_nodes: 0,
         }
@@ -198,6 +201,8 @@ fn node_configs(dir: &Path, ops_token: &str, options: &Options) -> eyre::Result<
             metrics_listen: None,
             replicas: usize::try_from(options.nodes.min(3))?,
             backup_dir: Some(dir.join("backups")),
+            backup_upload_state: None,
+            backup_upload_url: None,
             recovery_dir: Some(dir.join("recovery")),
             restore_from: None,
             recover_from: None,
@@ -206,7 +211,7 @@ fn node_configs(dir: &Path, ops_token: &str, options: &Options) -> eyre::Result<
             tenant_drop_grace: crate::node::TENANT_DROP_GRACE,
             sys_read_lease: std::time::Duration::ZERO,
             app_read_lease: None,
-            refresh_rotate_after: crate::api::REFRESH_ROTATE_AFTER,
+            refresh_rotate_after: options.refresh_rotate_after,
             sign_ups_per_minute: crate::api::SIGN_UPS_PER_MINUTE,
             sealed_handshakes_per_second: None,
             max_inflight_requests: crate::api::MAX_INFLIGHT_REQUESTS,

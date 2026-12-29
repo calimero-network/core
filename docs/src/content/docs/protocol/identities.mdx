@@ -460,7 +460,10 @@ A restore carries no origin registration or deployment, so a passkey whose site 
 
 **Removal** ends it: from the next request every session opened on the
 origin, and its refresh token, is refused `401`, judged on fresh system
-state. An uninstalled package takes its origins with it.
+state. A node that has not applied the removal yet may still answer such a
+session for the length of its read-index lease, 50 ms by default
+([Access is judged fresh](/protocol/reads/#access-is-judged-fresh)).
+An uninstalled package takes its origins with it.
 
 **Limits and rules.** `https://host[:port]` exactly as a browser writes it
 (lowercase, no path, no default port); `http://` only for a `localhost` name
@@ -721,7 +724,8 @@ organization's apps, and the refusal names what to remove:
 - every pending invite of the organization, since whoever holds one can add
   people;
 - every team lead, the owner's own included;
-- read-only members of an open team, who could make themselves writers;
+- read-only members of an open team, who could make themselves writers below
+  cluster version 1.0.14;
 - `MANAGE_PACKAGE`, `MANAGE_MEMBERS`, `INVITE_MEMBERS`, `MANAGE_VISIBILITY`,
   `CREATE_TEAM`, `CREATE_CHILD_TEAM` or `DELETE_TEAM`, held by a member, in a
   team, or in the defaults of the organization or a team
@@ -833,6 +837,7 @@ Everything else an owner does stops working, until joint accounts can approve it
 - Nobody adds people, changes teams or access, or makes private channels under
   the app's team.
 - Updates never apply on their own, and the operator cannot restore its apps.
+- An upgrade of its apps cannot be undone (`POST /apps/{app}/undo` takes one person's passkey, and nobody alone may).
 - Its apps get no new [recovery files](/protocol/storage/#recovery-files). The
   handover removes the organization's backup key, which is the earlier owner's
   and would open everything to one person. Files written before are not deleted,
@@ -983,6 +988,7 @@ Code: `api/account_proof.rs`, `Node::account_proof`.
 Code: `origins.rs`, `api/origins.rs`.
 
 - A manager is `SystemState::manages_package`; commands are `AddPackageOrigin` and `RemovePackageOrigin`, checked in `authorize`.
+- The commands that add and remove an origin, a package's or an instance's, carry the actor's standing in the organization that manages it (`Node::carried_standing`, `carriedStandings`), with the instance's teams, and are judged on it (`SystemState::org_judged`).
 - `origins::covers_cluster` refuses an rp-id that is, or is a parent of, the cluster's.
 - `api::app_origin` is the one lookup (served, then registered) for ceremonies (`claimed_app`, `rp_with`), CORS (`lib.rs`) and the consent page's `returnTo`.
 - Begin routes take `origin` (`403 ORIGIN_NOT_REGISTERED`).

@@ -70,6 +70,34 @@ struct KeyArg<'a> {
     key: &'a str,
 }
 
+/// `{ account }`, as `askRole` passes it on.
+#[derive(serde::Serialize)]
+struct AccountArg<'a> {
+    account: &'a str,
+}
+
+/// The role `account` holds in the app's organization, in lower case.
+fn role_of(account: &str) -> Option<String> {
+    env::org_role(account).map(|r| format!("{r:?}").to_lowercase())
+}
+
+/// The caller's own, as [`role_of`]; `None` for a caller without an account.
+fn caller_role() -> Option<String> {
+    match env::caller() {
+        env::Caller::Account(a) | env::Caller::ApiKey { account: a, .. } => role_of(&a),
+        _ => None,
+    }
+}
+
+/// `{ app, account, key, viewed }`, as `startAskRoleTwice` passes them to its action.
+#[derive(serde::Serialize)]
+struct AskArgs<'a> {
+    app: &'a str,
+    account: &'a str,
+    key: &'a str,
+    viewed: bool,
+}
+
 /// `{ app, key }`, as `startWho` passes them to its action.
 #[derive(serde::Serialize)]
 struct WhoArgs<'a> {
@@ -398,6 +426,31 @@ impl Kv {
         }
     }
 
+    /// Grows memory by nothing `times` over, which takes long for the fuel it costs.
+    pub fn linger(&mut self, times: u32) -> app::Result<u32> {
+        #[cfg(target_arch = "wasm32")]
+        for _ in 0..times {
+            let _pages = core::arch::wasm32::memory_grow::<0>(0);
+        }
+        Ok(times)
+    }
+
+    /// Traps: past the run's memory, past its stack, or in a panic.
+    pub fn trap(&mut self, how: String) -> app::Result<()> {
+        // Keeps nothing in linear memory, whose own stack would end first.
+        #[inline(never)]
+        #[expect(unconditional_recursion, reason = "it is to run out of stack")]
+        fn deeper(n: u64) -> u64 {
+            deeper(n.wrapping_mul(31) ^ 7).rotate_left(3) ^ n
+        }
+        match how.as_str() {
+            "memory" => drop(std::hint::black_box(vec![1_u8; 128 << 20])),
+            "stack" => drop(std::hint::black_box(deeper(0))),
+            _ => panic!("asked to"),
+        }
+        Ok(())
+    }
+
     /// The entry timestamp this call ran at; writes nothing.
     pub fn stamp(&mut self) -> app::Result<u64> {
         Ok(env::time_now())
@@ -655,6 +708,44 @@ impl Kv {
         Ok(())
     }
 
+    /// Starts the `roleAction` action for `key`; returns its key.
+    pub fn start_role(&mut self, key: String) -> app::Result<String> {
+        env::start_action("roleAction", &KeyArg { key: &key })
+    }
+
+    /// An action: writes its starter's role in the app's organization, as `myRole` answers it,
+    /// under `key` through `applyEnrichment`.
+    #[app::action]
+    pub fn role_action(ctx: &mut ActionCtx, key: String) -> app::Result<()> {
+        let value = caller_role().unwrap_or_else(|| "none".to_owned());
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &value,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Asks app `app`'s `roleOf` synchronously: the role it sees `account` hold.
+    pub async fn ask_role(&mut self, app: String, account: String) -> app::Result<String> {
+        env::xcall_call(&app, "roleOf", &AccountArg { account: &account }).await
+    }
+
+    /// The role `account` holds in the app's organization (`none` for none), for another app.
+    #[app::allow(app = "*")]
+    pub fn role_of(&mut self, account: String) -> app::Result<String> {
+        Ok(role_of(&account).unwrap_or_else(|| "none".to_owned()))
+    }
+
+    /// As `roleOf`, read, for another app or an action of its own.
+    #[app::view]
+    #[app::allow(app = "*")]
+    pub fn role_seen(&self, account: String) -> app::Result<String> {
+        Ok(role_of(&account).unwrap_or_else(|| "none".to_owned()))
+    }
+
     /// Asks app `app`'s `whoView` synchronously: whom it saw this run serve.
     pub async fn ask_who(&mut self, app: String) -> app::Result<String> {
         env::xcall_view(&app, "whoView", &NoArgs {}).await
@@ -859,6 +950,26 @@ impl Kv {
         Ok(())
     }
 
+    /// Starts the `enrichSlowly` action for `key`; returns its key.
+    pub fn start_enrich_slowly(&mut self, key: String) -> app::Result<String> {
+        env::start_action("enrichSlowly", &KeyArg { key: &key })
+    }
+
+    /// An action: eight requests to the echo host, each about two seconds long, then writes
+    /// `sent` for `key`. The first one refused fails it.
+    #[app::action(wall_secs = 60)]
+    pub fn enrich_slowly(ctx: &mut ActionCtx, key: String) -> app::Result<()> {
+        for _ in 0..8 {
+            let url = "https://echo.outbound.test/v1/stream?chunk=1&pace_ms=250";
+            let request = Request::post(url, "{\"a\":1}")
+                .header("content-type", "application/json")
+                .header("calimero-stream", "sse");
+            let _answer = ctx.fetch(&request)?;
+        }
+        ctx.call::<(), _>("applyEnrichment", &SetArgs { key: &key, value: "sent" })?;
+        Ok(())
+    }
+
     /// Asks app `app`, through a delivered xcall, to start its action `method`.
     pub fn relay_start(&mut self, app: String, method: String) -> app::Result<()> {
         env::xcall(&app, "startFromApp", &MethodArg { method: &method })?;
@@ -931,6 +1042,58 @@ impl Kv {
         Ok(())
     }
 
+    /// Starts the `askRoleTwice` action, for an app; returns its key.
+    #[app::allow(app = "*")]
+    pub fn start_ask_role_twice(
+        &mut self,
+        app: String,
+        account: String,
+        key: String,
+        viewed: bool,
+    ) -> app::Result<String> {
+        env::start_action(
+            "askRoleTwice",
+            &AskArgs {
+                app: &app,
+                account: &account,
+                key: &key,
+                viewed,
+            },
+        )
+    }
+
+    /// An action: asks app `app`'s `roleOf` synchronously until it answers, then once again, and
+    /// writes the role it saw `account` hold that last time under `key`. With `viewed` it asks
+    /// that last time through `roleSeen`, of its own app and of `app`: `<role>,<role>`.
+    #[app::action(wall_secs = 120)]
+    #[app::allow(app = "*")]
+    pub fn ask_role_twice(
+        ctx: &mut ActionCtx,
+        app: String,
+        account: String,
+        key: String,
+        viewed: bool,
+    ) -> app::Result<()> {
+        let ask = AccountArg { account: &account };
+        // Each question without an answer took the node's whole wait for one.
+        while app::block_on(env::xcall_call::<String, _>(&app, "roleOf", &ask)).is_err() {}
+        let role: String = if viewed {
+            let own: String = ctx.view("roleSeen", &ask)?;
+            let theirs: String = app::block_on(env::xcall_view(&app, "roleSeen", &ask))?;
+            format!("{own},{theirs}")
+        } else {
+            app::block_on(env::xcall_call(&app, "roleOf", &ask))?
+        };
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &role,
+            },
+        )?;
+        Ok(())
+    }
+
     /// The value `enrich` sends for `key`. Only the app's own actions read it
     /// (`allow(action)`); `allow(app = "*")` leaves that the only check another app fails.
     #[app::view]
@@ -940,8 +1103,9 @@ impl Kv {
         self.get(key)
     }
 
-    /// Only the app's own actions write here (`allow(action)`).
+    /// Only the app's own actions write here (`allow(action)`), whoever started them.
     #[app::allow(action)]
+    #[app::allow(app = "*")]
     pub fn apply_enrichment(&mut self, key: String, value: String) -> app::Result<()> {
         self.enrichments.insert(&key, &value)?;
         Ok(())
@@ -988,6 +1152,13 @@ impl Kv {
         Ok(self.entries.get(&key)?.map(|e| e.value))
     }
 
+    /// [`Self::get`] as a public view: a visitor through a link reads and watches it.
+    #[app::view(subscribable(interval = "250ms"))]
+    #[app::public]
+    pub fn get_public(&self, key: String) -> app::Result<Option<String>> {
+        self.get(key)
+    }
+
     /// The value of `key`; `NotFound` when absent.
     #[app::view]
     pub fn get_result(&self, key: String) -> app::Result<String> {
@@ -1021,11 +1192,7 @@ impl Kv {
     /// the directory, which a system change (a promotion, a removal) changes.
     #[app::view(subscribable)]
     pub fn my_role(&self) -> app::Result<Option<String>> {
-        let account = match env::caller() {
-            env::Caller::Account(a) | env::Caller::ApiKey { account: a, .. } => a,
-            _ => return Ok(None),
-        };
-        Ok(env::org_role(&account).map(|r| format!("{r:?}").to_lowercase()))
+        Ok(caller_role())
     }
 
     /// How many keys there are.

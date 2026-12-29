@@ -9,6 +9,7 @@ from core 1.0.0-rc.10 or later: the first release with upgrade keys).
 """
 
 import hashlib
+import time
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -119,5 +120,7 @@ def test_an_upgrade_key_upgrades_its_app_and_nothing_else(cluster):
 
     # Revoked, it upgrades nothing.
     alice.json.auth.apikey_revoke(key=key_id, confirm=apk)
+    # Another node may serve it for the access lease (50 ms).
+    time.sleep(0.3)
     with pytest.raises(CloudError):
         ci.json.apps.upgrade(app=app, version="1.0.0")

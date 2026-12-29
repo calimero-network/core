@@ -392,6 +392,8 @@ fn a_run_starts_on_the_bundle_that_ran_it_whatever_is_installed_later() {
         compute_bundle: None,
         job_delivery: None,
         base_index: w.last,
+        restore_point: None,
+        ts_ms: 0,
     };
     let _a = w.push(&upgrade);
     w.start("r2");
@@ -412,6 +414,8 @@ fn a_run_pins_the_compute_component_the_groups_bundle_shipped_with() {
         compute_bundle: compute.map(str::to_owned),
         job_delivery: None,
         base_index: w.last,
+        restore_point: None,
+        ts_ms: 0,
     };
     w.start("r1");
     let a = w.push(&upgrade(&w, "b2", Some("c2")));
@@ -1169,6 +1173,7 @@ fn an_output_the_app_holds_is_that_file_and_one_listed_twice_is_refused() {
         opened: None,
         page_key: false,
         ring_events: false,
+        event_budget: None,
         via: None,
         outcome: Outcome {
             files: vec![out(1)],
@@ -1520,7 +1525,7 @@ fn host_on(w: &World, ending: Option<&str>) -> host::HostCore {
     };
     host::HostCore::new("app", w.r.machine.view(), w.last, inv, Arc::new(NoDir))
         .unwrap()
-        .with_compute(abi, w.r.machine.runs_provider(ending))
+        .with_compute(Arc::new(abi), w.r.machine.runs_provider(ending))
 }
 
 #[test]
@@ -1555,24 +1560,10 @@ fn a_result_method_starts_a_new_run_of_the_job_that_just_ended_in_a_full_app() {
     assert_eq!(w.state("r00"), RunState::Done);
 }
 
-/// Copies every row of `from`'s group state into a fresh one, as a snapshot install does.
+/// A fresh machine with every row of `from`'s.
 fn install_rows(from: &Rig) -> Rig {
     let mut to = Rig::new();
-    let mut rows = Vec::new();
-    from.engine
-        .group_state(5)
-        .scan(&[], |k, v| {
-            rows.push((k.to_vec(), v.to_vec()));
-            Ok(true)
-        })
-        .unwrap();
-    let state = to.engine.group_state(5);
-    let mut tx = StateTx::new(&state);
-    for (k, v) in rows {
-        tx.put(k, v);
-    }
-    tx.commit().unwrap();
-    calimero_log::Machine::restore(&mut to.machine, &[]).unwrap();
+    install_into(from, &mut to);
     to
 }
 
@@ -1744,7 +1735,12 @@ fn an_unreadable_run_record_makes_the_host_fail_closed() {
     let key = tables::record_key("runs", &[KeyPart::Str("r1".into())]);
     tx.put_hidden(rows::TABLES, &key, b"not cbor");
     tx.commit().unwrap();
-    assert!(w.r.machine.runs_provider(None).active().is_err());
+    let runs = w.r.machine.runs_provider(None);
+    assert!(runs.active().is_err());
+    assert!(runs.job("j").is_err(), "the next read ends on the fault");
+    assert!(runs.active().is_err());
+    runs.forget_fault();
+    assert_eq!(runs.job("j"), Ok(None), "forgotten, it does not");
 }
 
 /// Each table records its layout's version with its first write, and a group whose table holds
@@ -1952,6 +1948,46 @@ fn a_result_method_that_stores_an_output_keeps_it_past_the_idle_time() {
         "a stored output was forgotten"
     );
     assert!(!queued(&w.r).contains(&fid(1)));
+}
+
+#[test]
+fn a_result_methods_call_units_are_in_the_book_and_nothing_else_of_it_is() {
+    let mut w = World::new();
+    let book = |w: &World| w.r.machine.state.component.head.usage.on(0);
+    let ends = |w: &mut World, run: &str, units: u64| {
+        w.start(run);
+        let _a = w.assign(run, &job_key(1));
+        let mut entry = w.done(run, &job_key(1));
+        entry.result.usage.fuel = 9;
+        entry.result.usage.call_units = units;
+        entry
+    };
+    let entry = ends(&mut w, "r1", 0);
+    let before = book(&w);
+    assert!(!w.finish(entry).conflict);
+    assert_eq!(book(&w), before, "an entry that carries none adds nothing");
+
+    let mut stale = ends(&mut w, "r2", 3);
+    let before = book(&w);
+    let entry = stale.clone();
+    stale.base_index -= 1;
+    assert!(w.finish(stale).conflict);
+    assert_eq!(book(&w), before, "a conflict adds nothing");
+    let mut entry = entry;
+    entry.base_index = w.r.machine.state.last_index;
+    assert!(!w.finish(entry).conflict);
+    let mut expected = before;
+    expected.call_units += 3;
+    assert_eq!(book(&w), expected);
+
+    let mut refused = ends(&mut w, "r3", 3);
+    let before = book(&w);
+    refused.result.joins = vec![JoinMark {
+        id: fid(9),
+        parts: vec![fid(8)],
+    }];
+    assert!(w.finish(refused).conflict, "a join without its file");
+    assert_eq!(book(&w), before, "nor does a result thrown away");
 }
 
 #[test]

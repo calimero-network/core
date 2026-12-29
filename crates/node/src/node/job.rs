@@ -355,7 +355,7 @@ impl Node {
     /// [`JOB_ATTEST_TTL`]), so one is admitted, and a changed `--job-slots` recorded, without
     /// waiting for a poll of `/ops/job-nodes/{id}/attestation`.
     pub(crate) fn admit_job_nodes(self: &Arc<Self>) {
-        if !self.system.status().is_leader {
+        if !self.system_status().is_leader {
             return;
         }
         for id in self.sys(|s| s.job_nodes().map(|n| n.id).collect::<Vec<_>>()) {
@@ -377,7 +377,7 @@ impl Node {
     async fn record_job_slots(&self, peer: &JobPeer, epoch: u64) {
         let Some(slots) = peer.doc.slots else { return };
         let recorded = self.sys(|s| s.job_nodes().find(|n| n.id == peer.id).map(|n| n.slots));
-        if recorded == Some(slots) || !self.system.status().is_leader {
+        if recorded == Some(slots) || !self.system_status().is_leader {
             return;
         }
         let cmd = SystemCmd::SetJobNodeSlots {
@@ -393,10 +393,8 @@ impl Node {
     /// The cluster's identity key (public half): what a job node is started with to take this
     /// cluster's work.
     #[must_use]
-    pub fn cluster_identity(&self) -> [u8; 32] {
-        crate::backup::cluster_identity_key(&self.cluster_key)
-            .verifying_key()
-            .to_bytes()
+    pub const fn cluster_identity(&self) -> [u8; 32] {
+        self.cluster_identity
     }
 
     /// The cluster identity's signature (hex) over `assignment`.

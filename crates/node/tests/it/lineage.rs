@@ -419,7 +419,7 @@ async fn a_unit_never_moves_without_its_pinned_member() {
     let before = assertions(&pk);
     let e = alice
         .apps()
-        .upgrade_unit(&notes, "2.0.0", Some(&mut pk))
+        .upgrade_unit(&notes, "2.0.0", None, Some(&mut pk))
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("LINEAGE_OLDER_RELEASE"), "{e}");
@@ -489,7 +489,11 @@ async fn a_half_finished_upgrade_is_repaired_by_upgrading_to_what_the_group_runs
     assert_eq!(group_bundle(&c, &app), Some(ahead.clone()));
     // Catching up ran nothing, so it left nothing to undo: an undo would claim to revert
     // code the group no longer ran before it.
-    let e = alice.apps().undo(&app, Some(&mut pk)).await.unwrap_err();
+    let e = alice
+        .apps()
+        .undo(&app, None, None, Some(&mut pk))
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), Some("NO_RESTORE_POINT"), "{e}");
     assert_eq!(group_bundle(&c, &app), Some(ahead));
 

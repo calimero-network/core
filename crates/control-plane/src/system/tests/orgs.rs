@@ -5,6 +5,64 @@
 // `super::orgs` is this module, which imports it.
 use super::super::orgs::bind_tenant_group;
 use super::*;
+use crate::system::{cluster_version, MovedOut};
+
+/// A read-only row on an open team is changed only by whoever manages it, from the cluster version
+/// that has moves wait; any other member still joins that team themselves.
+#[test]
+fn a_reader_of_an_open_team_makes_nobody_a_writer() {
+    let row = |who: &str, actor: &str, together: bool| {
+        let (org, account, actor) = ("org".to_owned(), who.to_owned(), actor.to_owned());
+        let consent = serde_json::Value::Null;
+        if together {
+            let teams = serde_json::from_value(json!([{ "team": "open" }])).unwrap();
+            return SystemCmd::SetTeamMembers {
+                org,
+                account,
+                teams,
+                actor,
+                consent,
+            };
+        }
+        SystemCmd::SetTeamMember {
+            org,
+            team: "open".into(),
+            account,
+            lead: false,
+            role: None,
+            capabilities: None,
+            actor,
+            consent,
+        }
+    };
+    for together in [false, true] {
+        let mut m = SystemMachine::default();
+        *m.state.cluster_version = Some(cluster_version::supported().into());
+        let org = json!({
+            "orgId": "org", "name": "Docs",
+            "members": { "alice": "owner", "bob": "member", "carol": "member" },
+            "teams": { "open": {
+                "teamId": "open", "name": "Open", "join": "everyone",
+                "members": { "alice": true, "bob": false }, "readOnly": ["bob"]
+            } }
+        });
+        let org = serde_json::from_value(org).unwrap();
+        let _new = m.state.orgs.records.insert("org".into(), org);
+        let writes =
+            |m: &SystemMachine, who: &str| m.state.orgs.records["org"].writes_team(who, "open");
+        assert!(!writes(&m, "bob"));
+        let own = m.run_unproven(row("bob", "bob", together));
+        assert!(own.is_err(), "{own:?}");
+        assert!(!writes(&m, "bob"));
+
+        let _joined = m.run_unproven(row("carol", "carol", together)).unwrap();
+        assert!(m.state.orgs.records["org"].teams["open"]
+            .members
+            .contains_key("carol"));
+        let _set = m.run_unproven(row("bob", "alice", together)).unwrap();
+        assert!(writes(&m, "bob"));
+    }
+}
 
 /// Leaving an open team sticks. Inheritance would put the
 /// leaver straight back, so leaving would change nothing; they come back
@@ -135,6 +193,7 @@ fn manage_package_lets_a_member_approve_outbound_but_not_upgrade() {
         class: None,
         auto: false,
         restore_point: None,
+        group: None,
     };
     for (app, actor, may) in [
         ("in-org", "bob", false),
@@ -2895,6 +2954,72 @@ fn a_mirror_of_a_deleted_organization_does_not_land_on_one_that_took_its_id() {
     assert!(root.state.apps.app_invites.is_empty());
 }
 
+/// Root's records of differences follow the app as its organization's mirror brings it: a node
+/// decided wrong that is moved off counts again, and the records go with the app.
+#[test]
+fn a_difference_follows_the_apps_mirrored_record() {
+    let (mut root, mut tenant) = root_and_acme_tenant();
+    let mirror = |root: &mut SystemMachine, tenant: &SystemState, base: u64| {
+        let records = super::tenant_sync::mirror_diff("acme", &root.state, tenant);
+        let _ok = root
+            .run_unproven(SystemCmd::MirrorTenant {
+                org: "acme".into(),
+                group: root.state.tenant_groups["acme"],
+                base,
+                through: base + 1,
+                records,
+            })
+            .unwrap();
+    };
+    let change = |tenant: &mut SystemState, group: u64, replicas: &[u64]| {
+        let app = tenant.apps.records.get_mut("notes").unwrap();
+        app.group = group;
+        app.replicas = replicas.to_vec();
+    };
+    change(&mut tenant, 5, &[1, 2, 3]);
+    mirror(&mut root, &tenant, 0);
+    let digests = [(1, "aa".repeat(32)), (3, "bb".repeat(32))];
+    let _ok = root
+        .run_unproven(SystemCmd::ReportDifference {
+            app_id: "notes".into(),
+            group: 5,
+            index: 9,
+            version: 1,
+            digests: digests.into(),
+            more: false,
+            founding: None,
+            agreed: BTreeMap::new(),
+            confirmed: Some(3),
+            by: 1,
+            at: 0,
+        })
+        .unwrap();
+    let seen = root.state.apps.differences[&5].open[0].seen("notes", 5);
+    let _ok = root
+        .run_unproven(SystemCmd::DecideDifference {
+            app_id: "notes".into(),
+            group: 5,
+            index: Some(9),
+            seen,
+            right: Some("aa".repeat(32)),
+            record: None,
+            at: 0,
+            proof: Value::Null,
+        })
+        .unwrap();
+    let again = |root: &SystemMachine| root.state.apps.differences[&5].settled[&3].again_after;
+    assert_eq!(again(&root), None);
+    change(&mut tenant, 5, &[1, 2, 4]);
+    mirror(&mut root, &tenant, 1);
+    assert_eq!(again(&root), Some(9));
+    change(&mut tenant, 6, &[1, 2, 3]);
+    mirror(&mut root, &tenant, 2);
+    assert_eq!(again(&root), Some(9), "restored");
+    let _gone = tenant.apps.records.remove("notes");
+    mirror(&mut root, &tenant, 3);
+    assert!(root.state.apps.differences.is_empty(), "deleted");
+}
+
 /// Root drops an instance's grant of an operator secret when its organization's mirror
 /// hands the instance on or moves it out, and an organization's grant when root deletes it.
 #[test]
@@ -2935,7 +3060,10 @@ fn root_drops_operator_grants_as_mirrors_and_deletions_say() {
     super::orgs::bind_tenant_group(&mut root.state, "other");
     grant_operator(&mut root, &[notes(), acme.clone()]);
     let _gone = tenant.apps.records.remove("notes");
-    let _prev = tenant.apps.moved_out.insert("notes".into(), "other".into());
+    let _prev = tenant
+        .apps
+        .moved_out
+        .insert("notes".into(), MovedOut::To("other".into()));
     mirror(&mut root, &tenant, 2);
     assert_eq!(root.state.apps.records["notes"].org, "other");
     assert_eq!(
@@ -3023,7 +3151,10 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
         })
         .unwrap();
     let _gone = tenant.apps.records.remove("notes");
-    let _prev = tenant.apps.moved_out.insert("notes".into(), "gone".into());
+    let _prev = tenant
+        .apps
+        .moved_out
+        .insert("notes".into(), MovedOut::To("gone".into()));
     let records = super::tenant_sync::mirror_diff("acme", &root.state, &tenant);
     let _ok = root
         .run_unproven(SystemCmd::MirrorTenant {
@@ -3088,7 +3219,10 @@ fn root_after_moving_an_instance(version: &str) -> SystemState {
     root.state.orgs.records.get_mut("other").unwrap().org_id = "other".into();
     super::orgs::bind_tenant_group(&mut root.state, "other");
     let _gone = tenant.apps.records.remove("notes");
-    let _prev = tenant.apps.moved_out.insert("notes".into(), "other".into());
+    let _prev = tenant
+        .apps
+        .moved_out
+        .insert("notes".into(), MovedOut::To("other".into()));
     let _ok = mirror(&mut root, &tenant, 9, 12);
     root.state
 }
@@ -3266,6 +3400,49 @@ fn a_formed_group_keeps_its_founding_voters_until_root_records_its_voters() {
     let _ok = root.run_unproven(formed(group)).unwrap();
     assert!(root.state.formed_groups.contains(&group));
     assert!(root.state.founding.get(&group).is_none());
+}
+
+/// A node's removal waits only for groups in use: that of a deleted organization keeps no node,
+/// whether its founding record is older than the deletion or newer.
+#[test]
+fn a_group_of_a_deleted_organization_keeps_no_node() {
+    use crate::system::cluster_version::Feature;
+    for older in [true, false] {
+        let (mut root, _tenant) = root_and_acme_tenant();
+        register(&mut root, 5, "replica");
+        let group = root.state.tenant_groups["acme"];
+        let found = SystemCmd::FoundGroup {
+            group,
+            voters: vec![5],
+        };
+        if older {
+            *root.state.cluster_version = Some("0.9.0".to_owned());
+            let _ok = root.run_unproven(found.clone()).unwrap();
+        }
+        let _deleted = root
+            .run_unproven(SystemCmd::DeleteOrg {
+                org: "acme".into(),
+                actor: "alice".into(),
+                consent: Value::Null,
+                at: 0,
+            })
+            .unwrap();
+        assert_eq!(root.state.founding.contains_key(&group), older);
+        *root.state.cluster_version = Some(Feature::RepeatedRemovals.since().to_owned());
+        if !older {
+            let _ok = root.run_unproven(found).unwrap();
+            assert!(!root.state.founding.contains_key(&group));
+        }
+        let checked = root.state.fleet.version();
+        let _ok = root
+            .run_authorized(SystemCmd::RemoveNode {
+                id: 5,
+                fleet_version: Some(checked),
+                proof: Value::Null,
+            })
+            .unwrap();
+        assert!(root.state.fleet.removed_nodes.contains(&5));
+    }
 }
 
 /// A cluster founded on 1.0.1 with node 1 registered and the operator's key; `accounts` signed up.

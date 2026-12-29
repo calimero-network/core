@@ -123,6 +123,8 @@ from .openapi.api.ops import ops_app_names_set as _ops_app_names_set
 from .openapi.api.ops import ops_apps as _ops_apps
 from .openapi.api.ops import ops_backup as _ops_backup
 from .openapi.api.ops import ops_backup_key as _ops_backup_key
+from .openapi.api.ops import ops_build as _ops_build
+from .openapi.api.ops import ops_build_status as _ops_build_status
 from .openapi.api.ops import ops_cluster as _ops_cluster
 from .openapi.api.ops import ops_cluster_owner as _ops_cluster_owner
 from .openapi.api.ops import ops_deployer_grant as _ops_deployer_grant
@@ -130,6 +132,8 @@ from .openapi.api.ops import ops_deployer_revoke_delete as _ops_deployer_revoke_
 from .openapi.api.ops import ops_deployer_revoke_post as _ops_deployer_revoke_post
 from .openapi.api.ops import ops_deployment as _ops_deployment
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
+from .openapi.api.ops import ops_differences as _ops_differences
+from .openapi.api.ops import ops_digest_difference as _ops_digest_difference
 from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_instance_cap_get as _ops_instance_cap_get
 from .openapi.api.ops import ops_instance_cap_set as _ops_instance_cap_set
@@ -391,7 +395,9 @@ from .openapi.models import MetadataBody
 from .openapi.models import OfferBody
 from .openapi.models import OperatorSecretChange
 from .openapi.models import OpsAppNamesSetBody
+from .openapi.models import OpsBuildBody
 from .openapi.models import OpsClusterOwnerBody
+from .openapi.models import OpsDigestDifferenceBody
 from .openapi.models import OpsInstanceCapSetBody
 from .openapi.models import OpsJointAccountsSetBody
 from .openapi.models import OpsManagedPackageSetBody
@@ -1139,7 +1145,7 @@ class Apps(Group):
     def export_app(self, *, app, joint_account=UNSET, to=UNSET, confirm=None):
         """Export the whole app (`POST /apps/{app}/export`, `export_app`).
 
-        The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
+        The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app or whose copy is behind) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; one that cannot show within 2 s that it holds every write confirmed before the request answers `503 NOT_CAUGHT_UP`, and another replica may answer; `503` too from one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1952,25 +1958,38 @@ class Apps(Group):
             None,
         )
 
-    def undo(self, *, app, confirm=None):
+    def undo(
+        self, *, app, without_kept_state=UNSET, use_backup_secrets=UNSET, confirm=None
+    ):
         """Undo an app's last upgrade (`POST /apps/{app}/undo`, `app_undo`).
 
-        An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (`apps[].lostWrites`, as `GET` showed it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
+        An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost to them (`apps[].lostWrites`, as `GET` showed it); their newest state is kept first (`kept`), and where it cannot be, `409 NEWEST_STATE_NOT_KEPT` and nothing is undone, unless `withoutKeptState` gives it up. Each app keeps the secret values it had when the undo started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is undone, unless `useBackupSecrets` (in the step-up's arguments too, as `useBackupSecrets: true`, only then) takes the restore point's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again), or at once with `overtaken: true` when a later undo or restore gave an app another group. `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer, is still reading the files after 20 s (it goes on: try again), or found one missing, or the upgrade changed the compute component and kept no file: upgrade the app to another release), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             app: path
+            without_kept_state: body `withoutKeptState`
+            use_backup_secrets: body `useBackupSecrets`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UndoDone
         """
-        return self._run(_APP_UNDO, (app,), {}, {}, confirm=confirm)
+        return self._run(
+            _APP_UNDO,
+            (app,),
+            {},
+            {
+                "withoutKeptState": without_kept_state,
+                "useBackupSecrets": use_backup_secrets,
+            },
+            confirm=confirm,
+        )
 
     def undo_view(self, *, app):
         """The upgrade an app may undo (`GET /apps/{app}/undo`, `app_undo_view`).
 
-        `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+        `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering, and no check having found a file of it missing); else `reason` says why. It reads no file: each app's `files` says how far the check is that an undo starts, and only `checked` that all are there. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo may lose: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -2030,12 +2049,13 @@ class Apps(Group):
         service=UNSET,
         migrate=UNSET,
         move_lineage=UNSET,
+        without_restore_point=UNSET,
         joint_account=UNSET,
         confirm=None,
     ):
         """Upgrade an app instance (`POST /apps/{app}/upgrade`, `app_upgrade`).
 
-        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
+        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one. With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2047,6 +2067,7 @@ class Apps(Group):
             service: body `service`
             migrate: body `migrate`
             move_lineage: body `moveLineage`
+            without_restore_point: body `withoutRestorePoint`
             joint_account: body `jointAccount`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
@@ -2063,12 +2084,13 @@ class Apps(Group):
                 "service": service,
                 "migrate": migrate,
                 "moveLineage": move_lineage,
+                "withoutRestorePoint": without_restore_point,
                 "jointAccount": joint_account,
             },
             confirm=confirm,
         )
 
-    def upgrade_unit(self, *, app, version, confirm=None):
+    def upgrade_unit(self, *, app, version, without_restore_point=UNSET, confirm=None):
         """Upgrade an app and the apps it created, in one consent (`POST /apps/{app}/upgrade-unit`, `app_upgrade_unit`).
 
         An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
@@ -2078,12 +2100,17 @@ class Apps(Group):
         Args:
             app: path
             version: body `version`
+            without_restore_point: body `withoutRestorePoint`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeRunPage
         """
         return self._run(
-            _APP_UPGRADE_UNIT, (app,), {}, {"version": version}, confirm=confirm
+            _APP_UPGRADE_UNIT,
+            (app,),
+            {},
+            {"version": version, "withoutRestorePoint": without_restore_point},
+            confirm=confirm,
         )
 
     def usage(self, *, app):
@@ -3785,6 +3812,18 @@ _OPS_BACKUP_KEY = Operation(
     body="none",
     answer="json",
 )
+_OPS_BUILD = Operation(
+    _ops_build,
+    "ops_build",
+    body=OpsBuildBody,
+    answer="json",
+)
+_OPS_BUILD_STATUS = Operation(
+    _ops_build_status,
+    "ops_build_status",
+    body="none",
+    answer="json",
+)
 _OPS_CLUSTER = Operation(
     _ops_cluster,
     "ops_cluster",
@@ -3829,6 +3868,19 @@ _OPS_DEPLOYMENTS_GRANTED = Operation(
     _ops_deployments_granted,
     "ops_deployments_granted",
     body=ProofOnly,
+    answer="json",
+    operator=True,
+)
+_OPS_DIFFERENCES = Operation(
+    _ops_differences,
+    "ops_differences",
+    body="none",
+    answer="json",
+)
+_OPS_DIGEST_DIFFERENCE = Operation(
+    _ops_digest_difference,
+    "ops_digest_difference",
+    body=OpsDigestDifferenceBody,
     answer="json",
     operator=True,
 )
@@ -4204,7 +4256,7 @@ class Ops(Group):
     def backup(self, *, all_=UNSET):
         """Snapshot the apps this node leads (`POST /ops/backup`, `ops_backup`).
 
-        Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup.
+        Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or leading while it ran, holds nothing of yet, or left to their leader, which answered while this node's copy was behind (skipped, not an error), and the ones backed up from a snapshot behind what the node applied. It answers once the states are written: `filesWaiting` counts the pieces of files the node's next passes have yet to copy. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.
 
         **Who:** the ops token.
 
@@ -4225,6 +4277,42 @@ class Ops(Group):
         Returns: BackupKeyAnswer
         """
         return self._run(_OPS_BACKUP_KEY, (), {}, None)
+
+    def build(self, *, app, minute, founding=UNSET, unproven=UNSET):
+        """Build the state an app had at a minute (`POST /ops/apps/{app}/build`, `ops_build`).
+
+        From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore { built }`.
+
+        **Who:** the ops token.
+
+        Args:
+            app: path
+            minute: body `minute`
+            founding: body `founding`
+            unproven: body `unproven`
+
+        Returns: StateBuilt
+        """
+        return self._run(
+            _OPS_BUILD,
+            (app,),
+            {},
+            {"minute": minute, "founding": founding, "unproven": unproven},
+        )
+
+    def build_status(self, *, app):
+        """How the last build of an app's state went (`GET /ops/apps/{app}/build`, `ops_build_status`).
+
+        On the receiving node, never relayed to another: whether it runs, what it built, or the error it ended with. `404 NOT_FOUND` where none was asked for in the last day.
+
+        **Who:** the ops token.
+
+        Args:
+            app: path
+
+        Returns: BuildStatus
+        """
+        return self._run(_OPS_BUILD_STATUS, (app,), {}, None)
 
     def cluster(self):
         """The cluster's identity (`GET /ops/cluster`, `ops_cluster`).
@@ -4338,10 +4426,48 @@ class Ops(Group):
             _OPS_DEPLOYMENTS_GRANTED, (), {}, {}, operator_proof=operator_proof
         )
 
+    def differences(self):
+        """The differences between apps' replicas (`GET /ops/differences`, `ops_differences`).
+
+        What waits for the operator's decision, though the replicas agree again and also for a group the app left. Every node shows what root's log has; what only the node that found it has yet (`logged: false`) and `notCompared` are the answering node's own.
+
+        **Who:** the ops token.
+
+        Returns: OpsDifferences
+        """
+        return self._run(_OPS_DIFFERENCES, (), {}, None)
+
+    def digest_difference(
+        self, *, app, group, index=UNSET, seen, right=UNSET, operator_proof=None
+    ):
+        """Decide which state was right where an app's replicas differed (`POST /ops/apps/{app}/digest-difference`, `ops_digest_difference`).
+
+        Signed over `<app> / __digest_difference / { group, index, seen, right }`: a sighting of `GET /ops/differences` (its `index` and `seen`) and the `digest` of its side that was right, or the item's own `seen` with `index` and `right` left out (signed as `null`) where no replica was right. Any node takes it. It proves no state and changes no replica: replace the nodes in `replace` with `POST /ops/apps/{app}/replicas`. `409 DIFFERENCE_CHANGED`: it is not as it was signed for any more, so look again. `409 STILL_IN_GROUP`: that none was right is taken only once the app left the group, so restore it from a backup first. `409 RIGHT_SIDE_LEFT`: the app runs on the group and none of its voters had that state. `503` while nobody can say who votes.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            app: path
+            group: body `group`
+            index: body `index`
+            seen: body `seen`
+            right: body `right`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: DifferenceDecided
+        """
+        return self._run(
+            _OPS_DIGEST_DIFFERENCE,
+            (app,),
+            {},
+            {"group": group, "index": index, "seen": seen, "right": right},
+            operator_proof=operator_proof,
+        )
+
     def groups(self, *, cursor=UNSET, limit=UNSET):
         """The control-plane groups on this node (`GET /ops/groups`, `ops_groups`).
 
-        Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+        Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
 
         **Who:** the ops token.
 
@@ -4500,6 +4626,7 @@ class Ops(Group):
         team=UNSET,
         cascade=UNSET,
         migrate=UNSET,
+        without_restore_point=UNSET,
         operator_proof=None,
     ):
         """An operator's upgrade run (`POST /ops/orgs/{org}/upgrade`, `ops_org_upgrade`).
@@ -4515,6 +4642,7 @@ class Ops(Group):
             team: body `team`
             cascade: body `cascade`
             migrate: body `migrate`
+            without_restore_point: body `withoutRestorePoint`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: UpgradeRunPage
@@ -4529,6 +4657,7 @@ class Ops(Group):
                 "team": team,
                 "cascade": cascade,
                 "migrate": migrate,
+                "withoutRestorePoint": without_restore_point,
             },
             operator_proof=operator_proof,
         )
@@ -5023,10 +5152,20 @@ class Ops(Group):
         """
         return self._run(_OPS_REMOVE_NODE, (id,), {}, {}, operator_proof=operator_proof)
 
-    def restore(self, *, app, backup=UNSET, recovery=UNSET, operator_proof=None):
+    def restore(
+        self,
+        *,
+        app,
+        backup=UNSET,
+        recovery=UNSET,
+        use_backup_secrets=UNSET,
+        built=UNSET,
+        unproven=UNSET,
+        operator_proof=None,
+    ):
         """Restore an app from its sealed backup (`POST /ops/apps/{app}/restore`, `ops_restore`).
 
-        Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs. The receiving node holds the backup (`backup`, else the newest, in `{backup-dir}/{app}/`) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
+        Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs; with `useBackupSecrets` also `useBackupSecrets: true`. The app keeps the secret values it had when the restore started; where its group does not confirm them, `409 PRESENT_SECRETS_UNREACHABLE` and nothing is restored, unless `useBackupSecrets` takes the backup's (only from the cluster version of `presentSecrets` on: `409 FEATURE_NOT_ACTIVE` below it). An app that waits for its backup in a cluster founded again gets the backup's without it. `built` names a state built on the receiving node (`POST /ops/apps/{app}/build`) instead of a backup, which is kept for a day; one that nothing proves (`-unproven` in its name, and so in what is signed) is refused `409 NOT_PROVEN` unless `unproven` is sent. The bytes of the app's files come from beside the backup, `{app}/segments` of `--backup-dir` or a node that serves them; `409 RECOVERY_SEGMENTS_MISSING` names what is nowhere. The receiving node holds the backup (`backup`, in `{app}/` of its `--backup-dir` or, on the founder of a cluster founded again, of `--restore-from`, first there for an app that waits for its backup; when left out, the one an earlier restore that is not done took, else the newest of the app's present group, or after a founding of the group backed up last) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -5034,6 +5173,9 @@ class Ops(Group):
             app: path
             backup: body `backup`
             recovery: body `recovery`
+            use_backup_secrets: body `useBackupSecrets`
+            built: body `built`
+            unproven: body `unproven`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: AppRestored
@@ -5042,7 +5184,13 @@ class Ops(Group):
             _OPS_RESTORE,
             (app,),
             {},
-            {"backup": backup, "recovery": recovery},
+            {
+                "backup": backup,
+                "recovery": recovery,
+                "useBackupSecrets": use_backup_secrets,
+                "built": built,
+                "unproven": unproven,
+            },
             operator_proof=operator_proof,
         )
 
@@ -5269,7 +5417,7 @@ class Ops(Group):
     def set_replicas(self, *, app, replicas, operator_proof=None):
         """Move an app's replicas (`POST /ops/apps/{app}/replicas`, `ops_set_replicas`).
 
-        Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes, each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
+        Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -5407,11 +5555,12 @@ class Ops(Group):
         version=UNSET,
         service=UNSET,
         migrate=UNSET,
+        without_restore_point=UNSET,
         operator_proof=None,
     ):
         """Upgrade an app as the operator (`POST /ops/apps/{app}/upgrade`, `ops_upgrade`).
 
-        To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own.
+        To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own. A restore point is taken first, the week's way back (`POST /apps/{app}/undo`); where none can be, `503 RESTORE_POINT_NOT_TAKEN` and nothing ran, unless `withoutRestorePoint` says to go on without one.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -5422,6 +5571,7 @@ class Ops(Group):
             version: body `version`
             service: body `service`
             migrate: body `migrate`
+            without_restore_point: body `withoutRestorePoint`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: UpgradeApplied
@@ -5436,6 +5586,7 @@ class Ops(Group):
                 "version": version,
                 "service": service,
                 "migrate": migrate,
+                "withoutRestorePoint": without_restore_point,
             },
             operator_proof=operator_proof,
         )
@@ -5843,7 +5994,7 @@ class Orgs(Group):
     def egress(self, *, org, egress, confirm=None):
         """Turn the organization's egress off or on (`POST /orgs/{org}/egress`, `org_egress`).
 
-        `egress: false` turns egress off for every app of the organization: from each app's next outbound request on, nothing leaves the cluster for it, whatever its release declares and whatever an approval (the organization's or the operator's) says, and the organization approves no new outbound host (`409 EGRESS_OFF`). `egress: true` turns it back on, a red change made only on the consent page (`kind: setEgress`); from any other client `403 CONSENT_PAGE_REQUIRED`. The owner or an admin, with a passkey (`412` first); `403` to a member below admin, `404` to anyone outside it.
+        `egress: false` turns egress off for every app of the organization: once the node that runs an app has the change, no outbound request leaves the cluster for it, a running action's neither, whatever its release declares and whatever an approval (the organization's or the operator's) says, and the organization approves no new outbound host (`409 EGRESS_OFF`). `egress: true` turns it back on, a red change made only on the consent page (`kind: setEgress`); from any other client `403 CONSENT_PAGE_REQUIRED`. The owner or an admin, with a passkey (`412` first); `403` to a member below admin, `404` to anyone outside it.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -6169,7 +6320,16 @@ class Orgs(Group):
             confirm=confirm,
         )
 
-    def publisher_upgrade(self, *, org, package, version, migrate=UNSET, confirm=None):
+    def publisher_upgrade(
+        self,
+        *,
+        org,
+        package,
+        version,
+        migrate=UNSET,
+        without_restore_point=UNSET,
+        confirm=None,
+    ):
         """Upgrade every instance of a publisher's package (`POST /orgs/{org}/packages/{package}/upgrade`, `publisher_upgrade`).
 
         An upgrade run, by an owner or admin of the publisher organization, over the apps that run the package in the organizations they are an owner or admin of (the publisher's own included), never another organization's: those are upgraded by their own owner and admins.
@@ -6181,6 +6341,7 @@ class Orgs(Group):
             package: path
             version: body `version`
             migrate: body `migrate`
+            without_restore_point: body `withoutRestorePoint`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeRunPage
@@ -6192,7 +6353,11 @@ class Orgs(Group):
                 package,
             ),
             {},
-            {"version": version, "migrate": migrate},
+            {
+                "version": version,
+                "migrate": migrate,
+                "withoutRestorePoint": without_restore_point,
+            },
             confirm=confirm,
         )
 
@@ -6594,6 +6759,7 @@ class Orgs(Group):
         team=UNSET,
         cascade=UNSET,
         migrate=UNSET,
+        without_restore_point=UNSET,
         confirm=None,
     ):
         """Start an upgrade run (`POST /orgs/{org}/upgrade`, `org_upgrade`).
@@ -6609,6 +6775,7 @@ class Orgs(Group):
             team: body `team`
             cascade: body `cascade`
             migrate: body `migrate`
+            without_restore_point: body `withoutRestorePoint`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeRunPage
@@ -6623,6 +6790,7 @@ class Orgs(Group):
                 "team": team,
                 "cascade": cascade,
                 "migrate": migrate,
+                "withoutRestorePoint": without_restore_point,
             },
             confirm=confirm,
         )

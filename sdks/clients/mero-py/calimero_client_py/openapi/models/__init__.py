@@ -79,6 +79,9 @@ from .app_move_body import AppMoveBody
 from .app_moved import AppMoved
 from .app_names import AppNames
 from .app_names_names import AppNamesNames
+from .app_not_compared import AppNotCompared
+from .app_not_compared_missing_item import AppNotComparedMissingItem
+from .app_not_compared_missing_item_why import AppNotComparedMissingItemWhy
 from .app_offered import AppOffered
 from .app_open_api import AppOpenApi
 from .app_origin_add_body import AppOriginAddBody
@@ -135,6 +138,12 @@ from .backup_key_answer_holder_type_2_kind import BackupKeyAnswerHolderType2Kind
 from .backup_key_answer_key_type_0 import BackupKeyAnswerKeyType0
 from .backup_key_body import BackupKeyBody
 from .backup_written import BackupWritten
+from .backups_status import BackupsStatus
+from .backups_status_key_copy_type_0 import BackupsStatusKeyCopyType0
+from .build_refused import BuildRefused
+from .build_refused_nearest import BuildRefusedNearest
+from .build_status import BuildStatus
+from .build_status_error import BuildStatusError
 from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
 from .bytes_egress import BytesEgress
@@ -339,6 +348,10 @@ from .deployment_transfer_cancelled import DeploymentTransferCancelled
 from .deployment_transfer_offer_body import DeploymentTransferOfferBody
 from .deployment_transfer_type_0 import DeploymentTransferType0
 from .deployment_transferred_type_0 import DeploymentTransferredType0
+from .difference_decided import DifferenceDecided
+from .difference_sighting import DifferenceSighting
+from .difference_sighting_reported_item import DifferenceSightingReportedItem
+from .difference_sighting_sides_item import DifferenceSightingSidesItem
 from .egress_set import EgressSet
 from .egress_view import EgressView
 from .egress_view_egress import EgressViewEgress
@@ -372,6 +385,8 @@ from .grant_type_4 import GrantType4
 from .grant_type_4_kind import GrantType4Kind
 from .grant_type_5 import GrantType5
 from .grant_type_5_kind import GrantType5Kind
+from .group_backup import GroupBackup
+from .group_backup_pieces import GroupBackupPieces
 from .group_status import GroupStatus
 from .handover_body import HandoverBody
 from .health import Health
@@ -440,6 +455,8 @@ from .node_role import NodeRole
 from .not_leader import NotLeader
 from .offer import Offer
 from .offer_body import OfferBody
+from .open_difference import OpenDifference
+from .open_difference_full_by_item import OpenDifferenceFullByItem
 from .operator_proof import OperatorProof
 from .operator_secret_change import OperatorSecretChange
 from .operator_secret_cleared import OperatorSecretCleared
@@ -455,10 +472,13 @@ from .operator_signature_required import OperatorSignatureRequired
 from .ops_app_names_set_body import OpsAppNamesSetBody
 from .ops_app_names_set_body_names import OpsAppNamesSetBodyNames
 from .ops_apps import OpsApps
+from .ops_build_body import OpsBuildBody
 from .ops_cluster_owner_body import OpsClusterOwnerBody
 from .ops_deployment import OpsDeployment
 from .ops_deployment_owner import OpsDeploymentOwner
 from .ops_deployment_owner_kind import OpsDeploymentOwnerKind
+from .ops_differences import OpsDifferences
+from .ops_digest_difference_body import OpsDigestDifferenceBody
 from .ops_groups import OpsGroups
 from .ops_groups_items_item import OpsGroupsItemsItem
 from .ops_instance_cap_set_body import OpsInstanceCapSetBody
@@ -728,6 +748,10 @@ from .sign_up_set import SignUpSet
 from .sign_up_set_body import SignUpSetBody
 from .sign_up_state import SignUpState
 from .signed_job_receipt import SignedJobReceipt
+from .state_built import StateBuilt
+from .state_built_named_until import StateBuiltNamedUntil
+from .state_built_not_proven import StateBuiltNotProven
+from .state_built_unread_item import StateBuiltUnreadItem
 from .system_recovered import SystemRecovered
 from .team import Team
 from .team_body import TeamBody
@@ -753,7 +777,11 @@ from .trap import Trap
 from .trap_kind import TrapKind
 from .undo_done import UndoDone
 from .undo_done_groups import UndoDoneGroups
+from .undo_done_kept_item import UndoDoneKeptItem
+from .undo_done_secrets_as_of import UndoDoneSecretsAsOf
 from .undo_part import UndoPart
+from .undo_part_files import UndoPartFiles
+from .undo_part_files_state import UndoPartFilesState
 from .undo_part_lost_writes_type_0 import UndoPartLostWritesType0
 from .undo_part_restore_point_type_0 import UndoPartRestorePointType0
 from .undo_part_unavailable_type_0 import UndoPartUnavailableType0
@@ -798,6 +826,7 @@ from .update_view_policy_auto_apply import UpdateViewPolicyAutoApply
 from .update_view_policy_source import UpdateViewPolicySource
 from .update_view_running_type_0 import UpdateViewRunningType0
 from .upgrade import Upgrade
+from .upgrade_after_undo import UpgradeAfterUndo
 from .upgrade_applied import UpgradeApplied
 from .upgrade_applied_status import UpgradeAppliedStatus
 from .upgrade_class import UpgradeClass
@@ -914,6 +943,9 @@ __all__ = (
     "AppMoved",
     "AppNames",
     "AppNamesNames",
+    "AppNotCompared",
+    "AppNotComparedMissingItem",
+    "AppNotComparedMissingItemWhy",
     "AppOffered",
     "AppOpenApi",
     "AppOriginAddBody",
@@ -965,7 +997,13 @@ __all__ = (
     "BackupKeyAnswerHolderType2Kind",
     "BackupKeyAnswerKeyType0",
     "BackupKeyBody",
+    "BackupsStatus",
+    "BackupsStatusKeyCopyType0",
     "BackupWritten",
+    "BuildRefused",
+    "BuildRefusedNearest",
+    "BuildStatus",
+    "BuildStatusError",
     "BundleRelease",
     "BundleStored",
     "BytesEgress",
@@ -1146,6 +1184,10 @@ __all__ = (
     "DeploymentTransferOfferBody",
     "DeploymentTransferredType0",
     "DeploymentTransferType0",
+    "DifferenceDecided",
+    "DifferenceSighting",
+    "DifferenceSightingReportedItem",
+    "DifferenceSightingSidesItem",
     "EgressSet",
     "EgressView",
     "EgressViewEgress",
@@ -1179,6 +1221,8 @@ __all__ = (
     "GrantType4Kind",
     "GrantType5",
     "GrantType5Kind",
+    "GroupBackup",
+    "GroupBackupPieces",
     "GroupStatus",
     "HandoverBody",
     "Health",
@@ -1245,6 +1289,8 @@ __all__ = (
     "NotLeader",
     "Offer",
     "OfferBody",
+    "OpenDifference",
+    "OpenDifferenceFullByItem",
     "OperatorProof",
     "OperatorSecretChange",
     "OperatorSecretCleared",
@@ -1260,10 +1306,13 @@ __all__ = (
     "OpsAppNamesSetBody",
     "OpsAppNamesSetBodyNames",
     "OpsApps",
+    "OpsBuildBody",
     "OpsClusterOwnerBody",
     "OpsDeployment",
     "OpsDeploymentOwner",
     "OpsDeploymentOwnerKind",
+    "OpsDifferences",
+    "OpsDigestDifferenceBody",
     "OpsGroups",
     "OpsGroupsItemsItem",
     "OpsInstanceCapSetBody",
@@ -1515,6 +1564,10 @@ __all__ = (
     "SignUpSet",
     "SignUpSetBody",
     "SignUpState",
+    "StateBuilt",
+    "StateBuiltNamedUntil",
+    "StateBuiltNotProven",
+    "StateBuiltUnreadItem",
     "SystemRecovered",
     "Team",
     "TeamBody",
@@ -1540,7 +1593,11 @@ __all__ = (
     "TrapKind",
     "UndoDone",
     "UndoDoneGroups",
+    "UndoDoneKeptItem",
+    "UndoDoneSecretsAsOf",
     "UndoPart",
+    "UndoPartFiles",
+    "UndoPartFilesState",
     "UndoPartLostWritesType0",
     "UndoPartRestorePointType0",
     "UndoPartUnavailableType0",
@@ -1583,6 +1640,7 @@ __all__ = (
     "UpdateViewPolicySource",
     "UpdateViewRunningType0",
     "Upgrade",
+    "UpgradeAfterUndo",
     "UpgradeApplied",
     "UpgradeAppliedStatus",
     "UpgradeClass",

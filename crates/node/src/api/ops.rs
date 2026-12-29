@@ -5,8 +5,20 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
-use crate::node::{HAND_OVER_AGAIN_PAUSE, HAND_OVER_AGAIN_WITHIN};
+use crate::node::HAND_OVER_AGAIN_WITHIN;
 use crate::system::AppNames;
+
+/// How long a replica move retries its last hand-over of files or its last read of the record, and how long it pauses.
+const LAST_HAND_OVER_WITHIN: Duration = Duration::from_secs(5);
+
+const LAST_HAND_OVER_PAUSE: Duration = Duration::from_millis(500);
+
+/// The longest a replica move holds the app's writes at a time: about three times the longest
+/// measured, and half of what a call waits for its own write.
+pub(crate) const HOLD_WRITES_WITHIN: Duration = Duration::from_secs(10);
+/// How long a replica move waits for a leader it removes to hand leadership on: three times what
+/// Raft takes for it.
+pub(crate) const LEAD_ON_WITHIN: Duration = Duration::from_secs(1);
 
 /// Prometheus metrics, behind the operator token: counts,
 /// this node's groups and its streams. Never names, state or credentials.
@@ -80,6 +92,7 @@ async fn ops_status(
 ) -> ApiResult<Json<OpsStatus>> {
     let (limit, after) = (q.limit()?, q.after()?);
     operator(&node, &headers)?;
+    let checked = node.backups_checked();
     let groups: Vec<HostedGroup> = node
         .sys(|s| {
             s.apps
@@ -92,6 +105,7 @@ async fn ops_status(
         .filter_map(|(app, _g)| {
             node.hosted_even_empty(&app).map(|g| HostedGroup {
                 status: g.status(),
+                backup: checked.as_ref().and_then(|c| c.group(&app)),
                 app,
             })
         })
@@ -108,7 +122,7 @@ async fn ops_status(
     // credentials (`/ops/placement` is the same: ids, zones, releases, counts).
     Ok(Json(OpsStatus {
         node: node.config.node_id,
-        system: node.system.status(),
+        system: node.system_status(),
         governance: node.sys(crate::system::SystemState::governance),
         items: groups,
         next,
@@ -127,6 +141,11 @@ async fn ops_status(
                     hosts: o.host_count() as u64,
                 }),
         ),
+        backups: node.config.backup_dir.is_some().then(|| BackupsStatus {
+            pieces: node.backs_apps_up_in_pieces(),
+            pieces_fault: node.pieces_fault().map(str::to_owned),
+            ..checked.map_or_else(BackupsStatus::default, |c| BackupsStatus::of(&c))
+        }),
     }))
 }
 
@@ -150,6 +169,7 @@ async fn ops_placement(
                 app: a.app_id.clone(),
                 group: a.group,
                 replicas: a.replicas.clone(),
+                moving: a.moving.is_some(),
             })
             .collect();
         let nodes: Vec<(u64, String, NodeRole, usize)> = s
@@ -279,6 +299,7 @@ async fn ops_groups(
         ),
     };
     let me = node.config.node_id;
+    let checked = node.backups_checked();
     let (page, next) = node.control_groups(after, limit);
     let groups = page
         .into_iter()
@@ -292,7 +313,12 @@ async fn ops_groups(
             } else {
                 "none"
             };
+            let subject = match family {
+                "root" => crate::backup::SYSTEM.to_owned(),
+                family => format!("{family}-{key}"),
+            };
             ControlGroup {
+                backup: checked.as_ref().and_then(|c| c.group(&subject)),
                 state_bytes: crate::metrics::family_state_bytes_of(family, &key),
                 family: family.to_owned(),
                 key,
@@ -441,8 +467,17 @@ async fn ops_remove_node(
         &json!({ "id": id }),
         given,
     )?;
+    // The turn first: what is checked below holds until the change.
+    let turn = node.system_members_turn(crate::node::system_write_deadline());
+    let Some(_turn) = turn.await else {
+        return Err(ApiError::unavailable(
+            "another change of the system group's members is under way; retry in a moment",
+        ));
+    };
+    node.refuse_once_removed()?;
     let st = node.system.status();
     if !st.is_leader {
+        node.refuse_clients_once_struck()?;
         let addr = st
             .leader
             .and_then(|l| node.sys(|s| s.fleet.nodes.get(&l).map(|n| (l, n.addr.clone()))));
@@ -450,24 +485,33 @@ async fn ops_remove_node(
             leader: addr,
         }));
     }
-    let mut voters: std::collections::BTreeSet<u64> =
-        st.voters.iter().copied().filter(|v| *v != id).collect();
-    if voters.is_empty() {
+    if !node.sys_caught_up().await {
+        return Err(ApiError::unavailable(
+            "the system group did not confirm its leader; retry in a moment",
+        ));
+    }
+    if node.struck() {
+        return Err(ApiError::unavailable(
+            "this leader is removed from the fleet itself and hands the lead on; ask the next leader in a moment",
+        ));
+    }
+    if st.voters == [id] {
         return Err(ApiError::bad_request(
             "LAST_NODE",
             "the cluster's last voter cannot be removed",
         ));
     }
-    let in_membership = st.voters.iter().chain(&st.learners).any(|m| *m == id);
     // Placed tenant and session groups keep their own voters: a node is removed only once
     // none of them votes on it, or removing several in turn could leave one without a quorum,
     // which no membership change can then repair. The first ask drains it (`DrainNode`, on
     // the removal's own signature, unspent), each such group's leader moves its vote off it,
     // and the same signed request goes ahead once none is left
     // ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+    // Struck already: this request goes on from there.
+    let struck = || node.sys(|s| s.fleet.removed_nodes.contains(&id));
     let voting = node.family_groups_voting_on(id);
     if !voting.is_empty() {
-        if !node.sys(|s| s.fleet.draining_nodes.contains(&id)) {
+        if !struck() && !node.sys(|s| s.fleet.draining_nodes.contains(&id)) {
             let _drained = node
                 .sys_write(&SystemCmd::DrainNode {
                     id,
@@ -475,67 +519,125 @@ async fn ops_remove_node(
                 })
                 .await?;
         }
-        let named: Vec<String> = voting
-            .iter()
-            .take(MAX_GROUPS_NAMED)
-            .map(u64::to_string)
-            .collect();
-        return Err(ApiError::unavailable(&format!(
-            "node {id} is draining: {} tenant or session groups still vote on it (groups {}{}); they are moving off it: retry in a moment",
-            voting.len(),
-            named.join(", "),
-            if voting.len() > MAX_GROUPS_NAMED { ", …" } else { "" }
-        )));
+        return Err(still_voting(&node, id, &voting).await);
     }
-    let _ok = node.sys_write(&SystemCmd::RemoveNode { id, proof }).await?;
-    if !in_membership {
-        return Ok(Json(json!(NodeRemoved {
-            status: node.system.status(),
-        })));
-    }
-    // A learner takes the removed voter's place only once it has caught up (within openraft's
-    // replication lag, as `tend_placed_voters` asks): one far behind would hold the joint change
-    // until it caught up. One that does not catch up in time is not skipped for a smaller
-    // voter set: the removal answers `503` naming it, and a retry finds it further along.
-    let learners: Vec<u64> = node.sys(|s| {
-        st.learners
-            .iter()
-            .copied()
-            .filter(|l| *l != id && s.replica_node(l).is_some())
-            .collect()
-    });
-    let caught_up_by = crate::node::system_write_deadline();
-    let mut behind = Vec::new();
-    for l in learners {
-        if voters.len() >= 3 {
-            break;
+    let feature = crate::system::cluster_version::Feature::RepeatedRemovals;
+    // One voter leaves at a time. The version has every node refuse this strike if another one is
+    // logged first, under this leader or the next.
+    let mut fleet_version = None;
+    if !struck() {
+        let (version, unfinished) = node.removals_before(id);
+        if let Some(first) = unfinished.first() {
+            return Err(ApiError::unavailable(&format!(
+                "node {first} is removed from the fleet and votes in the system group still: wait until its removal is finished, then remove node {id}"
+            )));
         }
-        match node.system.wait_caught_up(l, None, caught_up_by).await {
-            Ok(()) => {
-                let _new = voters.insert(l);
+        fleet_version = node.feature_logged(feature).then_some(version);
+        // Once struck, the node cannot stay: refuse here what would stop its leaving.
+        let not_yet = |e| {
+            ApiError::unavailable(&format!(
+                "node {id} cannot leave the system group yet: {e}; retry in a moment"
+            ))
+        };
+        let voters = node.system_voters_without(id).await.map_err(not_yet)?;
+        node.can_go_on_with(&voters).await.map_err(not_yet)?;
+    }
+    #[cfg(feature = "testing")]
+    crate::testing::removal_parked(
+        &node.config.public_url,
+        crate::testing::RemovalStep::GroupsChecked,
+    )
+    .await;
+    let strike = SystemCmd::RemoveNode {
+        id,
+        fleet_version,
+        proof,
+    };
+    if struck() && !node.feature_logged(feature) {
+        // Judged here only: every node would refuse the entry.
+        node.sys_machine(|m| crate::system::prejudge(m, &strike))
+            .map_err(crate::node::rejected)?;
+    } else {
+        let written = node.sys_write(&strike).await;
+        let _struck = written.map_err(|e| {
+            if e.code == "FLEET_CHANGED" {
+                ApiError::unavailable(&e.message)
+            } else {
+                e
             }
-            Err(e) => behind.push(format!("{l} ({e})")),
-        }
+        })?;
     }
-    if voters.len() < 3 && !behind.is_empty() {
+    // Looked at again after the strike.
+    let voting = node.family_groups_voting_on(id);
+    if !voting.is_empty() {
+        return Err(still_voting(&node, id, &voting).await);
+    }
+    if node.system.member_addr(id).is_some() {
+        leave_system_group(&node, id).await?;
+    }
+    // Done once the change is committed.
+    node.system
+        .wait_left(id, node.leave_deadline())
+        .await
+        .map_err(|e| left_err(&node, id, crate::node::StillMember::NotChanged(e)))?;
+    // Or since.
+    let voting = node.family_groups_voting_on(id);
+    if !voting.is_empty() {
+        return Err(still_voting(&node, id, &voting).await);
+    }
+    Ok(Json(json!(NodeRemoved {
+        status: node.system_status(),
+    })))
+}
+
+/// Tenant or session groups (`voting`) vote on node `id` still. Names the nodes that a vote may
+/// wait for.
+async fn still_voting(node: &Node, id: u64, voting: &[u64]) -> ApiError {
+    let mut silent = node.silent_members().await;
+    silent.retain(|n| *n != id);
+    let waits = if silent.is_empty() {
+        String::new()
+    } else {
+        format!("; these nodes do not answer: {silent:?}, and a vote that moves to one of them waits until it answers or is removed")
+    };
+    let named: Vec<String> = voting
+        .iter()
+        .take(MAX_GROUPS_NAMED)
+        .map(u64::to_string)
+        .collect();
+    ApiError::unavailable(&format!(
+        "node {id} is draining: {} tenant or session groups still vote on it (groups {}{}); they are moving off it: retry in a moment{waits}",
+        voting.len(),
+        named.join(", "),
+        if voting.len() > MAX_GROUPS_NAMED { ", …" } else { "" }
+    ))
+}
+
+/// The removal's second step: node `id`, struck from the fleet, leaves the system group.
+async fn leave_system_group(node: &Node, id: u64) -> Result<(), ApiError> {
+    let failed = |e| left_err(node, id, e);
+    let voters = node.system_voters_without(id).await.map_err(failed)?;
+    // Judged on the newest state: the id may be registered again.
+    if !node.sys(|s| s.fleet.removed_nodes.contains(&id)) {
         return Err(ApiError::unavailable(&format!(
-            "node {id} is removed from the fleet, but the learners that would take its vote have not caught up: {}; retry in a moment",
-            behind.join(", ")
+            "node {id} was registered again while it was removed: it stays"
         )));
     }
-    // Bounded: a joint change needs a majority of the old voters and of the new, so one
-    // that cannot commit (a voter down or partitioned) answers `503` naming the voters behind
-    // instead of holding the request, and the change goes on in the background.
-    node.system
-        .change_voters(voters, crate::node::system_write_deadline())
-        .await
-        .map_err(|e| match e {
-            calimero_log::WriteError::TimedOut { .. } => voters_behind(&node, &e),
-            e => membership_err(&e),
-        })?;
-    Ok(Json(json!(NodeRemoved {
-        status: node.system.status(),
-    })))
+    node.leave_system_group(id, voters).await.map_err(failed)
+}
+
+/// Why node `id`, struck from the fleet, is not known to have left the system group.
+fn left_err(node: &Node, id: u64, e: crate::node::StillMember) -> ApiError {
+    use crate::node::StillMember;
+    match e {
+        StillMember::NotChanged(e @ calimero_log::WriteError::TimedOut { .. }) => {
+            voters_behind(node, &e)
+        }
+        StillMember::NotChanged(e) => membership_err(&e),
+        e => ApiError::unavailable(&format!(
+            "node {id} is removed from the fleet, but {e}; retry in a moment"
+        )),
+    }
 }
 
 #[derive(Deserialize)]
@@ -574,6 +676,209 @@ fn membership_err(e: &calimero_log::WriteError) -> ApiError {
     }
 }
 
+/// Whether `target` is fewer nodes than an app is kept on.
+fn too_few(node: &Node, target: &std::collections::BTreeSet<u64>) -> bool {
+    target.len() < 3.min(node.sys(|s| s.replica_nodes().count()))
+}
+
+fn too_few_err() -> ApiError {
+    ApiError::bad_request(
+        "TOO_FEW",
+        "an app keeps at least 3 replicas: fewer are taken only where a majority of its group confirms that exactly those nodes vote now",
+    )
+}
+
+/// Whether an app may stay on `target`, fewer nodes than an app is kept on: exactly those vote
+/// already. Not while it is `restoring`, as a restore's seed votes alone only at first.
+fn few_may_stay(
+    voters: Option<&std::collections::BTreeSet<u64>>,
+    target: &std::collections::BTreeSet<u64>,
+    restoring: bool,
+) -> bool {
+    !restoring && voters == Some(target)
+}
+
+/// [`few_may_stay`] by the voters a majority of the app's group confirms.
+async fn votes_there(
+    node: &Node,
+    app_id: &str,
+    target: &std::collections::BTreeSet<u64>,
+) -> Result<bool, ApiError> {
+    let app = node.app(app_id).await?;
+    let led = node.app_group_leader(app.group).await?;
+    let voters = led.and_then(|(_, members)| settled_voters(&members));
+    Ok(few_may_stay(voters.as_ref(), target, app.restore.is_some()))
+}
+
+/// The refusal that sends the caller to node `leader`, unless that is this one.
+fn led_by(node: &Node, leader: Option<u64>) -> ApiError {
+    let id = leader.filter(|id| *id != node.config.node_id);
+    let addr = id.and_then(|id| node.sys(|s| s.fleet.nodes.get(&id).map(|n| (id, n.addr.clone()))));
+    membership_err(&calimero_log::WriteError::NotLeader { leader: addr })
+}
+
+/// `GET /ops/differences`: every difference between replicas that waits for the operator, on any
+/// node ([`crate::system::DifferenceRecord`]), and what only this node can say: those it found that
+/// root's log does not have yet, and the apps it leads without a whole comparison.
+async fn ops_differences(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<OpsDifferences>> {
+    operator(&node, &headers)?;
+    let fresh = node.sys_fresh().await;
+    let runs_on = |app: &str| node.sys(|s| s.apps.records.get(app).map(|a| a.group));
+    let shown = |logged: bool| {
+        move |(group, r): (u64, crate::system::DifferenceRecord)| OpenDifference {
+            current: runs_on(&r.app) == Some(group),
+            logged,
+            full: r.full,
+            full_by: reports(&r.full_by),
+            seen: r.seen(group),
+            sightings: (r.open.iter())
+                .map(|s| DifferenceSighting::of(&r.app, group, s))
+                .collect(),
+            app: r.app,
+            group,
+        }
+    };
+    let logged = node.open_differences().into_iter().map(shown(true));
+    let waiting = node.unreported_differences().into_iter().map(shown(false));
+    let missing = |(id, why)| MissingVoter { node: id, why };
+    let not_compared = node
+        .apps_not_compared()
+        .into_iter()
+        .map(|n| AppNotCompared {
+            app: n.app,
+            group: n.group,
+            since: crate::system::rfc3339(n.since / 1000),
+            missing: n.missing.into_iter().map(missing).collect(),
+        });
+    Ok(Json(OpsDifferences {
+        node: node.config.node_id,
+        fresh,
+        recorded: node.feature_logged(crate::system::cluster_version::Feature::ProvenHistory),
+        items: logged.chain(waiting).collect(),
+        not_compared: not_compared.collect(),
+    }))
+}
+
+/// Refuse `side` as the right one of an app's group unless one of its `voters` is on it; `503`
+/// while nobody knows them, which says nothing about the side.
+fn right_side_votes(
+    voters: Option<&std::collections::BTreeSet<u64>>,
+    side: &std::collections::BTreeSet<u64>,
+) -> Result<(), ApiError> {
+    let voters = voters.ok_or_else(|| {
+        ApiError::unavailable("nobody could say who votes in this app's group; try again")
+    })?;
+    if side.is_disjoint(voters) {
+        return Err(ApiError::new(
+            409,
+            "RIGHT_SIDE_LEFT",
+            "no voter of this app is known to have had that state: name another side, or restore \
+             the app from a backup, which puts it into a new group, and then decide that none was \
+             right",
+        ));
+    }
+    Ok(())
+}
+
+/// Record which state was right where an app's replicas differed, or that none was. Any node
+/// answers for what root's log has; for a group the app left that root knows nothing of, the node
+/// that found it. It proves no state and changes no replica: the operator then moves the app off the
+/// wrong ones, or restored it already.
+async fn ops_digest_difference(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(app_id): Path<String>,
+    Json(b): Json<DifferenceBody>,
+) -> ApiResult<Json<DifferenceDecided>> {
+    use crate::system::{DIFFERENCE_CHANGED, STILL_IN_GROUP};
+    let app_id = node.canonical_app_id(&app_id);
+    operator(&node, &headers)?;
+    node.require_features(&[crate::system::cluster_version::Feature::ProvenHistory])
+        .await?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let app = node.app(&app_id).await?;
+    let current = app.group == b.group;
+    let brought = (b.right.is_none() && !current)
+        .then(|| node.unreported_differences().remove(&b.group))
+        .flatten()
+        .filter(|_| node.sys(|s| !s.apps.differences.contains_key(&b.group)));
+    let open = node.open_differences().remove(&b.group);
+    let open = open.or_else(|| brought.clone());
+    let Some(open) = open.filter(|r| r.app == app_id) else {
+        return Err(ApiError::new(
+            409,
+            "NO_DIFFERENCE",
+            "no difference between this app's replicas in that group waits for a decision",
+        ));
+    };
+    let changed = || crate::node::rejected(&DIFFERENCE_CHANGED);
+    let mut unconfirmed = false;
+    let mut replace = std::collections::BTreeSet::new();
+    if let Some(right) = &b.right {
+        let sighting = (open.open.iter())
+            .find(|s| Some(s.index) == b.index && s.seen(&app_id, b.group) == b.seen)
+            .ok_or_else(changed)?;
+        let side = sighting.sides.get(right).ok_or_else(changed)?;
+        unconfirmed = sighting.confirmed.is_empty();
+        if current {
+            let members = node.app_group_leader(b.group).await?;
+            right_side_votes(members.and_then(|(_, m)| settled_voters(&m)).as_ref(), side)?;
+            let wrong = sighting.nodes().filter(|n| !side.contains(n));
+            replace = wrong.filter(|n| app.replicas.contains(n)).collect();
+        }
+    } else {
+        if b.index.is_some() || open.seen(b.group) != b.seen {
+            return Err(changed());
+        }
+        if current && !open.only_full() {
+            return Err(crate::node::rejected(&STILL_IN_GROUP));
+        }
+    }
+    let right = b.right.as_deref();
+    let proof = operator_proof(
+        &node,
+        &app_id,
+        "__digest_difference",
+        &crate::system::difference_args(b.group, b.index, &b.seen, right),
+        b.operator_proof,
+    )?;
+    let _decided = node
+        .sys_write(&SystemCmd::DecideDifference {
+            app_id: app_id.clone(),
+            group: b.group,
+            index: b.index,
+            seen: b.seen,
+            right: b.right.clone(),
+            record: brought.clone().map(Box::new),
+            at: super::command_time_ms(&node),
+            proof,
+        })
+        .await?;
+    if let Some(brought) = brought {
+        node.drop_decided(b.group, &brought);
+    }
+    let next = if replace.is_empty() {
+        "this proves no state; no replica of the app is left to replace"
+    } else if unconfirmed {
+        "this proves no state: replace the replicas named with `meroctl ops move`. No other \
+         replica could confirm this difference, so one that still differs is shown again until then"
+    } else {
+        "this proves no state: replace the replicas named with `meroctl ops move`"
+    };
+    Ok(Json(DifferenceDecided {
+        app: app_id,
+        group: b.group,
+        index: b.index,
+        right: b.right,
+        replace,
+        proven: false,
+        next: next.to_owned(),
+    }))
+}
+
 /// Move an app to a new replica set: add learners, wait, then switch voters.
 /// Runs on the app group's leader; any other replica answers `421 NOT_LEADER`.
 /// Safe for a rebalancer to repeat or race: a move to the set the app already
@@ -594,11 +899,8 @@ async fn ops_set_replicas(
             "a node is named twice",
         ));
     }
-    if target.len() < 3.min(node.sys(|s| s.replica_nodes().count())) {
-        return Err(ApiError::bad_request(
-            "TOO_FEW",
-            "an app keeps at least 3 replicas",
-        ));
+    if too_few(&node, &target) && !votes_there(&node, &app_id, &target).await? {
+        return Err(too_few_err());
     }
     if let Some(id) = node.sys(|s| {
         target
@@ -660,19 +962,22 @@ async fn ops_set_replicas(
     )
     .await?;
     // Only the leader changes membership; others redirect before writing
-    // anything. A node holding no replica names a current replica, which
-    // redirects again if it does not lead.
-    let to = match node.hosted_even_empty(&app_id).map(|g| g.status()) {
-        Some(st) if st.is_leader => None,
-        Some(st) => Some(st.leader),
-        None => Some(app.replicas.first().copied()),
-    };
-    if let Some(id) = to {
-        let addr =
-            id.and_then(|id| node.sys(|s| s.fleet.nodes.get(&id).map(|n| (id, n.addr.clone()))));
-        return Err(membership_err(&calimero_log::WriteError::NotLeader {
-            leader: addr,
-        }));
+    // anything. The nodes are asked who leads, also by one that leads: the record may name none
+    // that holds the group, and two may lead one of their own. Without an answer another one
+    // names the leader it knows, else a replica.
+    let leader = (node.app_group_leader(app.group).await?).map(|(id, _)| id);
+    let hosted = node.hosted_even_empty(&app_id).map(|g| g.status());
+    if !hosted.as_ref().is_some_and(|st| st.is_leader) {
+        let known = hosted.map_or(app.replicas.first().copied(), |st| st.leader);
+        if leader.is_some_and(|id| !app.replicas.contains(&id)) {
+            record_where_it_is(&node, &app_id, &target, &proof).await?;
+        }
+        return Err(led_by(&node, leader.or(known)));
+    }
+    if leader != Some(node.config.node_id) {
+        return Err(ApiError::unavailable(
+            "no majority confirmed in time that this node leads the app: send the move again",
+        ));
     }
     // One move per app at a time: two would each record their own union and
     // final set, and the directory could end naming neither group's voters.
@@ -680,7 +985,7 @@ async fn ops_set_replicas(
         return Err(ApiError::new(
             409,
             "MOVE_IN_PROGRESS",
-            "this app's replicas are being moved; retry once that move answers",
+            "this app's replicas are being moved or restored; retry once that answers",
         ));
     };
     // The move runs to the end in a task of its own, which holds the guard:
@@ -690,74 +995,282 @@ async fn ops_set_replicas(
         .map_err(|e| ApiError::internal(&e.to_string()))?
 }
 
-/// The body of [`ops_set_replicas`], on the app group's leader, under `_moving`.
+/// Add each of `nodes` to `g` and wait until all of them follow it: a voter change onto one that
+/// lags stops the app's writes. A voter is added again for the entry it makes, which a node that
+/// is down does not take; without it that node looks caught up on an idle app.
+async fn all_follow(
+    node: &Node,
+    app: &str,
+    g: &calimero_log::Group<crate::app::AppMachine>,
+    nodes: &[(u64, String)],
+) -> Result<(), ApiError> {
+    (node.ask_to_await_leader(app, g, nodes).await).map_err(|e| membership_err(&e))?;
+    let mut added = Vec::new();
+    for (id, addr) in nodes.iter().filter(|(id, _)| *id != node.config.node_id) {
+        let index = g
+            .add_learner_unwaited(*id, addr.clone(), crate::node::app_write_deadline())
+            .await
+            .map_err(|e| membership_err(&e))?;
+        added.push((*id, index));
+    }
+    let follow = (added.iter())
+        .map(|(id, index)| g.wait_following(*id, Some(*index), node.move_join_stall()));
+    let _all = futures_util::future::try_join_all(follow)
+        .await
+        .map_err(|e| membership_err(&e))?;
+    Ok(())
+}
+
+/// `step` of a move or a restore while it holds the app's writes, ended `503` at `until`.
+async fn while_held<T>(
+    until: tokio::time::Instant,
+    step: impl std::future::Future<Output = Result<T, ApiError>>,
+) -> Result<T, ApiError> {
+    let ended = tokio::time::timeout_at(until, step).await;
+    ended.unwrap_or_else(|_| {
+        Err(ApiError::unavailable(
+            "the app's writes were held as long as they may be and its voters are unchanged; try again",
+        ))
+    })
+}
+
+/// Whether `now` is `before`, an app's record as a replica move read it first, in another
+/// organization: the app went there with that record while the move ran, which records itself again.
+fn carried_away(now: &crate::types::AppRecord, before: &crate::types::AppRecord) -> bool {
+    now.org != before.org
+        && now.group == before.group
+        && now.replicas == before.replicas
+        && now.moving == before.moving
+        && now.replicas_epoch <= before.replicas_epoch + 1
+}
+
+/// Whether `app`'s record says that a move onto `target` ended.
+fn recorded(app: &crate::types::AppRecord, target: &std::collections::BTreeSet<u64>) -> bool {
+    let named: std::collections::BTreeSet<u64> = app.replicas.iter().copied().collect();
+    app.moving.is_none() && named == *target
+}
+
+/// The two writes of a move of `app`, as read, onto `target`.
+///
+/// `replicas[0]` forms the group when it is created (`Node::ensure_app_group` initializes it
+/// there): every set a move records keeps the current replicas first, in their order, so it is
+/// never a node that has not joined the group yet. The system group compares these sets as sets.
+fn move_writes(
+    app: &crate::types::AppRecord,
+    target: &std::collections::BTreeSet<u64>,
+    steps: bool,
+    proof: &Value,
+) -> [SystemCmd; 2] {
+    let joining = (target.iter().copied()).filter(|id| !app.replicas.contains(id));
+    let union: Vec<u64> = app.replicas.iter().copied().chain(joining).collect();
+    let last = (union.iter().copied())
+        .filter(|id| target.contains(id))
+        .collect();
+    let begins = crate::system::MoveStep::Begin {
+        org: app.org.clone(),
+        epoch: app.replicas_epoch,
+    };
+    [(union, begins), (last, crate::system::MoveStep::Finish)].map(|(replicas, step)| {
+        SystemCmd::SetReplicas {
+            app_id: app.app_id.clone(),
+            replicas,
+            step: steps.then_some(step),
+            proof: proof.clone(),
+        }
+    })
+}
+
+/// Record a move of `app`, as read, whose target votes already, which needs no leadership of the
+/// app's group. Done too where another node recorded the same meanwhile.
+async fn record_moved(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    target: &std::collections::BTreeSet<u64>,
+    proof: &Value,
+) -> Result<(), ApiError> {
+    let steps = node
+        .require_features(&[crate::system::cluster_version::Feature::ReplicaMoveSteps])
+        .await
+        .is_ok();
+    let [begin, finish] = move_writes(app, target, steps, proof);
+    let written = async {
+        if steps {
+            let _began = node.sys_write(&begin).await?;
+        }
+        node.sys_write(&finish).await
+    };
+    let Err(e) = written.await else {
+        return Ok(());
+    };
+    // Read until the other node's second write is in.
+    crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
+        let now = node.app_caught_up(&app.app_id, None).await?;
+        let done = now.group == app.group && recorded(&now, target);
+        done.then_some(()).ok_or_else(|| e.clone())
+    })
+    .await
+}
+
+/// Hands `to` the files of `app` they lack (`handed` are there) and holds back the writes of `g`,
+/// for its voters to change onto them: answers the hold, when it began and when it ends.
+pub(crate) async fn hold_with_files_on(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    g: &calimero_log::Group<crate::app::AppMachine>,
+    to: &[(u64, String)],
+    handed: &std::collections::HashSet<String>,
+) -> Result<
+    (
+        calimero_log::HeldProposals,
+        tokio::time::Instant,
+        tokio::time::Instant,
+    ),
+    ApiError,
+> {
+    crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
+        node.move_step("handing over").await?;
+        let most = node
+            .hand_over_bytes(app, g, to, handed, Duration::ZERO)
+            .await?;
+        let since = tokio::time::Instant::now();
+        let until = since + node.move_hold_limit();
+        let held = (g.hold_proposals(until).await).map_err(|e| membership_err(&e))?;
+        let rest = async {
+            node.move_step("holding").await?;
+            node.hand_over_bytes(app, g, to, &most, Duration::ZERO)
+                .await
+        };
+        let _all = while_held(until, rest).await?;
+        Ok((held, since, until))
+    })
+    .await
+}
+
+/// The voters among `members`; `None` while they change, when nobody votes for good.
+fn settled_voters(members: &crate::node::Members) -> Option<std::collections::BTreeSet<u64>> {
+    let voters = (members.iter()).filter_map(|(id, votes)| votes.then_some(*id));
+    Some(voters.collect()).filter(|v: &std::collections::BTreeSet<u64>| !v.is_empty())
+}
+
+/// Record that app `app_id` is on `target`, where only its record is wrong: a node it does not
+/// name leads the group, and may hold no copy of the organization to judge the move by. Refused
+/// where other nodes vote; left to the leader while a move or a restore is under way, which chose
+/// the voters it ends with from the record as it was.
+async fn record_where_it_is(
+    node: &Node,
+    app_id: &str,
+    target: &std::collections::BTreeSet<u64>,
+    proof: &Value,
+) -> Result<(), ApiError> {
+    // The record before the members: a move that begins in between refuses the first write.
+    let app = node.app_caught_up(app_id, None).await?;
+    let Some((leader, members)) = node.app_group_leader(app.group).await? else {
+        return Ok(());
+    };
+    let under_way = app.moving.is_some() || app.restore.is_some();
+    if under_way || app.replicas.contains(&leader) {
+        return Ok(());
+    }
+    let Some(voters) = settled_voters(&members) else {
+        return Ok(());
+    };
+    if voters != *target {
+        return Err(ApiError::new(
+            409,
+            "APP_ELSEWHERE",
+            &format!("the app is on nodes {voters:?}, which its record does not name: send a move onto them first"),
+        ));
+    }
+    record_moved(node, &app, target, proof).await
+}
+
+/// The body of [`ops_set_replicas`], on the app group's leader, under `moving`.
 async fn move_replicas(
     node: Arc<Node>,
     app_id: String,
     target: std::collections::BTreeSet<u64>,
     proof: Value,
-    _moving: crate::node::MoveGuard,
+    moving: crate::node::MoveGuard,
 ) -> ApiResult {
     // The replica set as of now, not as of before the guard.
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    let app = node.app(&app_id).await?;
+    let app = node.app_caught_up(&app_id, None).await?;
+    // Asked of the nodes where the log does not say yet: a move without steps could undo another.
+    let steps = match node
+        .require_features(&[crate::system::cluster_version::Feature::ReplicaMoveSteps])
+        .await
+    {
+        Ok(()) => true,
+        Err(e) if e.code == FEATURE_NOT_ACTIVE => false,
+        Err(e) => return Err(e),
+    };
     let g = node
         .hosted_even_empty(&app_id)
         .ok_or_else(|| ApiError::bad_request("NOT_HOSTED", "send this to a current replica"))?;
+    // Until a restore's seed purged its log, a node that joins would copy a log without the
+    // backup's rows, and the seed could no longer load them.
+    if app.restore.is_some() && g.purged().is_none() {
+        return Err(ApiError::new(
+            409,
+            "MOVE_IN_PROGRESS",
+            "this app is being restored; retry once its seed holds the backup",
+        ));
+    }
+    let answer = |unchanged| {
+        Ok(Json(json!(ReplicasSet {
+            status: g.status(),
+            unchanged,
+        })))
+    };
     let current: std::collections::BTreeSet<u64> = app.replicas.iter().copied().collect();
     let st = g.status();
     let voters: std::collections::BTreeSet<u64> = st.voters.iter().copied().collect();
-    if current == target && voters == target {
-        return Ok(Json(json!(ReplicasSet {
-            status: st,
-            unchanged: true,
-        })));
+    // The voters may have changed since the request was let in.
+    if too_few(&node, &target) && !few_may_stay(Some(&voters), &target, app.restore.is_some()) {
+        return Err(too_few_err());
     }
-    // `replicas[0]` forms the group when it is created (`Node::ensure_app_group`
-    // initializes it there): every set this move records keeps the current
-    // replicas first, in their order, so it is never a node that has not
-    // joined the group yet: a sorted union would put a newcomer with a lower id
-    // first, and it would form an empty group of its own with the others as
-    // voters. The system group compares these sets as sets, so the order is the
-    // writer's to choose.
-    let kept = |set: &std::collections::BTreeSet<u64>| -> Vec<u64> {
-        app.replicas
-            .iter()
-            .copied()
-            .filter(|id| set.contains(id))
-            .chain(set.iter().copied().filter(|id| !current.contains(id)))
-            .collect()
+    // The learners the app is not moved onto: voters a move dropped, or nodes one cut short added.
+    let take_out_others = || {
+        let others = (g.status().learners.into_iter()).filter(|id| !target.contains(id));
+        g.remove_learners(others.collect(), crate::node::take_out_deadline())
     };
-    let union: Vec<u64> = kept(&current.union(&target).copied().collect());
-    // Already the target (the move only adds nodes): this write spends the
+    let on_target = voters == target;
+    if on_target && recorded(&app, &target) {
+        take_out_others().await.map_err(|e| membership_err(&e))?;
+        return answer(true);
+    }
+    // Already the target (the move only adds nodes): without steps this write spends the
     // signature, and the final one is not needed.
-    let grows = union.len() == target.len();
+    let grows = target.is_superset(&current);
     // Every node of the union starts the group before membership changes.
-    let _ok = node
-        .sys_write(&SystemCmd::SetReplicas {
-            app_id: app_id.clone(),
-            replicas: union,
-            proof: proof.clone(),
-        })
-        .await?;
+    let [begin, finish] = move_writes(&app, &target, steps, &proof);
+    let began = match node.sys_write(&begin).await {
+        Ok(began) => began,
+        // Another node may have recorded where the app is meanwhile.
+        Err(e) => {
+            let now = node.app_caught_up(&app_id, None).await?;
+            if on_target && now.group == app.group && recorded(&now, &target) {
+                return answer(true);
+            }
+            return Err(e);
+        }
+    };
     tokio::time::sleep(Duration::from_millis(500)).await;
+    take_out_others().await.map_err(|e| membership_err(&e))?;
     let addrs: Vec<(u64, String)> = node.sys(|s| {
         target
             .iter()
             .filter_map(|r| s.fleet.nodes.get(r).map(|n| (*r, n.addr.clone())))
             .collect()
     });
-    // The new replicas get the bundle and blobs before they can vote. A move cut short
-    // (its voter change answered `503` past its bound, and may have committed since) leaves
-    // root's set at the union and the group's voters elsewhere, so a retry cannot tell from
-    // `current` which nodes joined: it hands everything to every target node but this one.
-    // Otherwise a file that reached a majority without a joining node during the cut-short
-    // move would be lost with the nodes that leave.
-    let cut_short = voters != current;
+    // The new replicas get the bundle and blobs before they can vote. Every target node is handed
+    // everything where the sets differ, where the app ends on fewer nodes, or where a move was cut
+    // short.
+    let hand_to_all = voters != current || target.len() < current.len() || app.moving.is_some();
     let joining: Vec<(u64, String)> = addrs
         .iter()
         .filter(|(id, _)| {
-            if cut_short {
+            if hand_to_all {
                 *id != node.config.node_id
             } else {
                 !current.contains(id)
@@ -774,45 +1287,77 @@ async fn move_replicas(
             HAND_OVER_AGAIN_WITHIN,
         )
         .await?;
-    // Bounded: a joining node that is down, or still catching up past `JOIN_WAIT`,
-    // answers `503` and leaves it a learner, so a retry finds it further along; the voter
-    // change is made only once every new voter has caught up.
-    let joined_by = tokio::time::Instant::now() + crate::node::restore::JOIN_WAIT;
-    for (id, addr) in addrs {
-        if !g.status().voters.contains(&id) {
-            g.add_learner(id, addr, joined_by)
-                .await
-                .map_err(|e| membership_err(&e))?;
+    node.move_step("joining").await?;
+    all_follow(&node, &app_id, &g, &addrs).await?;
+    let (held, since, until) = hold_with_files_on(&node, &app, &g, &joining, &handed).await?;
+    node.move_step("voting").await?;
+    let now = while_held(until, node.app_caught_up(&app_id, None)).await?;
+    if now.group != app.group || steps && now.moving.as_deref() != began["move"].as_str() {
+        drop(held);
+        if carried_away(&now, &app) {
+            return Box::pin(move_replicas(node, app_id, target, proof, moving)).await;
+        }
+        if now.group == app.group {
+            let added = (g.status().learners.into_iter()).collect();
+            let by = crate::node::app_write_deadline();
+            if let Err(e) = g.remove_learners(added, by).await {
+                warn!(app = %app_id, error = %e, "a replaced move's new nodes stay learners");
+            }
+        }
+        return Err(crate::node::rejected(crate::system::MOVE_REPLACED));
+    }
+    let change_by = until.min(tokio::time::Instant::now() + node.request_wait());
+    let held = (g.change_voters_held(held, target.clone(), change_by).await)
+        .map_err(|e| membership_err(&e))?;
+    // A leader that leaves hands leadership on before the last write below takes it off the app.
+    let lead_by = until.min(tokio::time::Instant::now() + node.move_lead_on_wait());
+    let leads_on =
+        !target.contains(&node.config.node_id) && g.wait_stepped_down(lead_by).await.is_err();
+    // Until the hold runs out, a removed leader that still leads commits nothing.
+    let held = held.filter(|_| leads_on);
+    info!(app = %app_id, held_ms = since.elapsed().as_millis() as u64, "replica move changed the voters");
+    node.move_step("voted").await?;
+    // Without steps, a move that only adds nodes has no last write.
+    let end = async {
+        match steps || !grows {
+            true => node.sys_write(&finish).await.map(|_| true),
+            false => Ok(false),
+        }
+    };
+    // Beside the write, which has a longer limit of its own than what is left of the hold.
+    let let_go = async {
+        if leads_on {
+            let _led = g.wait_stepped_down(until).await;
+        }
+        drop(held);
+    };
+    let (ended, ()) = tokio::join!(end, let_go);
+    if !matches!(ended, Ok(true)) {
+        // Tried again: this node may still be joining the group of the app's new organization.
+        let now = crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || {
+            node.app_caught_up(&app_id, None)
+        });
+        let now = match (now.await, &ended) {
+            (Err(_), Err(e)) => return Err(e.clone()),
+            (now, _) => now?,
+        };
+        // The voters are the target already, whoever leads them now: only the record is written.
+        if carried_away(&now, &app) {
+            record_moved(&node, &now, &target, &proof).await?;
+        // Refused the second time where the first one's answer was lost: the record tells.
+        } else if now.group != app.group || !recorded(&now, &target) {
+            return Err(ended
+                .err()
+                .unwrap_or_else(|| crate::node::rejected(crate::system::MOVE_REPLACED)));
         }
     }
-    g.change_voters(
-        target.clone(),
-        tokio::time::Instant::now() + node.move_voters_wait(),
-    )
-    .await
-    .map_err(|e| membership_err(&e))?;
-    // Files made while the move ran may have reached a majority that left the joining nodes
-    // out: hand those over before the old nodes go, but never abandon the move for it.
-    let again = crate::node::retry_within(HAND_OVER_AGAIN_WITHIN, HAND_OVER_AGAIN_PAUSE, || {
-        node.hand_over_bytes(&app, &g, &joining, &handed, Duration::ZERO)
-    })
-    .await;
-    if let Err(e) = again {
-        warn!(app = %app_id, status = e.status, code = %e.code, "files made during the move were not handed over");
+    // The group's leader takes them out later otherwise (`Node::take_out_dropped`).
+    if target.contains(&node.config.node_id) {
+        if let Err(e) = take_out_others().await {
+            tracing::debug!(app = %app_id, error = %e, "the nodes the app left stay learners for now");
+        }
     }
-    if !grows {
-        let _ok = node
-            .sys_write(&SystemCmd::SetReplicas {
-                app_id,
-                replicas: kept(&target),
-                proof,
-            })
-            .await?;
-    }
-    Ok(Json(json!(ReplicasSet {
-        status: g.status(),
-        unchanged: false,
-    })))
+    answer(false)
 }
 
 #[derive(Deserialize)]
@@ -1195,7 +1740,7 @@ async fn ops_instance_cap_get(
     Path(id): Path<String>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     Ok(Json(json!(instance_cap_view(&node, &id)?)))
 }
 
@@ -1234,7 +1779,7 @@ async fn ops_instance_cap_set(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BackupQuery {
-    /// Every group this node holds, leader or not (`Node::backup_everything`).
+    /// Every group this node holds, leader or not (`Node::backup_states`).
     #[serde(default)]
     all: bool,
 }
@@ -1245,18 +1790,35 @@ async fn ops_backup(
     Query(q): Query<BackupQuery>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let report = if q.all {
-        node.backup_everything().await
-    } else {
-        node.backup().await
-    }
-    // The whole chain: the group it failed on and why.
-    .map_err(|e| ApiError::internal(&format!("{e:#}")))?;
+    // In a task of its own: a caller that disconnects, or waits no longer, does not end it.
+    let (report, files_waiting) = tokio::spawn(async move {
+        let Ok(_asked) = node.backup_asked.try_lock() else {
+            return Err(ApiError::new(
+                409,
+                "BACKUP_IN_PROGRESS",
+                "a backup asked of this node still runs; ask again once it ends",
+            ));
+        };
+        let opens = |r: crate::backup::BackupReport| match r.unreadable.join(", ") {
+            s if s.is_empty() => Ok(r),
+            s => Err(eyre::eyre!("the backup of {s} does not open")),
+        };
+        let done = node.backup_states(q.all).await.and_then(opens);
+        let done = done.map(|report| (report, node.backup_files.counts().0));
+        done.map_err(|e| {
+            tracing::warn!(error = %e, "a backup the operator asked for failed");
+            // The whole chain: the group it failed on and why.
+            ApiError::internal(&format!("{e:#}"))
+        })
+    })
+    .await
+    .map_err(|e| ApiError::internal(&e.to_string()))??;
     Ok(Json(json!(BackupWritten {
         written: report.written as u64,
         backed_up: report.backed_up,
         skipped: report.skipped,
         behind: report.behind,
+        files_waiting,
     })))
 }
 
@@ -1317,7 +1879,7 @@ async fn ops_secret(
     Path(name): Path<String>,
 ) -> ApiResult<Json<crate::system::OperatorSecretView>> {
     operator(&node, &headers)?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
         s.deployments
             .operator_secrets
@@ -1400,7 +1962,7 @@ async fn ops_secret_grants(
 ) -> ApiResult<Json<OperatorSecretGrants>> {
     operator(&node, &headers)?;
     let (limit, after) = (q.limit()?, q.after()?);
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let grants: BTreeSet<String> = node
         .sys(|s| {
             s.deployments
@@ -1427,7 +1989,7 @@ async fn ops_secret_usage(
 ) -> ApiResult<Json<OperatorSecretUsage>> {
     operator(&node, &headers)?;
     let (limit, after) = (q.limit()?, q.after()?);
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let month = crate::system::utc_month(now_secs());
     let (limits, total, grantees) = node
         .sys(|s| {
@@ -1576,6 +2138,11 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             get(ops_job_node_attestation),
         )
         .route("/ops/apps/{app}/replicas", post(ops_set_replicas))
+        .route(
+            "/ops/apps/{app}/digest-difference",
+            post(ops_digest_difference),
+        )
+        .route("/ops/differences", get(ops_differences))
         .route("/ops/backup", post(ops_backup))
         .route("/ops/quotas", get(ops_quotas_get).post(ops_quotas_set))
         .route("/ops/pools", get(ops_pools_get).post(ops_pools_set))
@@ -1632,7 +2199,8 @@ pub(super) enum JobNodeVerdict {
 
 /// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app
 /// groups it hosts (a page, by app id), the registered nodes, counts, its rollback counter (`null`: unprotected)
-/// and its outbound service (absent on a node of an earlier release).
+/// and its outbound service (absent on a node of an earlier release), and its backups (absent
+/// without `--backup-dir` too).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OpsStatus {
     node: u64,
@@ -1647,6 +2215,38 @@ pub(super) struct OpsStatus {
     rollback: Option<crate::rollback::Status>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     outbound: Option<OutboundStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backups: Option<BackupsStatus>,
+}
+
+/// This node's `--backup-dir` as its last backup pass found it (`null` before the first).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BackupsStatus {
+    checked_at: Option<u64>,
+    key_copy: Option<crate::backup::KeyCopy>,
+    groups: u64,
+    good: u64,
+    /// Whether apps are backed up in pieces, not as whole states.
+    #[serde(default)]
+    pieces: bool,
+    /// Why not, or why the pieces are not known to be taken away.
+    #[serde(default)]
+    pieces_fault: Option<String>,
+}
+
+impl BackupsStatus {
+    fn of(c: &crate::backup::Checked) -> Self {
+        let (groups, good) = c.counts();
+        Self {
+            checked_at: Some(c.at),
+            key_copy: Some(c.key_copy.clone()),
+            groups: groups as u64,
+            good: good as u64,
+            pieces: false,
+            pieces_fault: None,
+        }
+    }
 }
 
 /// This node's outbound HTTPS service (`[outbound]`): on or off and how many hosts it allows,
@@ -1664,6 +2264,138 @@ pub(super) struct OutboundStatus {
 pub(super) struct HostedGroup {
     app: String,
     status: calimero_log::Status,
+    /// Its newest backup, while this node backs it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup: Option<crate::backup::GroupBackup>,
+}
+
+/// `GET /ops/differences`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OpsDifferences {
+    node: u64,
+    fresh: bool,
+    /// Whether the cluster version records differences in the log.
+    recorded: bool,
+    items: Vec<OpenDifference>,
+    not_compared: Vec<AppNotCompared>,
+}
+
+/// The differences between the replicas of one app group that wait for the operator.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct OpenDifference {
+    app: String,
+    group: u64,
+    /// Whether the app runs on this group now.
+    current: bool,
+    /// Whether they are in root's log; else only the node that answers has them.
+    logged: bool,
+    /// More were found than are shown.
+    full: bool,
+    /// Who found more, once root's log has it.
+    #[serde(rename = "fullBy")]
+    full_by: Vec<DifferenceReport>,
+    /// What a decision on all of it names.
+    seen: String,
+    sightings: Vec<DifferenceSighting>,
+}
+
+/// One index an app's replicas had different states at.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DifferenceSighting {
+    index: u64,
+    /// What a decision on it names.
+    seen: String,
+    /// The largest first.
+    sides: Vec<DifferenceSide>,
+    reported: Vec<DifferenceReport>,
+    /// The nodes whose own digest there is as the reports say; none: only the word of the nodes in
+    /// `reported`.
+    confirmed: std::collections::BTreeSet<u64>,
+}
+
+/// The nodes that had the same state digest (hex).
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DifferenceSide {
+    digest: String,
+    nodes: std::collections::BTreeSet<u64>,
+}
+
+/// The node that reported a sighting, and when.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DifferenceReport {
+    node: u64,
+    at: String,
+}
+
+/// An app the answering node leads and has not compared with each of its voters.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AppNotCompared {
+    app: String,
+    group: u64,
+    since: String,
+    missing: Vec<MissingVoter>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct MissingVoter {
+    node: u64,
+    why: crate::node::difference::Missing,
+}
+
+fn reports(of: &std::collections::BTreeMap<u64, u64>) -> Vec<DifferenceReport> {
+    let report = |(node, at): (&u64, &u64)| DifferenceReport {
+        node: *node,
+        at: crate::system::rfc3339(at / 1000),
+    };
+    of.iter().map(report).collect()
+}
+
+impl DifferenceSighting {
+    fn of(app: &str, group: u64, of: &crate::system::Sighting) -> Self {
+        let side = |(digest, nodes): (&String, &std::collections::BTreeSet<u64>)| DifferenceSide {
+            digest: digest.clone(),
+            nodes: nodes.clone(),
+        };
+        let mut sides: Vec<_> = of.sides.iter().map(side).collect();
+        sides.sort_by_key(|s| std::cmp::Reverse(s.nodes.len()));
+        Self {
+            index: of.index,
+            seen: of.seen(app, group),
+            sides,
+            reported: reports(&of.reported),
+            confirmed: of.confirmed.clone(),
+        }
+    }
+}
+
+/// `POST /ops/apps/{app}/digest-difference`: a sighting and the digest of its side the operator
+/// takes for right, or neither where no replica was right.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DifferenceBody {
+    group: u64,
+    #[serde(default)]
+    index: Option<u64>,
+    seen: String,
+    #[serde(default)]
+    right: Option<String>,
+    #[serde(default)]
+    operator_proof: Option<OperatorProofBody>,
+}
+
+/// What a decision on a difference recorded, and what it leaves to the operator.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DifferenceDecided {
+    app: String,
+    group: u64,
+    index: Option<u64>,
+    right: Option<String>,
+    /// The replicas of the app whose state was another than the right one there.
+    replace: std::collections::BTreeSet<u64>,
+    /// Always `false`: the operator's word is no proof of a state.
+    proven: bool,
+    next: String,
 }
 
 /// `GET /ops/placement`: where every app's replicas are, and each node's zone, role, attested
@@ -1679,10 +2411,14 @@ pub(super) struct Placement {
 
 /// An app's group and replica nodes.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct PlacedApp {
     app: String,
     group: u64,
     replicas: Vec<u64>,
+    /// A move of it began and has not ended: one cut short goes on when it is sent again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    moving: bool,
 }
 
 /// A node's zone, role, attested release (`null`: unknown) and how many apps it holds.
@@ -1741,10 +2477,13 @@ pub(super) struct ControlGroup {
     lag: u64,
     voters: Vec<u64>,
     learners: Vec<u64>,
-    /// Its state as last checkpointed or restored here (`None`: neither yet).
+    /// The bytes of its state's rows here (`None`: not counted yet).
     state_bytes: Option<u64>,
     /// Its Raft core here stopped (it restarts from the disk).
     stopped: bool,
+    /// Its newest backup, while this node backs it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup: Option<crate::backup::GroupBackup>,
 }
 
 /// An organization and the releases approved to hold its apps (`null`: unrestricted).
@@ -1860,8 +2599,9 @@ pub(super) struct OpsPools {
 }
 
 /// What `POST /ops/backup` answers: how many backups were written, and which groups it
-/// backed up, skipped (the node stopped holding them meanwhile) and backed up behind what
-/// the node applied ([`crate::backup::BackupReport`]).
+/// backed up, skipped (the node stopped holding them meanwhile, holds nothing of them yet, or
+/// left them to their leader, which answered while this node's copy was behind) and backed up
+/// though no leader confirmed them as current ([`crate::backup::BackupReport`]).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BackupWritten {
@@ -1873,4 +2613,43 @@ pub(super) struct BackupWritten {
     skipped: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     behind: Vec<crate::backup::BehindGroup>,
+    /// How many pieces of files the backups on this node still wait for: the pass of each minute
+    /// copies them. Left out while that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files_waiting: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{few_may_stay, right_side_votes, settled_voters};
+
+    #[test]
+    fn an_app_stays_on_few_nodes_only_where_exactly_those_vote_and_no_restore_runs() {
+        let (one, two) = (BTreeSet::from([1]), BTreeSet::from([1, 2]));
+        assert!(few_may_stay(Some(&one), &one, false));
+        assert!(!few_may_stay(Some(&one), &one, true), "a restore's seed");
+        assert!(!few_may_stay(Some(&two), &one, false), "another votes");
+        assert!(!few_may_stay(Some(&one), &two, false), "one does not vote");
+        assert!(!few_may_stay(None, &one, false), "nobody confirmed");
+    }
+
+    #[test]
+    fn a_groups_voters_are_settled_with_a_learner_but_not_while_they_change() {
+        let of = |members: &[(u64, bool)]| settled_voters(&members.iter().copied().collect());
+        let both = Some(BTreeSet::from([2, 3]));
+        assert_eq!(of(&[(2, true), (3, true)]), both);
+        assert_eq!(of(&[(2, true), (3, true), (4, false)]), both);
+        assert_eq!(of(&[(1, false), (2, false), (3, false)]), None);
+    }
+
+    #[test]
+    fn a_side_is_refused_for_its_voters_only_once_they_are_known() {
+        let (side, others) = (BTreeSet::from([1, 2]), BTreeSet::from([3]));
+        assert!(right_side_votes(Some(&BTreeSet::from([2, 3])), &side).is_ok());
+        let left = right_side_votes(Some(&others), &side).unwrap_err();
+        assert_eq!((left.status, left.code.as_str()), (409, "RIGHT_SIDE_LEFT"));
+        assert_eq!(right_side_votes(None, &side).unwrap_err().status, 503);
+    }
 }

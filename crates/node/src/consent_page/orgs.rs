@@ -758,7 +758,8 @@ fn set_teams(
     }
     let (o, _role) = org_for(s, &org, actor)?;
     o.role(&account).ok_or_else(not_a_member)?;
-    crate::system::judge_team_rows(&o, &account, &teams, actor).map_err(|e| match e.kind() {
+    let judged = crate::system::judge_team_rows(&o, &account, &teams, actor, s.readers_stay());
+    judged.map_err(|e| match e.kind() {
         crate::system::RejectionKind::Rejected => refusal(e.message(), "BAD_TEAMS"),
         _ => crate::node::rejected(e),
     })?;
@@ -1459,7 +1460,7 @@ fn egress(
                  approved for it. Data sent there leaves your Calimero cluster, and the \
                  cluster cannot see what the app does with it there."
             ),
-            "Turning egress off again takes effect at once.".to_owned(),
+            "Turned off again, it holds once the node that runs an app has the change.".to_owned(),
         ];
         if still_off {
             points.push(format!(
@@ -1486,7 +1487,7 @@ fn egress(
             vec![
                 format!(
                     "No request leaves the cluster for {what}, whatever its code or its \
-                     approvals say, from its next request on."
+                     approvals say, once the node that runs it has the change."
                 ),
                 "Approvals stay recorded; nothing is approved while the organization's egress is off."
                     .to_owned(),

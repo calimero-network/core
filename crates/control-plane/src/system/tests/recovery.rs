@@ -2,6 +2,7 @@
 //! [`super::super::recovery`] area.
 
 use super::*;
+use crate::system::{JudgedMove, WaitingMove};
 
 /// A canonical recovery code and its public key.
 fn recovery_code() -> (String, String) {
@@ -546,7 +547,16 @@ fn an_import_judges_a_release_less_record_by_its_bundles_attribution() {
         assert!(e.message().contains("ship"), "{why}: {e}");
         assert!(!m.state.apps.records.contains_key("plain"), "{why}");
     };
-    let _ok = fresh().run_unproven(import(&slice)).unwrap();
+    // The unit a run moved it for is the old cluster's: its run does not come along.
+    let mut in_unit = slice.clone();
+    in_unit.apps.get_mut("plain").unwrap().moved_with = Some(crate::types::UnitMove {
+        instance: "i".into(),
+        package: "q".into(),
+        version: "1.0.0".into(),
+    });
+    let mut m = fresh();
+    let _ok = m.run_unproven(import(&in_unit)).unwrap();
+    assert_eq!(m.state.apps.records["plain"].moved_with, None);
 
     // Here the bundle is recorded from another release than the slice says.
     let mut m = fresh();
@@ -720,6 +730,23 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         },
     );
     grant_operator(&mut m, &[crate::system::Grantee::App("app".into())]);
+    // An app of hers on its way into the organization, with her and bob.
+    let mut app = m.state.apps.records["app"].clone();
+    app.app_id = "moving".into();
+    let waiting = WaitingMove {
+        to: "org".into(),
+        judged: JudgedMove {
+            app,
+            reached: ["alice", "bob"]
+                .map(|m| (m.to_owned(), OrgRole::Member))
+                .into(),
+            read_only: Default::default(),
+            owner_reached: true,
+            nonce: "m".into(),
+        },
+        actor: "alice".into(),
+    };
+    let _new = (m.state.apps.waiting_moves).insert("moving".into(), waiting);
     let done = m
         .run(finish(
             "carol",
@@ -747,6 +774,9 @@ fn recovery_needs_the_owners_passkey_the_seed_and_the_delay() {
         m.state.apps.records["app"].owner, "carol",
         "the org's apps moved with it"
     );
+    let judged = &m.state.apps.waiting_moves["moving"].judged;
+    assert_eq!(judged.reached, [("bob".to_owned(), OrgRole::Member)]);
+    assert_eq!(judged.app.owner, "carol", "as the organization's own apps");
     assert_eq!(m.state.origins_of_app("app").count(), 0);
     assert!(
         m.state.origin_registration(NOTES, Some("p"), "r").is_none(),
@@ -858,6 +888,7 @@ fn set_backup_key(holder: BackupHolder, public_key: &str, actor: &str, proof: Va
         actor: actor.into(),
         at: 5,
         proof,
+        standing: None,
     }
 }
 
@@ -1001,7 +1032,7 @@ fn where_the_operator_upgrades_apps_it_holds_the_backup_key() {
 /// An organization's slice comes in whole, admitted by the operator's
 /// signature over exactly its files, and only where nothing of it is here:
 /// its org, people (with their passkeys, which sign in as them) and apps, each
-/// app waiting in a new group for its file on the seed; its backup key is the
+/// app waiting in a new group for its file on the seed, with no move under way; its backup key is the
 /// one its files were sealed to.
 #[test]
 fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
@@ -1011,6 +1042,8 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
     let mut org_app = old.state.apps.records["app"].clone();
     org_app.app_id = "oa".into();
     org_app.org = "org".into();
+    org_app.replicas = vec![1, 2, 3, 4];
+    org_app.moving = Some("cut short".into());
     let _prev = old.state.apps.records.insert("oa".into(), org_app);
     let _prev = old.state.packages.bundles.insert(
         "b1".into(),
@@ -1073,7 +1106,7 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
         import,
     );
     let app = &m.state.apps.records["oa"];
-    assert_eq!(app.replicas, [2, 1, 3]);
+    assert_eq!((&app.replicas[..], &app.moving), (&[2, 1, 3][..], &None));
     let restore = app.restore.as_ref().unwrap();
     assert_eq!(restore.seed, Some(2));
     assert_eq!(restore.source.as_ref().unwrap().index, 9);
@@ -1398,6 +1431,8 @@ fn an_import_carrying_framed_pages_needs_embed_pages() {
         approved_by: None,
         auto: false,
         undo: false,
+        after_undo: None,
+        use_backup_secrets: false,
     });
     let mut pending = slice;
     let _prev = pending.org.as_mut().unwrap().pending_upgrades.insert(

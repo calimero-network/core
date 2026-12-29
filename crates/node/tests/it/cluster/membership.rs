@@ -99,6 +99,64 @@ async fn a_node_added_to_a_running_cluster_hosts_replicas() {
     assert!(c.nodes[new].as_ref().unwrap().node.hosted(&app).is_some());
 }
 
+/// An app made while the cluster had one node is on that node until the operator moves it onto
+/// three. It is written to and read all through that move, and every new replica holds what it
+/// wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_takes_writes_all_through_a_raise_from_one_replica() {
+    // Dense: the raise names the nodes, and must include the one the app is on.
+    let c = Cluster::start_dense_with(3, |cfg| cfg.replicas = 1).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (app, _) = deploy(&alice, "one", kv_wasm(), json!({})).await;
+    let set = |key: String| {
+        let args = json!({ "key": key, "value": "1" });
+        let (alice, app) = (&alice, &app);
+        async move {
+            let apps = alice.apps();
+            let set = apps.call(app, "set", Some(args), None, None, None);
+            // A move holds writes for 10 s at most.
+            let answered = tokio::time::timeout(Duration::from_secs(12), set).await;
+            answered.expect("a write waits longer than a move may hold it")
+        }
+    };
+    let _ok = set("before".into()).await.unwrap();
+    let on = (c.nodes[0].as_ref().unwrap().node).sys(|s| s.apps.records[&app].replicas.clone());
+    assert_eq!(on.len(), 1);
+    let leader = on[0] as usize - 1;
+    let raising = ops_at(&c, leader).await;
+    let raised = raising
+        .ops()
+        .set_replicas(&app, vec![1, 2, 3], Some(&harness::operator_sign));
+    let mut raised = std::pin::pin!(raised);
+    let mut wrote = 0;
+    let moved = loop {
+        tokio::select! {
+            moved = &mut raised => break moved,
+            ok = set(format!("during-{wrote}")) => {
+                let _ok = ok.expect("the app takes writes while it is raised");
+                wrote += 1;
+            }
+        }
+    };
+    assert_eq!(
+        moved.map(wire).unwrap()["status"]["voters"],
+        json!([1, 2, 3])
+    );
+    assert!(wrote > 0, "no write overlapped the move");
+    let applied = |i: usize| {
+        let hosted = c.nodes[i].as_ref().unwrap().node.hosted(&app);
+        hosted.map(|g| g.applied())
+    };
+    let last = applied(leader);
+    assert!(last.is_some());
+    for i in 0..3 {
+        harness::poll::until(harness::poll::EVENTUALLY, "the replica caught up", || {
+            applied(i) >= last
+        })
+        .await;
+    }
+}
+
 /// A replica move sent to a node that holds neither a replica of the app nor a copy of its
 /// organization is relayed to a replica, which makes it on the group's leader: the node it
 /// reached writes nothing itself (a non-replica once recorded the new replica set, answered
@@ -401,6 +459,45 @@ async fn replica_moves_are_idempotent_and_one_at_a_time() {
     );
 }
 
+/// A move to a node that does not answer changes no voters, and is done once it answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replica_move_waits_for_a_node_that_does_not_answer() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it moves replicas between nodes it names by
+    // index.
+    let c = Cluster::start_dense_with(4, |cfg| cfg.replicas = 3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let leader = c.app_leader(&app).unwrap();
+    let group = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
+    let before = group.status().voters;
+    let new = (1..=4).find(|id| !before.contains(id)).unwrap();
+    let me = leader as u64 + 1;
+    let stays = *before.iter().find(|id| **id != me).unwrap();
+    let to = vec![me, stays, new];
+    let url = &c.urls[new as usize - 1];
+    calimero_node::testing::silence_raft(url, group.status().group, true);
+    let ops = ops_at(&c, leader).await;
+    let ops = ops.ops();
+    let moving = ops.set_replicas(&app, to, Some(&harness::operator_sign));
+    let watched = async {
+        harness::poll::until(harness::poll::EVENTUALLY, "it is a member", || {
+            group.member_addr(new).is_some()
+        })
+        .await;
+        let held = std::time::Instant::now();
+        while held.elapsed() < Duration::from_secs(3) {
+            assert_eq!(group.voter_sets().len(), 1, "a voter change is under way");
+            assert_eq!(group.status().voters, before);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        calimero_node::testing::silence_raft(url, group.status().group, false);
+    };
+    let (moved, ()) = tokio::join!(moving, watched);
+    let moved = moved.map(wire).unwrap();
+    let voters = moved["status"]["voters"].as_array().unwrap();
+    assert!(voters.contains(&json!(new)), "{moved}");
+}
+
 /// A move must not let a node that has not joined the app's group form one of
 /// its own. Growing an app on node 3 to nodes 1, 2 and 3 first records the
 /// union of the replica sets, and every node of it starts the group; the
@@ -468,9 +565,10 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
     );
     // Its groups stop at once, as in a crash (a graceful stop would let the
     // move finish first).
-    c.nodes[2].as_ref().unwrap().node.engine.shutdown().await;
-    c.stop(2).await;
-    let _ = moving.await;
+    c.crash(2).await;
+    let _moved = tokio::time::timeout(Duration::from_secs(10), moving)
+        .await
+        .expect("the stopped node must end the move it was asked for");
     // An empty group of nodes 1 and 2 would elect within a few election
     // timeouts; nodes that only joined node 3's group as learners never do.
     tokio::time::sleep(Duration::from_secs(3)).await;

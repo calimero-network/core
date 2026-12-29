@@ -38,6 +38,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
+def one_read_per_line(expected: dict) -> str:
+    """`expected` as JSON, its fields and each of its `reads` on a line of its own."""
+    def line(value):
+        return json.dumps(value, sort_keys=True)
+
+    reads = ",\n".join(line(read) for read in expected["reads"])
+    fields = {key: line(value) for key, value in expected.items()} | {"reads": f"[\n{reads}\n]"}
+    return "{\n" + ",\n".join(f"{line(key)}: {fields[key]}" for key in sorted(fields)) + "\n}\n"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--from-dir", required=True, help="the release's merod, meroctl, VERSION, kv-store-test-fixture.mpk")
@@ -157,7 +167,7 @@ def main(argv=None) -> int:
 
     with tarfile.open(out / "datadir.tar.gz", "w:gz") as tar:
         tar.add(cl.dir(1), arcname="node1", filter=keep)
-    (out / "expected.json").write_text(json.dumps({
+    (out / "expected.json").write_text(one_read_per_line({
         "release": version,
         "merod": subprocess.run([str(frm / "merod"), "--version"], capture_output=True, text=True).stdout.strip(),
         "nodeRelease": health.get("release"),
@@ -168,7 +178,7 @@ def main(argv=None) -> int:
         "keys": keys,
         "apps": {"org": app, "team": team_app, "own": own},
         "reads": reads,
-    }, indent=1, sort_keys=True) + "\n")
+    }))
     shutil.rmtree(work, ignore_errors=True)
     print(f"upgrade fixture of {version}: {out} ({(out / 'datadir.tar.gz').stat().st_size} bytes, "
           f"{len(reads)} reads, snapshots held: {held or 'none'})")

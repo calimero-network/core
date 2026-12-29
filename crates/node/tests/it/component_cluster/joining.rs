@@ -1,19 +1,19 @@
 //! Requests through a replica that is still getting its copy of an app go on to one that has it
 //! ([Replica moves](https://calimero-network.github.io/core/protocol/replication/#replica-moves)).
 
-use std::sync::mpsc;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
-use calimero_node::app::{AppMachine, Status};
+use calimero_node::app::Status;
 use calimero_node::backup;
 use calimero_node::error::ApiError;
+use calimero_node::node::digests::DigestsAsk;
 use calimero_node::node::{CallRequest, Node, ViewRequest, FORWARD_TIMEOUT, SEGMENT_GRACE};
 use calimero_node::recovery_disk;
 use calimero_node::system::{Authority, BackupHolder};
 use calimero_node::types::Caller;
 
-use crate::common::egress;
-use crate::common::UploadBytes;
+use crate::common::{egress, read_until_told, UploadBytes};
 use crate::harness::poll::{self, EVENTUALLY};
 
 use super::*;
@@ -27,8 +27,10 @@ const BOUNDED: Duration = Duration::from_secs(SHORT_WAIT.as_secs() + FORWARD_TIM
 /// What a new replica of a move is kept from, so that its copy stays empty.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Held {
-    /// The group's Raft messages: it knows no leader.
+    /// The group's Raft messages, not the heartbeats of a batch: it may learn the leader.
     Messages,
+    /// Every message of the group: it knows no leader.
+    Everything,
     /// Applying the log it receives: it knows the leader.
     Applies,
 }
@@ -103,6 +105,9 @@ impl Moving {
                 Held::Messages => {
                     calimero_node::testing::hold_raft(&c.urls[*i], record.group, true);
                 }
+                Held::Everything => {
+                    calimero_node::testing::silence_raft(&c.urls[*i], record.group, true);
+                }
                 Held::Applies => {
                     calimero_log::testing::hold_apply(&c.configs[*i].data_dir, record.group);
                 }
@@ -158,6 +163,9 @@ impl Drop for Moving {
             match self.held {
                 Held::Messages => {
                     calimero_node::testing::hold_raft(&self.c.urls[*i], self.group, false);
+                }
+                Held::Everything => {
+                    calimero_node::testing::silence_raft(&self.c.urls[*i], self.group, false);
                 }
                 Held::Applies => {
                     calimero_log::testing::release_apply(&self.c.configs[*i].data_dir, self.group);
@@ -243,30 +251,54 @@ async fn a_replica_without_a_copy_passes_requests_on() {
     m.still_empty();
 }
 
+/// An app moving to three new nodes, none of them one of its old ones.
+async fn all_exchanged(held: Held) -> Moving {
+    let (c, clients, _pk) = signed_in(6).await;
+    let app = create(&clients[0], json!({})).await;
+    let m = Moving::of(c, clients, app, held, |old, _| {
+        (1..=6).filter(|n| !old.contains(n)).collect()
+    })
+    .await;
+    assert_eq!(m.new.len(), 3);
+    m
+}
+
+/// A write and a strong read through each new node of `m` are answered.
+async fn answers_through_each(m: &Moving) {
+    for i in &m.new {
+        let through = &m.clients[*i];
+        let value = format!("through {i}");
+        set(through, &m.app, &value).await.unwrap();
+        let read = get(through, &m.app, ViewsRequestConsistency::Strong, None).await;
+        assert_eq!(read.unwrap(), json!(value));
+    }
+    m.still_empty();
+}
+
 /// Every new node of a move is still empty: a request through one of them, which knows no
 /// leader, is answered by a replica that stays until the move ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_request_through_one_of_several_empty_replicas_reaches_an_old_one() {
-    let m = Moving::start(6, |old, _| {
-        (1..=6).filter(|n| !old.contains(n)).collect::<Vec<u64>>()
-    })
-    .await;
-    assert_eq!(m.new.len(), 3);
+    let m = all_exchanged(Held::Everything).await;
+    answers_through_each(&m).await;
     for i in &m.new {
         let status = m.node(*i).hosted_even_empty(&m.app).unwrap().status();
-        assert_eq!(status.leader, None);
-        let value = format!("through {i}");
-        set(&m.clients[*i], &m.app, &value).await.unwrap();
-        let read = get(
-            &m.clients[*i],
-            &m.app,
-            ViewsRequestConsistency::Strong,
-            None,
-        )
-        .await;
-        assert_eq!(read.unwrap(), json!(value));
+        assert_eq!(status.leader, None, "node {i}");
     }
-    m.still_empty();
+}
+
+/// The same once each of them has learnt from a heartbeat which old replica leads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_request_through_one_of_several_empty_replicas_that_know_the_leader_is_answered() {
+    let m = all_exchanged(Held::Messages).await;
+    poll::until(EVENTUALLY, "every empty replica knows the leader", || {
+        m.new.iter().all(|i| {
+            let g = m.node(*i).hosted_even_empty(&m.app).unwrap();
+            g.status().leader.is_some()
+        })
+    })
+    .await;
+    answers_through_each(&m).await;
 }
 
 /// The first replica listed is stopped: requests through a replica with an empty copy, and
@@ -835,6 +867,103 @@ async fn an_empty_replica_exports_nothing() {
     m.still_empty();
 }
 
+/// The kv module under another custom section, uploaded: a bundle to upgrade to.
+async fn next_bundle(alice: &Client) -> String {
+    let mut next = kv_wasm();
+    next.extend_from_slice(&[0, 4, 3, b'v', b'1', b'1']);
+    alice.packages().bundle_put(next).await.unwrap().hash
+}
+
+/// A cluster of `n` with an app upgraded and written to after it, and the node its restore point is
+/// on, which leads the app only where no other holds it.
+async fn upgraded(n: u64) -> (Cluster, Vec<Client>, SoftAuthenticator, String, usize) {
+    let (c, clients, mut pk) = signed_in(n).await;
+    let app = create(&clients[0], json!({})).await;
+    set(&clients[0], &app, "before").await.unwrap();
+    let next = next_bundle(&clients[0]).await;
+    let leader = c.app_leader(&app).unwrap();
+    let mut others = (0..clients.len()).filter(|i| *i != leader);
+    let through = others.find(|i| node(&c, *i).hosted(&app).is_some());
+    let through = through.unwrap_or(leader);
+    let to = typed(json!({ "bundle": next }));
+    let _up = (clients[through]
+        .apps()
+        .upgrade(&app, to, Some(&mut pk))
+        .await)
+        .unwrap();
+    let point = node(&c, through).app(&app).await.unwrap().restore_point;
+    assert_eq!(point.unwrap().file.unwrap().node, through as u64 + 1);
+    set(&clients[0], &app, "after").await.unwrap();
+    (c, clients, pk, app, through)
+}
+
+/// A move about to change the voters as another node's undo puts the app into a new group is
+/// refused, and leaves that group as the undo made it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_undo_on_another_node_than_a_moves_is_not_changed_by_it() {
+    let (c, clients, mut pk, app, _seed) = upgraded(4).await;
+    let before = node(&c, 0).sys(|s| s.apps.records[&app].clone());
+    let leader = c.app_leader(&app).unwrap();
+    let target = one_exchanged(&before.replicas, leader as u64 + 1);
+    let moves = shared_node(&c, leader);
+    let keep_old_group = |on: bool| {
+        for config in &c.configs {
+            calimero_node::testing::keep_app_groups(&config.data_dir, on);
+        }
+    };
+    keep_old_group(true);
+    moves.set_move_hold_limit(Duration::from_secs(60));
+    moves.stop_move_at(Some("voting"), false);
+    let ops = c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let sign = Some(&common::operator_sign as &calimero_client::OperatorSigner<'_>);
+    let api = ops.ops();
+    let moving = api.set_replicas(&app, typed(json!(target)), sign);
+    let undo = async {
+        poll::until(EVENTUALLY, "the move is held", || {
+            moves.move_held_at() == Some("voting")
+        })
+        .await;
+        let undone = clients[0]
+            .apps()
+            .undo(&app, None, None, Some(&mut pk))
+            .await;
+        assert_eq!(wire(undone.unwrap())["restored"], true);
+        assert_eq!(moves.move_held_at(), Some("voting"));
+        let placed = node(&c, 0).sys(|s| s.apps.records[&app].clone());
+        moves.stop_move_at(None, false);
+        placed
+    };
+    let (moved, placed) = tokio::join!(moving, undo);
+    assert_eq!(moved.unwrap_err().code(), Some("REJECTED"));
+    assert!(moves.engine.hosts(before.group));
+    assert_ne!(placed.group, before.group);
+    keep_old_group(false);
+    undone_to_before(&c, &clients, &app, before.group).await;
+    let now = node(&c, 0).sys(|s| s.apps.records[&app].clone());
+    assert_eq!((now.group, now.replicas), (placed.group, placed.replicas));
+}
+
+/// The app is out of `old` everywhere, on exactly the voters its record names, with the state it
+/// had before its upgrade.
+async fn undone_to_before(c: &Cluster, clients: &[Client], app: &str, old: u64) {
+    poll::until(EVENTUALLY, "the old group is gone", || {
+        (0..4).all(|i| !node(c, i).engine.hosts(old))
+    })
+    .await;
+    let record = node(c, 0).sys(|s| s.apps.records[app].clone());
+    assert_ne!(record.group, old);
+    assert!(record.restore.is_none());
+    let leader = c.app_leader(app).unwrap();
+    let mut group = node(c, leader).hosted(app).unwrap().status();
+    let mut replicas = record.replicas;
+    group.voters.sort_unstable();
+    replicas.sort_unstable();
+    assert_eq!((group.voters, group.learners), (replicas, vec![]));
+    let read = get(&clients[0], app, ViewsRequestConsistency::Strong, None).await;
+    assert_eq!(read.unwrap(), json!("before"));
+}
+
 /// An upgrade through a replica with an empty copy leaves a restore point of a replica that has
 /// one, and its undo gives the app's state back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -842,10 +971,7 @@ async fn an_upgrade_through_an_empty_replica_is_undone_to_the_apps_state() {
     let (c, clients, mut pk) = signed_in(4).await;
     let app = create(&clients[0], json!({})).await;
     set(&clients[0], &app, "before").await.unwrap();
-    // The same module under another custom section.
-    let mut next = kv_wasm();
-    next.extend_from_slice(&[0, 4, 3, b'v', b'1', b'1']);
-    let next = (clients[0].packages().bundle_put(next).await).unwrap().hash;
+    let next = next_bundle(&clients[0]).await;
     let m = Moving::of(c, clients, app, Held::Messages, one_exchanged).await;
     let through = &m.clients[m.new[0]];
     let to = typed(json!({ "bundle": next }));
@@ -857,10 +983,16 @@ async fn an_upgrade_through_an_empty_replica_is_undone_to_the_apps_state() {
     m.still_empty();
     set(&m.clients[0], &m.app, "after").await.unwrap();
 
-    let undone = m.clients[0].apps().undo(&m.app, Some(&mut pk)).await;
+    let undone = m.clients[0]
+        .apps()
+        .undo(&m.app, None, None, Some(&mut pk))
+        .await;
     assert_eq!(wire(undone.unwrap())["restored"], true);
     let read = get(&m.clients[0], &m.app, ViewsRequestConsistency::Strong, None).await;
     assert_eq!(read.unwrap(), json!("before"));
+
+    undone_to_before(&m.c, &m.clients, &m.app, m.group).await;
+    poll::until(EVENTUALLY, "the move ended", || m.moving.is_finished()).await;
 }
 
 /// What a node does for all its apps in the background goes on while one of them is installed.
@@ -879,7 +1011,8 @@ async fn moving_by_snapshot() -> Moving {
     m
 }
 
-/// A backup of everything names an app whose first copy is still being written.
+/// A backup of everything names an app whose first copy is still being written, and the status
+/// says whether it is on its way or the group has stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_backup_names_an_app_whose_first_copy_is_still_written() {
     let m = moving_by_snapshot().await;
@@ -901,6 +1034,24 @@ async fn a_backup_names_an_app_whose_first_copy_is_still_written() {
     };
     assert!(report.behind.contains(&named), "{report:?}");
     assert!(!report.backed_up.contains(&m.app), "{report:?}");
+    let ops = m.c.client(m.new[0]);
+    ops.use_api_key("ops-secret").await;
+    let why = || async {
+        let status = ops.ops().status(None, None).await.map(wire).unwrap();
+        let mut items = status["items"].as_array().unwrap().iter();
+        items.find(|i| i["app"] == *m.app).unwrap()["backup"]["reason"].clone()
+    };
+    assert_eq!(why().await, "behind");
+
+    let raft = g.raft();
+    let _stopping = tokio::spawn(async move { raft.shutdown().await });
+    poll::until(EVENTUALLY, "the app's group stops", || {
+        g.stopped().is_some()
+    })
+    .await;
+    let report = node.backup_everything().await.unwrap();
+    assert!(report.behind.contains(&named), "{report:?}");
+    assert_eq!(why().await, "stopped");
     drop(copying);
 }
 
@@ -941,24 +1092,6 @@ pub(super) async fn cut_log(c: &Cluster, app: &str, nodes: impl Iterator<Item = 
     through
 }
 
-/// Reads the state of `g`, which holds up an install as it begins to take that state's place, until
-/// the answer is called.
-pub(super) fn read_until_told(g: Arc<calimero_log::Group<AppMachine>>) -> impl FnOnce() {
-    let (end, ended) = mpsc::channel::<()>();
-    let (reads, reading) = mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        g.read_local(|_, _| {
-            reads.send(()).unwrap();
-            let _dropped = ended.recv();
-        });
-    });
-    reading.recv().unwrap();
-    move || {
-        drop(end);
-        reader.join().unwrap();
-    }
-}
-
 /// What `work` gives, which must not wait for an install that goes on.
 pub(super) async fn at_once<T: Send + 'static>(
     what: &str,
@@ -997,7 +1130,13 @@ pub(super) async fn no_pass_waits(c: &Cluster, i: usize, app: &str) {
     let (n, group) = (Arc::clone(&node), g.id());
     at_once("comparing digests", async move {
         let _compared = n.compare_digests().await;
-        let _answer = n.digests_for(1, &[group]);
+        for after in [BTreeMap::new(), [(group, 0)].into()] {
+            let ask = DigestsAsk {
+                groups: vec![group],
+                after,
+            };
+            let _answer = n.digests_for(1, &ask).await;
+        }
     })
     .await;
     let n = Arc::clone(&node);
@@ -1068,11 +1207,12 @@ async fn recovers(node: &Node, app: &str) -> bool {
     !files.is_empty()
 }
 
-/// The leader of an app whose `init` never applied writes no recovery file of it: one without an
-/// app's state does not open.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_app_that_never_started_gets_no_recovery_file() {
-    let c = Cluster::start_with(3, operator_upgrades).await;
+/// A cluster of `nodes` with one app on three of them, whose `init` never applied.
+async fn never_started(
+    nodes: u64,
+    configure: impl Fn(&mut calimero_node::Config),
+) -> (Cluster, String) {
+    let c = Cluster::start_with(nodes, configure).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
     for (i, url) in c.urls.iter().enumerate() {
@@ -1082,7 +1222,14 @@ async fn an_app_that_never_started_gets_no_recovery_file() {
     let body = json!({ "name": "kv", "bundle": bundle });
     let _not_started = alice.apps().create(typed(body)).await;
     let app = node(&c, 0).sys(|s| s.apps.records.keys().next().cloned());
-    let app = app.unwrap();
+    (c, app.unwrap())
+}
+
+/// The leader of an app whose `init` never applied writes no recovery file of it: one without an
+/// app's state does not open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_never_started_gets_no_recovery_file() {
+    let (c, app) = never_started(3, operator_upgrades).await;
     set_recovery_key(&c).await;
     let leader = poll::found(EVENTUALLY, "the app's leader", || c.app_leader(&app)).await;
     let g = node(&c, leader).hosted(&app).unwrap();
@@ -1116,7 +1263,7 @@ async fn a_restore_point_of_an_empty_copy_is_refused() {
     calimero_log::write_snapshot_file(key, group, "0-0-empty", &snap, &[]).unwrap();
     let manifest = backup::Manifest {
         format: backup::FORMAT,
-        merod: env!("CARGO_PKG_VERSION").to_owned(),
+        merod: calimero_node::RELEASE_VERSION.to_owned(),
         release: "test".to_owned(),
         app: app.clone(),
         group,
@@ -1128,7 +1275,7 @@ async fn a_restore_point_of_an_empty_copy_is_refused() {
     };
     let points = holder.config.data_dir.join("restore-points");
     assert!(backup::write(&points, key, &snap, &manifest).unwrap());
-    let found = backup::find(&points, key, &app, None).unwrap();
+    let found = backup::find_newest(&points, key, &app, |_, _| true).unwrap();
     let source = json!({ "name": found.name, "sha256": found.sha256, "index": 0 });
     let file = json!({ "node": 2, "group": group, "source": source });
     let body = json!({ "app": app, "op": "check", "file": file });
@@ -1140,6 +1287,50 @@ async fn a_restore_point_of_an_empty_copy_is_refused() {
     let refused = (409, "RESTORE_POINT_UNAVAILABLE");
     assert_eq!((e.status, e.code.as_str()), refused);
     assert!(e.message.ends_with("holds no app state"), "{}", e.message);
+}
+
+/// An app's replica that has no copy of it yet takes no restore point and does not say that the app
+/// never started; the leader of one whose `init` never applied says so while a majority confirms it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_a_leader_says_that_an_app_never_started() {
+    let ask = async |c: &Cluster, from: usize, at: usize, app: &str| {
+        let body = json!({ "app": app, "op": "take", "atLeast": 0 });
+        let from = node(c, from);
+        (from.peer_forward(&c.urls[at], "internal/restore-point", &body)).await
+    };
+    let m = Moving::start(4, one_exchanged).await;
+    let full = m.node(0).sys(|s| s.apps.records[&m.app].replicas[0]) as usize - 1;
+    let e = ask(&m.c, full, m.new[0], &m.app).await.unwrap_err();
+    assert!(e.to_string().contains("not hosted here"), "{e:#}");
+    m.still_empty();
+
+    let (mut c, app) = never_started(5, |_| {}).await;
+    let leader = poll::found(EVENTUALLY, "the app's leader", || c.app_leader(&app)).await;
+    let replicas = node(&c, 0).sys(|s| s.apps.records[&app].replicas.clone());
+    let (hosts, spare): (Vec<_>, Vec<_>) =
+        (0..5).partition(|i| replicas.contains(&(*i as u64 + 1)));
+    let others = hosts
+        .into_iter()
+        .filter(|i| *i != leader)
+        .collect::<Vec<_>>();
+    let other = others[0];
+    let taken = ask(&c, other, leader, &app).await.unwrap();
+    assert_eq!(taken["neverStarted"], true, "{taken}");
+    assert_eq!(taken["source"]["index"], 0, "{taken}");
+    let e = ask(&c, leader, other, &app).await.unwrap_err();
+    assert!(e.to_string().contains("not hosted here"), "{e:#}");
+
+    // Alone, it cannot tell whether the group went on without it.
+    for i in others {
+        c.stop(i).await;
+    }
+    poll::eventually(EVENTUALLY, "the leader alone does not say so", || async {
+        match ask(&c, spare[0], leader, &app).await {
+            Err(e) if e.to_string().contains("has no snapshot yet") => Ok(()),
+            other => Err(format!("{other:?}")),
+        }
+    })
+    .await;
 }
 
 /// How far an app got is said only by a majority of its replicas that have their copy: with two of

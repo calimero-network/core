@@ -178,7 +178,7 @@ async fn begin_rp_id(node: &Node, origin: Option<&str>) -> Result<String, ApiErr
     let mut found = app_origin(node, origin);
     if found.is_none() {
         // Registered through another node a moment ago, perhaps.
-        let _caught_up = node.sys_fresh().await;
+        crate::node::require_caught_up(node.sys_fresh().await)?;
         found = app_origin(node, origin);
     }
     found.map(|a| a.rp_id.unwrap_or(cluster)).ok_or_else(|| {
@@ -220,7 +220,7 @@ pub(crate) async fn refuse_sign_up(
     if through(node).is_ok() {
         return Ok(());
     }
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     through(node).map_err(crate::node::rejected)
 }
 
@@ -248,7 +248,7 @@ pub(crate) async fn refuse_deployment_for_site(
         return Ok(());
     }
     // An offer made through another node a moment ago, perhaps.
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     judge(node).map_err(crate::node::rejected)
 }
 
@@ -283,14 +283,24 @@ async fn refuse_by_policy(
                 )
         }))
     };
+    let judged = |node: &Node| on_tenant(node).unwrap_or_else(|| node.sys(judge));
+    let elsewhere = || {
+        let k = key.as_deref()?;
+        let org = node.sys(|s| s.orgs.invite_org.get(k).cloned())?;
+        node.reads_org_remotely(&org).then_some((org, k))
+    };
+    let mut asked = elsewhere();
+    if asked.is_none() {
+        if judged(node).is_ok() {
+            return Ok(());
+        }
+        crate::node::require_caught_up(node.sys_fresh().await)?;
+        asked = elsewhere();
+    }
     // An invite of an organization this node holds no copy of is asked of the organization's
     // leader, from a round begun after the request arrived: its uses and expiry as they stand,
     // then root's policy (`internal/org-read`).
-    if let Some((org, k)) = key.as_deref().and_then(|k| {
-        node.sys(|s| s.orgs.invite_org.get(k).cloned())
-            .filter(|org| node.reads_org_remotely(org))
-            .map(|org| (org, k))
-    }) {
+    if let Some((org, k)) = asked {
         let gone = || {
             crate::node::rejected(crate::system::Rejection::sign_up(
                 "this invite was used up, revoked or never existed",
@@ -306,14 +316,12 @@ async fn refuse_by_policy(
                 "the invite has expired",
             )));
         }
-        let _caught_up = node.sys_fresh().await;
-        return node.sys(judge).map_err(crate::node::rejected);
+        let caught_up = node.sys_fresh().await;
+        return node.sys(judge).or_else(|refused| {
+            crate::node::require_caught_up(caught_up)?;
+            Err(crate::node::rejected(refused))
+        });
     }
-    let judged = |node: &Node| on_tenant(node).unwrap_or_else(|| node.sys(judge));
-    if judged(node).is_ok() {
-        return Ok(());
-    }
-    let _caught_up = node.sys_fresh().await;
     // Root's round does not cover the organization's tenant group, where the invite lives
     // ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)):
     // an invite made through another node a moment ago must not read as gone on a replica
@@ -322,7 +330,7 @@ async fn refuse_by_policy(
         .as_deref()
         .and_then(|k| node.sys(|s| s.orgs.invite_org.get(k).cloned()))
     {
-        let _tenant_caught_up = node.org_fresh(&org).await;
+        crate::node::require_caught_up(node.org_fresh(&org).await)?;
     }
     judged(node).map_err(crate::node::rejected)
 }
@@ -506,7 +514,7 @@ async fn finish_registration(
     let (made_on, relying) = match page {
         Some(_) => (None, account_page_rp(node)),
         None => {
-            let app = claimed_app(node, &body.registration.client_data_json).await;
+            let app = claimed_app(node, &body.registration.client_data_json).await?;
             let relying = rp_with(rp(node), app.as_ref());
             (app, relying)
         }
@@ -644,7 +652,7 @@ async fn sign_up_confirmed(
         // From the origin the sign-up came from: the package's (the registered
         // origin itself, for one), or the cluster's.
         let from = claimed_app(node, &confirm.assertion.client_data_json)
-            .await
+            .await?
             .filter(|a| {
                 app.as_deref() == Some(a.package.as_str())
                     && a.registered() == origin
@@ -694,15 +702,16 @@ async fn sign_up_confirmed(
     let mut spent = None;
     if let Some(r) = &invite {
         let org_of = || node.sys(|s| s.orgs.invite_org.get(&r.invite_key).cloned());
-        let org = match org_of() {
-            Some(org) => Some(org),
-            None => {
-                let _caught_up = node.sys_fresh().await;
-                org_of()
-            }
+        let key = &r.invite_key;
+        let on_root = || {
+            node.sys(|s| s.sign_up.invites.contains_key(key) || s.orgs.invites.contains_key(key))
         };
-        if let Some(org) = org.filter(|_| node.sys(|s| !s.orgs.invites.contains_key(&r.invite_key)))
-        {
+        let mut org = org_of();
+        if org.is_none() && !on_root() {
+            crate::node::require_caught_up(node.sys_fresh().await)?;
+            org = org_of();
+        }
+        if let Some(org) = org.filter(|_| !on_root()) {
             let _joined = node
                 .sys_write(&SystemCmd::RedeemInvite {
                     invite_key: r.invite_key.clone(),
@@ -1372,19 +1381,37 @@ fn check_holder(
         .map_err(|why| ApiError::new(401, "BAD_HOLDER_PROOF", why))
 }
 
+/// A session this node cannot judge yet.
+pub(super) fn behind() -> ApiError {
+    ApiError::unavailable("this node is behind the cluster; try again")
+}
+
 async fn refresh(
     State(node): State<Arc<Node>>,
     Json(body): Json<RefreshBody>,
 ) -> ApiResult<Json<SessionAnswer>> {
+    let limit = crate::node::REFRESH_TIMEOUT;
+    #[cfg(feature = "testing")]
+    let limit = crate::testing::refresh_limit(&node.config.public_url).unwrap_or(limit);
+    let by = tokio::time::Instant::now() + limit;
     let old_hash = b64url(&sha256(body.refresh_token.as_bytes()));
     let token = body.refresh_token.as_str();
-    // The token's session group, opened here first if this node has not yet (it
-    // just started): read from root, a session's record could be one its group
-    // has exchanged since.
-    if let Some(k) = crate::system::shard::refresh_shard(token) {
-        node.host_session_now(k).await;
-    }
-    let mut found = node.refresh_sys(token, |s| s.sessions.refresh.get(&old_hash));
+    let caught_up_by = || async {
+        let fresh = tokio::time::timeout_at(by, node.refresh_fresh(token)).await;
+        fresh.unwrap_or(false)
+    };
+    // Its session group is not open here: this node just started.
+    let closed = || {
+        crate::system::shard::refresh_shard(token).is_some_and(|k| node.hosted_session(k).is_none())
+    };
+    // From its group alone, where the token names one: root may hold an older copy.
+    let live = || {
+        if closed() {
+            return None;
+        }
+        node.refresh_sys(token, |s| s.sessions.refresh.get(&old_hash))
+    };
+    let mut found = live();
     let mut caught_up = true;
     if found.is_none() {
         // Not here yet, or exchanged or revoked already: this replica may be
@@ -1393,11 +1420,17 @@ async fn refresh(
         // (revoke the session) or an unknown one. The round returns as soon as
         // this replica has caught up, so a revoked token is refused at once
         // rather than after waiting `read_wait` for a record that will not come.
-        caught_up = node.refresh_fresh(token).await;
-        found = node.refresh_sys(token, |s| s.sessions.refresh.get(&old_hash));
+        caught_up = caught_up_by().await;
+        if closed() {
+            return Err(behind());
+        }
+        found = live();
     }
+    let mut root_fresh = true;
     if found.is_none() && crate::system::shard::refresh_shard(token).is_some() {
-        found = rehome_root_session(&node, &old_hash, body.holder_proof.as_ref()).await?;
+        (found, root_fresh) =
+            rehome_root_session(&node, &old_hash, body.holder_proof.as_ref(), caught_up, by)
+                .await?;
     }
     let Some(rec) = found else {
         // A token already exchanged, presented again: someone else holds a
@@ -1406,36 +1439,42 @@ async fn refresh(
         // could not catch up lets the system log decide rather than answer
         // "unknown" to a thief from a stale view.
         let rotated = node.refresh_sys(token, |s| s.sessions.rotated(&old_hash));
-        let known_here = rotated.is_some();
         // A token bound to a holder key ends its session only with that key's proof: a copy
         // of an old token taken off the device cannot sign its owner out. Judged here before
         // anything is written, and again at apply (`sessions::authorize_reuse`), which also
         // decides for a replica that could not catch up.
-        if let Some(rotated) = &rotated {
-            check_holder(rotated, &old_hash, body.holder_proof.as_ref())?;
+        if let Some(rotated) = rotated {
+            return Err(
+                end_reused(&node, rotated, &old_hash, body.holder_proof.as_ref(), by).await,
+            );
         }
-        if known_here || !caught_up {
+        if !caught_up {
             let revoked = node
-                .sys_write(&SystemCmd::RefreshReused {
-                    hash: old_hash,
-                    now: now_secs(),
-                    holder_proof: body.holder_proof.clone(),
-                    session: rotated.as_ref().map(|r| r.session.clone()),
-                    // This replica may not know the token's session; the token names its
-                    // shard, so the reuse still reaches the group that exchanged it.
-                    shard: crate::system::shard::refresh_shard(token),
-                })
+                .sys_write_by(
+                    &SystemCmd::RefreshReused {
+                        hash: old_hash,
+                        now: now_secs(),
+                        holder_proof: body.holder_proof.clone(),
+                        session: None,
+                        // This replica may not know the token's session; the token names its
+                        // shard, so the reuse still reaches the group that exchanged it.
+                        shard: crate::system::shard::refresh_shard(token),
+                    },
+                    by,
+                )
                 .await;
-            if known_here || revoked.is_ok() {
+            if revoked.is_ok() {
                 return Err(ApiError::unauthenticated(
                     "refresh token already used; the session is revoked",
                 ));
             }
             // Not exchanged at the leader either: it may be a token issued
             // after this replica fell behind, so do not call it unknown.
-            return Err(ApiError::unavailable(
-                "this node is behind the cluster; retry the refresh",
-            ));
+            return Err(behind());
+        }
+        // Root may hold a session this replica of it does not know yet.
+        if !root_fresh {
+            return Err(behind());
         }
         return Err(ApiError::unauthenticated("unknown refresh token"));
     };
@@ -1446,6 +1485,20 @@ async fn refresh(
         return Err(wrong_node());
     }
     check_holder(&rec, &old_hash, body.holder_proof.as_ref())?;
+    // The one time this refresh is judged at, here and in the log: a token does not expire on
+    // the way there.
+    let now = now_secs();
+    if rec.expires_at <= now {
+        // It may have been exchanged where this replica does not see it yet.
+        if !caught_up_by().await {
+            return Err(behind());
+        }
+        // Gone here, it may only have been forgotten: the group says whether it was exchanged.
+        if let Some(used) = node.refresh_sys(token, |s| s.sessions.rotated(&old_hash)) {
+            return Err(end_reused(&node, used, &old_hash, body.holder_proof.as_ref(), by).await);
+        }
+        return Err(ApiError::unauthenticated("refresh token expired"));
+    }
     // The read-index rounds this refresh needs, each made once and the two
     // together: root's for its origin, its passkey (root's) and a kept token's
     // checks; the session group's for a kept token's record.
@@ -1454,41 +1507,50 @@ async fn refresh(
         None => rec.opens.clone(),
     };
     // Giving some up is a change the log makes.
-    let keepable = opens == rec.opens && keepable(&node, &rec, now_secs());
+    let keepable = opens == rec.opens && keepable(&node, &rec, now);
     let root_round = rec.origin.is_some() || rec.passkey.is_some() || keepable;
     let group_round = keepable;
-    let (root_fresh, group_fresh) =
+    let rounds =
         futures_util::future::join(async { !root_round || node.sys_fresh().await }, async {
             !group_round || node.session_fresh(&rec.session).await
-        })
-        .await;
+        });
+    let (root_fresh, group_fresh) = tokio::time::timeout_at(by, rounds)
+        .await
+        .unwrap_or((false, false));
     // A session opened with a passkey the account no longer has is over: its
     // records are its session group's, the passkeys root's, so judged here on
     // root's directory, fresh.
-    if let Some(passkey) = &rec.passkey {
-        if node.sys(|s| s.accounts.credentials.get(passkey).as_ref() != Some(&rec.account)) {
-            return Err(ApiError::unauthenticated(
-                "the passkey this session used was removed",
-            ));
-        }
-    }
+    let passkey_gone = rec.passkey.as_ref().is_some_and(|passkey| {
+        node.sys(|s| s.accounts.credentials.get(passkey).as_ref() != Some(&rec.account))
+    });
     // Judged on the cluster's latest state: a removal made through another
     // node holds here at once.
-    if let Some(origin) = &rec.origin {
-        if !origin_holds(&node, rec.app.as_deref(), origin, &rec.registration) {
-            return Err(origin_gone());
-        }
+    let origin_removed = rec
+        .origin
+        .as_ref()
+        .is_some_and(|o| !origin_holds(&node, rec.app.as_deref(), o, &rec.registration));
+    if passkey_gone || origin_removed {
+        // Added a moment ago, it may be what this replica of root has not applied yet.
+        return Err(if !root_fresh {
+            behind()
+        } else if passkey_gone {
+            ApiError::unauthenticated("the passkey this session used was removed")
+        } else {
+            origin_gone()
+        });
     }
     if keepable && root_fresh && group_fresh {
         if let Some(kept) = kept_refresh(&node, &body.refresh_token, &old_hash, &rec)? {
             return Ok(kept);
         }
     }
+    #[cfg(feature = "testing")]
+    crate::testing::pass_refresh(&node.config.public_url).await;
     let new_refresh = super::refresh_token_for(&rec.session);
     let record = RefreshRecord {
         account: rec.account.clone(),
         session: rec.session.clone(),
-        expires_at: now_secs() + rec.ttl(),
+        expires_at: now + rec.ttl(),
         passkey: rec.passkey.clone(),
         app: rec.app.clone(),
         origin: rec.origin.clone(),
@@ -1499,7 +1561,6 @@ async fn refresh(
         opens,
     };
     let new_hash = b64url(&sha256(new_refresh.as_bytes()));
-    let now = now_secs();
     // Signed with the presented token's key: the log exchanges a token only
     // for whoever holds it, never for a node that only saw its hash.
     let signature = crate::proof::sign_refresh_use(
@@ -1513,36 +1574,85 @@ async fn refresh(
             now,
         ),
     );
-    let exchanged = node
-        .sys_write(&SystemCmd::UseRefresh {
-            old_hash: old_hash.clone(),
-            new_hash,
-            record,
-            now,
-            signature,
-        })
-        .await;
+    let exchange = SystemCmd::UseRefresh {
+        old_hash: old_hash.clone(),
+        new_hash: new_hash.clone(),
+        record,
+        now,
+        signature,
+    };
+    // Only this request made the new token: a log that holds it took this exchange, and only
+    // the answer was lost, so nobody used the old token twice.
+    let taken = |answer: Result<Value, ApiError>| match answer {
+        Err(e) if e.code == crate::system::codes::REFRESH_EXCHANGED => Ok(()),
+        answer => answer.map(drop),
+    };
+    let send = || async {
+        #[cfg(feature = "testing")]
+        crate::testing::note_exchange(&node.config.public_url);
+        taken(node.sys_write_by(&exchange, by).await)
+    };
+    let mut exchanged = send().await;
+    let (mut fresh, mut still_live) = (false, true);
+    for last_look in [false, true] {
+        let Err(e) = &exchanged else { break };
+        let undecided = e.status >= 500;
+        fresh = caught_up_by().await;
+        let made;
+        (made, still_live) = node.refresh_sys(token, |s| {
+            let tokens = &s.sessions.refresh;
+            (
+                tokens.contains_key(&new_hash),
+                tokens.contains_key(&old_hash),
+            )
+        });
+        if made {
+            exchanged = Ok(());
+        }
+        if made || fresh || !undecided || last_look || !crate::node::time_to_write(by) {
+            break;
+        }
+        // Neither the log nor this replica could tell: the log is asked once more.
+        exchanged = send().await;
+    }
     if let Err(e) = exchanged {
+        // The group held the token live and no longer does: it was used, or its session ended. Not
+        // forgotten: that takes a day past its expiry (`EXPIRED_TOKEN_KEEP_SECS`).
+        if fresh && !still_live {
+            return Err(end_reused(&node, rec, &old_hash, body.holder_proof.as_ref(), by).await);
+        }
+        // Not decided: the token may still be live, so the client tries again.
+        if e.status >= 500 {
+            return Err(e);
+        }
+        if fresh {
+            return Err(ApiError::unauthenticated(&e.message));
+        }
         // This replica still saw the token as live, but the log had exchanged
         // it already: a copy, decided by the log itself (`RefreshReused` is
         // refused at apply for a token never exchanged).
+        node.note_session_moved(&rec.session, by).await?;
         let revoked = node
-            .sys_write(&SystemCmd::RefreshReused {
-                hash: old_hash,
-                now: now_secs(),
-                // Checked against this token's live record above (`check_holder`); the log
-                // judges it again against the exchanged one.
-                holder_proof: body.holder_proof.clone(),
-                session: Some(rec.session.clone()),
-                shard: None,
-            })
+            .sys_write_by(
+                &SystemCmd::RefreshReused {
+                    hash: old_hash,
+                    now: now_secs(),
+                    // Checked against this token's live record above (`check_holder`); the log
+                    // judges it again against the exchanged one.
+                    holder_proof: body.holder_proof.clone(),
+                    session: Some(rec.session.clone()),
+                    shard: None,
+                },
+                by,
+            )
             .await;
-        if revoked.is_ok() {
-            return Err(ApiError::unauthenticated(
-                "refresh token already used; the session is revoked",
-            ));
-        }
-        return Err(ApiError::unauthenticated(&e.message));
+        return Err(match revoked {
+            Ok(_) => {
+                ApiError::unauthenticated("refresh token already used; the session is revoked")
+            }
+            Err(undecided) if undecided.status >= 500 => undecided,
+            Err(_) => ApiError::unauthenticated(&e.message),
+        });
     }
     let expires_at = now_secs() + SESSION_TTL;
     let token = session_token(
@@ -1581,9 +1691,6 @@ pub(crate) async fn opener_session(
     holder_proof: Option<&crate::types::HolderProof>,
 ) -> Result<RefreshRecord, ApiError> {
     let from = b64url(&sha256(token.as_bytes()));
-    if let Some(k) = crate::system::shard::refresh_shard(token) {
-        node.host_session_now(k).await;
-    }
     // Fresh first: a sign-out or an exchange made through another node a moment ago holds here.
     let (group, root) =
         futures_util::future::join(node.refresh_fresh(token), node.sys_fresh()).await;
@@ -1706,61 +1813,86 @@ pub(crate) async fn open_app_session(
     serde_json::to_value(answer).map_err(|e| ApiError::internal(&e.to_string()))
 }
 
-/// A session root holds but its session group does not: one a cluster founded
-/// again from its backups folded into root's state (`system::fold_sessions`).
-/// It moves into its group (`PutSession`) and is exchanged there as any other.
-/// `None` when root does not hold it either; refused when root holds it
-/// revoked. A token root holds as already exchanged is a reused copy: it goes
-/// into the group as exchanged and its reuse is logged there (`RefreshReused`),
-/// which ends its session, as it would have before the backup.
+/// Ends the session of exchanged token `old`, presented again, and answers the refusal. By the
+/// session's name: its group keeps only so many exchanged tokens, and may forget this one first.
+async fn end_reused(
+    node: &Node,
+    old: RefreshRecord,
+    hash: &str,
+    holder_proof: Option<&crate::types::HolderProof>,
+    by: tokio::time::Instant,
+) -> ApiError {
+    let ended = async {
+        check_holder(&old, hash, holder_proof)?;
+        node.note_session_moved(&old.session, by).await?;
+        let end = SystemCmd::RevokeSession {
+            session: old.session,
+            actor: old.account,
+            now: now_secs(),
+        };
+        node.sys_write_by(&end, by).await
+    };
+    match ended.await {
+        Ok(_) => ApiError::unauthenticated("refresh token already used; the session is revoked"),
+        Err(e) => e,
+    }
+}
+
+/// Moves a session only root holds, after a founding from backups, into its group; `None` when
+/// there is none to move (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+/// With it, whether this node's replica of root had caught up.
 async fn rehome_root_session(
     node: &Node,
     hash: &str,
     holder_proof: Option<&crate::types::HolderProof>,
-) -> Result<Option<crate::types::RefreshRecord>, ApiError> {
-    let _caught_up = node.sys_fresh_with(std::time::Duration::ZERO).await;
-    let (live, rotated) = node.sys(|s| (s.sessions.refresh.get(hash), s.sessions.rotated(hash)));
-    if let Some(old) = rotated {
-        check_holder(&old, hash, holder_proof)?;
-        let session = old.session.clone();
-        let _put = node
-            .sys_write(&SystemCmd::PutSession {
-                hash: hash.to_owned(),
-                record: old,
-                exchanged: true,
-            })
-            .await?;
-        let _revoked = node
-            .sys_write(&SystemCmd::RefreshReused {
-                hash: hash.to_owned(),
-                now: now_secs(),
-                holder_proof: holder_proof.cloned(),
-                session: Some(session),
-                shard: None,
-            })
-            .await?;
-        return Err(ApiError::unauthenticated(
-            "refresh token already used; the session is revoked",
-        ));
+    group_fresh: bool,
+    by: tokio::time::Instant,
+) -> Result<(Option<RefreshRecord>, bool), ApiError> {
+    let round = node.sys_fresh_with(std::time::Duration::ZERO);
+    let root_fresh = tokio::time::timeout_at(by, round)
+        .await
+        .is_ok_and(|(_index, fresh)| fresh);
+    let (live, rotated) = node.sys(|s| {
+        // With the token of every app the session opened.
+        let live = s.sessions.refresh.get(hash);
+        let live = live.map(|rec| (s.sessions.live_of(&rec.session), rec));
+        (live, s.sessions.rotated(hash))
+    });
+    // Its end may be what this replica has not applied yet.
+    if (live.is_some() || rotated.is_some()) && !(root_fresh && group_fresh) {
+        return Err(behind());
     }
-    let Some(rec) = live else {
-        return Ok(None);
+    if let Some(old) = rotated {
+        return Err(end_reused(node, old, hash, holder_proof, by).await);
+    }
+    let Some((tokens, rec)) = live else {
+        return Ok((None, root_fresh));
     };
     if node.sys(|s| s.sessions.is_revoked(&rec.session)) {
         return Err(ApiError::unauthenticated("session revoked"));
     }
-    let _put = node
-        .sys_write(&SystemCmd::PutSession {
-            hash: hash.to_owned(),
-            record: rec.clone(),
-            exchanged: false,
+    let in_group = || {
+        node.session_sys(&rec.session, |s| {
+            (s.sessions.refresh.get(hash), s.sessions.holds(&rec.session))
         })
+    };
+    let (here, held) = in_group();
+    if held {
+        return Ok((here, root_fresh));
+    }
+    let session = rec.session.clone();
+    let out = node
+        .sys_write_by(&SystemCmd::MoveSession { session, tokens }, by)
         .await?;
-    let token_shard = crate::system::shard::session_shard(&rec.session);
-    let found = node
-        .hosted_session(token_shard)
-        .and_then(|g| g.read_local(|m, _| m.state.sessions.refresh.get(hash)));
-    Ok(found.or(Some(rec)))
+    if out["moved"] == json!(true) {
+        return Ok((Some(rec), root_fresh));
+    }
+    // Another refresh moved it, or it ended: what the group says, once this replica has it.
+    let caught_up = tokio::time::timeout_at(by, node.session_fresh(&rec.session)).await;
+    if !caught_up.unwrap_or(false) {
+        return Err(behind());
+    }
+    Ok((in_group().0, root_fresh))
 }
 
 /// Whether `rec`'s token is young enough to be kept rather than exchanged
@@ -1836,13 +1968,21 @@ fn kept_refresh(
 async fn logout(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
     let p = person(&node, &headers).await?;
     let session = p.session.map(|s| s.session).unwrap_or_default();
-    let _ok = node
-        .sys_write(&SystemCmd::RevokeSession {
-            session,
-            actor: p.caller.account().unwrap_or_default().to_owned(),
-            now: now_secs(),
-        })
-        .await?;
+    let actor = p.caller.account().unwrap_or_default().to_owned();
+    end_session(&node, session, actor, now_secs()).await
+}
+
+/// Ends `actor`'s session, and has its group remember it ([`Node::note_session_moved`]), both
+/// within one write's time.
+async fn end_session(node: &Node, session: String, actor: String, now: u64) -> ApiResult {
+    let by = crate::node::system_write_deadline();
+    node.note_session_moved(&session, by).await?;
+    let end = SystemCmd::RevokeSession {
+        session,
+        actor,
+        now,
+    };
+    let _ok = node.sys_write_by(&end, by).await?;
     Ok(Json(json!({})))
 }
 
@@ -1941,6 +2081,8 @@ async fn sessions_list(
     // With sessions sharded, an account's sessions spread over every session
     // group: listed from each, root's (unsharded) ones too.
     let mut sessions = node.sys(|s| account_sessions(s, &account, current.as_deref(), now));
+    // Root's copy of a session that moved into its group says nothing of it any more.
+    sessions.retain(|v| !node.session_moved(&v.session));
     for g in node.hosted_sessions() {
         sessions.extend(
             g.read_local(|m, _| account_sessions(&m.state, &account, current.as_deref(), now)),
@@ -1977,26 +2119,29 @@ async fn session_revoke(
         return Err(ApiError::not_found("no such session"));
     }
     // A session opened through another node a moment ago is the caller's too.
-    let _caught_up = node.session_fresh(&session).await;
+    let group_fresh = node.session_fresh(&session).await;
     let now = now_secs();
-    let theirs = node.session_sys(&session, |s| {
+    // Its note alone counts too: an end the log did not take left it, and is asked for again.
+    let live = |s: &SystemState| {
+        let mut held = s.sessions.tokens_of(&session);
+        held.extend(s.sessions.exchanged_of(&session));
         !s.sessions.is_revoked(&session)
-            && s.sessions
-                .refresh
-                .values()
-                .any(|r| r.session == session && r.account == account && r.expires_at > now)
-    });
-    if !theirs {
-        return Err(ApiError::not_found("no such session"));
+            && (held.iter()).any(|r| r.account == account && r.expires_at > now)
+    };
+    // Root's until its first refresh moves it, on a cluster founded again from its backups.
+    let held =
+        || node.session_sys(&session, live) || (!node.session_moved(&session) && node.sys(live));
+    if !held() {
+        let fresh = group_fresh && node.sys_fresh().await;
+        if !held() {
+            return Err(if fresh {
+                ApiError::not_found("no such session")
+            } else {
+                behind()
+            });
+        }
     }
-    let _ok = node
-        .sys_write(&SystemCmd::RevokeSession {
-            session,
-            actor: account,
-            now,
-        })
-        .await?;
-    Ok(Json(json!({})))
+    end_session(&node, session, account, now).await
 }
 
 /// `GET /auth/activity`: what the caller's passkeys did, newest first
@@ -2204,17 +2349,28 @@ struct UpgradesBody {
 
 /// The scope an upgrade key asked for `body` gets, its proof key left for
 /// the key it is made with: the app (by id or context id), its package by
-/// default, and that package's pinned signer as the log holds it now.
+/// default, and that package's pinned signer as the log holds it now. Every refusal reads as a
+/// missing app to an account that does not reach it.
 async fn upgrade_scope(
     node: &Node,
     account: &str,
     body: &UpgradesBody,
 ) -> Result<crate::types::UpgradeScope, ApiError> {
     let app = node.app(&node.canonical_app_id(&body.app)).await?;
+    let scope = scope_of(node, account, body, &app).await;
+    scope.map_err(|e| super::apps::hidden_from(node, &app, Some(account), e))
+}
+
+async fn scope_of(
+    node: &Node,
+    account: &str,
+    body: &UpgradesBody,
+    app: &crate::types::AppRecord,
+) -> Result<crate::types::UpgradeScope, ApiError> {
     let package = body
         .package
         .clone()
-        .or_else(|| node.release_of_app(&app).map(|r| r.at.package))
+        .or_else(|| node.release_of_app(app).map(|r| r.at.package))
         .ok_or_else(|| {
             ApiError::bad_request(
                 "NOT_A_PACKAGE",
@@ -2228,13 +2384,14 @@ async fn upgrade_scope(
                 .map(|p| p.signer_id.clone())
         })
         .ok_or_else(|| ApiError::not_found("no such package"))?;
-    if !node.sys(|s| s.may_upgrade(&app, account)) {
+    let standing = node.standing(&app.org, &[account]).await?;
+    if !node.sys(|s| s.approves_upgrades_at(standing.as_deref(), account)) {
         return Err(ApiError::forbidden(
             "an upgrade key is made by an owner or admin of the app's organization, who approve its upgrades",
         ));
     }
     Ok(crate::types::UpgradeScope {
-        app: app.app_id,
+        app: app.app_id.clone(),
         package,
         signer,
         proof_key: String::new(),
@@ -2286,7 +2443,7 @@ async fn follow_ups(
         }
         let app = node.app(&app_id).await?;
         let p = gate(node, headers, &app, &f.method, true).await?;
-        if read_only_in(node, &app, p.caller.account(), p.sys_index).await {
+        if read_only_in(node, &app, p.caller.account()) {
             return Err(ApiError::forbidden("read-only in this team"));
         }
         crate::types::require_app_component(&app)?;
@@ -2634,7 +2791,11 @@ async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyB
     // An upgrade key is made, and used, only by an owner or admin of the app's
     // organization, judged again where it applies.
     let upgrades = match &body.upgrades {
-        Some(u) => Some(upgrade_scope(&node, &account, u).await?),
+        Some(u) => {
+            // Before the app is looked at: behind, this node says so of any.
+            crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+            Some(upgrade_scope(&node, &account, u).await?)
+        }
         None => None,
     };
     let with_key = |key: &str| {
@@ -2812,11 +2973,20 @@ async fn alias_set(
     let p = signed_in(&node, &headers).await?;
     p.settings_write()?;
     let account = p.account()?;
+    // Before the app is looked at: behind, this node says so of any.
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app = node.canonical_app_id(&body.app);
     let rec = node.app(&app).await?;
     p.within(&node, &rec)?;
-    if !reaches(&node, &rec, Some(&account)) {
-        return Err(ApiError::not_found("no such app"));
+    // An alias opens nothing, so this copy may allow it; it refuses only as of now, as the
+    // access may be a moment old.
+    if !reaches(&node, &rec, Some(&account), None) {
+        let now = node.app_now(&app, &[&account]).await;
+        let (now, org) =
+            now.map_err(|e| super::apps::hidden_from(&node, &rec, Some(&account), e))?;
+        if !node.sys(|s| s.may_reach(&now, Some(&account), org.as_deref())) {
+            return Err(ApiError::not_found("no such app"));
+        }
     }
     let _ok = node
         .sys_write(&SystemCmd::SetAlias {

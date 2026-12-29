@@ -971,6 +971,8 @@ async fn a_deployments_gate_admits_a_sign_up_before_its_passkey() {
         .await
         .unwrap();
 
+    // The page is served by another node than the one that took the write.
+    assert!(c.nodes[1].as_ref().unwrap().node.sys_fresh().await);
     // No gate yet: a sign-up through the deployment begins at once.
     let keys = HandoffKeys::new();
     let made = request(&c, &keys, &back, "signUp", json!({ "deployment": d }))
@@ -1006,6 +1008,7 @@ async fn a_deployments_gate_admits_a_sign_up_before_its_passkey() {
         .unwrap_err();
     assert!(bad.to_string().starts_with("400"), "{bad}");
 
+    assert!(c.nodes[1].as_ref().unwrap().node.sys_fresh().await);
     let keys = HandoffKeys::new();
     let made = request(&c, &keys, &back, "signUp", json!({ "deployment": d }))
         .await
@@ -1284,6 +1287,43 @@ async fn the_account_screens_change_what_is_the_persons_with_a_passkey() {
     assert_eq!(code, 401);
 }
 
+/// A node behind the system log answers `503` for a package or a page it does not know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_behind_the_system_log_calls_no_page_unknown() {
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (c, alice, mut alice_pk, _origin, back) = publish(c).await;
+    let alice_id = account_of(&alice).await;
+    let keys = HandoffKeys::new();
+    let _known = request(&c, &keys, &back, "signUp", json!({}))
+        .await
+        .unwrap();
+    let node = &c.nodes[1].as_ref().unwrap().node;
+    let root = calimero_node::node::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(&node.config.data_dir, root);
+    let _unseen = alice
+        .deployments()
+        .create(
+            "unseen",
+            typed(json!({ "account": alice_id })),
+            Some(&mut alice_pk),
+        )
+        .await
+        .unwrap();
+    let package = json!({ "package": "com.test.unknown" });
+    let (package, page) = tokio::join!(
+        request(&c, &keys, &back, "signUp", package),
+        request(&c, &keys, "https://nowhere.example/", "signUp", json!({})),
+    );
+    calimero_log::testing::release_apply(&node.config.data_dir, root);
+    for (what, answered) in [("package", package), ("page", page)] {
+        let e = answered.unwrap_err();
+        assert!(
+            matches!(e, calimero_client::Error::Api { status: 503, .. }),
+            "{what}: {e}"
+        );
+    }
+}
+
 /// Release `1.0.0` of `package`, signed with the key `seed`, into the operator's catalog.
 async fn publish_as(c: &Cluster, package: &str, seed: u8) {
     let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
@@ -1309,11 +1349,27 @@ async fn open(
     token: &str,
     proof: Option<&HandoffKeys>,
 ) -> Result<Value, (String, String)> {
+    let id = sign_in_requested(c, package, keys).await;
+    open_requested(c, at, id, token, proof).await
+}
+
+/// A new sign-in request of `package`'s page (node 1's): its id.
+async fn sign_in_requested(c: &Cluster, package: &str, keys: &HandoffKeys) -> String {
     let back = page_of(c, package);
     let made = request(c, keys, &back, "signIn", json!({ "package": package }))
         .await
         .unwrap();
-    let id = made["requestId"].as_str().unwrap().to_owned();
+    made["requestId"].as_str().unwrap().to_owned()
+}
+
+/// [`open`] of the request `id`.
+async fn open_requested(
+    c: &Cluster,
+    at: usize,
+    id: String,
+    token: &str,
+    proof: Option<&HandoffKeys>,
+) -> Result<Value, (String, String)> {
     let mut body = json!({ "refreshToken": token });
     if let Some(keys) = proof {
         body["holderProof"] = keys.proof(token);
@@ -1458,6 +1514,93 @@ async fn one_approval_opens_the_publishers_other_apps() {
     .await
     .unwrap_err();
     assert!(e.to_string().starts_with("401"), "{e}");
+}
+
+/// A cluster on the production exchange age, the publisher's sister app beside `PACKAGE`, and a
+/// session signed up there whose passkey approved opening the sister: its token and keys.
+async fn opener_of_a_sister(sister: &str) -> (Cluster, String, HandoffKeys) {
+    let c = Cluster::start_with(3, |config| {
+        config.apps_domain = Some("localhost".into());
+        config.refresh_rotate_after = calimero_node::api::REFRESH_ROTATE_AFTER;
+    })
+    .await;
+    let (c, _alice, _alice_pk, _app_origin, back) = publish(c).await;
+    publish_as(&c, sister, 41).await;
+    let mut keys = HandoffKeys::new();
+    let extra = json!({ "name": "carol", "opens": [sister] });
+    let made = request(&c, &keys, &back, "signUp", extra).await.unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let mut pk = SoftAuthenticator::new("localhost", &origin(&url));
+    let (code, done) = sign_up_on_page(&Page::new(&url), &mut pk).await;
+    assert_eq!(code, 200, "{done}");
+    let session = session_of(&keys.open(done["redirect"].as_str().unwrap()).unwrap());
+    (c, session.refresh_token, keys)
+}
+
+/// Turning the opening off holds at once, for a token too young to be exchanged otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_session_gives_up_the_apps_it_opens_with_a_young_token() {
+    const SISTER: &str = "com.example.sister";
+    let (c, token, keys) = opener_of_a_sister(SISTER).await;
+    let app = HandoffKeys::new();
+    let _opened = open(&c, 0, SISTER, &app, &token, Some(&keys))
+        .await
+        .unwrap();
+    let off = json!({ "refreshToken": token, "holderProof": keys.proof(&token), "opens": [] });
+    let next = post(&c.client(2), "auth/refresh", off).await.unwrap();
+    let next = next["refreshToken"].as_str().unwrap();
+    let (e, _) = open(&c, 1, SISTER, &app, next, Some(&keys))
+        .await
+        .unwrap_err();
+    assert!(e.starts_with("403 APP_NOT_APPROVED"), "{e}");
+}
+
+/// A node that has not caught up with root (the account's passkeys) or with the session's group
+/// opens nothing, and calls no token unknown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_behind_opens_no_other_app() {
+    use calimero_node::system::shard::{refresh_shard, session_group};
+
+    const SISTER: &str = "com.example.sister";
+    let (c, token, keys) = opener_of_a_sister(SISTER).await;
+    let app = HandoffKeys::new();
+    let nodes: Vec<_> = c.nodes.iter().flatten().map(|r| r.node.clone()).collect();
+    let k = refresh_shard(&token).unwrap();
+    let root = calimero_node::node::SYSTEM_GROUP;
+    for held in [root, session_group(k)] {
+        // A follower, so the group goes on, and not the node the entry is written through.
+        let leads = |i: usize| {
+            if held == root {
+                nodes[i].system.status().is_leader
+            } else {
+                nodes[i].session_status(k).unwrap().is_leader
+            }
+        };
+        let at = if leads(1) { 2 } else { 1 };
+        let id = sign_in_requested(&c, SISTER, &app).await;
+        let dir = &nodes[at].config.data_dir;
+        calimero_log::testing::hold_apply(dir, held);
+        // An entry the node is behind by.
+        if held == root {
+            publish_as(&c, "com.example.unseen", 41).await;
+        } else {
+            let hash = calimero_identity::b64url(&calimero_identity::sha256(token.as_bytes()));
+            let record = nodes[0]
+                .refresh_sys(&token, |s| s.sessions.refresh.get(&hash))
+                .unwrap();
+            let put = SystemCmd::PutSession {
+                hash: "unseen".into(),
+                record,
+                exchanged: false,
+            };
+            let _put = nodes[0].sys_write(&put).await.unwrap();
+        }
+        let behind = open_requested(&c, at, id, &token, Some(&keys)).await;
+        calimero_log::testing::release_apply(dir, held);
+        let (e, _) = behind.unwrap_err();
+        assert!(e.starts_with("503"), "group {held}: {e}");
+        assert!(e.contains("open the app again"), "group {held}: {e}");
+    }
 }
 
 /// A passkey removed from the account opens no app any more: its removal ends the sessions it

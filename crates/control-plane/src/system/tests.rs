@@ -27,10 +27,11 @@ use super::{
     ONLY_ADMINS_MOVE_IN, ONLY_ADMINS_RENAME, ONLY_MANAGERS_MOVE, OPERATOR, OUTSIDE_DEPLOYMENT,
     OUTSIDE_LINEAGE, OWNER_ONLY_RECOVERY, PUBLIC_LINKS_OFF, PUBLIC_LINK_GONE, QUOTA_PREFIX,
     RECOVERY_KEY_REQUIRED, RECOVERY_NOT_READY, RECOVERY_PENDING, RESTORE_POINT_REQUIRED,
-    RUN_MOVED_APP, RUN_OLDER_RELEASE, SECOND_APPROVAL_REQUIRED, SHIPS_IN_OTHER_PACKAGE,
+    RUN_MOVED_APP, RUN_OLDER_RELEASE, RUN_UNDONE, SECOND_APPROVAL_REQUIRED, SHIPS_IN_OTHER_PACKAGE,
     TEAM_NOT_SEEN, TRANSFER_LAPSED, TRANSFER_PENDING, TRANSFER_STALE, TRANSFER_TTL_SECS,
     UNDECLARED_SECRET, UNDO_NOT_AS_NAMED, UNDO_RELEASE_GONE, UNDO_STALE, UNDO_WINDOW_PASSED,
-    UNIT_MEMBER, UNKNOWN_CAPABILITIES, UNKNOWN_RECOVERY_CODE, UPGRADE_CLASS_MISMATCH,
+    UNIT_MEMBER, UNKNOWN_CAPABILITIES, UNKNOWN_RECOVERY_CODE, UPGRADED_GROUP_GONE,
+    UPGRADE_CLASS_MISMATCH,
 };
 use crate::types::{Access, AppRecord, Audience, RefreshRecord, Team, TeamJoin};
 
@@ -41,6 +42,7 @@ mod approvals;
 mod apps;
 mod compute;
 mod deployments;
+mod differences;
 mod fleet;
 mod joint;
 mod orgs;
@@ -458,6 +460,7 @@ fn move_app(app: &str, to: &str, actor: &str, bring: bool, consent: Value) -> Sy
         source: None,
         accounts: Vec::new(),
         payer: None,
+        waits: false,
     }
 }
 
@@ -530,6 +533,7 @@ fn bind_on(
         },
         actor: actor.into(),
         consent: serde_json::Value::Null,
+        standing: None,
     }
 }
 
@@ -619,6 +623,7 @@ fn upgrade_to(app: &str, actor: &str, bundle: &str, release: Option<(&str, &str)
         class: None,
         auto: false,
         restore_point: None,
+        group: None,
     }
 }
 
@@ -756,6 +761,8 @@ fn lineage_fixture_as(passkey: Option<&mut Soft>) -> SystemMachine {
 
 fn undo(app: &str) -> SystemCmd {
     SystemCmd::UndoUpgrade {
+        left: std::collections::BTreeMap::new(),
+        use_backup_secrets: false,
         app_id: app.into(),
         apps: serde_json::from_value(json!({ app: [] })).unwrap(),
         actor: "alice".into(),

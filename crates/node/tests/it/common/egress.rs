@@ -7,9 +7,12 @@ use std::time::Duration;
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
-use calimero_node::system::cluster_version::{check, Feature};
+use calimero_node::system::cluster_version::{check, FEATURES};
+use calimero_node::{Node, Running};
 use reqwest::Method;
 use serde_json::{json, Value};
+
+use crate::harness::poll::{eventually, until, EVENTUALLY};
 
 use super::{self as common, code, sha256_hex, signed_up, typed, wire, Cluster};
 
@@ -56,6 +59,26 @@ pub async fn applied_everywhere(c: &Cluster, app: &str, index: u64) {
     panic!("not every replica applied entry {index}");
 }
 
+/// [`common::ops_signed`] for a restore sent right after an undo, sent again while the node that
+/// filled the group still holds the app: it lets go a moment after the undo answers.
+#[allow(
+    clippy::result_large_err,
+    reason = "the client's own error type, as its `post` returns it"
+)]
+pub async fn restore_undone(
+    ops: &Client,
+    path: &str,
+    body: Value,
+) -> Result<Value, calimero_client::Error> {
+    eventually(EVENTUALLY, "the undo let go of the app", || async {
+        match common::ops_signed(ops, path, body.clone()).await {
+            Err(e) if e.code() == Some("MOVE_IN_PROGRESS") => Err(e),
+            answer => Ok(answer),
+        }
+    })
+    .await
+}
+
 /// Makes `who` a member of `org` at `role`, invited by `alice`.
 pub async fn join(alice: &Client, pk: &mut SoftAuthenticator, org: &str, role: &str, who: &Client) {
     let token = alice
@@ -84,38 +107,230 @@ pub async fn post(
 
 /// Whether the cluster version node `i` logged brings the features of this release.
 pub fn logged_on(c: &Cluster, i: usize) -> bool {
-    let logged = c.nodes[i]
-        .as_ref()
-        .unwrap()
-        .node
-        .sys(|s| s.cluster_version.clone());
-    check(
-        logged.as_deref(),
-        &[
-            Feature::CallEgressRows,
-            Feature::PageKeyRetention,
-            Feature::DeclaredXcalls,
-        ],
-    )
-    .is_ok()
+    logged(c.nodes[i].as_ref().unwrap())
+}
+
+fn logged(n: &Running) -> bool {
+    let logged = n.node.sys(|s| s.cluster_version.clone());
+    check(logged.as_deref(), FEATURES).is_ok()
 }
 
 /// Has the cluster version logged on every node, as the system leader's background pass does
 /// within seconds, so a test does not race it. Every node advertises this build's version.
 pub async fn activate(c: &Cluster) {
-    for url in &c.urls {
+    activate_nodes(&c.urls, &c.nodes).await;
+}
+
+/// [`activate`] for the nodes of another harness.
+pub async fn activate_nodes(urls: &[String], nodes: &[Option<Running>]) {
+    for url in urls {
         calimero_node::testing::advertise_cluster_version(url, None);
     }
     for _ in 0..200 {
-        for n in c.nodes.iter().flatten() {
+        for n in nodes.iter().flatten() {
             let _pass = n.node.raise_cluster_version_once().await;
         }
-        if (0..c.nodes.len()).all(|i| logged_on(c, i)) {
+        if nodes.iter().all(|n| logged(n.as_ref().unwrap())) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("the cluster version was not logged");
+}
+
+/// Has the cluster log the version its nodes advertise.
+async fn raise(c: &Cluster) {
+    let versions = c
+        .configs
+        .iter()
+        .map(|cfg| calimero_node::testing::advertised_cluster_version(&cfg.public_url));
+    let Some(version) = versions.flatten().min() else {
+        return;
+    };
+    let nodes = || c.nodes.iter().flatten();
+    for _ in 0..200 {
+        for n in nodes() {
+            let _pass = n.node.raise_cluster_version_once().await;
+        }
+        if nodes().all(|n| {
+            let logged = n.node.sys(|s| s.cluster_version.clone());
+            logged.as_deref() == Some(version.as_str())
+        }) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("cluster version {version} was not logged");
+}
+
+/// Raises a cluster held at an older version ([`calimero_node::testing::advertise_cluster_version`])
+/// to this build's, on every node but the `behind` whose root a test holds.
+pub async fn raise_to_this_build(nodes: &[Arc<Node>], behind: usize) {
+    let to = calimero_node::system::cluster_version::supported();
+    for n in nodes {
+        calimero_node::testing::advertise_cluster_version(&n.config.public_url, None);
+    }
+    for _ in 0..200 {
+        for n in nodes {
+            let pass = n.raise_cluster_version_once();
+            let _pass = tokio::time::timeout(Duration::from_secs(1), pass).await;
+        }
+        let at = |n: &&Arc<Node>| n.sys(|s| s.cluster_version.as_deref() == Some(to));
+        if nodes.iter().filter(at).count() + behind >= nodes.len() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("cluster version {to} was not logged");
+}
+
+/// Raises the cluster of `nodes`, which moves an app the way of 1.0.13, between the two writes of the
+/// move held at step 1.
+pub async fn raise_between_the_writes(nodes: &[Arc<Node>]) {
+    use calimero_node::testing::{hold_org_moves, parked_org_moves};
+    let at = |n: &Arc<Node>| parked_org_moves(&n.config.data_dir, 1) == 1;
+    until(EVENTUALLY, "the target has the app", || {
+        nodes.iter().any(at)
+    })
+    .await;
+    raise_to_this_build(nodes, 0).await;
+    for n in nodes {
+        hold_org_moves(&n.config.data_dir, 1, false);
+    }
+}
+
+/// The nodes of `c` that run.
+pub fn nodes_of(c: &Cluster) -> Vec<Arc<Node>> {
+    let nodes = c.nodes.iter().flatten();
+    nodes.map(|n| Arc::clone(&n.node)).collect()
+}
+
+/// Has a node advertise the last cluster version where a moved app is in its target at once, and
+/// move apps as a node of an earlier release does: root may name the source still.
+pub fn lands_before_root_knows(cfg: &mut calimero_node::Config) {
+    calimero_node::testing::move_at_once(&cfg.data_dir);
+    calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.13"));
+}
+
+/// Where an app is while root's mirror still names the organization it left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lag {
+    /// In its target: moved below 1.0.14, and the cluster raised to this build's version since.
+    Landed,
+    /// Let go by its source and not landed: where every move is for a moment.
+    LetGo,
+}
+
+/// A move whose reports to root are held ([`Lag::reach`]).
+pub struct LaggingMove {
+    nodes: Vec<Arc<Node>>,
+    moving: Option<tokio::task::JoinHandle<Result<(), calimero_client::Error>>>,
+}
+
+impl Lag {
+    /// Has the nodes start at the version that moves an app this way.
+    pub fn configure(self, cfg: &mut calimero_node::Config) {
+        if self == Self::Landed {
+            lands_before_root_knows(cfg);
+        }
+    }
+
+    /// Whether `status` tells whoever had the app that it is not theirs, or not to be judged yet.
+    pub fn unserved(self, status: u16) -> bool {
+        status == 404 || (self == Self::LetGo && status == 503)
+    }
+
+    /// Moves `app` to `to` as `by` does, up to where this is so. A test may hold the root of
+    /// `behind` nodes.
+    pub async fn reach(
+        self,
+        nodes: Vec<Arc<Node>>,
+        by: Client,
+        mut pk: SoftAuthenticator,
+        (app, to): (&str, &str),
+        behind: usize,
+    ) -> LaggingMove {
+        use calimero_node::testing::{hold_org_moves, parked_org_moves};
+        let hold =
+            |step, on| (nodes.iter()).for_each(|n| hold_org_moves(&n.config.data_dir, step, on));
+        let parked = async |step| {
+            let at = |n: &Arc<Node>| parked_org_moves(&n.config.data_dir, step) == 1;
+            until(EVENTUALLY, "the move is held", || nodes.iter().any(at)).await;
+        };
+        let lands = self == Self::Landed;
+        hold_reports(&nodes, lands);
+        for step in [1, 2] {
+            hold(step, !lands);
+        }
+        let (app, to) = (app.to_owned(), to.to_owned());
+        let moving = tokio::spawn(async move {
+            let moved = by
+                .apps()
+                .app_move(&app, &to, Some(false), Some(&mut pk))
+                .await;
+            moved.map(|_| ())
+        });
+        let moving = if lands {
+            moving.await.unwrap().unwrap();
+            raise_to_this_build(&nodes, behind).await;
+            None
+        } else {
+            // The source lets go only once root names the move.
+            parked(1).await;
+            hold_reports(&nodes, true);
+            hold(1, false);
+            parked(2).await;
+            Some(moving)
+        };
+        LaggingMove { nodes, moving }
+    }
+}
+
+impl LaggingMove {
+    /// Root learns of the move, and it ends.
+    pub async fn ends(self) {
+        hold_reports(&self.nodes, false);
+        for n in &self.nodes {
+            calimero_node::testing::hold_org_moves(&n.config.data_dir, 2, false);
+        }
+        if let Some(moving) = self.moving {
+            moving.await.unwrap().unwrap();
+        }
+    }
+}
+
+fn hold_reports(nodes: &[Arc<Node>], hold: bool) {
+    for n in nodes {
+        calimero_node::testing::hold_mirror(&n.config.public_url, hold);
+    }
+}
+
+/// Alice's move of the app to `to`, up to where `lag` says.
+pub async fn lagging(w: &mut World, to: &str, lag: Lag) -> LaggingMove {
+    lagging_behind(w, to, lag, 0).await
+}
+
+/// [`lagging`] where the test holds the root of `behind` nodes.
+pub async fn lagging_behind(w: &mut World, to: &str, lag: Lag, behind: usize) -> LaggingMove {
+    let by = w.c.client(0);
+    by.use_session(w.alice.session().await.unwrap()).await;
+    let pk = w.alice_pk.split();
+    lag.reach(nodes_of(&w.c), by, pk, (&w.app, to), behind)
+        .await
+}
+
+/// Moves the app to `to` as far as `lag` says, as `by` asks once signed in with `pk`.
+pub async fn moves(
+    nodes: &[Option<calimero_node::Running>],
+    by: Client,
+    pk: &mut SoftAuthenticator,
+    (app, to): (&str, &str),
+    lag: Lag,
+) -> LaggingMove {
+    let _s = by.sign_in(pk).await.unwrap();
+    let nodes = nodes.iter().flatten().map(|n| Arc::clone(&n.node));
+    let pk = pk.split();
+    (lag.reach(nodes.collect(), by, pk, (app, to), 0)).await
 }
 
 /// An app of alice's organization anyone signed in reaches, from a release that declares
@@ -129,7 +344,7 @@ pub async fn open_with(declared: bool, configure: impl Fn(&mut calimero_node::Co
     open_in(Cluster::start_with(3, configure).await, declared).await
 }
 
-/// [`open`] on cluster `c`, which has at least three nodes.
+/// [`open`] on cluster `c`; on one of fewer than three nodes some of the accounts share a node.
 pub async fn open_in(c: Cluster, declared: bool) -> World {
     let mut w = open_inside_in(c, declared).await;
     w.outside_grants();
@@ -153,15 +368,17 @@ async fn open_inside_in(c: Cluster, declared: bool) -> World {
     let held = |cfg: &calimero_node::Config| {
         calimero_node::testing::advertised_cluster_version(&cfg.public_url).is_some()
     };
-    if !c.configs.iter().any(held) {
+    if c.configs.iter().any(held) {
+        raise(&c).await;
+    } else {
         activate(&c).await;
     }
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
-    let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
-    let (carol0, mut carol_pk) = signed_up(&c, 2, "carol").await;
+    let (bob, mut bob_pk) = signed_up(&c, 1 % c.nodes.len(), "bob").await;
+    let (carol0, mut carol_pk) = signed_up(&c, 2 % c.nodes.len(), "carol").await;
     let mut carol = vec![];
     for i in 0..2 {
-        let client = c.client(i);
+        let client = c.client(i % c.nodes.len());
         let _s = client.sign_in(&mut carol_pk).await;
         carol.push(client);
     }

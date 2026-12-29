@@ -131,10 +131,3 @@ filter = """binary_id(calimero-sdk::compile_fail) & (
     test(=refused_declarations)
 )"""
 slow-timeout = { period = "15s", terminate-after = 13 }
-
-[[profile.ci.overrides]]
-# slowest 25 s
-filter = """binary_id(meroctl::cli) & (
-    test(=every_command_group_works_against_a_cluster)
-)"""
-slow-timeout = { period = "15s", terminate-after = 3 }

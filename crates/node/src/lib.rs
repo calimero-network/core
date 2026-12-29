@@ -15,6 +15,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Body;
+use axum::extract::State;
+use axum::response::Response;
+use futures_util::StreamExt as _;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -40,6 +44,7 @@ pub mod inspect;
 pub mod job_node;
 pub mod job_wire;
 pub mod kms;
+mod last_written;
 pub mod local;
 pub mod log_safe;
 pub mod membership;
@@ -101,12 +106,15 @@ pub struct Running {
 }
 
 impl Running {
-    /// Stop serving and stop every group.
-    /// Open streams (event subscriptions) get two seconds to drain.
+    /// Hand the groups led here to other voters, stop serving and stop every group.
+    /// Event streams are cut then; other open requests get two seconds to finish.
     /// Returns once the node's store is closed (or after [`STOP_WAIT`]): a
     /// task still running then (a reconcile pass, a peer post, a group's Raft
     /// task) holds the store and its lock, which `inspect` or a restart needs.
     pub async fn stop(self) {
+        let began = tokio::time::Instant::now();
+        self.node.hand_leads_on().await;
+        let handed_on = began.elapsed();
         self.shutdown.cancel();
         let mut server = self.server;
         if tokio::time::timeout(Duration::from_secs(2), &mut server)
@@ -115,14 +123,47 @@ impl Running {
         {
             server.abort();
         }
+        let served = began.elapsed();
         self.node.engine.shutdown().await;
+        self.node.groups_stopped.cancel();
+        let groups_ended = began.elapsed();
         let store = self.node.engine.store_watch();
         drop(self.node);
-        let started = tokio::time::Instant::now();
-        while store.is_open() && started.elapsed() < STOP_WAIT {
+        while store.is_open() && began.elapsed() - groups_ended < STOP_WAIT {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        info!(
+            hand_over_ms = handed_on.as_millis(),
+            serving_ms = (served - handed_on).as_millis(),
+            groups_ms = (groups_ended - served).as_millis(),
+            store_ms = (began.elapsed() - groups_ended).as_millis(),
+            store_closed = !store.is_open(),
+            "the node stopped"
+        );
     }
+}
+
+/// An event stream ends with an error when the node stops, as on a lost connection: its reader opens
+/// it again elsewhere and never takes it for finished.
+async fn cut_at_stop(State(stop): State<CancellationToken>, response: Response) -> Response {
+    let kind = response.headers().get(axum::http::header::CONTENT_TYPE);
+    if !kind.is_some_and(|k| k.as_bytes().starts_with(b"text/event-stream")) {
+        return response;
+    }
+    response.map(|body| {
+        let open = (body.into_data_stream(), stop);
+        Body::from_stream(futures_util::stream::unfold(
+            open,
+            |(mut body, stop)| async {
+                let next = tokio::select! {
+                    biased;
+                    () = stop.cancelled() => Err(axum::Error::new("the node is stopping")),
+                    chunk = body.next() => chunk?,
+                };
+                Some((next, (body, stop)))
+            },
+        ))
+    })
 }
 
 /// The configured origins, every package's frontend origin (`app_host`)
@@ -166,6 +207,8 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         config.tee_profile.as_deref(),
     )
     .await?;
+    // Before the cluster key: a founder that stops with one starts again on an empty directory.
+    node::check_sys_read_lease(config.sys_read_lease, &config.raft)?;
     let listener = TcpListener::bind(config.listen).await?;
     // A new node waits here, serving only what lets a peer deliver K_c.
     let (cluster_key, listener) = cluster_key::resolve(&config, listener).await?;
@@ -180,7 +223,10 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
             Arc::clone(&node.transport),
             calimero_sealed::intercept,
         ),
-        api::router(Arc::clone(&node)),
+        api::router(Arc::clone(&node)).layer(axum::middleware::map_response_with_state(
+            shutdown.clone(),
+            cut_at_stop,
+        )),
     );
     // Envelope requests timed whole, outside the envelope (`metrics::sealed`).
     let app = tower::Layer::layer(
@@ -279,6 +325,24 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
             tokio::select! {
                 () = stop.cancelled() => return,
                 () = node.reconcile() => {}
+            }
+        }
+    }));
+
+    // The read leases, apart from the pass above: it can take longer than a clock answer counts.
+    let weak = Arc::downgrade(&node);
+    let stop = shutdown.clone();
+    drop(tokio::spawn(async move {
+        loop {
+            let Some(node) = weak.upgrade() else { return };
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = node.tend_read_leases() => {}
+            }
+            drop(node);
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep(Duration::from_millis(500)) => {}
             }
         }
     }));
@@ -439,6 +503,23 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }
     }));
 
+    // Every node fetches the segments its apps' new entries list and no push brought it.
+    let (weak, stop) = (Arc::downgrade(&node), shutdown.clone());
+    let newly_listed = Arc::clone(&node.newly_listed);
+    drop(tokio::spawn(async move {
+        loop {
+            let listed = tokio::select! {
+                () = stop.cancelled() => return,
+                listed = newly_listed.next() => listed,
+            };
+            let Some(node) = weak.upgrade() else { return };
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = node.fetch_listed(listed) => {}
+            }
+        }
+    }));
+
     // Compiled components no app uses any more.
     let (weak, stop) = (Arc::downgrade(&node), shutdown.clone());
     drop(tokio::spawn(async move {
@@ -462,7 +543,8 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }
     }));
 
-    // Restore points no upgrade names any more, or past their undo window.
+    // Restore points no upgrade names any more, or past their undo window, and states built
+    // more than a day ago.
     let weak = Arc::downgrade(&node);
     let stop = shutdown.clone();
     drop(tokio::spawn(async move {
@@ -472,8 +554,13 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                 () = tokio::time::sleep(crate::node::RESTORE_POINT_SWEEP_EVERY) => {}
             }
             let Some(node) = weak.upgrade() else { return };
-            if let Err(e) = tokio::task::spawn_blocking(move || node.sweep_restore_points()).await {
-                warn!(error = %e, "restore point sweep failed");
+            node.sweep_kept_secrets(crate::node::KEPT_SECRETS_FOR).await;
+            node.sweep_restore_points().await;
+            let swept = tokio::task::spawn_blocking(move || {
+                node.sweep_built(std::time::SystemTime::now());
+            });
+            if swept.await.is_err() {
+                warn!("the sweep of built states failed");
             }
         }
     }));
@@ -483,10 +570,14 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         let weak = Arc::downgrade(&node);
         let stop = shutdown.clone();
         drop(tokio::spawn(async move {
+            // From start to start, however long a pass takes: each minute has its pack.
+            let every = Duration::from_secs(60);
+            let mut minutes = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+            minutes.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     () = stop.cancelled() => return,
-                    () = tokio::time::sleep(Duration::from_secs(60)) => {}
+                    _ = minutes.tick() => {}
                 }
                 let Some(node) = weak.upgrade() else { return };
                 // Each file is written to a temporary name and renamed: a pass cut by the stop
@@ -497,6 +588,30 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                 };
                 if let Err(e) = backed_up {
                     warn!(error = %e, "backup failed");
+                }
+            }
+        }));
+    }
+
+    // The full copies the packs of a backup pass go on from.
+    if node.config.backup_dir.is_some() {
+        let weak = Arc::downgrade(&node);
+        let stop = shutdown.clone();
+        let due = node.copies_due();
+        drop(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = due.notified() => {}
+                }
+                let Some(node) = weak.upgrade() else { return };
+                #[cfg(feature = "testing")]
+                if testing::copies_held(&node.config.data_dir) {
+                    continue;
+                }
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    _failed = node.write_due_copies() => {}
                 }
             }
         }));

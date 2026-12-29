@@ -16,10 +16,11 @@ use calimero_node::system::{Authority, Governance};
 use calimero_node::{kms, run, run_job, Config};
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
+use tokio::signal::unix::{signal, Signal, SignalKind};
 
 mod node_config;
 
-use node_config::NodeArgs;
+use node_config::{AppReadLease, NodeArgs};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -147,6 +148,37 @@ fn release_claim(
     })
 }
 
+/// The signals that ask this process to stop: SIGINT (a terminal) and SIGTERM (systemd, Docker).
+struct StopSignals {
+    int: Signal,
+    term: Signal,
+}
+
+impl StopSignals {
+    fn new() -> std::io::Result<Self> {
+        Ok(Self {
+            int: signal(SignalKind::interrupt())?,
+            term: signal(SignalKind::terminate())?,
+        })
+    }
+
+    /// The number of the next signal.
+    async fn next(&mut self) -> i32 {
+        tokio::select! {
+            _ = self.int.recv() => SignalKind::interrupt().as_raw_value(),
+            _ = self.term.recv() => SignalKind::terminate().as_raw_value(),
+        }
+    }
+
+    /// Waits for the first signal; from then on another one ends the process at once.
+    async fn first(mut self) {
+        let _first = self.next().await;
+        drop(tokio::spawn(async move {
+            std::process::exit(128 + self.next().await)
+        }));
+    }
+}
+
 async fn attest(home: Option<&PathBuf>, args: AttestArgs) -> eyre::Result<()> {
     let config = effective(home, NodeArgs::default())?;
     let mode = if args.dev.or(config.dev).unwrap_or(false) {
@@ -156,20 +188,7 @@ async fn attest(home: Option<&PathBuf>, args: AttestArgs) -> eyre::Result<()> {
     };
     let claim = release_claim(&args, &config)?;
     if let Some(listen) = args.serve {
-        let stop = async {
-            let mut term =
-                match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                    Ok(term) => term,
-                    Err(_) => {
-                        let _ = tokio::signal::ctrl_c().await;
-                        return;
-                    }
-                };
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
-        };
+        let stop = StopSignals::new()?.first();
         eprintln!("serving GET /attestation/release on {listen}");
         return calimero_node::attest::serve_release(listen, mode, claim, stop).await;
     }
@@ -326,6 +345,7 @@ fn local_options(
         apps_domain: args.apps_domain.clone(),
         registry: args.registry_url.clone(),
         raft: node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes),
+        refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
         operator_seed,
         job_nodes: args.job_nodes,
     }
@@ -385,7 +405,7 @@ async fn local(args: LocalArgs) -> eyre::Result<()> {
     println!();
     println!("  meroctl node add local {} --allow-mock", cluster.urls[0]);
     println!("  meroctl --node local login --dev-passkey ./dev-passkey.json");
-    tokio::signal::ctrl_c().await?;
+    StopSignals::new()?.first().await;
     cluster.stop().await;
     Ok(())
 }
@@ -648,7 +668,7 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
         seal_scratch: true,
     };
     let running = run_job(config).await?;
-    tokio::signal::ctrl_c().await?;
+    StopSignals::new()?.first().await;
     running.stop().await;
     Ok(())
 }
@@ -734,11 +754,17 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         metrics_listen: args.metrics_listen,
         replicas: args.replicas.unwrap_or(3),
         backup_dir: args.backup_dir.clone(),
+        backup_upload_state: args.backup_upload_state.clone(),
+        backup_upload_url: args.backup_upload_url.clone(),
         recovery_dir: args.recovery_dir.clone(),
         recover_from: args.recover_from.clone(),
         restore_from: args.restore_from.clone(),
         raft: calimero_log::Config {
-            memory: node_config::memory_budget(args.block_cache_mib, args.write_buffer_mib),
+            memory: node_config::memory_budget(
+                args.block_cache_mib,
+                args.write_buffer_mib,
+                args.max_wal_mib,
+            ),
             ..node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes)
         },
         read_wait: std::time::Duration::from_secs(2),
@@ -747,10 +773,10 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
             calimero_node::node::DEFAULT_SYS_READ_LEASE,
             std::time::Duration::from_millis,
         ),
-        app_read_lease: match args.app_read_lease.as_deref() {
-            Some("on") => Some(true),
-            Some("off") => Some(false),
-            _ => None,
+        app_read_lease: match args.app_read_lease {
+            Some(AppReadLease::On) => Some(true),
+            Some(AppReadLease::Off) => Some(false),
+            Some(AppReadLease::Auto) | None => None,
         },
         refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
         sign_ups_per_minute: args
@@ -792,7 +818,7 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         accept_rollback,
     };
     let running = run(config).await?;
-    tokio::signal::ctrl_c().await?;
+    StopSignals::new()?.first().await;
     running.stop().await;
     Ok(())
 }

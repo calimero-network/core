@@ -12,11 +12,12 @@ use calimero_node::system::BackupHolder;
 use calimero_node::types::Caller;
 use futures_util::StreamExt;
 
+use crate::common::read_until_told;
 use crate::harness::poll::{self, EVENTUALLY};
 
 use super::joining::{
     account, at_once, command, create, cut_log, no_pass_waits, node, operator_upgrades,
-    read_until_told, set_recovery_key, shared_node, signed_in,
+    set_recovery_key, shared_node, signed_in,
 };
 use super::*;
 
@@ -259,7 +260,10 @@ async fn a_restoring_apps_old_segments_stay_on_every_recovery_disk() {
     }
     let ops = c.client(seed);
     ops.use_api_key("ops-secret").await;
-    let restored = ops.ops().restore(&restoring, None, None, sign).await;
+    let restored = ops
+        .ops()
+        .restore(&restoring, Default::default(), sign)
+        .await;
     let _stopped = restored.expect_err("the restore ended");
     poll::until(EVENTUALLY, "the restore is known here", || {
         here.sys(|s| s.apps.records[&restoring].restore.is_some())

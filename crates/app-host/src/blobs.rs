@@ -3,8 +3,6 @@
 //! knowing the app's types and keeps a file for as long as state refers to it (host-tracked
 //! retention).
 
-use calimero_cbor::Value;
-
 /// The CBOR tag of a `BlobRef` in a stored value: tag 51,739 (`0xCA1B`, unassigned in the
 /// IANA registry), content a byte string of 32 bytes (the file's id). Part of the
 /// encoding contract both SDKs share.
@@ -30,34 +28,21 @@ pub fn parse_blob_id(id: &str) -> Option<[u8; 32]> {
 /// A value that is not CBOR, or holds no `BlobRef`, refers to none.
 #[must_use]
 pub fn blob_refs(value: &[u8]) -> Vec<[u8; 32]> {
-    if !value.windows(REF_HEAD.len()).any(|w| w == REF_HEAD) {
-        return Vec::new();
+    if may_hold_refs(value) {
+        decoded_refs(value)
+    } else {
+        Vec::new()
     }
-    let Ok(decoded) = calimero_cbor::from_slice::<Value>(value) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    collect(&decoded, &mut out);
-    out
 }
 
-fn collect(value: &Value, out: &mut Vec<[u8; 32]>) {
-    match value {
-        Value::Tag(BLOB_REF_TAG, inner) => {
-            if let Value::Bytes(b) = inner.as_ref() {
-                if let Ok(id) = <[u8; 32]>::try_from(b.as_slice()) {
-                    out.push(id);
-                }
-            }
-        }
-        Value::Tag(_, inner) => collect(inner, out),
-        Value::Array(items) => items.iter().for_each(|v| collect(v, out)),
-        Value::Map(entries) => entries.iter().for_each(|(k, v)| {
-            collect(k, out);
-            collect(v, out);
-        }),
-        _ => {}
-    }
+/// [`blob_refs`] of a value that [`may_hold_refs`].
+pub(crate) fn decoded_refs(value: &[u8]) -> Vec<[u8; 32]> {
+    calimero_cbor::tagged_bytes(value, BLOB_REF_TAG).unwrap_or_default()
+}
+
+/// Whether `value` has the bytes every `BlobRef` starts with.
+pub(crate) fn may_hold_refs(value: &[u8]) -> bool {
+    value.windows(REF_HEAD.len()).any(|w| w == REF_HEAD)
 }
 
 #[cfg(test)]

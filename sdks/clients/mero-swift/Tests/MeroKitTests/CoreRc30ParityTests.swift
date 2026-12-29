@@ -87,6 +87,23 @@ final class CoreRc30ParityTests: XCTestCase {
         } catch AccountError.invalidInput {}
     }
 
+    func testResumesEventsOfARestoredAppWhoseEntriesCountFromOneAgain() async throws {
+        let node = FakeCloudNode { _ in
+            .events(
+                [
+                    FakeCloudEvent(id: "49:0", kind: "Posted", data: ["id": "m1"]),
+                    FakeCloudEvent(id: "50:0", kind: "Posted", data: ["id": "m2"]),
+                ], holdOpen: true)
+        }
+        node.install()
+        var seen: [CloudEvent] = []
+        for try await event in client().events("a1", after: "50:0") {
+            seen.append(event)
+            if seen.count == 2 { break }
+        }
+        XCTAssertEqual(seen.map(\.id), ["49:0", "50:0"])
+    }
+
     func testStartsAnAccountRecoveryAndTypesAWrongCode() async throws {
         let node = FakeCloudNode { request in
             switch request.path {

@@ -288,7 +288,7 @@ An action whose request asks for a streamed answer (the header `calimero-stream:
 | `reset` | `{}` | A retry began: what came before is void. |
 | `end` | `{ failed }` | The action ended: `null`, or why it failed. The action's result stays the source of truth. |
 
-- **Who.** Only the account that started the action, on any credential of that account. Anyone else, a member of the app's organization or another account's API key, gets the `404` of an action that does not exist. The credential is judged again while the stream runs, so a revoked key or an ended session stops it within a second.
+- **Who.** Only the account that started the action, on any credential of that account. Anyone else, a member of the app's organization or another account's API key, gets the `404` of an action that does not exist. The credential is judged again while the stream runs, so a revoked key or an ended session stops it within a second. Its first second rests on the judgement that opened it.
 - **What.** Only redacted text: the one redaction that runs across the events releases each piece once no later piece can complete a secret in it, so a key split across events never reaches a subscriber. Several requests in one attempt add to the same stream.
 - **Where.** On the node running the action, in memory only: nothing is logged, stored or replicated. Another node forwards the subscription to the app's leader. A subscriber first gets everything sent so far.
 - **Bounds.** 1 MiB of text per action, 64 MiB and 256 streams per node. Past a byte cap the stream ends with `end { failed: "stream too large" }`; the app's answer stays whole. An ended stream stays 60 s for late subscribers. When the action moves to another leader its streams close without an `end`, and the subscriber opens them again: a retry's stream on the new leader begins with `reset`.
@@ -409,7 +409,9 @@ Code: `calimero-outbound`.
 
 - `SystemCmd::SetEgress { org, app?, egress }` is ungated: an earlier release cannot decode it (a hard cutover).
 - It sets `Org::egress_off` or `AppRecord::egress_off`, read through `SystemState::egress_off`; the consent args are `system::egress_args`.
-- `outbound_for` wraps every client in `calimero_outbound::egress_gated`, which reads the system state before each request and refuses `EgressOff:`.
+- `outbound_for` wraps every client in `calimero_outbound::egress_gated`, which asks before each request and refuses `EgressOff:`.
+  The switch and the approved hosts are read from this node's copies of the root group and of the organization's own group, and a request is sent only when both allow it (`Node::no_egress`, `Node::outbound_approval`).
+  While the node cannot see which organization the app moved to, a request is refused with `APP_UNPLACED`, which the app may send again.
 - `SetOutboundApproval` for an org whose switch is off is `409 EGRESS_OFF`; `api::refuse_egress_off` answers it before the passkey, also on the consent page's `outbound`.
 - Turning egress on goes only through the consent page (`setEgress`, `consent_page::orgs::egress`, a red `egressOn` attention); other principals get `403 CONSENT_PAGE_REQUIRED` (`Principal::consent_page`).
 - `GET /apps/{app}/egress` answers `egress`, `offBy` and `summary` (`egress::NO_EGRESS`); `GET /orgs/{org}` answers `egressOff`.
@@ -437,7 +439,7 @@ Code: `component::ComponentState`.
 
 ### Calls
 
-`Node::call_component` runs inside `Group::propose_led`, off the async workers (`node::off_workers`, which every run uses).
+`Node::call_component` runs inside `Group::propose_led`: attempted on the async worker under a small cap, else off it ([Runs leave the async workers](/protocol/write-path/#runs-leave-the-async-workers)).
 `base_index` is the app's last entry (`AppState::last_index`), and answers carry the node's receipt.
 
 ### ABI gate
@@ -461,11 +463,16 @@ Code: `Node::abi_gate`, `abi_check`.
 ### Events
 
 A component's `EventRecord` carries its `audience` and caller.
-The stream (`api::local_events`, or a peer's `internal/events`) and a call's answer check `SystemState::receives` when they send it.
+The stream (`api::local_events`, or a peer's `internal/events`) and a call's answer check that the subscriber still reaches the app and is in that audience (`SystemState::hears`) when they send it.
 
-- The stream judges on fresh system state, since an event made after a removal committed can reach a replica that has not applied it.
-- A read-index round, applied here (`Node::sys_caught_up`), covers the backlog and then each batch of up to `api::MAX_EVENT_BATCH` live events.
-- A replica that cannot catch up within `Config::read_wait` ends the stream; the subscriber resumes from its last id.
+- The stream judges on state at least as new as the event.
+- One round on root and one on the organization's group, applied here (`Node::caught_up_for`), cover all the events the stream reads from the ring at once.
+- An event stream opens with `200`.
+  While its replica cannot catch up within `Config::read_wait` it sends nothing and tries again, for up to ten seconds in all (`api::fresh_app_for_events`).
+  Then it ends, and the subscriber resumes from its last id.
+  Each node that judges the stream counts its own ten seconds: the replica that serves it, and the node that passes it on.
+- A presence stream judges its first snapshot before it answers, and answers `503` when it cannot within one `Config::read_wait`; a later change that cannot be judged ends it at once.
+- A presence stream that missed changes sends a snapshot of everyone present, judged as any change is, and goes on from there.
 - Every stream `gate` lets open also re-judges its principal before each batch (`api::still_admitted`, `Principal::admitted_on`).
   A session token's own expiry does not end a stream, as it is refreshed.
 
@@ -473,13 +480,26 @@ The stream (`api::local_events`, or a peer's `internal/events`) and a call's ans
 
 Code: `component::RunUsage`, `DayUsage`.
 
-- `componentInit`, `componentCall` and `componentTick` outcomes carry `usage { fuel, wallMs, writes, bytesWritten, events }`, measured by the leader (`Outcome::from_host`); a `HostDenied` replacement keeps fuel, wall time and writes.
+- `componentInit`, `componentCall` and `componentTick` outcomes carry `usage { fuel, wallMs, writes, bytesWritten, events, callUnits }`, measured by the leader (`Outcome::from_host`); a `HostDenied` replacement keeps fuel, wall time and writes.
 - So does each action attempt's `componentActionEnd` ([Actions](#actions)), and a call or timer tick that hit its wall-clock deadline (`Trap(Timeout)`) leaves `componentUnloggedRun { tsMs, usage }`, logged after it by the leader that ran it (`Node::log_unlogged_run`): the fuel it burned up to its deadline, its whole fuel budget when the engine's epoch stopped it ([What host work costs](/protocol/limits/#what-host-work-costs)). It is one entry per run: a proposal that builds again (a reply built ahead of the log, or on a state older than the read index) runs the call again, and each run that timed out leaves its own, whatever the last build came to, while a run whose outcome is in a logged entry leaves none. A call whose last build timed out logs them in its own turn at the proposal lock (`calimero_log::Proposal::ReplyAfter`): they are committed before its answer, unless the commit fails or the call's deadline passes, and the answer does not wait for the calls queued behind it. A call that timed out only in an earlier build, or whose leadership check failed, logs them after its turn, behind those calls. Nothing of the run applies and its key is not spent; a leader deposed before it logs it, a run that used nothing, and a run the node could not serve (`Trap(Unavailable)`: no instance, memory or file bytes, the node's shortfall, not the app's) log none.
 - Apply adds it to `ComponentHead::usage` (a `UsageBook`) per UTC day of the entry's `ts_ms`, one run per entry; followers never measure, so every replica's book is the same.
 - Pruning keeps `USAGE_DAYS` back from the earlier of that day and the day after the newest held, so a far-future stamp never erases real days.
 - Not counted: views (counted only in `calimero_app_calls_total{kind="view"}` and the WASM CPU and memory counters, on the node that ran them), compute runs (their own `calimero_app_compute_*` counters and run records), and a timed-out `init` (run again by reconcile).
 - The API gives every figure as a decimal string, so no client loses precision on a 64-bit value.
 - The API reads a book at its app group's read index, so it counts every call acknowledged before the read ([Reads](/protocol/reads/#usage)).
+
+### Call units
+
+A call unit weighs a run, so a price per unit bills a heavy call as several. Code: `usage::write_units`, `usage::read_units`.
+
+- A logged run (a call, `init`, a timer tick, an action's attempt) is `max(1, fuel / 10,000,000, bytes written / 4,096)` units, rounded up. Bytes written are the keys and values of its diff, not the files it stored.
+- A view whose answer stood is `max(1, fuel / 1,000,000)` units, rounded up.
+- The leader works a logged run's units out and puts them on its entry (`RunUsage::call_units`); apply only adds them to the usage book. So replicas agree, and a log replays the same, even where two builds hold different unit sizes. The leader sets them once the cluster version brings `callUnits`; a run logged before has none.
+- They follow the book's runs: a call that ends in an app error or a trap has units, a timed-out one too (by its fuel), a conflicted entry and a replayed idempotency key none, a call between apps its own on each app.
+- An entry replaced for its size (`HostDenied`) is priced on its fuel alone. A component the engine refused never ran, so its `init` has none.
+- A view's units are in `calimero_app_call_units_total{kind="view"}` alone, on the node that ran it: no log entry is written for a read. The same counter holds each logged run's units on the leader that ran it, so its other kinds summed over the nodes follow the book.
+- A compute run has none for the work on the job node: its own counters meter that. Its result method runs in the app like any call, so it has units: `computeFinal` carries them in its result's `usage`, apply adds them to the book, and the counter has them under `followup`. Only the units: the method is still no run of the book, and its fuel is not in it.
+- A known gap: a run refused after it ran (over the file quota, an answer egress refuses, a read-only member's run that wrote) logs no entry, so it has no units, though it used fuel. Close it before anything bills from call units.
 
 ### What a component sees
 

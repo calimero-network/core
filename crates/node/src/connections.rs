@@ -35,7 +35,7 @@ use tokio::sync::watch;
 use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
 use tower::Service;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::error::ApiError;
 use crate::node::Node;
@@ -535,7 +535,11 @@ struct Taken {
 }
 
 impl Taken {
-    const fn new(io: TcpStream, wait: Duration, place: Arc<Place>) -> Self {
+    fn new(io: TcpStream, wait: Duration, place: Arc<Place>) -> Self {
+        // Else the small end of an answer waits for the caller to acknowledge what came before it.
+        if let Err(e) = io.set_nodelay(true) {
+            debug!(kind = %e.kind(), "could not send small packets of a connection at once");
+        }
         Self {
             io,
             wait,
@@ -973,6 +977,19 @@ mod tests {
             content-length: 4\r\n\r\nbody";
         io.write_all(sent).await.unwrap();
         assert!(rest(&mut io).await.ends_with("Some(4)"));
+    }
+
+    #[tokio::test]
+    async fn the_end_of_an_answer_does_not_wait_for_an_acknowledgement() {
+        static TALLY: Tally = Tally::new("test");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _caller = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (io, _from) = listener.accept().await.unwrap();
+        let place = Share::new(&TALLY).take(0, 1).unwrap();
+        let taken = Taken::new(io, LONG, Arc::new(place));
+        assert!(taken.io.nodelay().unwrap());
     }
 
     #[tokio::test]

@@ -9,9 +9,10 @@
 use std::time::Duration;
 
 use calimero_client::types::OrgRole;
-use calimero_client::Client;
+use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use futures_util::{Stream, StreamExt};
+use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::component_cluster::eventually;
@@ -202,6 +203,32 @@ async fn only_the_starter_watches_and_a_revoked_credential_stops_watching() {
     );
 }
 
+/// A streamed answer whose node stops ends as on a lost connection where another node passes it on,
+/// though that one cannot catch up with the cluster just then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_answer_cut_by_a_stop_does_not_look_finished() {
+    let (mut c, alice, mut pk, _org, app) = streaming_app().await;
+    let id = start_stream(&alice, &app, "cut", 1, 10_000).await;
+    let leader = c.app_leader(&app).expect("a leader");
+    let other = (leader + 1) % 3;
+    let on = c.client(other);
+    let _s = on.sign_in(&mut pk).await.unwrap();
+    let path = format!("apps/{app}/actions/{id}/stream");
+    let mut stream = on
+        .transport()
+        .send(Request::new(Method::GET, path))
+        .await
+        .unwrap();
+    let _first = stream.chunk().await.unwrap().unwrap();
+    let passing_on = &c.nodes[other].as_ref().unwrap().node;
+    passing_on.set_system_outage(true);
+    tokio::time::sleep(Duration::from_millis(1_100)).await; // the next item would be judged
+    c.stop(leader).await;
+    let read = tokio::time::timeout(Duration::from_secs(2), crate::common::drain(stream));
+    let (_, finished) = read.await.expect("still open");
+    assert!(!finished, "ended as if finished");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_node_that_knows_no_leader_answers_a_retryable_unavailable() {
     let (mut c, _alice, mut pk, _org, app) = streaming_app().await;
@@ -210,7 +237,7 @@ async fn a_node_that_knows_no_leader_answers_a_retryable_unavailable() {
     let on = c.client(kept);
     let _s = on.sign_in(&mut pk).await.unwrap();
     for i in (0..3).filter(|i| *i != kept) {
-        c.stop(i).await;
+        c.crash(i).await;
     }
     let node = &c.nodes[kept].as_ref().unwrap().node;
     crate::harness::poll::eventually(

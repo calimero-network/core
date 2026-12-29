@@ -387,15 +387,11 @@ async fn a_link_revoked_after_its_visitors_body_is_stored_is_refused_by_the_lead
         .await
         .unwrap();
     let link_key = visitor.link();
+    let org = node.sys(|s| s.apps.records[&app].org.clone());
     crate::harness::poll::until(
         crate::harness::poll::EVENTUALLY,
         "the leader applied the revocation",
-        || {
-            node.sys(|s| {
-                s.public_link_admits(&link_key, calimero_node::types::now_secs())
-                    .is_none()
-            })
-        },
+        || node.sys_org(&org, |s| s.public_link(&link_key).is_none()),
     )
     .await;
     calimero_node::testing::hold_visitor_bodies(&dir, false);

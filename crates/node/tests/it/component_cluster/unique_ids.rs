@@ -218,6 +218,7 @@ async fn unique_ids_continue_when_a_leader_restarts_in_a_three_replica_group() {
     };
 
     let started = std::time::Instant::now();
+    c.crash(leader).await;
     c.restart(leader, |_| {}).await;
     let restored = loop {
         let s = c.nodes[leader]

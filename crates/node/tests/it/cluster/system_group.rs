@@ -20,8 +20,8 @@ async fn a_system_write_waits_for_a_leader_until_its_deadline() {
         .expect("a system leader");
     let survivor = (leader + 1) % 3;
     let other = (leader + 2) % 3;
-    c.stop(leader).await;
-    c.stop(other).await;
+    c.crash(leader).await;
+    c.crash(other).await;
     let node = std::sync::Arc::clone(&c.nodes[survivor].as_ref().unwrap().node);
     let started = std::time::Instant::now();
     // A second genesis: refused when it applies, which proves it reached a leader.
@@ -131,7 +131,9 @@ async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying
     for g in &held {
         calimero_log::testing::hold_apply(&dir, *g);
     }
-    c.restart(0).await;
+    // A new leader's first entry, had the node handed its leads on, would wait at the hold.
+    c.crash(0).await;
+    c.start_again(0).await;
     let node = &c.nodes[0].as_ref().unwrap().node;
     // The session groups open once the node is up.
     let mut states = node.system_family_states();
@@ -255,23 +257,13 @@ async fn a_lagging_system_replica_installs_a_snapshot_of_roots_rows() {
     let target = c.nodes[leader].as_ref().unwrap().node.system.applied();
     for i in (0..3).filter(|i| *i != lagging) {
         let g = &c.nodes[i].as_ref().unwrap().node.system;
-        g.snapshot_through(target, Duration::from_secs(30))
-            .await
-            .unwrap();
-        g.purge_log_through(target, Duration::from_secs(30))
-            .await
-            .unwrap();
+        crate::common::cut_log(g, target).await;
     }
 
     c.start_again(lagging).await;
     let node = &c.nodes[lagging].as_ref().unwrap().node;
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    let installed = || {
-        node.engine
-            .snapshot_file(1)
-            .unwrap()
-            .map(|(index, _, _)| index)
-    };
+    let installed = || node.system.metrics().snapshot.map(|l| l.index);
     while node.system.applied() < target || installed().is_none() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -449,6 +441,59 @@ async fn a_node_whose_system_group_stopped_on_a_disk_error_rejoins_on_its_own() 
     let status = node(follower).system.status();
     assert_eq!(status.stopped, None, "{status:?}");
     assert!(status.restarts >= 1, "{status:?}");
+}
+
+/// Reads of the system group on one node take turns. One whose answer is lost holds the turn
+/// while the group's Raft core runs; once the core stopped on a disk error, on a node that runs
+/// on, it ends, and the next read runs against the restarted core and sees what the cluster
+/// wrote meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_system_read_gives_its_turn_back_when_the_core_restarts() {
+    let c = Cluster::start(3).await;
+    let (_alice, _pk) = signed_up(&c, 0, "alice").await;
+    let leader = system_leader(&c).await;
+    let follower = (leader + 1) % 3;
+    let node = std::sync::Arc::clone(&c.nodes[follower].as_ref().unwrap().node);
+    let before = node.sys(|s| s.accounts.records.len());
+    let (dir, group) = (c._dirs[follower].path(), calimero_node::node::SYSTEM_GROUP);
+    let fresh = || {
+        let node = std::sync::Arc::clone(&node);
+        tokio::spawn(async move { node.sys_fresh().await })
+    };
+    calimero_log::testing::lose_answers(dir, group, calimero_log::testing::Asked::Read);
+    let mut lost = fresh();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut lost)
+            .await
+            .is_err(),
+        "the read was answered"
+    );
+    calimero_log::testing::stop_losing_answers(dir, group);
+    let mut queued = fresh();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut queued)
+            .await
+            .is_err(),
+        "the second read did not wait for the turn"
+    );
+    calimero_log::testing::fail_applies(dir, group, 1);
+    let (_bob, _pk) = signed_up(&c, leader, "bob").await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        (lost.await.unwrap(), queued.await.unwrap())
+    });
+    let _answers = ended.await.expect("the reads outlive the core they asked");
+    let restarted = within(Duration::from_secs(10), || {
+        let status = node.system.status();
+        status.restarts > 0 && status.stopped.is_none()
+    });
+    assert!(restarted.await, "the group stays stopped");
+    let next = tokio::time::timeout(Duration::from_secs(5), async {
+        while !node.sys_fresh().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    next.await.expect("the restarted core serves no fresh read");
+    assert_eq!(node.sys(|s| s.accounts.records.len()), before + 1);
 }
 
 /// Whether `done` holds within `limit`, looking every 20 ms.

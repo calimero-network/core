@@ -207,7 +207,8 @@ cores spent on it without pause. With the cadence effectively off on the same gr
 Decided: `Config::snapshot_scale_bytes` defaults to 16 MiB (`DEFAULT_SNAPSHOT_SCALE_BYTES`, merod's
 `--snapshot-scale-bytes`; `0` restores the fixed cadence), and `merod local` takes
 `--snapshot-every` and `--snapshot-scale-bytes` as `merod run` does. A group then snapshots every
-`1000 * clamp(state_bytes / 16 MiB, 1, 64)` applied entries. Why 16 MiB:
+`1000 * clamp(state_bytes / 16 MiB, 1, 64)` applied entries, and only once the log since the last
+snapshot takes over twice its budget (`cut::is_long_after`). Why 16 MiB:
 
 - A state under 16 MiB keeps the 1,000-entry cadence, as before: at the rate measured above (a
   third of ~1 GB re-sealed in ~2.7 s, ~120 MB/s) such a build takes a tenth of a second or so,
@@ -225,7 +226,6 @@ Decided: `Config::snapshot_scale_bytes` defaults to 16 MiB (`DEFAULT_SNAPSHOT_SC
 
 Building it found that the engine-driven cadence triggered builds on the leader only, so under a
 size-aware cadence a follower never snapshotted and never purged its log. Every replica now
-triggers its own (`every_replica_snapshots_when_the_cadence_is_size_aware`), as openraft's
-`LogsSinceLast` does. Snapshots are each replica's own and their format does not change, so nodes
+cuts its own by size (`every_replica_cuts_its_log_when_the_cadence_is_size_aware`). Snapshots are each replica's own and their format does not change, so nodes
 on different settings (a rolling upgrade from the fixed cadence) share a log safely: no Feature
 gate, no format raise.

@@ -11,7 +11,7 @@ Everything a node persists is in its data directory (`--data-dir`, by default
 ```text
 <data-dir>/
 ├── store/          one RocksDB database for every group on this node
-├── snapshots/      sealed snapshot files, one current per group
+├── snapshots/      sealed snapshot files: one per group this node leads, others while they are read
 ├── components/     compiled components, each with a MAC under a key from K_c
 ├── cluster-key     K_c, AES-256-GCM under HMAC-SHA256(K_r, "calimero.cluster-key.wrap.v1")
 └── signing-key     the receipt key, under HMAC-SHA256(K_r, "calimero.signing-key.wrap.v1")
@@ -25,9 +25,9 @@ written, keeps its maps in their own order (`stored::entry`).
 
 The database is opened with tuned column and table options
 (`calimero-log`'s `tuning`): compression, bloom filters, one bounded block
-cache (128 MiB). Log appends, votes and blobs are synced writes; RocksDB shares
-one WAL sync between the groups writing at once, and groups never queue behind
+cache (128 MiB). Log appends, votes and blobs are synced before they count, and groups never queue behind
 one another.
+The node syncs its write-ahead log for one round of appends at a time: every append written before a sync starts shares it, and one that arrives during it waits for the next (`calimero-log`'s `flush`).
 The `blobs` column keeps values of 64 KiB and up in RocksDB blob files, uncompressed, so compaction moves pointers and not the bytes.
 
 ## Columns
@@ -35,7 +35,7 @@ The `blobs` column keeps values of 64 KiB and up in RocksDB blob files, uncompre
 | Column | Key | Value |
 | --- | --- | --- |
 | `log` | `group (u64 BE) ‖ index (u64 BE)` | A Raft entry, CBOR (its command as a byte string) |
-| `meta` | `group ‖ name` | `vote`, `committed`, `purged`, `applied` (last applied log id and membership), `generation`, `snapshot` (the current snapshot's metadata and file); and, under the node's own group (`u64::MAX`, `NODE_ROWS`), `format` (the [store format](#format-versions)) and `rollback` (`{ node, entry: { generation, mark }, epoch }`, [the rollback counter](/protocol/encryption/#rollback-protection)) |
+| `meta` | `group ‖ name` | `vote`, `committed`, `purged`, `applied` (last applied log id and membership), `generation`, `snapshot` (the current snapshot's metadata and file, which only the leader keeps, and the size of the state it holds), `digest` (the state digest at the applied index), `installed` (from which index on the group's entries lead to the state: that of the snapshot it came from, the next one where a restore put a state in place, 0 when every entry was applied here; the state generation that is true of; and the last index a majority was found to hold this state at. Where it is missing or of another generation, as a release without it leaves it, the next start writes it anew: from the applied index it finds on, or the next one where a state may have been put in place, and proven at none), `state-bytes` and `log-bytes` (what the group's state and log rows take on this node, moved in the batch that moves the rows; this node's own, in no snapshot or digest, and counted in the background when missing or left behind by a release without them); and, under the node's own group (`u64::MAX`, `NODE_ROWS`), `format` (the [store format](#format-versions)), `rollback` (`{ node, entry: { generation, mark }, epoch }`, [the rollback counter](/protocol/encryption/#rollback-protection)), `founding` (how the node founds its cluster, `cluster_key::Founding`) `tenant-restore/{org}` (an organization's pending invites and used proofs, until they are [written back](#founding-again)) and `differences` (by app group, the index and digests at which its replicas [differed](/protocol/replication/#state-digests)) |
 | `state` | `group ‖ generation (u32 BE) ‖ machine key` | The state machine's rows |
 | `blobs` | `name` | Bundles and uploaded releases, by `hex(SHA-256)`; app files' segments as they are, by `seg.` and the segment's hex SHA-256 |
 
@@ -46,7 +46,7 @@ disk the TD encrypts itself ([Encryption](/protocol/encryption/)). What is seale
 with AES-256-GCM under the cluster key K_c, with a random 96-bit nonce stored in
 front and bound as associated data to its column tag, its group and its key
 (`"cl" ‖ tag ‖ group ‖ key`), is the node's own rows (`NODE_ROWS`: the store's
-format, the rollback counter) and every row of a snapshot file, sealed as the
+format, the rollback counter, the differences between apps' replicas it has not reported yet) and every row of a snapshot file, sealed as the
 snapshot is built and opened as it is installed. A snapshot row's associated data
 names its machine key but not its generation.
 
@@ -83,16 +83,20 @@ something about the app:
 | `c` + the app's key | yes | The component's storage: what its runs write (`storage.put`, `add`, `delete`) |
 | `j` + `caller\|key` | yes | Idempotency records: the answer replayed for a repeated key, and its expiry |
 | `q ‖ class ‖ n` | no | The idempotency keys in the order they were recorded, per class (client keys, node keys) |
-| `h` | no | The `Head`: bundle, executor, initialized and init error, last applied index, event-ring bounds, and the component's host records (timers, id terms, compute component, active and finished runs, open jobs and the jobs' active runs, `lastWriteMs`, the time of its last write, left out until the first) |
-| `e ‖ n (u64 BE)` | no | Event `n` of the event ring (the last 10 000), with its audience |
+| `h` | no | The `Head`: bundle, executor, initialized and init error, last applied index, event-ring bounds, its byte limit, total and last dropped entry (`ringBytes`, left out until the log sets the limit), and the component's host records (timers, id terms, compute component, active and finished runs, open jobs and the jobs' active runs, `lastWriteMs`, the time of its last write, left out until the first) |
+| `e ‖ n (u64 BE)` | no | Event `n` of the event ring (the last 10 000 and 8 MiB), with its audience |
 | `b` + blob id | yes | The app's record of each blob and file (size, mime, idle time, a file's size, SHA-256 and segment hashes) |
 | `t` + a table's tuple key | yes | The node's own records in the group, as tables ([An app group's tables](#an-app-groups-tables)): actions, the xcall outbox and dead letters, compute runs and job reports |
 
 An SDK 0.12 app's rows (`k`, `i`, `r`) are kept as they were and read by no
 run: that runtime is gone.
 
-Only the `Head` is kept in memory; runs read the app's keys through the group's
-state (`KvView`), so an app's state is never loaded whole.
+Each replica also holds the app's storage (the `c` rows) whole in memory, every key and value,
+in key order: hidden rows have no order on disk, and a run reads ranges.
+It is read from the rows when the group opens and after a snapshot is installed, and each applied entry changes both.
+A run reads one fixed version of it, which entries applied meanwhile do not change.
+The `Head` and the blob records (`b`) are in memory too.
+Events and idempotency records are read from their rows.
 
 ## An app group's tables
 
@@ -189,14 +193,35 @@ and switches generations in one batch ([Replication](/protocol/replication/#stat
 
 ## Backups
 
-A backup is a copy of a group's current snapshot file under
+A backup is a copy of a snapshot file of what the node has applied of a group, under
 `{backup-dir}/{app}/{index:020}.{group}.{snapshot}.snap`, with its sealed
 manifest beside it (`….snap.manifest`, backup format 1; a lone snapshot file is
 format 0) ([The operator](/protocol/operator/#backups)). `backup::find` checks a
-backup against its manifest; `backup::latest` opens the newest one with K_c and
+backup against its manifest; `backup::find_newest` picks the newest (in a group the
+highest index, and none where its manifest is missing or another was written later;
+between the groups of an app the one backed up last, as a restored app's new group
+starts its log again); `backup::latest` opens it with K_c and
 returns its index and rows. A restore writes a backup's rows into a new group
 (`Group::replace_state`): each row is opened and sealed again for that group,
 and a hidden key is hidden again under it.
+The app's events are left out: the new group's ring starts empty ([Events](/protocol/reads/#events)).
+
+## The founding id
+
+A cluster founded again starts its logs again at a low index under the same group
+ids and cluster key, so a stored log names the founding it belongs to
+(`Node::founding_id`):
+
+- A cluster never founded again: the first 16 bytes, in hex, of
+  `HMAC-SHA256(K_c, calimero.backup.first-founding.v1)`, so every node has it
+  without a log entry.
+- A cluster founded again, from its backups or from recovery files: 16 random
+  bytes, in hex, which the founder draws and writes with the state it seeds the
+  root group with (`founding_id`), so two foundings from one backup differ. The
+  other nodes and every restart read it there. Below cluster version 1.0.16 such a
+  cluster still answers the first founding's id.
+
+An app's restore changes its group, never this id.
 
 ## Recovery files
 
@@ -315,12 +340,13 @@ unless another crate is named. The design and its reasons are above; a module's 
 
 Code: `app.rs`, `component.rs`.
 
-`AppMachine` holds no state in memory but its small `Head` (bundle, executor, the component's host
-records).
-The app's keys are hidden rows of its group (`rows::CKV`), idempotency records too (`rows::CIDEM`),
-events a ring of `EVENT_RING` (`rows::EVENT`).
+`AppMachine` holds in memory its small `Head` (bundle, executor, the component's host records), the
+app's whole storage (`component::Kv`, a persistent map in key order, filled by
+`ComponentState::load`), the blob records and the tables' keys.
+On disk the app's keys are hidden rows of its group (`rows::CKV`), idempotency records too
+(`rows::CIDEM`), events a ring of `EVENT_RING` and `EVENT_RING_BYTES` (`rows::EVENT`, `RingBytes`).
 The system groups keep their state as tables too (`system/rows.rs`, [The system group's tables](#the-system-groups-tables)).
-Backups (`Node::backup`) copy the group's sealed snapshot file, with a sealed manifest beside it
+Backups (`Node::backup`) copy a sealed snapshot file of the group, with a sealed manifest beside it
 (`backup::Manifest`: app, group, index, SHA-256, `backup::FORMAT`, the `merod` and release that
 wrote it, bound to the app and file name under `HMAC(K_c, "calimero.backup.manifest.v1")`);
 `backup::find` checks one, `backup::latest` opens one with K_c.
@@ -356,22 +382,26 @@ Operator-signed (`<app> / __restore_app / { backup, sha256 }`, and for a pinned 
 (`backup::find`, `Found::check_release`, the bundle the backup's head names still installed,
 `require_current_release`).
 Before it is logged, the receiving node fetches every segment the backup's files list
-(`Node::fetch_backup_segments`) from the nodes hosting the app's current group, which serve a
+(`Node::fetch_backup_segments`) from `segments/` beside the backup (`backup::kept_segment`), else
+from the nodes hosting the app's current group, which serve a
 segment only while a group they host lists it: after, none does but the seed's, which a node
 that held no replica of the app would otherwise lack (`409 RECOVERY_SEGMENTS_MISSING` while one
-is not to be had).
+is not to be had). A segment counts as here once its bytes were read and match their hash. A node
+gets 25 s for each one asked of it; where one did not say whether it has it the refusal says so and names
+no other backup.
 `SystemCmd::RestoreApp` moves the app to a new group with the receiving node first
 (`AppRecord.restore`, so `ensure_app_group` forms it with that seed alone and `reconcile` never
 inits it); the seed `Group::replace_state`s the backup into it (rows opened and sealed again for the
 new group, hidden keys re-hidden), appends `componentRestored` (sets `ComponentHead::id_term_base`
 past every restored id term: the new group's terms restart at 1, D52), `snapshot_through` +
 `purge_log_through` that entry so the others can only catch up from that snapshot, adds them as
-learners, makes them voters and logs `FinishRestore`.
+learners, hands them the files a timer wrote meanwhile and makes them voters while it holds the
+group's writes, as a replica move does (`hold_with_files_on`), and logs `FinishRestore`.
 Calls and views answer `409 APP_RESTORING` meanwhile (`restore::refuse_while_restoring`).
 A restore that stopped is taken up again by its seed (`Node::resume_restore`, from `reconcile`)
 once it has stopped for `restore::RESUME_AFTER`, while the seed leads the new group: from the
 `componentRestored` step when the group holds the backup's state, else from the backup the
-restore logged (`PendingRestore::source`), in the seed's `--backup-dir` or restore points.
+restore logged (`PendingRestore::source`), in the seed's `--backup-dir`, `--restore-from` or restore points.
 The old group's files are kept (`reconcile` drops a stopped group's files only for a deleted app).
 
 ### Founding again
@@ -382,14 +412,23 @@ Backups also hold the system group (`backup::SYSTEM`, written by its leader, or 
 `ops/backup?all=true`), the code it names (`backup::keep_code`, sealed under `HMAC(K_c,
 "calimero.backup.code.v1")`) and K_c wrapped under each release's K_r (`backup::keep_cluster_key`).
 `cluster_key::resolve` takes K_c from the copy this node's K_r opens (`backup::cluster_key_from`);
-`Node::start` forms the system group with the founder alone; `reconcile` (empty state) calls
-`refound`: governance and operator key must match the backup's, no old replica node may still answer
+`Node::start` records `Founding::Restoring` and forms the system group with the founder alone;
+`reconcile` calls `restore_system` until that record changes, which on an empty state calls `refound`: governance and operator key must match the backup's, no old replica node may still answer
 at an address `--peers` does not reuse, then `Group::replace_state_rows` with the state
 `system::refound` made (fleet = `--peers`, every app `PendingRestore::AWAITING_BACKUP`, hosted
-nowhere).
-The other peers join as registered learners and take that state from the founder's snapshot:
+nowhere), then `finish_seed`: `Group::hand_on_replaced` and `Founding::Founded`.
+A pass that finds the state in place only finishes it, with no need of the backups.
+The other peers join as registered learners after that and take the state from the founder's snapshot:
 a group whose state was replaced adds no learner before it has a snapshot of that state and has
 purged its log through it (`Group::hand_on_replaced`).
+
+An organization's pending invites and used proofs are in its tenant group's own backup alone.
+`refound` keeps them in the founder's store before the state is in place
+(`Node::keep_tenant_restores`, a node row per organization), and the state names the founder as the
+one voter those tenant groups are founded on (`SystemState::founding`).
+So the founder leads each until it is seeded, and writes what it keeps (`RestoreTenant`) before the
+seed (`SeedTenant`): the organization takes changes once all of its state is back.
+It drops the row once that applied, and then the group gets its other voters.
 
 ### Recovery disk
 
@@ -413,15 +452,16 @@ Operator recovery: `merod --bootstrap --recover-from DIR` forms the system group
 genesis; `POST /ops/recover` (`Node::recover_system`: the `system` and `code` files' keys, the same
 checks as `refound`) seeds it; `POST /ops/apps/{app}/restore { recovery }` restores each app
 (`Group::replace_state_rows` in `Node::seed_with`).
-An org or account: `POST /recover/holder` from the holder's device (its keys), admitted by the
+An org or account: `POST /recover/holder` from the holder's device (its keys), refused
+`409 UPGRADE_PENDING` first while a node runs an older release (`require_current_release`), admitted by the
 operator's signature over `cluster / __recover_holder / system::import_holder_args`;
 `SystemCmd::ImportHolder` adds the org, accounts (and `credentials`), apps (each in a new group
 seeded by the receiving node), bundles, releases and the key, refused where any is here.
 `GET /ops/recovery-files` lists headers and signatures, never keys.
 App files: each segment an app's files list is written beside its files, sealed per app
 (`seg-<app>.<hash>`, `write_recovery_segment`, `seal_segment`: `FileSealer` under
-`backup::tag(file_key, "calimero.recovery.segment.v1|<hash>")`; unlisted ones go after
-`SEGMENT_KEEP`), and before a restore opened with the old cluster's file key (`AppMeta::file_key`,
+`backup::tag(file_key, "calimero.recovery.segment.v1|<hash>")`; one the node lacks is tried
+again on every pass; unlisted ones go after `SEGMENT_KEEP`), and before a restore opened with the old cluster's file key (`AppMeta::file_key`,
 `open_segment`), checked by hash and stored as it is (`Node::load_recovery_segments`,
 `409 RECOVERY_SEGMENTS_MISSING`).
 Every recovery file used is attested under the peer policy (`Node::check_recovery_attestation`, `400

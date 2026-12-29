@@ -29,7 +29,7 @@ use super::{Node, FORWARD_TIMEOUT};
 use crate::attest::HttpAttestor;
 use crate::error::ApiError;
 use crate::system::normalize_addr;
-use crate::types::NodeRole;
+use crate::types::{NodeRecord, NodeRole};
 
 /// A peer that called identified, as this node verified it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +37,36 @@ pub struct PeerIdentity {
     pub node: NodeId,
     /// The release its attestation named.
     pub release: Option<String>,
+}
+
+/// Why a caller is not identified. Either way it is served nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unidentified {
+    /// It is not the node it claims to be, not a peer, or fails the peer policy.
+    Refused,
+    /// Its attestation could not be had or judged now: it may ask again.
+    NotNow,
+}
+
+/// Whether an attestation that failed with `e` may be asked for again: no answer came that can be
+/// judged. A `400`, a `404` and a body that is no attestation document are answers.
+fn unidentified(e: &eyre::Report) -> Unidentified {
+    if e.chain()
+        .any(|c| c.is::<crate::attest::VerifierUnavailable>())
+    {
+        return Unidentified::NotNow;
+    }
+    let Some(http) = e.chain().find_map(|c| c.downcast_ref::<reqwest::Error>()) else {
+        return Unidentified::Refused;
+    };
+    let status = http.status().map(|s| s.as_u16());
+    // Not `is_decode`, which also holds for a body cut off on its way.
+    let unreadable = e.chain().any(|c| c.is::<serde_json::Error>());
+    if matches!(status, Some(400 | 404)) || unreadable {
+        Unidentified::Refused
+    } else {
+        Unidentified::NotNow
+    }
 }
 
 /// A node that signs sessions, as this node attested it: its receipt key and
@@ -49,12 +79,15 @@ pub struct Issuer {
     pub at: u64,
 }
 
-/// Work that runs to the end in a task of its own, whoever still waits on it.
+/// Work that runs to the end in a task of its own, whoever still waits on it. `None`: it panicked.
 pub(super) type Detached<T> =
-    futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>;
+    futures_util::future::Shared<futures_util::future::BoxFuture<'static, Option<T>>>;
 
-/// A caller's proven transport key and the node it claims to be.
-type CallerClaim = ([u8; 32], NodeId);
+/// A node others claim to be, and the address the cluster has for it, where it is attested.
+type ClaimedNode = (NodeId, String);
+
+/// The transport key a node's address attests, and who holds it.
+type Attested = Result<([u8; 32], PeerIdentity), Unidentified>;
 
 /// The slot a peer's attestor writes the release it verified into.
 pub(super) type ReleaseSlot = Arc<Mutex<Option<String>>>;
@@ -84,7 +117,9 @@ where
     if map.len() >= MAX_DETACHED {
         return None;
     }
-    let w = work().shared();
+    // A panic left in shared work would come out again wherever it is looked at, here under the lock.
+    let work = std::panic::AssertUnwindSafe(work()).catch_unwind();
+    let w = work.map(Result::ok).boxed().shared();
     drop(tokio::spawn(w.clone()));
     let _prev = map.insert(key, w.clone());
     Some(w)
@@ -100,15 +135,13 @@ pub(crate) struct Peers {
     /// Channels to peers being opened, by address: each in a task of its own
     /// ([`super::Node::connected`]).
     opening: Mutex<HashMap<String, Detached<Result<(), String>>>>,
-    /// Peers that called this node identified, by the transport key they
-    /// proved: the node registered at the address that attests that key, and
-    /// the release that attestation named ([`super::Node::identify_peer`]).
+    /// Nodes that callers claimed to be, by the transport key the address the
+    /// cluster has for them attests, with the release that attestation named
+    /// ([`super::Node::identify_peer`]).
     callers: Mutex<HashMap<[u8; 32], PeerIdentity>>,
-    /// One attestation of a caller at a time.
-    identifying: Arc<tokio::sync::Mutex<()>>,
-    /// Attestations of callers under way, by key and claimed node: each runs
+    /// Attestations of claimed nodes under way, one for all who claim to be the same: each runs
     /// in a task of its own, so a caller that hangs up does not abort it.
-    identifications: Mutex<HashMap<CallerClaim, Detached<Option<PeerIdentity>>>>,
+    identifications: Mutex<HashMap<ClaimedNode, Detached<Attested>>>,
     /// The issuers of node-signed sessions this node has attested, by node id
     /// ([`super::Node::session_issuer`]), every peer's ahead of time
     /// ([`super::Node::warm_issuers`]).
@@ -180,28 +213,66 @@ impl Peers {
     }
 
     /// Remember `identity` under `key`, forgetting any other key its node had:
-    /// a restarted node has a new key.
-    pub(super) fn remember_caller(&self, key: [u8; 32], identity: PeerIdentity) {
-        if let Ok(mut callers) = self.callers.lock() {
-            callers.retain(|_, p| p.node != identity.node);
-            let _prev = callers.insert(key, identity);
-        }
-    }
-
-    /// The turn every attestation of a caller waits for: one at a time.
-    pub(super) fn identifying_turn(&self) -> Arc<tokio::sync::Mutex<()>> {
-        Arc::clone(&self.identifying)
-    }
-
-    /// The identification of `key` as `claimed` under way, else `identify`
-    /// started in a task of its own. `None`: too many are under way.
-    pub(super) fn identification(
+    /// a restarted node has a new key. Only if `still` holds, asked while no other is remembered.
+    pub(super) fn remember_caller(
         &self,
         key: [u8; 32],
-        claimed: NodeId,
-        identify: impl FnOnce() -> futures_util::future::BoxFuture<'static, Option<PeerIdentity>>,
-    ) -> Option<Detached<Option<PeerIdentity>>> {
-        detach(&self.identifications, (key, claimed), identify)
+        identity: PeerIdentity,
+        still: impl FnOnce() -> bool,
+    ) -> bool {
+        let Ok(mut callers) = self.callers.lock() else {
+            return false;
+        };
+        if !still() {
+            return false;
+        }
+        callers.retain(|_, p| p.node != identity.node);
+        let _prev = callers.insert(key, identity);
+        true
+    }
+
+    /// Who holds `key`, if the node `claimed` attests it: by the attestation of `claimed` under
+    /// way, else by `attest`, started in a task of its own. One that began before this call may
+    /// have asked the process a restart replaced, so it accepts a key but refuses none. The call
+    /// waits [`CALLER_ATTEST_WAIT`]; the attestation goes on without it, up to
+    /// [`CALLER_ATTEST_LIMIT`].
+    pub(super) async fn identification(
+        &self,
+        key: [u8; 32],
+        claimed: ClaimedNode,
+        attest: impl Fn() -> futures_util::future::BoxFuture<'static, Attested>,
+    ) -> Result<PeerIdentity, Unidentified> {
+        use futures_util::FutureExt as _;
+        use Unidentified::{NotNow, Refused};
+        let limited = || {
+            let (node, attesting) = (claimed.0, attest());
+            async move {
+                let attested = tokio::time::timeout(CALLER_ATTEST_LIMIT, attesting).await;
+                attested.unwrap_or_else(|_| {
+                    warn!(node, "a calling peer did not attest in time");
+                    Err(NotNow)
+                })
+            }
+            .boxed()
+        };
+        let identified = async {
+            let mut began = false;
+            for last in [false, true] {
+                let attestation = detach(&self.identifications, claimed.clone(), || {
+                    began = true;
+                    limited()
+                });
+                match attestation.ok_or(NotNow)?.await.ok_or(NotNow)? {
+                    Ok((attested, identity)) if attested == key => return Ok(identity),
+                    Err(NotNow) => return Err(NotNow),
+                    _ if began || last => break,
+                    _ => {}
+                }
+            }
+            Err(Refused)
+        };
+        let waited = tokio::time::timeout(CALLER_ATTEST_WAIT, identified).await;
+        waited.unwrap_or(Err(NotNow))
     }
 
     /// The issuer `id` as this node last attested it.
@@ -277,6 +348,11 @@ pub const PEER_NODE_HEADER: &str = "x-calimero-node";
 /// Spec: <https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>
 pub const APPLIED_INDEX_HEADER: &str = "x-calimero-applied-index";
 
+/// The header a forwarded system write (`internal/system`) names the milliseconds left for it
+/// with, so the leader stops waiting when the node that asked does. Without it the
+/// leader waits its own time.
+pub const WRITE_WITHIN_HEADER: &str = "x-calimero-write-within-ms";
+
 /// The group [`APPLIED_INDEX_HEADER`]'s index is in: the forwarding node waits only when its own
 /// replica of the command's shard is that group (a node that hosts no tenant group yet routes an
 /// organization's command to root).
@@ -292,6 +368,13 @@ pub const ISSUER_RETRY_SECS: u64 = 5;
 /// How long one attestation of a session issuer may take: a frozen issuer
 /// would otherwise hold it for the HTTP client's 30 s.
 pub const ISSUER_ATTEST_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a caller waits to be identified: as long as its request waits for an answer.
+pub const CALLER_ATTEST_WAIT: Duration = FORWARD_TIMEOUT;
+
+/// How long the attestation of a caller may take, whoever still waits on it: its node may wait
+/// [`crate::attest::PEER_QUOTE_WAIT`] to make the quote, and Intel's collateral is fetched for it.
+const CALLER_ATTEST_LIMIT: Duration = Duration::from_secs(30);
 
 /// Whether a peer's receipt-key quote may be the unbound form a release
 /// before [`crate::attest::RECEIPT_KEY_BOUND_SINCE`] makes (it binds no
@@ -315,6 +398,16 @@ pub const MAX_CONCURRENT_ISSUER_ATTESTS: usize = 8;
 /// How often [`Node::warm_issuers`] runs besides on each system change: a
 /// peer that could not be attested is tried again.
 pub const ISSUER_WARM_EVERY: Duration = Duration::from_secs(2);
+
+/// A peer's answer `v`, or the refusal it is.
+fn answered(status: reqwest::StatusCode, v: Value) -> eyre::Result<Value> {
+    if status.is_success() {
+        return Ok(v);
+    }
+    let err: ApiError = serde_json::from_value(v)
+        .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
+    Err(err.into())
+}
 
 impl Node {
     /// `attestor` for a peer of this cluster: its quote queues apart from
@@ -340,13 +433,26 @@ impl Node {
     }
 
     /// The address node `id` is reached at, if it is a replica node: the
-    /// directory's, else `--peers`'. A job node has none.
+    /// directory's, else `--peers`', else the system group's membership's. A job node has
+    /// none. A node struck from the fleet has the membership's alone, until it has left.
     #[must_use]
     pub fn replica_addr(&self, id: NodeId) -> Option<String> {
-        self.sys(|s| match s.fleet.nodes.get(&id) {
-            Some(n) if n.role == NodeRole::Job => None,
-            Some(n) => Some(n.addr.clone()),
-            None => self.config.peers.get(&id).cloned(),
+        self.addr_if(id, |n| n.role != NodeRole::Job)
+    }
+
+    /// Where node `id` is reached, as [`Node::replica_addr`] says, if it is not registered as a
+    /// node that `admits` refuses.
+    fn addr_if(&self, id: NodeId, admits: fn(&NodeRecord) -> bool) -> Option<String> {
+        let (registered, struck) = self.sys(|s| {
+            let node = s.fleet.nodes.get(&id);
+            (
+                node.map(|n| admits(n).then(|| n.addr.clone())),
+                s.fleet.removed_nodes.contains(&id),
+            )
+        });
+        registered.unwrap_or_else(|| {
+            let given = self.config.peers.get(&id).filter(|_| !struck).cloned();
+            given.or_else(|| self.system.member_addr(id))
         })
     }
 
@@ -359,20 +465,28 @@ impl Node {
         self.sys(|s| crate::cluster_key::recipient_addr(s, member, &self.config.peers, id))
     }
 
-    /// The address the directory or `--peers` holds for the replica node at
-    /// `addr` (any spelling); a job node's address is refused even if `--peers` lists it.
+    /// The address the cluster has for the replica node at `addr` (any spelling), from where
+    /// [`Node::replica_addr`] takes it; a job node's address is refused even if `--peers`
+    /// lists it.
     fn replica_addr_of(&self, addr: &str) -> Option<String> {
         let wanted = normalize_addr(addr);
-        self.sys(|s| {
-            if s.job_nodes().any(|n| normalize_addr(&n.addr) == wanted) {
-                return None;
-            }
-            s.replica_nodes()
-                .map(|n| &n.addr)
-                .chain(self.config.peers.values())
-                .find(|a| normalize_addr(a) == wanted)
-                .cloned()
-        })
+        let is_wanted = |a: &String| normalize_addr(a) == wanted;
+        let (job, known) = self.sys(|s| {
+            let given = self.config.peers.iter();
+            let given = given.filter(|(id, _)| !s.fleet.removed_nodes.contains(id));
+            let mut known = s.replica_nodes().map(|n| &n.addr);
+            (
+                s.job_nodes().any(|n| is_wanted(&n.addr)),
+                known
+                    .find(|a| is_wanted(a))
+                    .or_else(|| given.map(|(_, a)| a).find(|a| is_wanted(a)))
+                    .cloned(),
+            )
+        });
+        if job {
+            return None;
+        }
+        known.or_else(|| self.system.member_addrs().into_iter().find(is_wanted))
     }
 
     fn peer(&self, addr: &str) -> eyre::Result<Arc<calimero_sealed::client::SealedTransport>> {
@@ -420,7 +534,8 @@ impl Node {
                 async move { peer.connect().await.map_err(|e| format!("{e:#}")) }.boxed()
             })
             .ok_or_else(|| eyre::eyre!("too many peer channels are being opened"))?;
-        opening.await.map_err(|e| eyre::eyre!(e))?;
+        let opened = opening.await.unwrap_or_else(|| Err("it panicked".into()));
+        opened.map_err(|e| eyre::eyre!(e))?;
         Ok(peer)
     }
 
@@ -431,26 +546,38 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
     ) -> eyre::Result<Value> {
-        self.peer_post_applied(addr, path, body)
-            .await
-            .map(|(v, _applied)| v)
+        let (status, _applied, v) = self.peer_answer(addr, path, body, None, None).await?;
+        answered(status, v)
     }
 
-    /// [`Self::peer_post`] with the group and log index the peer's answer names in
-    /// [`APPLIED_GROUP_HEADER`] and [`APPLIED_INDEX_HEADER`], when it names both.
+    /// [`Self::peer_post`] of an answer that is no longer than `most` bytes: one that is, is an error,
+    /// and no more of it is read.
+    pub async fn peer_post_at_most(
+        &self,
+        addr: &str,
+        path: &str,
+        body: &(impl Serialize + ?Sized),
+        most: usize,
+    ) -> eyre::Result<Value> {
+        let answer = self.peer_answer(addr, path, body, None, Some(most));
+        let (status, _applied, v) = answer.await?;
+        answered(status, v)
+    }
+
+    /// [`Self::peer_post`] of a write that ends by `deadline` ([`WRITE_WITHIN_HEADER`]), with the
+    /// group and log index the peer's answer names in [`APPLIED_GROUP_HEADER`] and
+    /// [`APPLIED_INDEX_HEADER`], when it names both.
     pub(crate) async fn peer_post_applied(
         &self,
         addr: &str,
         path: &str,
         body: &(impl Serialize + ?Sized),
+        deadline: tokio::time::Instant,
     ) -> eyre::Result<(Value, Option<(GroupId, u64)>)> {
-        let (status, applied, v) = self.peer_answer(addr, path, body).await?;
-        if !status.is_success() {
-            let err: ApiError = serde_json::from_value(v.clone())
-                .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
-            return Err(err.into());
-        }
-        Ok((v, applied))
+        let (status, applied, v) = self
+            .peer_answer(addr, path, body, Some(deadline), None)
+            .await?;
+        Ok((answered(status, v)?, applied))
     }
 
     /// [`Self::peer_post`] answering the status and body as the peer sent them, refusals
@@ -462,7 +589,7 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
     ) -> eyre::Result<(reqwest::StatusCode, Value)> {
-        let (status, _applied, v) = self.peer_answer(addr, path, body).await?;
+        let (status, _applied, v) = self.peer_answer(addr, path, body, None, None).await?;
         Ok((status, v))
     }
 
@@ -473,17 +600,23 @@ impl Node {
         addr: &str,
         path: &str,
         body: &(impl Serialize + ?Sized),
+        deadline: Option<tokio::time::Instant>,
+        most: Option<usize>,
     ) -> eyre::Result<(reqwest::StatusCode, Option<(GroupId, u64)>, Value)> {
         let peer = self.connected(addr).await?;
+        #[cfg(feature = "testing")]
+        crate::testing::pass_channel(&self.config.public_url).await;
         let url = calimero_sealed::client::resolve_path(&addr.parse()?, path)?;
-        let req = self
+        let mut req = self
             .http
             .post(url)
             .header("x-cluster-auth", &self.cluster_secret)
-            .header(PEER_NODE_HEADER, self.config.node_id.to_string())
-            .json(body)
-            .build()?;
-        let resp = peer.execute(req).await?;
+            .header(PEER_NODE_HEADER, self.config.node_id.to_string());
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            req = req.header(WRITE_WITHIN_HEADER, left.as_millis().to_string());
+        }
+        let resp = peer.execute(req.json(body).build()?).await?;
         let status = resp.status();
         let number = |name: &str| {
             resp.headers()
@@ -492,8 +625,30 @@ impl Node {
                 .and_then(|h| h.parse::<u64>().ok())
         };
         let applied = number(APPLIED_GROUP_HEADER).zip(number(APPLIED_INDEX_HEADER));
-        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        let v: Value = if let Some(most) = most {
+            let bytes = calimero_sealed::client::read_body_capped(resp, most).await?;
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        } else {
+            resp.json().await.unwrap_or(Value::Null)
+        };
+        self.heed_removal(status, &v)?;
         Ok((status, applied, v))
+    }
+
+    /// Note a peer's refusal `v` that says this node was removed: this node's own refusal, once it
+    /// believes the peer.
+    pub(crate) fn heed_removal(
+        &self,
+        status: reqwest::StatusCode,
+        v: &Value,
+    ) -> Result<(), ApiError> {
+        if status != reqwest::StatusCode::FORBIDDEN
+            || v["error"].as_str() != Some(super::CALLER_REMOVED)
+        {
+            return Ok(());
+        }
+        self.told_removed(v["details"]["applied"].as_u64());
+        self.refuse_once_removed()
     }
 
     /// A client's request passed on to a peer as it came (`api/relay.rs`): its method, path,
@@ -549,6 +704,7 @@ impl Node {
             return Ok(resp);
         }
         let v: Value = resp.json().await.unwrap_or(Value::Null);
+        self.heed_removal(status, &v)?;
         let err: ApiError = serde_json::from_value(v)
             .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
         Err(err.into())
@@ -589,81 +745,106 @@ impl Node {
     /// (or in `--peers`) at an address whose attestation names that key, and
     /// the release that same attestation names. Attested here, with a fresh
     /// nonce, at the address the cluster has for `claimed`; cached by key (a
-    /// key lives as long as the process holding it). `None` when the claim
-    /// does not hold: no such node, removed, or another key there.
+    /// key lives as long as the process holding it). [`Unidentified::Refused`] when
+    /// the claim does not hold: no such node, removed, or another key there.
     ///
     /// The attestation runs in a task of its own (`detach`): it takes
     /// longer than a Raft RPC may (about a second on TDX), and a caller that
     /// gives up must not abort it, or no RPC from that peer is ever taken.
-    pub async fn identify_peer(&self, key: [u8; 32], claimed: NodeId) -> Option<PeerIdentity> {
+    pub async fn identify_peer(
+        &self,
+        key: [u8; 32],
+        claimed: NodeId,
+    ) -> Result<PeerIdentity, Unidentified> {
+        self.identify(key, claimed, Self::is_peer).await
+    }
+
+    /// [`Node::identify_peer`] for a Raft message, whose sender may also be a node on its way out
+    /// of the system group ([`Node::is_raft_sender`]).
+    pub async fn identify_raft_sender(
+        &self,
+        key: [u8; 32],
+        claimed: NodeId,
+    ) -> Result<PeerIdentity, Unidentified> {
+        self.identify(key, claimed, Self::is_raft_sender).await
+    }
+
+    async fn identify(
+        &self,
+        key: [u8; 32],
+        claimed: NodeId,
+        admits: fn(&Self, NodeId) -> bool,
+    ) -> Result<PeerIdentity, Unidentified> {
         use futures_util::FutureExt as _;
+        use Unidentified::{NotNow, Refused};
+        let admitted = |p: PeerIdentity| admits(self, p.node).then_some(p).ok_or(Refused);
         if let Some(p) = self.peers.cached_caller(&key, claimed) {
-            return self.is_peer(p.node).then_some(p);
+            return admitted(p);
         }
-        if !self.is_peer(claimed) {
-            return None;
+        if !admits(self, claimed) {
+            return Err(Refused);
         }
-        let addr = self.addr_of(claimed)?;
-        let url: Url = addr.parse().ok()?;
+        let addr = self.attested_at(claimed).ok_or(Refused)?;
+        let url: Url = addr.parse().map_err(|_| Refused)?;
         // What the task needs, and the node only weakly: a stopping node must
         // not be kept alive (its store open) by an attestation under way.
-        let (http, policy, turn) = (
-            self.http.clone(),
-            self.config.peer_policy(),
-            self.peers.identifying_turn(),
-        );
+        let (http, policy) = (self.http.clone(), self.config.peer_policy());
         let (cluster_key, cluster) = (self.cluster_key, self.config.cluster.clone());
-        let node = self.this.lock().ok()?.clone();
-        let identifying = self.peers.identification(key, claimed, || {
+        let node = self.this.lock().map_err(|_| NotNow)?.clone();
+        let attest = || {
+            let (node, http, url) = (node.clone(), http.clone(), url.clone());
+            let release = Arc::new(Mutex::new(None));
+            #[cfg(feature = "testing")]
+            let data_dir = self.config.data_dir.clone();
+            let attestor = crate::attest::PeerAttestor {
+                attestor: HttpAttestor {
+                    seen_release: Arc::clone(&release),
+                    policy: policy.clone(),
+                },
+                cluster_key,
+                cluster: cluster.clone(),
+            };
+            let addr = addr.clone();
             async move {
-                let _one = turn.lock().await;
-                if let Some(p) = node.upgrade()?.peers.cached_caller(&key, claimed) {
-                    return Some(p);
-                }
-                let release = Arc::new(Mutex::new(None));
-                let attestor = crate::attest::PeerAttestor {
-                    attestor: HttpAttestor {
-                        seen_release: Arc::clone(&release),
-                        policy,
-                    },
-                    cluster_key,
-                    cluster,
-                };
-                let attested =
-                    calimero_sealed::client::Attest::attest_transport_key(&attestor, &http, &url)
-                        .await;
-                let attested = match attested {
-                    Ok(k) => k,
-                    Err(e) => {
-                        warn!(node = claimed, error = %format!("{e:#}"), "could not attest a calling peer");
-                        return None;
-                    }
-                };
-                if attested != key {
-                    warn!(
-                        node = claimed,
-                        "a peer called with a key its node's address does not attest"
-                    );
-                    return None;
-                }
+                let attesting =
+                    calimero_sealed::client::Attest::attest_transport_key(&attestor, &http, &url);
+                let attested = attesting.await.map_err(|e| {
+                    warn!(node = claimed, error = %format!("{e:#}"), "could not attest a calling peer");
+                    unidentified(&e)
+                })?;
+                #[cfg(feature = "testing")]
+                crate::testing::park_caller_check(&data_dir).await;
                 let identity = PeerIdentity {
                     node: claimed,
-                    release: release.lock().ok()?.clone(),
+                    release: release.lock().map_err(|_| NotNow)?.clone(),
                 };
-                node.upgrade()?
-                    .peers
-                    .remember_caller(key, identity.clone());
-                Some(identity)
+                let node = node.upgrade().ok_or(NotNow)?;
+                // Moved meanwhile: this key is the one its old address attests.
+                let there = || node.attested_at(claimed) == Some(addr);
+                let kept = (node.peers).remember_caller(attested, identity.clone(), there);
+                kept.then_some((attested, identity)).ok_or(NotNow)
             }
             .boxed()
-        })?;
-        identifying.await.filter(|p| self.is_peer(p.node))
+        };
+        let identified = self
+            .peers
+            .identification(key, (claimed, addr.clone()), attest)
+            .await;
+        if identified == Err(Refused) {
+            warn!(
+                node = claimed,
+                "a peer called with a key its node's address does not attest"
+            );
+        }
+        #[cfg(feature = "testing")]
+        crate::testing::park_checked_caller(&self.config.data_dir).await;
+        identified.and_then(admitted)
     }
 
     /// Whether `id` is a node of this cluster: registered as a replica node (or
     /// in `--peers`, if not registered as a job node) and not removed, or still a
-    /// voter or learner of the system group (a node being removed takes part
-    /// until its membership change commits).
+    /// voter or learner of the system group by the newest membership this node has
+    /// written, committed or not.
     #[must_use]
     pub fn is_peer(&self, id: NodeId) -> bool {
         id != self.config.node_id
@@ -672,12 +853,25 @@ impl Node {
                 || self.system.member_addr(id).is_some())
     }
 
-    /// Where node `id` is reached: its registered address, its `--peers`
-    /// entry, or the address the system group's membership has for it.
+    /// Whether `id` may send this node Raft messages: a peer, or a node whose removal from the
+    /// system group is not known here to be committed. A leader that removes itself sends its log
+    /// until then.
+    #[must_use]
+    pub fn is_raft_sender(&self, id: NodeId) -> bool {
+        id != self.config.node_id
+            && (self.is_peer(id) || self.system.committed_member_addr(id).is_some())
+    }
+
+    /// Where node `id`, a job node or not, is reached ([`Node::replica_addr`]).
     pub(super) fn addr_of(&self, id: NodeId) -> Option<String> {
-        self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone()))
-            .or_else(|| self.config.peers.get(&id).cloned())
-            .or_else(|| self.system.member_addr(id))
+        self.addr_if(id, |_| true)
+    }
+
+    /// Where a caller that claims to be node `id` is attested: [`Node::addr_of`], or, for a node on
+    /// its way out of the system group, where the committed membership has it.
+    pub(crate) fn attested_at(&self, id: NodeId) -> Option<String> {
+        self.addr_of(id)
+            .or_else(|| self.system.committed_member_addr(id))
     }
 
     /// The node that issued a session (`claims.node`), as this node attested
@@ -847,4 +1041,190 @@ fn refused(e: &eyre::Report) -> bool {
         c.downcast_ref::<reqwest::Error>()
             .is_some_and(reqwest::Error::is_connect)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    use eyre::WrapErr as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::{
+        detach, unidentified, Arc, Duration, HttpAttestor, PeerIdentity, Peers, Unidentified,
+        CALLER_ATTEST_LIMIT, CALLER_ATTEST_WAIT, MAX_DETACHED,
+    };
+    use crate::attest::{Policy, VerifierUnavailable};
+
+    #[tokio::test]
+    async fn no_more_than_the_limit_is_under_way_at_once() {
+        use futures_util::FutureExt as _;
+        let map = std::sync::Mutex::default();
+        let (done, wait) = tokio::sync::watch::channel(false);
+        let start = |k: usize| {
+            let mut wait = wait.clone();
+            detach(&map, k, || {
+                async move { wait.wait_for(|done| *done).await.is_ok() }.boxed()
+            })
+        };
+        let under_way: Vec<_> = (0..MAX_DETACHED).filter_map(start).collect();
+        assert_eq!(under_way.len(), MAX_DETACHED);
+        assert!(start(MAX_DETACHED).is_none(), "one too many");
+        assert!(start(0).is_some(), "waits for the one under way");
+        done.send_replace(true);
+        assert!(futures_util::future::join_all(under_way)
+            .await
+            .iter()
+            .all(|ok| *ok == Some(true)));
+        assert!(start(MAX_DETACHED).is_some(), "the finished ones make room");
+    }
+
+    /// Each attestation of node 2 answers the next key: a restart lies between them.
+    #[tokio::test]
+    async fn all_who_claim_to_be_a_node_share_its_attestation() {
+        use futures_util::FutureExt as _;
+        let (peers, asked) = (Peers::default(), AtomicU8::new(0));
+        let claim = |key: u8| {
+            peers.identification([key; 32], (2, "http://peer/".to_owned()), || {
+                let nth = asked.fetch_add(1, Ordering::Relaxed) + 1;
+                let identity = PeerIdentity {
+                    node: 2,
+                    release: None,
+                };
+                async move {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    Ok(([nth; 32], identity))
+                }
+                .boxed()
+            })
+        };
+        let (wrong, one, same) = tokio::join!(claim(9), claim(1), claim(1));
+        assert_eq!(wrong, Err(Unidentified::Refused));
+        assert!(one.is_ok() && same.is_ok(), "a wrong claim keeps none out");
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+        let (wrong, restarted) = tokio::join!(claim(9), claim(3));
+        assert_eq!(wrong, Err(Unidentified::Refused));
+        assert!(
+            restarted.is_ok(),
+            "only one that began after it may refuse it"
+        );
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
+
+        let (_other, wrong) = tokio::join!(claim(4), claim(9));
+        assert_eq!(wrong, Err(Unidentified::Refused), "refused by a later one");
+    }
+
+    /// Node 2, attested by whatever `attest` does.
+    async fn claim<F>(peers: &Peers, attest: impl Fn() -> F) -> Result<PeerIdentity, Unidentified>
+    where
+        F: std::future::Future<Output = super::Attested> + Send + 'static,
+    {
+        use futures_util::FutureExt as _;
+        let claimed = (2, "http://peer/".to_owned());
+        (peers.identification([1; 32], claimed, || attest().boxed())).await
+    }
+
+    fn node_2() -> PeerIdentity {
+        PeerIdentity {
+            node: 2,
+            release: None,
+        }
+    }
+
+    /// A caller waits its own time, and an attestation under way keeps a new one from starting
+    /// only up to its limit.
+    #[tokio::test(start_paused = true)]
+    async fn an_attestation_outlasts_its_callers_up_to_its_limit() {
+        let (peers, asked) = (Peers::default(), AtomicU8::new(0));
+        let start = tokio::time::Instant::now();
+        while asked.load(Ordering::Relaxed) < 2 {
+            let called = tokio::time::Instant::now();
+            let silent = claim(&peers, || {
+                asked.fetch_add(1, Ordering::Relaxed);
+                std::future::pending()
+            });
+            assert_eq!(silent.await, Err(Unidentified::NotNow));
+            assert!(called.elapsed() < CALLER_ATTEST_WAIT + Duration::from_millis(10));
+        }
+        let began = start.elapsed() - CALLER_ATTEST_WAIT;
+        let limit = CALLER_ATTEST_LIMIT..CALLER_ATTEST_LIMIT + CALLER_ATTEST_WAIT;
+        assert!(limit.contains(&began), "the second began after {began:?}");
+    }
+
+    #[tokio::test]
+    async fn an_attestation_that_panics_makes_room_for_the_next() {
+        let peers = Peers::default();
+        let failed = claim(&peers, || async { panic!("on purpose") }).await;
+        assert_eq!(failed, Err(Unidentified::NotNow));
+        let next = claim(&peers, || async { Ok(([1; 32], node_2())) }).await;
+        assert!(next.is_ok(), "{next:?}");
+    }
+
+    /// No other key is remembered between the last look at the cluster's record and this one.
+    #[test]
+    fn a_key_is_remembered_in_one_step_with_its_last_check() {
+        let peers = Peers::default();
+        let alone = || peers.callers.try_lock().is_err();
+        assert!(peers.remember_caller([1; 32], node_2(), alone));
+        assert!(!peers.remember_caller([3; 32], node_2(), || false));
+        assert!(peers.cached_caller(&[1; 32], 2).is_some(), "it stays");
+        assert!(peers.cached_caller(&[3; 32], 2).is_none());
+    }
+
+    #[tokio::test]
+    async fn only_an_attestation_without_an_answer_may_be_asked_for_again() {
+        let down = eyre::Report::new(VerifierUnavailable("pcs".into())).wrap_err("verify");
+        assert_eq!(unidentified(&down), Unidentified::NotNow);
+        let nobody = reqwest::get("http://127.0.0.1:1/").await;
+        let nobody = nobody.wrap_err("attest").unwrap_err();
+        assert_eq!(unidentified(&nobody), Unidentified::NotNow);
+        let verdict = eyre::eyre!("the release is not allowed").wrap_err("verify");
+        assert_eq!(unidentified(&verdict), Unidentified::Refused);
+    }
+
+    /// An address that answers with no attestation is judged; one that is busy, or whose answer
+    /// is cut off, is not.
+    #[tokio::test]
+    async fn an_answer_that_is_no_attestation_is_final() {
+        for (answer, says) in [
+            (
+                "400 Bad Request\r\ncontent-length: 0\r\n\r\n",
+                Unidentified::Refused,
+            ),
+            (
+                "404 Not Found\r\ncontent-length: 0\r\n\r\n",
+                Unidentified::Refused,
+            ),
+            (
+                "200 OK\r\ncontent-length: 2\r\n\r\n{}",
+                Unidentified::Refused,
+            ),
+            (
+                "200 OK\r\ncontent-length: 99\r\n\r\n{}",
+                Unidentified::NotNow,
+            ),
+            (
+                "503 Busy\r\ncontent-length: 0\r\n\r\n",
+                Unidentified::NotNow,
+            ),
+        ] {
+            let at = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/", at.local_addr().unwrap());
+            let served = tokio::spawn(async move {
+                let (mut caller, _) = at.accept().await.unwrap();
+                let _asked = caller.read(&mut [0; 4096]).await.unwrap();
+                let answer = format!("HTTP/1.1 {answer}");
+                caller.write_all(answer.as_bytes()).await.unwrap();
+            });
+            let attestor = HttpAttestor {
+                policy: Policy::default(),
+                seen_release: Arc::default(),
+            };
+            let (http, url) = (reqwest::Client::new(), url.parse().unwrap());
+            let attested = attestor.attest_with(&http, &url, |r, _| r).await;
+            served.await.unwrap();
+            assert_eq!(unidentified(&attested.unwrap_err()), says, "{answer}");
+        }
+    }
 }
