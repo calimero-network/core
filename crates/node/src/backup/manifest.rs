@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use calimero_log::state_copy::COPY_FORMAT;
 use calimero_log::store::Sealer;
 use serde::{Deserialize, Serialize};
 
@@ -108,10 +109,7 @@ pub enum BackupError {
         latest: String,
         highest: String,
     },
-    #[error(
-        "{file} was written in backup format {format} (by merod {merod}), which this \
-         release does not read (formats 0 to {FORMAT}); restore it on that release or a newer one"
-    )]
+    #[error("{}", unknown_format(file, *format, merod))]
     UnknownFormat {
         file: String,
         format: u32,
@@ -139,6 +137,23 @@ impl BackupError {
             Self::NewerRelease { .. } => "BACKUP_FROM_NEWER_RELEASE",
         }
     }
+}
+
+/// Why `file` (`{subject}/{name}`) is not restored, and what to do instead.
+fn unknown_format(file: &str, format: u32, merod: &str) -> String {
+    if format != COPY_FORMAT {
+        return format!(
+            "{file} was written in backup format {format} (by merod {merod}), which this release \
+             does not read (formats 0 to {FORMAT}); restore it on that release or a newer one"
+        );
+    }
+    let app = file.split('/').next().unwrap_or_default();
+    format!(
+        "{file} is a full copy, which is restored together with the packs of the app's log: build \
+         the state of a minute with `ops build {app} --minute <time>` on a node whose --backup-dir \
+         holds the copy and pieces/, then `ops restore {app} --built <name>` there; or name a \
+         whole state with --backup"
+    )
 }
 
 /// `why` the backup file `file` (`{subject}/{name}`) is not good.

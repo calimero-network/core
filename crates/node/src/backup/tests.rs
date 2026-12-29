@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use calimero_log::state_copy::COPY_FORMAT;
+
 use super::checked::{Directory, Seen, SETTLED};
 use super::found::newest;
 use super::manifest::MANIFEST_LABEL;
@@ -1115,7 +1117,7 @@ fn a_newer_release_or_format_is_refused_clearly() {
     assert!(e.to_string().contains("1.0.0"), "{e}");
 
     let mut future = manifest("app", &name);
-    future.format = FORMAT + 1;
+    future.format = COPY_FORMAT + 1;
     future.merod = "9.0.0".into();
     let sealed = seal_manifest(&key, &name, &future).unwrap();
     let e = open_manifest(&key, "app", &name, &sealed).unwrap_err();

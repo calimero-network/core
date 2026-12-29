@@ -426,6 +426,11 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    then. Right after a restore, or an undo that moved the app, the present group has none yet (`404
    BACKUP_NOT_FOUND`): name one of an earlier group.
 
+   Where the group has a full copy, which the node writes beside [packs](#packs-of-entries), it takes
+   none (`409 UNKNOWN_BACKUP_FORMAT`): the packs may hold more than any whole state there.
+   [Build the state of a minute](#restore-the-state-of-a-minute) and restore that, or name a whole
+   state. A full copy cannot be named either.
+
    While an earlier restore of the app is not done, it takes the backup that restore
    took, and answers `409` on a node that does not hold it.
    While the app waits for its backup after the cluster was founded again, or an earlier
@@ -581,10 +586,10 @@ cluster (the cluster identity and every app's keys derive from K_c).
 <Steps>
 
 1. Collect the backups (every node's `--backup-dir`) into one directory:
-   `system/`, `session-*/`, `tenant-*/`, `cluster-key/`, `code/` and one directory
+   `system/`, `session-*/`, `tenant-*/`, `cluster-key/`, `code/`, `pieces/` and one directory
    per app. Where nodes were lost, add what `ops backup --all` writes on the survivors.
    Then copy what you want to found from into a fresh directory, `/backups` below: all of
-   `cluster-key/` and `code/`, and for the system and each session and tenant group one
+   `cluster-key/`, `code/` and `pieces/`, and for the system and each session and tenant group one
    `.snap` file, the newest you want, with its `.snap.manifest`. One file per group leaves
    no doubt about which is taken, and
    leaves out backups from before the cluster was last founded again. For each app take
@@ -665,10 +670,14 @@ cluster (the cluster identity and every app's keys derive from K_c).
    finds its backup in `--restore-from`, or on any node holding it in its `--backup-dir`:
 
    ```bash
-   for app in $(ls /backups | grep -vE '^(system|session-.*|tenant-.*|cluster-key|code)$'); do
+   for app in $(ls /backups | grep -vE '^(system|session-.*|tenant-.*|cluster-key|code|pieces)$'); do
      meroctl --operator-key-file operator.key ops restore "$app"
    done
    ```
+
+   An app with a full copy is refused there (`409 UNKNOWN_BACKUP_FORMAT`). A build reads only the node's
+   own `--backup-dir`, so copy the app's directory and `pieces/` from `/backups` into the founder's, then
+   [build the state of its last minute and restore it](#restore-the-state-of-a-minute).
 
    Compare `backup.name` in each answer with the backups you collected: the first
    number is the log index, the second the group.
