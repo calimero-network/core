@@ -13,7 +13,7 @@ import urllib.request
 import uuid
 
 import ed25519_sign
-from rv2 import CliError, HttpError, items
+from rv2 import CliError, HttpError
 from upgrade_deep import (VOLATILE, _http, DeepCase, Failed, anyone, check, decision, decisions, eq, events, host,
                           hosts, install, join, kv_component, kv_wasm, new_org, ops, pack, people, person, same_decisions,
                           same_read, scrub, snap, subset, team_id, until)
@@ -578,7 +578,7 @@ class VisitorBodies(DeepCase):
 
     def check(self, w, s):
         bodo = person(w, "bodo")
-        listed = items(scrub(bodo.get(f"apps/{s['app']}/public-links")), "links")
+        listed = scrub(bodo.get(f"apps/{s['app']}/public-links"))["items"]
         eq({x["link"]: x.get("maxBodyBytes") for x in listed}, s["limits"], "each link's maxBodyBytes")
         for file_id, info in s["files"].items():
             for n in w.members():

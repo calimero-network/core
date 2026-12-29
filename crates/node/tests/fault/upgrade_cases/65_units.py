@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from rv2 import items, run_apps, run_targets
+from rv2 import run_apps, run_targets
 from upgrade_deep import (DeepCase, Failed, check, decision, eq, install, join, kv_component, new_org, pack, people,
                           person, refused, scrub, subset, until)
 from upgrade_path import case

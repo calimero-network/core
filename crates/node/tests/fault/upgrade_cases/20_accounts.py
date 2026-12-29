@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import time
 
-from rv2 import items
 from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, ops, people, person,
                           refused, same_decisions)
 from upgrade_deep import not_covered, until
@@ -239,7 +238,7 @@ class ChangesThatWait(DeepCase):
         eq(sorted(c["change"]["kind"] for c in me.get("pendingChanges", [])), sorted(s["kinds"]), "the changes under way")
         check(any(p["id"] == s["first"] for p in me["passkeys"]), "the first passkey stays until the removal finishes")
         eq(me["recoveryCode"], True, "recoveryCode")
-        kinds = {a["kind"] for a in items(wes.get("auth/activity"), "activity")}
+        kinds = {a["kind"] for a in wes.get("auth/activity")["items"]}
         check({"passkeyAdded", "changeStarted"} <= kinds, f"activity: {kinds}")
 
     def exercise(self, w, s):

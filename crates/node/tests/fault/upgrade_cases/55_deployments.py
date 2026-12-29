@@ -7,7 +7,7 @@ import json
 import urllib.parse
 
 import ed25519_sign
-from rv2 import b64url, items
+from rv2 import b64url
 from upgrade_deep import (DeepCase, anyone, check, decision, eq, install, kv_component, new_org, ops,
                           pack, people, person, refused, signed_ops, subset)
 from upgrade_deep import not_covered, until
@@ -524,7 +524,7 @@ class DeploymentSignUp(DeepCase):
     def check(self, w, s):
         dev, out = people(w, "signup-dev", "signup-out")
         d = s["deployment"]
-        mine = [x for x in items(dev.get("deployments"), "deployments") if x.get("id") == d]
+        mine = [x for x in dev.get("deployments")["items"] if x.get("id") == d]
         eq(len(mine), 1, "the deployment its manager lists")
         eq(mine[0].get("signUp"), {"policy": s["policy"], "perMinute": 5, "total": 50}, "its sign-up setting")
         eq(mine[0].get("signedUp"), 0, "the accounts made through it")
