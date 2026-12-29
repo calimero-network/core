@@ -1,4 +1,4 @@
-//! Tests of the streamed answer: its pieces, load limits and time limits.
+//! Tests of the streamed answer: its pieces, load limits, time limits and when a chunk is judged.
 
 use calimero_sealed::file::SEGMENT_BYTES;
 use serde_json::json;
@@ -88,4 +88,33 @@ fn a_stream_refused_at_a_share_says_when_to_try_again() {
         assert_eq!(e.retry_after, Some(1));
         assert_eq!(*e.details, json!({ "retryAfter": 1 }));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_chunk_is_judged_only_once_the_reader_has_room_for_it() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let chunk = || Ok(Bytes::from_static(b"x"));
+    assert!(hand_on(&tx, SEND_IDLE, async { chunk() }).await);
+    let judged = std::cell::Cell::new(false);
+    let mut second = std::pin::pin!(hand_on(&tx, SEND_IDLE, async {
+        judged.set(true);
+        chunk()
+    }));
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut second).await;
+    assert!(early.is_err() && !judged.get(), "judged before the wait");
+    let _first = rx.recv().await.unwrap();
+    assert!(second.await && judged.get());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reader_that_leaves_ends_the_wait_for_an_answer() {
+    let (tx, rx) = mpsc::channel(1);
+    let unanswered = hand_on(&tx, SEND_IDLE, std::future::pending());
+    let leaves = async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        drop(rx);
+    };
+    let both = async { tokio::join!(unanswered, leaves).0 };
+    let went_on = tokio::time::timeout(Duration::from_secs(1), both).await;
+    assert_eq!(went_on.ok(), Some(false));
 }

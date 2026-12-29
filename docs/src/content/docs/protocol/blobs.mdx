@@ -182,10 +182,11 @@ An egress stream, on the app's own page or not, is served only while egress is d
 A stream to a caller inside is never affected by the declaration or the switch, and is not logged or counted against the caller's starts of the minute.
 It is still `404` while egress is closed for an app the bytes were received from ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)), as an outside caller's is, for a caller who may not handle files (a guest, an `anyone` account, a site session) and for anyone, the owner and members included, on one of the app's own pages; the owner and the members off the pages skip origins.
 The check runs when the stream starts, after the view answered and before any byte is sent.
-A stream to an outside caller asks again every 250 ms, without slowing what it sends, and ends without its trailer once the switch is off.
+A stream to an outside caller asks again every 250 ms, without slowing what it sends to a steady reader, and ends without its trailer once the switch is off.
+After a pause of the access-check lease (`--sys-read-lease-ms`, 50 ms) or longer, such as a wait for a slow reader, it sends nothing more until an ask made after the pause is answered.
 A stream to an inside owner or member off the app's pages is never asked, and one to any other inside caller asks only about the origins of its files, so a guest taken off the list while it runs finishes its stream, as a removed member's does.
 A visitor's [public link](/protocol/organizations/#public-links) is judged when the stream starts: one that runs goes on to its last byte, unless the switch is turned off, it reaches its time limit or its reader takes nothing for 30 s.
-An ask that gets no answer (a leader election, a node behind) is not an off: the stream goes on and ends only if no answer has confirmed the switch for 5 s.
+An ask that gets no answer (a leader election, a node behind) is not an off: the stream goes on and ends only if no answer has confirmed the switch for 5 s, counted from when the last confirmed ask was made; after a pause the new ask gets 5 s of its own.
 The switch is read from the app's leader, so turning it off stops the next egress stream, and the next read of a call or view, on every node.
 A call's reads are decided by its leader, and followers apply what the leader logged, so no node judges a read on its own.
 A view on any node, a stale one included, that sees the switch on confirms it with the app's leader before it may read bytes.

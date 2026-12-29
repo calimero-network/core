@@ -1025,7 +1025,6 @@ async fn turning_the_origin_off_cuts_a_running_non_member_stream_of_a_received_r
     let mut open = w.carol.transport().send(req).await.unwrap();
     let first = open.chunk().await.unwrap().unwrap();
     w.egress(&sender, false).await;
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     let (mut rest, mut whole) = (0, false);
     loop {
         match open.chunk().await {
@@ -1290,7 +1289,6 @@ async fn turning_the_origin_off_cuts_a_running_inside_stream_of_a_received_ref()
     let mut open = w.carol.transport().send(req).await.unwrap();
     let first = open.chunk().await.unwrap().unwrap();
     w.egress(&sender, false).await;
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     let (mut rest, mut whole) = (0, false);
     loop {
         match open.chunk().await {
