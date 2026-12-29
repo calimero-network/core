@@ -91,24 +91,26 @@ struct NotUsed {
 impl From<Built> for StateBuilt {
     fn from(b: Built) -> Self {
         let files = b.unread.files.into_iter();
+        let plan = b.plan;
+        let of = plan.copy.manifest.of;
         Self {
             name: b.name,
             sha256: b.sha256,
-            minute: b.minute,
-            founding: b.of.founding,
-            group: b.of.group,
-            term: b.end.committed_leader_id().term,
-            index: b.end.index,
-            at: b.end_at,
-            as_of: b.as_of,
-            later_index: b.later,
-            proven: b.proven,
-            not_proven: b.not_proven,
+            minute: plan.minute,
+            founding: of.founding,
+            group: of.group,
+            term: plan.end.committed_leader_id().term,
+            index: plan.end.index,
+            at: plan.end_at,
+            as_of: plan.as_of,
+            later_index: plan.later,
+            proven: plan.proven,
+            not_proven: plan.not_proven,
             newest_minute: b.newest,
             named_until: b.named,
-            hole_after: b.hole_after,
-            packs_from: b.packs_of,
-            voters: b.voters,
+            hole_after: plan.hole_after,
+            packs_from: plan.packs_of,
+            voters: plan.voters,
             unread: files
                 .map(|u| NotUsed {
                     file: u.file,

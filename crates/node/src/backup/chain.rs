@@ -88,8 +88,6 @@ pub struct Plan {
     pub packs_of: BTreeSet<NodeId>,
     /// The voters named by the proof that `end` is judged by, if there is one.
     pub voters: BTreeSet<NodeId>,
-    /// The newest minute at hand of the app in that founding.
-    pub newest: u64,
     /// Whether anything at hand is of the log after `end` and no piece goes on from it: entries
     /// between are missing, and may be of this minute.
     pub hole_after: bool,
@@ -894,7 +892,6 @@ impl<'a> Founded<'a> {
             end_at: way.end_at,
             as_of: way.as_of,
             later: way.later,
-            newest: self.minutes.keys().next_back().copied().unwrap_or(minute),
             hole_after: log.last > end.index && log.next(end).is_none(),
         }
     }

@@ -213,12 +213,12 @@ fn unavailable(why: &str) -> ApiError {
 
 impl Node {
     /// This node's restore point directory.
-    pub(super) fn restore_points_dir(&self) -> PathBuf {
+    pub(crate) fn restore_points_dir(&self) -> PathBuf {
         self.config.data_dir.join(RESTORE_POINTS_DIR)
     }
 
     /// Where the states undos took back are kept on this node.
-    pub(super) fn kept_states_dir(&self) -> PathBuf {
+    pub(crate) fn kept_states_dir(&self) -> PathBuf {
         self.config.data_dir.join(KEPT_STATES_DIR)
     }
 
@@ -228,34 +228,10 @@ impl Node {
         off_workers(|| crate::backup::find(&dir, self.cluster_key(), app_id, name)).ok()
     }
 
-    /// Take a restore point of `app_id`, which this node hosts, within `wait`
-    /// ([`Self::copy_state_here`]), of a snapshot at or past `at_least` where the node that asks
-    /// has had that confirmed already.
-    pub(crate) async fn take_restore_point_here(
-        &self,
-        app_id: &str,
-        wait: Duration,
-        at_least: Option<u64>,
-    ) -> Result<RestorePointFile, ApiError> {
-        let dir = self.restore_points_dir();
-        self.copy_state_here(app_id, wait, at_least, dir).await
-    }
-
-    /// Keep the newest state of `app_id`, which this node hosts, before an undo takes it back
-    /// ([`Self::copy_state_here`]).
-    pub(crate) async fn keep_state_here(
-        &self,
-        app_id: &str,
-        wait: Duration,
-    ) -> Result<RestorePointFile, ApiError> {
-        let dir = self.kept_states_dir();
-        self.copy_state_here(app_id, wait, None, dir).await
-    }
-
     /// Copy the snapshot of `app_id`'s group into `dir` beside its manifest, once it holds all
     /// the group had committed when this was asked, or `at_least`. `503` when that takes longer
     /// than `wait`, the copy included; the snapshot goes on being built, so the next try finds it further.
-    async fn copy_state_here(
+    pub(crate) async fn copy_state_here(
         &self,
         app_id: &str,
         wait: Duration,
@@ -525,12 +501,12 @@ impl Node {
             } else {
                 left.saturating_sub(PEERS_WAIT)
             };
-            let copied = if op == "keep" {
-                self.keep_state_here(&app.app_id, wait).await
+            let (at_least, dir) = if op == "keep" {
+                (None, self.kept_states_dir())
             } else {
-                self.take_restore_point_here(&app.app_id, wait, Some(needed))
-                    .await
+                (Some(needed), self.restore_points_dir())
             };
+            let copied = self.copy_state_here(&app.app_id, wait, at_least, dir).await;
             match copied {
                 Ok(file) if of_app(&file) => return Ok(file),
                 Ok(_) => last = Some(ApiError::unavailable("this replica holds another group")),

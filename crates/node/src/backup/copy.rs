@@ -4,13 +4,12 @@
 use std::io::{BufReader, BufWriter, Read, Seek};
 use std::path::{Path, PathBuf};
 
-use calimero_log::sealed_file::FileError;
 use calimero_log::state_copy::{read_copy, CopyWriter, Rows, COPY_FORMAT};
 use calimero_log::types::LogId;
 use calimero_log::{NodeId, StateDigest};
 use serde::{Deserialize, Serialize};
 
-use super::pack::{History, Proof};
+use super::pack::{known, History, Proof};
 use super::{
     aside, bad, check_release, file_name, file_sha256, manifest_aad, manifest_path, not_the_one,
     open_file, open_plain, parse_name, put_aside, put_file, read_at_most, sha256_of, sync_dir, tag,
@@ -23,8 +22,6 @@ use crate::node::pieces::{Crashed, Step};
 pub const PROOF_SUFFIX: &str = ".proof";
 const COPY_ID_LABEL: &str = "calimero.backup.copy-id.v2";
 const PROOF_FORMAT: u32 = 1;
-/// What a copy or its proof may need its reader to know, beyond its format.
-const KNOWN: [&str; 0] = [];
 
 /// What the file of a copy's proof holds. A field of a later release is passed over, unless
 /// [`Self::needed_to_read`] names it.
@@ -44,14 +41,6 @@ struct ProofHead {
     format: u32,
     #[serde(default)]
     needed_to_read: Vec<String>,
-}
-
-/// Refuses `file` when it needs its reader to know what this release does not.
-fn known(file: &str, needed: &[String]) -> Result<(), BackupError> {
-    match needed.iter().find(|n| !KNOWN.contains(&n.as_str())) {
-        Some(n) => Err(bad(file, FileError::NeedsLater(n.clone()))),
-        None => Ok(()),
-    }
 }
 
 /// What a full copy records about itself, sealed beside it as `{name}.manifest`. A field of a later
@@ -271,7 +260,7 @@ impl Copy {
         // Before the rest: a newer release's may not read here.
         check_release(&file, &head.merod, own)?;
         let manifest: CopyManifest = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
-        known(&file, &manifest.needed_to_read)?;
+        known(&manifest.needed_to_read).map_err(|e| bad(&file, e))?;
         let named = manifest.name(cluster_key).map_err(|e| bad(&file, e))?;
         if manifest.of.app != app || named != name {
             return Err(not_the_one(&file));
@@ -388,7 +377,7 @@ pub(super) fn proof_of(
     let plain = super::open_sealed(cluster_key, app, &name, &bytes)?;
     // First: another format's proof may not read here.
     let head: ProofHead = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
-    known(&file, &head.needed_to_read)?;
+    known(&head.needed_to_read).map_err(|e| bad(&file, e))?;
     if head.format != PROOF_FORMAT {
         let why = format_args!("its format {} is not one this release reads", head.format);
         return Err(bad(&file, why));

@@ -197,18 +197,14 @@ fn leaves_room(at: &Path, bytes: u64) -> bool {
 }
 
 /// The free and all bytes of the disk `at` is on.
-#[allow(clippy::useless_conversion, reason = "u32 on macOS")]
 fn space(at: &Path) -> Option<(u64, u64)> {
     #[cfg(feature = "testing")]
     if let Some(free) = crate::testing::disk_free_of(at) {
         return free;
     }
-    let found = disk_of(at)?;
-    let bytes = |blocks: u64| blocks.checked_mul(u64::from(found.f_frsize));
-    Some((
-        bytes(u64::from(found.f_bavail))?,
-        bytes(u64::from(found.f_blocks))?,
-    ))
+    let found = rustix::fs::statvfs(at).ok()?;
+    let bytes = |blocks: u64| blocks.checked_mul(found.f_frsize);
+    Some((bytes(found.f_bavail)?, bytes(found.f_blocks)?))
 }
 
 /// No full copy was begun: the disk has no room for it.
@@ -222,32 +218,20 @@ pub(super) fn bytes_free(at: &Path) -> Option<u64> {
 }
 
 /// The bytes that can be written to the disk `at` lies on before it is low ([`LOW_DISK_PERCENT`]).
-#[allow(clippy::useless_conversion, reason = "u32 on macOS")]
 pub(super) fn bytes_until_low(at: &Path) -> Option<u64> {
-    let found = disk_of(at)?;
-    let (free, all) = (u64::from(found.f_bavail), u64::from(found.f_blocks));
+    let found = rustix::fs::statvfs(at).ok()?;
+    let (free, all) = (found.f_bavail, found.f_blocks);
     // As for `disk_is_low`: a test does not depend on how full its machine is.
     let blocks = if cfg!(feature = "testing") {
         free
     } else {
         until_low(free, all)
     };
-    blocks.checked_mul(u64::from(found.f_frsize))
+    blocks.checked_mul(found.f_frsize)
 }
 
 const fn until_low(free: u64, all: u64) -> u64 {
     free.saturating_sub((all / 100).saturating_mul(LOW_DISK_PERCENT))
-}
-
-fn disk_of(at: &Path) -> Option<libc::statvfs> {
-    use std::os::unix::ffi::OsStrExt as _;
-
-    let path = std::ffi::CString::new(at.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `statvfs` is plain numbers, for which all zeroes is a value.
-    let mut found: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `path` ends in NUL and `found` is a valid place for the answer, both for the call.
-    let failed = unsafe { libc::statvfs(path.as_ptr(), &raw mut found) } != 0;
-    (!failed).then_some(found)
 }
 
 impl Node {

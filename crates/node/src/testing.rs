@@ -1627,7 +1627,7 @@ static FAIL_RESTORE_POINTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// Make every node started in this process answer `503` when asked to take a restore
-/// point (`Node::take_restore_point_here`), as a replica does while it is down or its
+/// point (`Node::copy_state_here`), as a replica does while it is down or its
 /// group has no snapshot yet, so a test sees what a passing failure before an upgrade
 /// leaves behind. `false` puts it back.
 pub fn fail_restore_points(fail: bool) {

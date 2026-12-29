@@ -414,7 +414,7 @@ fn build_knowing(
     let key = node.cluster_key();
     let found = calimero_node::backup::find(to.path(), key, app, &built.name).unwrap();
     let mut rows = Vec::new();
-    let (group, id) = (built.of.group, &found.snapshot_id);
+    let (group, id) = (built.plan.copy.manifest.of.group, &found.snapshot_id);
     calimero_log::read_snapshot_file(key, group, id, &found.path, |k, v| {
         rows.push((k.to_vec(), v.to_vec()));
         Ok(())
@@ -467,7 +467,7 @@ async fn each_minute_is_built_with_the_rows_the_app_had() {
     assert_eq!(of[0].node, node.config.node_id);
     for (minute, rows) in had {
         let (built, got) = build(&node, &w.app, minute).unwrap();
-        assert_eq!((built.minute, built.proven), (minute, true));
+        assert_eq!((built.plan.minute, built.plan.proven), (minute, true));
         assert!(
             got == rows,
             "minute {minute}: {} rows, {}",
@@ -689,7 +689,7 @@ async fn an_app_that_went_idle_is_proven_by_a_row_of_its_own() {
     let of = proofs(&node, &w.app).pop();
     assert_eq!(of, Some((START + 5, Some(last + 1))));
     let (built, got) = build(&node, &w.app, START + 2).unwrap();
-    assert!(built.proven && got == rows);
+    assert!(built.plan.proven && got == rows);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -721,7 +721,7 @@ async fn a_full_copy_waits_for_its_proof_and_an_app_that_differs_gets_none() {
     pass_and_copies(&node, START + 1).await;
     assert_eq!(proven(), 1);
     pass_and_copies(&node, START + 2).await;
-    assert!(build(&node, &w.app, START + 1).unwrap().0.proven);
+    assert!(build(&node, &w.app, START + 1).unwrap().0.plan.proven);
 }
 
 /// The replicas agree with each other on another state than the writer has.
@@ -1219,7 +1219,7 @@ async fn minutes_before_a_change_of_leader_are_built_of_an_idle_app() {
     assert_ne!(both, 0);
     for minute in [START + 1, START + 10] {
         let (built, rows) = build(&first, &w.app, minute).unwrap();
-        assert_eq!((built.end.index, &rows), (last, &had), "{minute}");
+        assert_eq!((built.plan.end.index, &rows), (last, &had), "{minute}");
     }
 }
 
@@ -1273,7 +1273,7 @@ async fn an_open_difference_goes_with_the_app_into_its_next_group() {
     assert_eq!((doubt.from, doubt.open), (0, false));
     assert!(doubt.decided_at.is_some() && proof.decided_at == doubt.decided_at);
     let built = build(&node, &w.app, START + 3).unwrap().0;
-    assert_eq!(built.not_proven, None);
+    assert_eq!(built.plan.not_proven, None);
 }
 
 /// Two nodes write a pack of one minute, each the log as far as it had it.
@@ -1331,7 +1331,10 @@ async fn a_leader_cut_off_from_its_majority_says_no_minute_is_complete() {
     let _behind = pass(&node, START + 1).await;
     assert_eq!(complete(&node), [(START, true), (START + 1, false)]);
     let built = build_as(&node, &w.app, START + 1, true).unwrap().0;
-    assert_eq!((built.end.index, built.later.is_some()), (confirmed, true));
+    assert_eq!(
+        (built.plan.end.index, built.plan.later.is_some()),
+        (confirmed, true)
+    );
     // The next minute cannot be built, and the status says so.
     let _behind = pass(&node, START + 2).await;
     let e = build_as(&node, &w.app, START + 2, true).unwrap_err();
@@ -1604,7 +1607,10 @@ async fn packs_stop_below_fifteen_percent_of_free_disk_and_copies_below_five() {
     // Of that minute the copy knows no more than up to when it was written.
     let last = node.hosted(&w.app).unwrap().applied();
     let built = build_as(&node, &w.app, START + 3, true).unwrap().0;
-    assert_eq!((built.end.index, built.as_of), (last, (START + 3) * 60));
+    assert_eq!(
+        (built.plan.end.index, built.plan.as_of),
+        (last, (START + 3) * 60)
+    );
     let e = build_as(&node, &w.app, START + 5, true).unwrap_err();
     assert_eq!(e.code(), "MINUTE_NOT_BACKED_UP");
     testing::disk_free(&dir, 100);

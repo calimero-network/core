@@ -13,13 +13,13 @@ use std::time::{Duration, Instant};
 use calimero_log::digest::DIGEST_EVERY;
 use calimero_log::machine::replay::REPLAY_MEMORY;
 use calimero_log::store::{MemoryBudget, Sealer};
-use calimero_log::types::{Entry, LogId};
+use calimero_log::types::Entry;
 use calimero_log::{DigestAt, NodeId, Replay, ReplayError, StateDigest, DIGEST_VERSION};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-use super::chain::{Backups, CopyAt, Plan, Refusal, RowAt, Step, Unproven, Want};
+use super::chain::{Backups, CopyAt, Plan, Refusal, RowAt, Step, Want};
 use super::copy::{self, Copy};
 use super::pack::{self, Content, History, Pack, PACK_SUFFIX};
 use super::{
@@ -401,28 +401,12 @@ type Whole = BTreeSet<(String, usize, usize)>;
 /// A state that was built.
 #[derive(Clone, Debug)]
 pub struct Built {
-    /// The minute it really is of, and the last entry it holds. Always said, also when they are the
-    /// ones asked for.
-    pub minute: u64,
-    pub of: History,
-    pub end: LogId,
-    /// As [`Plan`] has them.
-    pub end_at: u64,
-    pub as_of: u64,
-    pub later: Option<u64>,
-    /// Why it is not proven, if it is not.
-    pub not_proven: Option<Unproven>,
-    /// Whether the replicas agreed on it; if not, the caller accepted that. It says nothing of
-    /// whether it is the newest there was.
-    pub proven: bool,
+    /// What it was built to. Its minute is the one the state really is of, also when that is the
+    /// one asked for. `proven` says nothing of whether it is the newest there was.
+    pub plan: Plan,
     /// The newest minute of a pack that opened, and the last in which each node's name this log.
     pub newest: u64,
     pub named: BTreeMap<NodeId, u64>,
-    /// Whether later pieces are that none goes on to from `end`.
-    pub hole_after: bool,
-    /// The nodes whose packs of the minute were at hand, and the voters its proof names.
-    pub packs_of: BTreeSet<NodeId>,
-    pub voters: BTreeSet<NodeId>,
     /// Its file below [`Build::to`], as `{app}/{name}`, and that file's SHA-256.
     pub name: String,
     pub sha256: String,
@@ -715,11 +699,13 @@ impl Build<'_> {
         };
         let built = self.build_from(&mut backups, &mut bad, room);
         match built {
-            Ok(built) => Ok(Built {
-                unread: bad.unread,
+            Ok((plan, name, sha256)) => Ok(Built {
                 newest,
-                named: named.remove(&built.of).unwrap_or_default(),
-                ..built
+                named: named.remove(&plan.copy.manifest.of).unwrap_or_default(),
+                plan,
+                name,
+                sha256,
+                unread: bad.unread,
             }),
             Err(e) => {
                 bad.doubted.extend(bad.taken.take());
@@ -736,7 +722,7 @@ impl Build<'_> {
         backups: &mut Backups,
         bad: &mut Bad<'_>,
         room: Room,
-    ) -> Result<Built, BuildError> {
+    ) -> Result<(Plan, String, String), BuildError> {
         let mut whole = Whole::new();
         loop {
             self.go_on()?;
@@ -787,24 +773,7 @@ impl Build<'_> {
             match whole.and_then(|()| self.replay(&plan, memory)) {
                 Ok((name, sha256)) => {
                     bad.built(&plan);
-                    return Ok(Built {
-                        minute: plan.minute,
-                        of: plan.copy.manifest.of,
-                        end: plan.end,
-                        end_at: plan.end_at,
-                        as_of: plan.as_of,
-                        later: plan.later,
-                        not_proven: plan.not_proven,
-                        proven: plan.proven,
-                        newest: plan.newest,
-                        named: BTreeMap::new(),
-                        hole_after: plan.hole_after,
-                        packs_of: plan.packs_of,
-                        voters: plan.voters,
-                        name,
-                        sha256,
-                        unread: Unreads::default(),
-                    });
+                    return Ok((plan, name, sha256));
                 }
                 // An older copy may do.
                 Err(Failed::Copy(why)) => bad.drop_copy(backups, copy, format!("{why:#}")),

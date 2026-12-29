@@ -1151,7 +1151,8 @@ async fn internal_restore_point(
         }
         ("take", None, None) => {
             let wait = crate::node::RESTORE_POINT_WAIT;
-            let taken = node.take_restore_point_here(&body.app, wait, body.at_least);
+            let dir = node.restore_points_dir();
+            let taken = node.copy_state_here(&body.app, wait, body.at_least, dir);
             let file = taken.await?;
             let mut answer = json!(file);
             if file.source.index == 0 {
@@ -1159,10 +1160,12 @@ async fn internal_restore_point(
             }
             Ok(Json(answer))
         }
-        ("keep", None, None) => Ok(Json(json!(
-            node.keep_state_here(&body.app, crate::node::RESTORE_POINT_WAIT)
-                .await?
-        ))),
+        ("keep", None, None) => {
+            let (wait, dir) = (crate::node::RESTORE_POINT_WAIT, node.kept_states_dir());
+            Ok(Json(json!(
+                node.copy_state_here(&body.app, wait, None, dir).await?
+            )))
+        }
         (op @ ("check" | "look"), Some(file), None) => Ok(Json(
             node.restore_point_here(&body.app, &file, op == "check")
                 .await?,
