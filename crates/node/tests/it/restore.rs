@@ -2269,51 +2269,44 @@ async fn cut_a_move_short(c: &Cluster, alice: &Client) -> (String, usize, String
     (kv, at, name, on)
 }
 
-/// A restore takes the place of a move cut short: the app is on the nodes its record names, with
-/// what the backup holds and no move under way.
+/// A restore takes the place of a move cut short, also through a node that still joins the app's
+/// group, whose copy is empty: the app is on the nodes its record names, each with what the backup
+/// holds, and no move is under way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restore_takes_the_place_of_a_move_cut_short() {
     let c = Cluster::start_dense(4).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (kv, at, name, _on) = cut_a_move_short(&c, &alice).await;
-    let node = &c.nodes[at].as_ref().unwrap().node;
+    for through in ["its leader", "a node that joins"] {
+        let (kv, leader, name, on) = cut_a_move_short(&c, &alice).await;
+        let (at, body) = if through == "its leader" {
+            (leader, json!({ "backup": name }))
+        } else {
+            let joins = (0..4).find(|i| !on.contains(&(*i as u64 + 1))).unwrap();
+            let node = &c.nodes[joins].as_ref().unwrap().node;
+            let empty = || (node.hosted_even_empty(&kv)).is_some_and(|g| g.applied() == 0);
+            crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "it joins", empty).await;
+            let to = backup_dir(&c, joins).join(&kv);
+            std::fs::create_dir_all(&to).unwrap();
+            for file in [name.clone(), format!("{name}.manifest")] {
+                let from = backup_dir(&c, leader).join(&kv).join(&file);
+                let _bytes = std::fs::copy(from, to.join(file)).unwrap();
+            }
+            (joins, json!({}))
+        };
 
-    let out = restore(&c, at, &kv, json!({ "backup": name }))
-        .await
-        .unwrap();
-    assert_eq!(out["status"]["voters"], json!([1, 2, 3, 4]), "{out}");
-    let now = node.sys(|s| s.apps.records[&kv].clone());
-    assert_eq!((now.replicas.len(), now.moving), (4, None));
-    let index = set(&alice, &kv, "b", "2").await;
-    let restored = on_replica(&c, at, &alice, &kv, "a", index).await;
-    assert_eq!(restored, json!("1"));
-}
-
-/// A restore through a node that still joins the app's group, whose copy is empty, ends with what
-/// the backup there holds on every replica.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_restore_through_a_node_that_still_joins_the_app_ends() {
-    let c = Cluster::start_dense(4).await;
-    let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (kv, at, name, on) = cut_a_move_short(&c, &alice).await;
-    let joins = (0..4).find(|i| !on.contains(&(*i as u64 + 1))).unwrap();
-    let node = &c.nodes[joins].as_ref().unwrap().node;
-    let empty = || (node.hosted_even_empty(&kv)).is_some_and(|g| g.applied() == 0);
-    crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "it joins", empty).await;
-    let to = backup_dir(&c, joins).join(&kv);
-    std::fs::create_dir_all(&to).unwrap();
-    for file in [name.clone(), format!("{name}.manifest")] {
-        let from = backup_dir(&c, at).join(&kv).join(&file);
-        let _bytes = std::fs::copy(from, to.join(file)).unwrap();
-    }
-
-    let _restored = restore(&c, joins, &kv, json!({})).await.unwrap();
-    let app = node.sys(|s| s.apps.records[&kv].clone());
-    assert_eq!((app.moving, app.restore), (None, None));
-    let index = set(&alice, &kv, "b", "2").await;
-    for i in 0..4 {
-        let restored = on_replica(&c, i, &alice, &kv, "a", index).await;
-        assert_eq!(restored, json!("1"), "node {i}");
+        let out = restore(&c, at, &kv, body).await;
+        let out = out.unwrap_or_else(|e| panic!("through {through}: {e}"));
+        let voters = &out["status"]["voters"];
+        assert_eq!(voters, &json!([1, 2, 3, 4]), "through {through}: {out}");
+        let node = &c.nodes[at].as_ref().unwrap().node;
+        let now = node.sys(|s| s.apps.records[&kv].clone());
+        let is = (now.replicas.len(), now.moving, now.restore);
+        assert_eq!(is, (4, None, None), "through {through}");
+        let index = set(&alice, &kv, "b", "2").await;
+        for i in 0..4 {
+            let restored = on_replica(&c, i, &alice, &kv, "a", index).await;
+            assert_eq!(restored, json!("1"), "through {through}, node {i}");
+        }
     }
 }
 
@@ -2718,17 +2711,18 @@ async fn a_session_signed_out_after_a_founding_stays_signed_out() {
     f.stays_over(&kept).await;
 }
 
-/// The app [`founded_with_an_opened_app`] opened.
+/// The app [`with_an_opened_app`] opened.
 const OPENED: &str = "com.example.opened";
 
 /// How long the opened app's token lasts: far less than the first one's.
 const OPENED_SECS: u64 = 600;
 
-/// [`founded_with_alice_on`], her session holding a second live token, of an app it opened.
-async fn founded_with_an_opened_app(
-    n: u64,
-    rotate_after: Duration,
-) -> (Founded, calimero_client::Session) {
+/// [`founded_with_alice_on`], her session holding a second live token, of an app it opened: each
+/// call of what it answers founds a cluster from the same backups.
+async fn with_an_opened_app() -> (
+    impl AsyncFn(u64, Duration) -> Founded,
+    calimero_client::Session,
+) {
     use calimero_node::system::shard::{refresh_prefix, session_shard};
 
     let mut old = Cluster::start(1).await;
@@ -2754,22 +2748,33 @@ async fn founded_with_an_opened_app(
     let _put = node.sys_write(&put).await.unwrap();
     drop(node);
     let (name, store) = backed_up_and_stopped(&mut old).await;
-    let c = founded(&name, store.path(), n, rotate_after).await;
     let opened = calimero_client::Session {
         refresh_token: token,
         ..first.clone()
     };
-    let alice = c.client(0);
-    alice.use_session(first).await;
-    let founded = Founded {
-        c,
-        alice,
-        pk,
-        session,
-        expires_at,
-        exchanged: Vec::new(),
+    let found = async move |n, rotate_after| {
+        let c = founded(&name, store.path(), n, rotate_after).await;
+        let alice = c.client(0);
+        alice.use_session(first.clone()).await;
+        Founded {
+            c,
+            alice,
+            pk: pk.clone(),
+            session: session.clone(),
+            expires_at,
+            exchanged: Vec::new(),
+        }
     };
-    (founded, opened)
+    (found, opened)
+}
+
+/// One cluster of [`with_an_opened_app`].
+async fn founded_with_an_opened_app(
+    n: u64,
+    rotate_after: Duration,
+) -> (Founded, calimero_client::Session) {
+    let (found, opened) = with_an_opened_app().await;
+    (found(n, rotate_after).await, opened)
 }
 
 fn token_hash(token: &str) -> String {
@@ -2822,28 +2827,39 @@ async fn a_session_group_backed_up_amid_a_clean_up_founds_a_cluster() {
     let _next = refresh_caught_up(&alice).await.unwrap();
 }
 
-/// A session that opened another app holds a token for each: both go on after a founding.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn every_app_a_session_opened_goes_on_after_a_founding() {
-    let (f, opened) = founded_with_an_opened_app(1, KEEP).await;
-    assert!(f.refreshes(&opened).await, "the opened app");
-    assert!(refresh_caught_up(&f.alice).await.is_ok(), "the first app");
-}
-
-/// ... also when the two come first at once, or one while the other's move is under way.
+/// A session that opened another app holds a token for each: both go on after a founding, on every
+/// node (also one that votes in no session group), whether the two come first at once or one
+/// comes while the other's move is under way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn two_apps_of_a_session_come_first_at_once_after_a_founding() {
-    for rotate_after in [KEEP, Duration::ZERO] {
-        let (f, opened) = founded_with_an_opened_app(3, rotate_after).await;
+async fn every_app_a_session_opened_goes_on_after_a_founding() {
+    let (found, opened) = with_an_opened_app().await;
+    for (nodes, rotate_after) in [(5, KEEP), (3, Duration::ZERO)] {
+        let mut f = found(nodes, rotate_after).await;
         let first = f.alice.session().await.unwrap();
         let both = tokio::join!(f.refreshes_on(0, &first), f.refreshes_on(1, &opened));
-        assert_eq!(both, (true, true), "{rotate_after:?}");
+        assert_eq!(both, (true, true), "both at once, {rotate_after:?}");
+        // Kept, not exchanged, it opens a session on each node.
+        for i in (0..f.c.nodes.len()).filter(|_| rotate_after == KEEP) {
+            assert!(f.refreshes_on(i, &first).await, "node {i}");
+        }
+        // The next founding is refused while a node of this cluster has an address of the old one.
+        for i in 0..f.c.nodes.len() {
+            f.c.stop(i).await;
+        }
     }
-    let (f, opened) = founded_with_an_opened_app(1, KEEP).await;
-    let copies = f.copies();
-    assert!(refresh_caught_up(&f.alice).await.is_ok(), "the first app");
-    assert!(!f.moves_all(copies).await, "it moved whole");
-    assert!(f.refreshes(&opened).await, "the opened app");
+    for order in ["the first app first", "the opened app first"] {
+        let mut f = found(1, KEEP).await;
+        let first = f.alice.session().await.unwrap();
+        let mut tokens = [&first, &opened];
+        if order == "the opened app first" {
+            tokens.reverse();
+        }
+        let copies = f.copies();
+        assert!(f.refreshes(tokens[0]).await, "{order}: the earlier");
+        assert!(!f.moves_all(copies).await, "{order}: it moved whole");
+        assert!(f.refreshes(tokens[1]).await, "{order}: the later");
+        f.c.stop(0).await;
+    }
 }
 
 /// A move that arrives late brings no exchanged token back: its second use ends the session for
@@ -2901,19 +2917,22 @@ async fn an_opened_app_of_a_session_ended_before_it_moved_stays_signed_out() {
 }
 
 /// A move the log did not take leaves nothing behind and is made again whole: the other app goes
-/// on however long it stays away.
+/// on however long it stays away. A replica that applies that move and what followed it later
+/// holds what the others hold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_that_failed_is_made_again_whole() {
     use calimero_node::error::ApiError;
-    use calimero_node::system::shard::session_shard;
+    use calimero_node::system::shard::{session_group, session_shard};
     use calimero_node::system::{SystemCmd, MAX_ROTATED_PER_SESSION};
 
     let (f, opened) = founded_with_an_opened_app(3, Duration::ZERO).await;
     f.settles().await;
     let k = session_shard(&f.session);
-    let mut each = f.c.nodes.iter().flatten().map(|r| r.node.session_status(k));
-    let leader = each.position(|s| s.is_some_and(|s| s.is_leader)).unwrap();
-    let first = f.c.client((leader + 1) % 3);
+    let node = |i: usize| &f.c.nodes[i].as_ref().unwrap().node;
+    let leads = |i: &usize| node(*i).session_status(k).is_some_and(|s| s.is_leader);
+    let leader = (0..3).find(leads).unwrap();
+    let (asked, late) = ((leader + 1) % 3, (leader + 2) % 3);
+    let first = f.c.client(asked);
     first.use_session(f.alice.session().await.unwrap()).await;
     let refused: testing::WriteFilter = |cmd| {
         let moves = matches!(cmd, SystemCmd::MoveSession { .. });
@@ -2922,12 +2941,30 @@ async fn a_move_that_failed_is_made_again_whole() {
     testing::refuse_writes(&f.c.urls[leader], Some(refused));
     let _refused = first.refresh().await.unwrap_err();
     testing::refuse_writes(&f.c.urls[leader], None);
-    let node = &f.c.nodes[leader].as_ref().unwrap().node;
-    assert!(!node.refresh_sys(&opened.refresh_token, |s| s.sessions.holds(&f.session)));
-    for _ in 0..=MAX_ROTATED_PER_SESSION {
+    let held = node(leader).refresh_sys(&opened.refresh_token, |s| s.sessions.holds(&f.session));
+    assert!(!held, "the failed move left something behind");
+
+    let again = SystemCmd::MoveSession {
+        session: f.session.clone(),
+        tokens: f.copies(),
+    };
+    let rows = |i: usize| node(i).refresh_sys(&opened.refresh_token, |s| s.to_rows().unwrap());
+    let dir = &node(late).config.data_dir;
+    // Nothing fails while it is held: the process would not end.
+    calimero_log::testing::hold_apply(dir, session_group(k));
+    let next = refresh_caught_up(&first).await;
+    let same = node(leader).sys_write(&again).await;
+    let behind = rows(late) != rows(leader);
+    calimero_log::testing::release_apply(dir, session_group(k));
+    let (_next, _same) = (next.expect("the move is made again"), same.unwrap());
+    assert!(behind, "a replica had yet to apply the move");
+    let caught_up = "the replica that was behind holds the same";
+    crate::harness::poll::until(EVENTUALLY, caught_up, || rows(late) == rows(leader)).await;
+
+    for _ in 0..MAX_ROTATED_PER_SESSION {
         let _next = refresh_caught_up(&first).await.unwrap();
     }
-    assert!(f.refreshes(&opened).await);
+    assert!(f.refreshes(&opened).await, "the other app goes on");
 }
 
 /// A node whose move came second and that has not seen the first one yet calls no token unknown.
@@ -3010,37 +3047,6 @@ async fn a_session_moves_once_every_node_can_apply_a_move() {
         let node = &c.nodes[0].as_ref().unwrap().node;
         assert!(node.sys(|s| s.cluster_brings(Feature::SessionMoves)));
     }
-}
-
-/// A replica that applies a move and what followed it later holds what the others hold.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_replica_that_catches_up_on_a_move_holds_the_same() {
-    use calimero_node::system::shard::{session_group, session_shard};
-
-    let (f, opened) = founded_with_an_opened_app(3, Duration::ZERO).await;
-    f.settles().await;
-    let k = session_shard(&f.session);
-    let node = |i: usize| &f.c.nodes[i].as_ref().unwrap().node;
-    let leads = |i: &usize| node(*i).session_status(k).is_some_and(|s| s.is_leader);
-    let leader = (0..3).find(leads).unwrap();
-    let late = (leader + 1) % 3;
-    let copies = f.copies();
-    calimero_log::testing::hold_apply(&node(late).config.data_dir, session_group(k));
-    let on = f.c.client(leader);
-    on.use_session(opened.clone()).await;
-    let _next = refresh_caught_up(&on).await.unwrap();
-    let again = calimero_node::system::SystemCmd::MoveSession {
-        session: f.session.clone(),
-        tokens: copies,
-    };
-    let _same = node(leader).sys_write(&again).await.unwrap();
-    let rows = |i: usize| node(i).refresh_sys(&opened.refresh_token, |s| s.to_rows().unwrap());
-    assert_ne!(rows(late), rows(leader));
-    calimero_log::testing::release_apply(&node(late).config.data_dir, session_group(k));
-    crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "it caught up", || {
-        rows(late) == rows(leader)
-    })
-    .await;
 }
 
 /// ... and one the group has forgotten since stays refused, however few exchanged tokens of the
@@ -3233,14 +3239,20 @@ async fn a_session_ended_and_forgotten_while_a_refresh_held_it_live_stays_over()
 }
 
 /// A refresh on a node that has not opened its session groups yet waits for them, rather than
-/// judge the session on root's copy.
+/// judge the session on root's copy. Where they stay closed it is answered `503`, which leaves the
+/// session as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refresh_before_the_session_groups_open_waits_for_them() {
     // Far longer than the groups stay closed here, however slow this machine is.
     let f = founded_with_alice_waiting(1, Duration::ZERO, Duration::from_secs(60)).await;
     let url = &f.c.urls[0];
-    testing::hold_refreshes(url, 1);
     testing::close_session_groups(url, true);
+    testing::limit_refreshes(url, Some(Duration::from_secs(2)));
+    let e = f.alice.refresh().await.expect_err("they stay closed");
+    assert!(e.to_string().starts_with("503"), "they stay closed: {e}");
+    testing::limit_refreshes(url, None);
+
+    testing::hold_refreshes(url, 1);
     let open = async {
         // One judged on root's copy waits at the hold.
         for _ in 0..100 {
@@ -3253,29 +3265,8 @@ async fn a_refresh_before_the_session_groups_open_waits_for_them() {
         testing::release_refreshes(url);
     };
     let (early, ()) = tokio::join!(f.alice.refresh(), open);
-    let _opened = early.unwrap();
+    let _opened = early.expect("the session is as it was, and waits until they open");
     let _again = f.alice.refresh().await.unwrap();
-}
-
-/// ... and is answered `503` where they stay closed, which leaves the session as it was.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_refresh_while_the_session_groups_stay_closed_is_to_be_tried_again() {
-    let f = founded_with_alice(Duration::ZERO).await;
-    testing::close_session_groups(&f.c.urls[0], true);
-    let e = f.alice.refresh().await.unwrap_err().to_string();
-    assert!(e.starts_with("503"), "{e}");
-    testing::close_session_groups(&f.c.urls[0], false);
-    let _opened = f.alice.refresh().await.unwrap();
-}
-
-/// Every node of a cluster holds the session groups, also one that votes in none.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn every_node_refreshes_a_session_after_a_founding() {
-    let f = founded_with_alice_on(5, KEEP).await;
-    let live = f.alice.session().await.unwrap();
-    for i in 0..5 {
-        assert!(f.refreshes_on(i, &live).await, "node {i}");
-    }
 }
 
 /// A token no node issued ends nothing, and leaves nothing in a session group.
