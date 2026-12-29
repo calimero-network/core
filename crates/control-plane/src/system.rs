@@ -850,6 +850,32 @@ impl PackageVersion {
         name.map_or(Value::Null, |name| json!({ "name": name }))
     }
 
+    /// Take in the same `release` installed again: who installed it, for which organizations,
+    /// and what this record had not kept yet.
+    pub(crate) fn install_again(&mut self, release: Self) {
+        if !self.installed_by_any(&release.installed_by) {
+            let _new = self.installers.insert(release.installed_by);
+        }
+        for (name, u) in release.uses {
+            let kept = self.uses.entry(name).or_insert_with(|| u.clone());
+            if kept.methods.is_none() {
+                kept.methods = u.methods;
+            }
+        }
+        if self.instance_org.is_none() && release.instance_org.is_some() {
+            self.instance_org = release.instance_org;
+        }
+        if self.guests.is_none() && release.guests.is_some() {
+            self.guests = release.guests;
+        }
+        // The registry serving it to anyone makes it public; nothing makes it private again,
+        // and a private install leaves a record from before as it is.
+        if release.visibility == Some(Visibility::Public) {
+            self.visibility = release.visibility;
+        }
+        self.orgs.extend(release.orgs);
+    }
+
     /// Service name -> the bundle an app of this release runs: the app component, or the
     /// compute component when that is all the release has.
     #[must_use]
@@ -916,6 +942,20 @@ impl PackageVersion {
 }
 
 impl PackageRecord {
+    /// A package `owner` installs the first release of, signed by `signer_id`: none recorded yet.
+    pub(crate) fn new(name: String, signer_id: String, owner: AccountId) -> Self {
+        Self {
+            name,
+            signer_id,
+            previous_signers: Vec::new(),
+            governing_org: None,
+            handovers: 0,
+            version_signers: BTreeMap::new(),
+            owner,
+            versions: BTreeMap::new(),
+        }
+    }
+
     /// What an organization's group keeps of it: each release's display metadata but its name (a
     /// new app team takes it) stays in root, which serves it.
     #[must_use]

@@ -21,11 +21,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use calimero_primitives::limits::MAX_ENTRY_BYTES;
 use serde::{Deserialize, Serialize};
 
 use super::{
     BundleRecord, Deployer, DeployerGrant, Deployment, Governance, Grantee, MovedOut, OrgQuotas,
-    PackageRecord, PoolConfig, PublisherBinding, Quotas, Rejection, SystemState,
+    PackageRecord, PoolConfig, PublisherBinding, Quotas, Rejection, SystemCmd, SystemState,
 };
 use crate::types::{AppId, AppInvite, AppRecord, NodeRecord, Org, OrgId};
 
@@ -837,6 +838,31 @@ pub fn named_accounts(cmd: &super::SystemCmd, root: &SystemState) -> BTreeSet<St
         walk(&v, root, &mut out);
     }
     out
+}
+
+/// A sync that one log entry cannot hold.
+#[derive(Clone, Copy, Debug)]
+pub struct Oversized<'a> {
+    pub size: usize,
+    /// The one record it carries, when that is a package's: the others go without it.
+    pub package: Option<&'a str>,
+}
+
+/// Whether `sync` is larger than one log entry.
+#[must_use]
+pub fn oversized(sync: &SystemCmd) -> Option<Oversized<'_>> {
+    let size = super::encode_cmd(sync).map_or(0, |bytes| bytes.len());
+    if size <= MAX_ENTRY_BYTES {
+        return None;
+    }
+    let package = match sync {
+        SystemCmd::SyncTenantRoot { records, .. } => match records.as_slice() {
+            [RootRecord::Package { name, .. }] => Some(name.as_str()),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some(Oversized { size, package })
 }
 
 /// Split `records` into runs that each serialize under [`SYNC_ENTRY_BYTES`]
