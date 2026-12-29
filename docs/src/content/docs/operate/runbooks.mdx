@@ -562,6 +562,11 @@ once its uploader works ([Packs of entries](#packs-of-entries)). Without them a 
    after it are missing. Where a voter is not in `packsFrom`, its pack of that minute was not at hand,
    and the minute may have gone on past the last entry: add that pack and build again. A refusal names the nearest minutes to be had.
 
+   An app that writes nothing is named in a pack only every 10 minutes, so the last minutes of a quiet app
+   are refused with `409 MINUTE_NOT_BACKED_UP`: until it is named again, no file shows that nothing is missing.
+   Ask again after that, or take the nearest minute before, the last state the files show.
+   On a lost cluster no later pack comes: take the minute before.
+
 3. Restore it on the same node, within 24 hours:
 
    ```bash
