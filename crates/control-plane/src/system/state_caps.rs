@@ -382,10 +382,13 @@ mod tests {
     }
 
     fn record(s: &mut SystemState, release: PackageVersion) {
-        let mut p = (s.packages.records.get("p").cloned())
-            .unwrap_or_else(|| PackageRecord::new("p".into(), SIGNER.into(), "a".into()));
+        if !s.packages.records.contains_key("p") {
+            let p = PackageRecord::new("p".into(), SIGNER.into(), "a".into());
+            let _none = s.packages.records.insert("p".into(), p);
+        }
+        // In place: a copy for each release takes a full record's test past its time limit.
+        let p = s.packages.records.get_mut("p").unwrap();
         let _new = p.versions.insert(release.version.clone(), release);
-        let _prev = s.packages.records.insert("p".into(), p);
     }
 
     /// The entries that bring an organization's group in step with `root`.
@@ -407,7 +410,7 @@ mod tests {
         let mut s = SystemState::default();
         let mut n = 0;
         // In large steps first: each check measures the whole record.
-        for step in [400, 20, 1] {
+        for step in [1024, 256, 64, 16, 4, 1] {
             loop {
                 let of = |n| release(&format!("1.0.{n:0>w$}", w = version - 4), "P");
                 let mut more = s.clone();
