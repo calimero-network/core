@@ -1537,30 +1537,6 @@ async fn an_upgrade_by_one_who_may_no_longer_does_not_run() {
     assert_eq!(ran(&w), before, "the app's group switched its code");
 }
 
-/// A leader that cannot be told for a moment does not cost the upgrade its restore point.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_restore_point_is_taken_though_no_leader_answers_at_first() {
-    let mut w = upgradable().await;
-    let _file = put(&w, &[1; 50]).await;
-    let leader = poll::found(poll::EVENTUALLY, "the app has a leader", || {
-        w.c.app_leader(&w.app)
-    })
-    .await;
-    let (at, other) = ((leader + 1) % 3, (leader + 2) % 3);
-    let on = alice_on(&w, at).await;
-    let (url, wrong) = (w.c.urls[at].clone(), w.c.urls[other].clone());
-    calimero_node::testing::mislead_read_rounds(&url, Some((&wrong, Duration::ZERO)));
-    let clear = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        calimero_node::testing::mislead_read_rounds(&url, None);
-    });
-    let up = upgrade(&mut w, &on).await;
-    clear.await.unwrap();
-    let _up = up.unwrap();
-    let point = restore_point(&w).await;
-    assert_eq!(point.node, node(&w, at).config.node_id, "{point:?}");
-}
-
 /// A node that hosts none of the app's replicas has one of them take the restore point.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_upgrade_through_a_node_without_a_replica_can_be_undone() {
@@ -1962,36 +1938,51 @@ async fn an_undo_overtaken_by_another_keeps_no_state() {
     assert_eq!(kept(), kept_by_first);
 }
 
-/// A replica that takes another one for the leader learns from the others what the app wrote.
+/// A replica that takes another one for the leader learns what the app wrote none the less, and
+/// takes the restore point of an upgrade through it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restore_point_is_taken_through_a_replica_that_remembers_an_old_leader() {
-    restore_point_past_an_old_leader(Duration::ZERO).await;
-}
-
-/// ... also where the one it remembers does not answer at all.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_restore_point_is_taken_though_the_remembered_leader_is_silent() {
-    restore_point_past_an_old_leader(Duration::from_secs(60)).await;
-}
-
-/// Upgrades through a replica whose first question for the leader goes to another replica, and
-/// takes `silent` before that.
-async fn restore_point_past_an_old_leader(silent: Duration) {
     let mut w = upgradable().await;
-    let _file = put(&w, &[1; 50]).await;
-    let leader = poll::found(poll::EVENTUALLY, "the app has a leader", || {
-        w.c.app_leader(&w.app)
-    })
-    .await;
-    let (at, other) = ((leader + 1) % 3, (leader + 2) % 3);
-    let on = alice_on(&w, at).await;
-    let (url, wrong) = (w.c.urls[at].clone(), w.c.urls[other].clone());
-    calimero_node::testing::mislead_read_rounds(&url, Some((&wrong, silent)));
-    let up = upgrade(&mut w, &on).await;
-    calimero_node::testing::mislead_read_rounds(&url, None);
-    let _up = up.unwrap();
-    let point = restore_point(&w).await;
-    assert_eq!(point.node, node(&w, at).config.node_id, "{point:?}");
+    release(&w, "1.2.0").await;
+    release(&w, "1.3.0").await;
+    let (none, soon) = (Duration::ZERO, Duration::from_millis(1500));
+    let long = Duration::from_secs(60);
+    // How long the one it remembers takes to answer, and when it remembers it no more.
+    let cases = [
+        ("it knows the leader soon", "1.1.0", none, Some(soon)),
+        ("the others tell it", "1.2.0", none, None),
+        ("the one it remembers is silent", "1.3.0", long, None),
+    ];
+    for (case, version, takes, until) in cases {
+        let _file = put(&w, &[1; 50]).await;
+        let leader = || w.c.app_leader(&w.app);
+        let leader = poll::found(poll::EVENTUALLY, case, leader).await;
+        let (at, other) = ((leader + 1) % 3, (leader + 2) % 3);
+        let on = alice_on(&w, at).await;
+        let (url, wrong) = (w.c.urls[at].clone(), w.c.urls[other].clone());
+        calimero_node::testing::mislead_read_rounds(&url, Some((&wrong, takes)));
+        let known = async {
+            if let Some(until) = until {
+                tokio::time::sleep(until).await;
+                calimero_node::testing::mislead_read_rounds(&url, None);
+            }
+        };
+        let (up, ()) = tokio::join!(
+            upgrade_as(&mut w, &on, json!({ "version": version })),
+            known
+        );
+        calimero_node::testing::mislead_read_rounds(&url, None);
+        let _up = up.unwrap_or_else(|e| panic!("{case}: {e}"));
+        let point = poll::found(poll::EVENTUALLY, case, || {
+            node(&w, 0).sys(|s| {
+                let app = &s.apps.records[&w.app];
+                let moved = app.release.as_ref().is_some_and(|r| r.version == version);
+                app.restore_point.clone().filter(|_| moved)?.file
+            })
+        })
+        .await;
+        assert_eq!(point.node, node(&w, at).config.node_id, "{case}: {point:?}");
+    }
 }
 
 /// Who may undo is judged again when the undo is written, on the organization's own group and not
