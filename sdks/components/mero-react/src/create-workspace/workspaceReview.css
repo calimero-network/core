@@ -180,6 +180,9 @@
 .mero-cw-review__except { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
 .mero-cw-review__except li { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--_warn-bg); color: var(--_warn-ink); font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .mero-cw-review__except .mero-cw-review__icon { margin-top: 2px; }
+.mero-cw-review__except .mero-cw-review__more > summary { color: inherit; font-size: 12.5px; }
+.mero-cw-review__except ul { margin: 0; padding: 0 0 4px; list-style: none; }
+.mero-cw-review__except li li { display: block; padding: 2px 0; background: none; font-size: 12.5px; font-weight: 500; }
 .mero-cw-review__grey { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--_tone-bg); color: var(--_ink); }
 .mero-cw-review__grey span { color: var(--_muted); font-size: 12.5px; }
 

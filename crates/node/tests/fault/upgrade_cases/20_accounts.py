@@ -159,7 +159,10 @@ class Activity(DeepCase):
         ann.cli("account", "api-key", "create", "--label", "on-new", "--dev-passkey", str(ann.passkey))
         ann.sign_in(w.members()[0])
         after = ann.get("auth/activity")["items"]
-        eq([e["kind"] for e in after[:2]], ["signIn", "approval"], "the newest activity on the new release")
+        # Both land in the same second as often as not (`at` is Unix seconds), and the list orders
+        # entries of one second by their digest, not by arrival (`report::newest_first_page`), so
+        # the two newest are these two in either order.
+        eq(sorted(e["kind"] for e in after[:2]), ["approval", "signIn"], "the newest activity on the new release")
         eq(len(after), len(before) + 2, "activity entries after an approval and a sign-in on the new release")
 
 
