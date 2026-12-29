@@ -3249,14 +3249,20 @@ async fn a_session_ended_and_forgotten_while_a_refresh_held_it_live_stays_over()
 }
 
 /// A refresh on a node that has not opened its session groups yet waits for them, rather than
-/// judge the session on root's copy.
+/// judge the session on root's copy. Where they stay closed it is answered `503`, which leaves the
+/// session as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refresh_before_the_session_groups_open_waits_for_them() {
     // Far longer than the groups stay closed here, however slow this machine is.
     let f = founded_with_alice_waiting(1, Duration::ZERO, Duration::from_secs(60)).await;
     let url = &f.c.urls[0];
-    testing::hold_refreshes(url, 1);
     testing::close_session_groups(url, true);
+    testing::limit_refreshes(url, Some(Duration::from_secs(2)));
+    let e = f.alice.refresh().await.expect_err("they stay closed");
+    assert!(e.to_string().starts_with("503"), "they stay closed: {e}");
+    testing::limit_refreshes(url, None);
+
+    testing::hold_refreshes(url, 1);
     let open = async {
         // One judged on root's copy waits at the hold.
         for _ in 0..100 {
@@ -3269,19 +3275,8 @@ async fn a_refresh_before_the_session_groups_open_waits_for_them() {
         testing::release_refreshes(url);
     };
     let (early, ()) = tokio::join!(f.alice.refresh(), open);
-    let _opened = early.unwrap();
+    let _opened = early.expect("the session is as it was, and waits until they open");
     let _again = f.alice.refresh().await.unwrap();
-}
-
-/// ... and is answered `503` where they stay closed, which leaves the session as it was.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_refresh_while_the_session_groups_stay_closed_is_to_be_tried_again() {
-    let f = founded_with_alice(Duration::ZERO).await;
-    testing::close_session_groups(&f.c.urls[0], true);
-    let e = f.alice.refresh().await.unwrap_err().to_string();
-    assert!(e.starts_with("503"), "{e}");
-    testing::close_session_groups(&f.c.urls[0], false);
-    let _opened = f.alice.refresh().await.unwrap();
 }
 
 /// A token no node issued ends nothing, and leaves nothing in a session group.
