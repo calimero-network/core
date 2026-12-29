@@ -347,33 +347,43 @@ class UploadedBackups(DeepCase):
     group = "backup-uploads"
     area = "Ops"
     since = "1.0.0-rc.49"
-    seeds = ("an app backed up twice on every node, then an uploader's state file (`MEROD_BACKUP_UPLOAD_STATE`) that "
-             "names the app's backups written until then as uploaded")
-    verifies = ("a later backup deletes the app's uploaded backups and keeps the newest one, which is good, "
-                "and the app answers as before")
+    seeds = ("an app and its owner's organization backed up twice on every node, then an uploader's state file "
+             "(`MEROD_BACKUP_UPLOAD_STATE`) that names their backups written until then as uploaded")
+    verifies = ("a later backup deletes the organization's uploaded backups and keeps the newest one, and those of "
+                "the app too while no node writes packs, and the app answers as before")
 
-    def _files(self, w, s):
-        """The app's backups and their manifests, in the directory the harness's nodes share."""
-        return list((Path(w.fleet.workdir) / "backups" / s["app"]).glob("[!.]*.snap*"))
+    def _files(self, w, subjects):
+        """The backups of `subjects` and their manifests, in the directory the harness's nodes share."""
+        root = Path(w.fleet.workdir) / "backups"
+        return [f for subject in subjects for f in (root / subject).glob("[!.]*.snap*")]
 
-    def _backups(self, w, s):
-        return {f.name for f in self._files(w, s) if f.name.endswith(".snap")}
+    def _backups(self, w, subject):
+        return {f.name for f in self._files(w, [subject]) if f.name.endswith(".snap")}
+
+    def _cleaned(self, w, s):
+        """Whose uploaded backups a node deletes: an app's only while no node writes packs."""
+        packs = (Path(w.fleet.workdir) / "backups" / "pieces").glob("[!.]*.pack")
+        return [f"tenant-{s['org']}", *([] if any(packs) else [s["app"]])]
 
     def _set_and_back_up(self, w, s):
-        """One more backup of the app on every node, told apart from the last by the second it was written in."""
+        """One more backup of both on every node, told apart from the last by the second it was written in."""
         s["n"] += 1
-        person(w, "ulrike").call(s["app"], "set", {"key": "k", "value": str(s["n"])})
+        ulrike = person(w, "ulrike")
+        ulrike.call(s["app"], "set", {"key": "k", "value": str(s["n"])})
+        ulrike.raw("post", f"orgs/{s['org']}/metadata", {"metadata": {"n": s["n"]}})
         time.sleep(1.1)
         for node in w.members():
             _backup_answer(w, node, every=True)
 
     def _clean_up(self, w, s):
-        """Uploads the app's backups as they are now, and waits until they went."""
+        """Uploads the backups of both as they are now, and waits until they went."""
         self._set_and_back_up(w, s)
-        old = self._backups(w, s)
-        check(old, "no backup of the app was written")
+        subjects = self._cleaned(w, s)
+        old = {subject: self._backups(w, subject) for subject in subjects}
+        check(all(old.values()), f"no backup of one was written: {old}")
         now = int(time.time())
-        done = {f"{s['app']}/{f.name}": [f.stat().st_size, f.stat().st_mtime_ns, now] for f in self._files(w, s)}
+        done = {f"{f.parent.name}/{f.name}": [f.stat().st_size, f.stat().st_mtime_ns, now]
+                for f in self._files(w, subjects)}
         # No segment counts as uploaded: the other cases' stay.
         state = {"format": 1, "parts": {"keptBefore": 1, "at": now}, "done": done}
         path = w.fleet.upload_state
@@ -383,8 +393,10 @@ class UploadedBackups(DeepCase):
 
         def gone():
             self._set_and_back_up(w, s)
-            left = self._backups(w, s)
-            check(left and not left & old, f"uploaded backups left: {sorted(left & old)} of {sorted(left)}")
+            for subject in subjects:
+                left = self._backups(w, subject)
+                check(left and not left & old[subject],
+                      f"uploaded backups of {subject} left: {sorted(left & old[subject])} of {sorted(left)}")
 
         try:
             until("the uploaded backups are deleted", gone, 60, 1)
@@ -393,13 +405,16 @@ class UploadedBackups(DeepCase):
             path.write_text(json.dumps({**state, "url": "https://manager.test", "answeredAt": int(time.time()), "done": {}}))
 
     def populate(self, w):
-        s = {"app": person(w, "ulrike").deploy(kv_wasm(w, self.since), "uploaded-backups"), "n": 0}
+        ulrike = person(w, "ulrike")
+        org = new_org(ulrike, "Uploaded Org")
+        s = {"app": ulrike.deploy(kv_wasm(w, self.since), "uploaded-backups", org=org), "org": org, "n": 0}
         self._clean_up(w, s)
         return s
 
     def check(self, w, s):
         eq(person(w, "ulrike").result(s["app"], "get", {"key": "k"}), str(s["n"]), "the app's key")
-        check(self._backups(w, s), "a backup of the app is left")
+        for subject in (s["app"], f"tenant-{s['org']}"):
+            check(self._backups(w, subject), f"no backup of {subject} is left")
 
     def exercise(self, w, s):
         self._clean_up(w, s)
@@ -413,7 +428,8 @@ class StateOfAMinute(DeepCase):
     since = "1.0.0-rc.49"
     seeds = "an app, and a build of its state at a minute no node backed up, asked of each node"
     verifies = ("each node refuses the build (`POST /ops/apps/{app}/build`), as nothing of that minute is in its "
-                "backup directory, and `GET` on the same path says so, also of a build asked for before the roll")
+                "backup directory, and `GET` on the same path says so on each node that was asked, also before the "
+                "roll or a restart, and `404 NOT_FOUND` on one that was not")
 
     def _last(self, w, s, node):
         last = ops(w, "GET", f"ops/apps/{s['app']}/build", node=node)
@@ -429,10 +445,15 @@ class StateOfAMinute(DeepCase):
 
     def check(self, w, s):
         for node in w.members():
-            self._last(w, s, node)
+            if node in s["asked"]:
+                self._last(w, s, node)
+            else:
+                refused("NOT_FOUND", lambda node=node: ops(w, "GET", f"ops/apps/{s['app']}/build", node=node),
+                        f"node {node} was never asked for a build")
 
     def exercise(self, w, s):
-        for node in w.members():
+        s["asked"] = w.members()
+        for node in s["asked"]:
             refused(s["codes"], lambda node=node: ops(w, "POST", f"ops/apps/{s['app']}/build", {"minute": 0}, node=node),
                     f"node {node} builds a minute nobody backed up")
             self._last(w, s, node)
@@ -924,17 +945,15 @@ class StateDigests(DeepCase):
         self.check(w, s)
 
 
-MOVE_STEPS = "1.0.14"  # the cluster version that brings `Feature::ReplicaMoveSteps`
-
-
 @case
 class ReplicaMoves(DeepCase):
     name = "replica-moves"
     area = "Ops"
-    since = MOVE_STEPS
+    since = "1.0.0-rc.49"
     seeds = "an app on three nodes with a key and a file (a call's byte body), no move of it under way"
     verifies = ("`GET /ops/placement` names three nodes for it and no move under way (`moving`), and it answers with its "
-                "key and its file (size and SHA-256); on the new release, with five nodes, one of its nodes is replaced "
+                "key and its file (size and SHA-256); each move the roll made of it counted two steps "
+                "(`replicasEpoch`); on the new release, with five nodes, one of its nodes is replaced "
                 "by one that does not hold it, and it takes writes. With three nodes that move names the nodes it is on "
                 "and changes nothing. From a release before the steps the app is made after the roll, so no move of the "
                 "roll touches it")
@@ -944,14 +963,26 @@ class ReplicaMoves(DeepCase):
         app = ona.deploy(kv_wasm(w), "moved")
         ona.call(app, "set", {"key": "kept", "value": "v"})
         data = random.Random(23).randbytes(70_000)
-        return {"app": app, "file": ona.a.put_file(app, data)["id"], "size": len(data),
-                "sha256": hashlib.sha256(data).hexdigest()}
+        s = {"app": app, "file": ona.a.put_file(app, data)["id"], "size": len(data),
+             "sha256": hashlib.sha256(data).hexdigest()}
+        self._count(w, s)
+        return s
+
+    def _steps(self, w, s):
+        """The steps counted of the app's moves, and how often a rollout asked for one."""
+        return person(w, "ona").get(f"apps/{s['app']}").get("replicasEpoch", 0), w.fleet.move_requests[s["app"]]
+
+    def _count(self, w, s):
+        s["steps"] = self._steps(w, s)
 
     def check(self, w, s):
         ona = person(w, "ona")
         row = next(a for a in ops(w, "GET", "ops/placement")["apps"] if a["app"] == s["app"])
         check("moving" not in row, f"a move never ended: {row}")
         eq(len(row["replicas"]), 3, "the app's nodes")
+        steps, asked = (now - before for now, before in zip(self._steps(w, s), s["steps"]))
+        # A move asked for again may begin anew.
+        check(2 * min(asked, 1) <= steps <= 2 * asked, f"{steps} steps counted of {asked} moves asked for")
         eq(ona.result(s["app"], "get", {"key": "kept"}), "v", "what the app held")
         info = ona.a.file_info(s["app"], s["file"])
         eq((info["size"], info["sha256"]), (s["size"], s["sha256"]), "the app's file")
@@ -963,6 +994,7 @@ class ReplicaMoves(DeepCase):
         until("the app moves", lambda: w.fleet.operate("move", s["app"], "--replicas", ",".join(map(str, target))), 60)
         eq(sorted(hosts(w, s["app"])), sorted(target), "the nodes it was moved onto")
         person(w, "ona").call(s["app"], "set", {"key": "later", "value": "w"})
+        self._count(w, s)
         self.check(w, s)
 
 
@@ -1278,6 +1310,10 @@ not_covered("Operations", "Peers attest each other with a quote over their own n
             "has no data to carry and attests across both releases. "
             "`a_peer_is_attested_with_a_quote_over_its_own_nonce` (`attest.rs`) and "
             "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster/attestation.rs`) cover it on one build")
+
+not_covered("Ops", "Deleting an app's uploaded backups once nodes write packs",
+            "a node does not delete uploaded packs and full copies yet, nor an app's whole states beside them. "
+            "`ops-uploaded-backups` checks the backups of an organization there, and an app's own before the packs begin")
 
 not_covered("Ops", "A replica move with steps (`MoveStep`) after a roll of three nodes",
             "it needs a fourth node, which only the path with five has: `replica-moves` moves its app there. "

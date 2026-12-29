@@ -42,6 +42,7 @@ import os
 import re
 import subprocess
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -95,6 +96,7 @@ class Fleet(Cluster):
         self.identity = ""
         #: What a case says an uploader has of the backup directory; without it, nothing.
         self.upload_state = self.workdir / "backup-upload-state.json"
+        self.move_requests = Counter()  # how often a rollout asked to move each app
         (self.workdir / "operator.key").write_text(OPERATOR_SEED)
 
     # ---- the node set
@@ -380,6 +382,7 @@ def _move(fleet, app, target, log, attempts=3):
     """Send the move and poll the placement, as mdma does; an unanswered or refused
     request, or a placement that never shows it, is sent again next round."""
     for attempt in range(1, attempts + 1):
+        fleet.move_requests[app] += 1
         try:
             fleet.operate("move", app, "--replicas", ",".join(map(str, target)))
         except rv2.CliError as e:
