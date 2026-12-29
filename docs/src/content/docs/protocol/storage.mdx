@@ -422,8 +422,9 @@ The other peers join as registered learners after that and take the state from t
 a group whose state was replaced adds no learner before it has a snapshot of that state and has
 purged its log through it (`Group::hand_on_replaced`).
 
-An organization's pending invites and used proofs are in its tenant group's own backup alone.
-`refound` keeps them in the founder's store before the state is in place
+An organization's metadata, pending invites and used proofs are in its tenant group's own backup alone.
+`refound` puts the metadata into the system group's state, from where the seed takes it.
+It keeps the rest in the founder's store before the state is in place
 (`Node::keep_tenant_restores`, a node row per organization), and the state names the founder as the
 one voter those tenant groups are founded on (`SystemState::founding`).
 So the founder leads each until it is seeded, and writes what it keeps (`RestoreTenant`) before the
