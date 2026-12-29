@@ -8,47 +8,28 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** An invitation reads and writes both the current payload keys and the 0.x ones, for the deprecation window. */
+/** An invitation reads and writes only the current payload keys. */
 class OrgInvitationTest {
-    private val legacy = """{"invitation":"inv_abc","namespaceId":"org1","contextId":"app1","name":"Acme"}"""
-
     @Test
-    fun `a 0x payload decodes`() {
-        assertEquals(OrgInvitation("org1", "inv_abc", "app1", "Acme"), OrgInvitation.decodeJson(legacy))
-        assertEquals(OrgInvitation("org1", "inv_abc", "app1", "Acme"), OrgInvitation.decode(InviteCodec.encode(legacy)))
+    fun `a payload with only the 0x keys does not decode`() {
+        val legacy = """{"invitation":"inv_abc","namespaceId":"org1","contextId":"app1","name":"Acme"}"""
+        assertNull(OrgInvitation.decodeJson(legacy))
+        assertNull(OrgInvitation.decode(InviteCodec.encode(legacy)))
     }
 
     @Test
-    fun `a 0x payload without an instance decodes`() {
-        assertEquals(
-            OrgInvitation("org1", "inv_abc"),
-            OrgInvitation.decodeJson("""{"invitation":"inv_abc","namespaceId":"org1"}"""),
-        )
+    fun `the current keys decode`() {
+        val current = """{"invitation":"inv_abc","orgId":"org1","instanceId":"app1","name":"Acme"}"""
+        assertEquals(OrgInvitation("org1", "inv_abc", "app1", "Acme"), OrgInvitation.decodeJson(current))
     }
 
     @Test
-    fun `the current keys decode and win over the old ones`() {
-        val both = """{"invitation":"inv_abc","orgId":"new","instanceId":"i","namespaceId":"old","contextId":"c"}"""
-        assertEquals(OrgInvitation("new", "inv_abc", "i"), OrgInvitation.decodeJson(both))
-    }
-
-    @Test
-    fun `it writes both key sets, so a 0x reader reads it`() {
+    fun `it writes only the current keys`() {
         val json = Json.parseToJsonElement(OrgInvitation("org1", "inv_abc", "app1", "Acme").toJson().toString()).jsonObject
         assertEquals("org1", json["orgId"]?.jsonPrimitive?.content)
         assertEquals("app1", json["instanceId"]?.jsonPrimitive?.content)
-        assertEquals("org1", json["namespaceId"]?.jsonPrimitive?.content)
-        assertEquals("app1", json["contextId"]?.jsonPrimitive?.content)
-    }
-
-    @Test
-    fun `a link written now decodes with only the 0x keys`() {
-        val written = OrgInvitation("org1", "inv_abc", "app1", "Acme").encoded()
-        val payload = Json.parseToJsonElement(requireNotNull(InviteCodec.decode(written))).jsonObject
-        val asOldBuildReads =
-            """{"invitation":"${payload["invitation"]?.jsonPrimitive?.content}","namespaceId":"${payload["namespaceId"]?.jsonPrimitive?.content}",""" +
-                """"contextId":"${payload["contextId"]?.jsonPrimitive?.content}"}"""
-        assertEquals(OrgInvitation("org1", "inv_abc", "app1"), OrgInvitation.decodeJson(asOldBuildReads))
+        assertNull(json["namespaceId"])
+        assertNull(json["contextId"])
     }
 
     @Test

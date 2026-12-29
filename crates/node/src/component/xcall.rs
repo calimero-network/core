@@ -9,7 +9,7 @@
 //!   messages leave each source in order (`Node::deliver_xcalls`). The target runs the
 //!   method as `kind = xcall-deliver` with `Caller::App(source)`; its ABI must allow the
 //!   source (`allowApps`). Only within one organization (`same_boundary`); every
-//!   app is in one since 1.0.0-rc.20.
+//!   app is in one.
 //! - **Deduplication**: the target keeps, per source app, the highest sequence number
 //!   it applied (`ComponentHead::watermarks`); a message at or below it is answered as
 //!   delivered without running, so a leader change on either side never runs one twice.
@@ -75,9 +75,8 @@ pub struct XcallOut {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_behalf_of: Option<crate::types::Caller>,
     /// Whether the sending release lists this method of the target to call as the person, as
-    /// its leader judged it when it logged the run. `None`: it could not say (the cluster
-    /// version is below `Feature::DeclaredXcalls`, or the release's record kept no methods),
-    /// and the delivery reads the release then.
+    /// its leader judged it when it logged the run. `None`: it could not say (the state's
+    /// release was not the one that ran), and the delivery reads the release then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared: Option<bool>,
     /// Deliveries this message and every xcall it leads to may take ([`share_budget`]),
@@ -101,14 +100,13 @@ pub struct Outgoing {
     pub args: Value,
     /// The entry timestamp it was sent at (app time).
     pub sent_ms: u64,
-    /// [`XcallOut::on_behalf_of`]: a row an earlier release wrote has none, and is
-    /// delivered as the source app.
+    /// [`XcallOut::on_behalf_of`]: `None`: delivered as the source app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_behalf_of: Option<crate::types::Caller>,
     /// [`XcallOut::declared`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared: Option<bool>,
-    /// [`XcallOut::budget`]: a row an earlier release wrote has none.
+    /// [`XcallOut::budget`]; `None` starts a chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
     /// The ids of [`XcallOut::refs`]: the delivery reads each one's mark and origins from the
@@ -192,15 +190,14 @@ impl XcallHead {
     }
 
     /// Append an `Ok` entry's xcalls sent by app `source` at `ts_ms`; one past [`MAX_OUTBOX`], or one with
-    /// no budget left, is dead-lettered at once. With `keep_queue` (the entry's
-    /// `Outcome::keep_queue`) one past a full outbox goes alone; without it, as an earlier
-    /// release applied it, the outbox also skips every message queued before it.
+    /// no budget left, is dead-lettered at once; one past a full outbox goes alone, the messages
+    /// queued before it staying queued
+    /// ([Outbox](https://calimero-network.github.io/core/protocol/xcall/#outbox)).
     pub fn send(
         &mut self,
         tx: &mut StateTx<'_>,
         tables: &AppTables,
         xcalls: &[XcallOut],
-        keep_queue: bool,
         (ts_ms, source): (u64, &str),
         blobs: &mut BlobTable,
     ) {
@@ -217,7 +214,7 @@ impl XcallHead {
                 );
                 continue;
             }
-            if keep_queue && self.pending() >= MAX_OUTBOX {
+            if self.pending() >= MAX_OUTBOX {
                 // Never queued, so it takes no sequence number, and the queue stays whole.
                 self.dead(
                     tables,
@@ -236,12 +233,6 @@ impl XcallHead {
             }
             let seq = self.next;
             self.next += 1;
-            if self.next - self.first > MAX_OUTBOX {
-                // An earlier release's entry: it skips the queued messages as it did then.
-                self.first = self.next;
-                self.dead(tables, seq, &x.app, &x.method, "the outbox is full", ts_ms);
-                continue;
-            }
             for id in &x.refs {
                 if let Some(raw) = parse_hex32(id) {
                     blobs.retain_idle(tx, &raw, ts_ms);
@@ -372,7 +363,7 @@ pub fn undeliverable(ids: &[String], blobs: &BlobTable, source: &str) -> Option<
 }
 
 /// The record of `id` when it is a file the app may send, and naming `source` too keeps it
-/// within [`MAX_REF_SOURCES`] origins: not a run's log, nor held by a run.
+/// within [`MAX_REF_SOURCES`] origins: not held by a run.
 fn sendable<'a>(
     id: &str,
     blobs: &'a BlobTable,
@@ -380,7 +371,7 @@ fn sendable<'a>(
 ) -> Result<([u8; 32], &'a BlobRecord), &'static str> {
     let raw = parse_hex32(id).ok_or(UNRESOLVED_REF)?;
     let record = (blobs.records.get(&raw))
-        .filter(|r| !r.file.log && r.file.leaves())
+        .filter(|r| r.file.leaves())
         .ok_or(UNRESOLVED_REF)?;
     if sources_overflow(&blobs.records, &raw, &[source.to_owned()]) {
         return Err(TOO_MANY_ORIGINS);
@@ -486,19 +477,19 @@ mod tests {
         assert_eq!(deliveries(MAX_XCALL_CHAIN, 1), MAX_XCALL_CHAIN);
     }
 
-    /// An outbox row and a delivery an earlier release wrote carry no budget: delivered,
-    /// they start a chain.
+    /// An outbox row and a delivery carrying no budget read as none: delivered, they
+    /// start a chain.
     #[test]
     fn a_message_written_without_a_budget_reads_as_none() {
         let row: Outgoing = serde_json::from_value(serde_json::json!({
             "seq": 3, "app": "b", "method": "m", "args": null, "sentMs": 1,
         }))
-        .expect("an earlier release's row");
+        .expect("a row without a budget");
         assert_eq!(row.budget, None);
         let from: XcallFrom = serde_json::from_value(serde_json::json!({
             "source": "a", "seq": 3,
         }))
-        .expect("an earlier release's delivery");
+        .expect("a delivery without a budget");
         assert_eq!(from.budget, None);
         assert_eq!(budgets(from.budget, 1), [MAX_XCALL_CHAIN]);
     }

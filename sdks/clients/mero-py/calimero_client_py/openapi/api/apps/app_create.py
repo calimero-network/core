@@ -116,8 +116,7 @@ def sync_detailed(
     `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION`
     with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks,
     else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
-    reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
-    earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
+    reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's
     `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a
     deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An
     instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED`
@@ -162,8 +161,7 @@ def sync(
     `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION`
     with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks,
     else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
-    reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
-    earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
+    reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's
     `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a
     deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An
     instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED`
@@ -203,8 +201,7 @@ async def asyncio_detailed(
     `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION`
     with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks,
     else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
-    reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
-    earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
+    reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's
     `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a
     deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An
     instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED`
@@ -247,8 +244,7 @@ async def asyncio(
     `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION`
     with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks,
     else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
-    reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
-    earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
+    reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's
     `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a
     deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An
     instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED`

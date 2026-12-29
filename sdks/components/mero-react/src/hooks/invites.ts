@@ -71,7 +71,7 @@ export interface CreateInviteInput {
 }
 
 /**
- * Mint an invitation (asks for the passkey). Was `useCreateNamespaceInvitation`.
+ * Mint an invitation (asks for the passkey).
  * Resolves `{ token, link }`. Redeeming it needs no passkey.
  */
 export function useCreateInvite(options?: MutationOptions) {
@@ -88,7 +88,7 @@ export function useCreateInvite(options?: MutationOptions) {
   return { create, ...state };
 }
 
-/** Redeem a token. Was `useRedeemInvitation` / `useJoinNamespace` / `useJoinGroup`. */
+/** Redeem a token. */
 export function useRedeemInvite(options?: MutationOptions) {
   const { withClient, ...state } = useClientAction(options);
   const redeem = useCallback(

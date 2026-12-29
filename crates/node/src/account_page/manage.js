@@ -59,7 +59,7 @@
     $("recovery-t").textContent = m.recoveryCode ? "A recovery code is set" : "No recovery code yet";
     $("recovery-go").textContent = m.recoveryCode ? "Replace the recovery code" : "Create a recovery code";
     fill("orgs", m.orgs.map(function (o) {
-      return fact(o.name || o.orgId, (o.personal ? "Personal · " : "") + o.role);
+      return fact(o.name || o.orgId, o.role);
     }), "No organizations");
     fill("apps", m.apps.map(function (a) {
       return fact(a.name || a.appId, a.orgName || a.org, a.manages ? [{ label: "Export", id: "export-" + a.appId, run: function () { exportApp(a); } }] : []);

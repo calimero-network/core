@@ -15,7 +15,7 @@ export type TeamJoin = 'everyone' | 'invite';
 
 // ---------------------------------------------------------------- organizations
 
-/** An organization: members, teams, metadata, release approvers. Was `useNamespace`. */
+/** An organization: members, teams, metadata, release approvers. */
 export function useOrg(orgId?: string | null) {
   const client = useSignedInClient();
   return useResource<OrgInfo | null>(
@@ -33,7 +33,7 @@ export function useOrg(orgId?: string | null) {
  */
 async function wholeOrg(get: (page: { cursor?: string }) => Promise<unknown>): Promise<OrgInfo> {
   // The document marks `releaseApprovers`, `publishes` and `newWorkStopped`
-  // optional (absent from older nodes); `OrgInfo` declares them present.
+  // optional; `OrgInfo` declares them present.
   const first = (await get({})) as OrgInfo;
   const org: OrgInfo = {
     ...first,
@@ -44,7 +44,7 @@ async function wholeOrg(get: (page: { cursor?: string }) => Promise<unknown>): P
   };
   const seen = new Set<string>();
   for (let next = first.next; next != null; ) {
-    if (seen.has(next)) throw new Error(`the node repeated cursor ${next} (a node of an older release ignores cursor)`);
+    if (seen.has(next)) throw new Error(`the node repeated cursor ${next}`);
     seen.add(next);
     const page = (await get({ cursor: next })) as OrgInfo;
     Object.assign(org.members, page.members);
@@ -57,7 +57,7 @@ async function wholeOrg(get: (page: { cursor?: string }) => Promise<unknown>): P
   return org;
 }
 
-/** Create an organization; resolves its id. Was `useCreateNamespace`. */
+/** Create an organization; resolves its id. */
 export function useCreateOrg(options?: MutationOptions) {
   const { withClient, ...state } = useClientAction(options);
   const create = useCallback(
@@ -67,7 +67,7 @@ export function useCreateOrg(options?: MutationOptions) {
   return { create, ...state };
 }
 
-/** Delete an organization (asks for the passkey). Was `useDeleteNamespace`. */
+/** Delete an organization (asks for the passkey). */
 export function useDeleteOrg(options?: MutationOptions) {
   const { passkey } = useMero();
   const { withClient, ...state } = useClientAction(options);
@@ -118,7 +118,7 @@ export function useRemoveMember(options?: MutationOptions) {
   return { removeMember, ...state };
 }
 
-/** Set an organization's metadata. Was `useSetGroupMetadata` on a namespace root. */
+/** Set an organization's metadata. */
 export function useSetOrgMetadata(options?: MutationOptions) {
   const { withClient, ...state } = useClientAction(options);
   const setMetadata = useCallback(
@@ -167,7 +167,7 @@ export function useSetCapabilities(options?: MutationOptions) {
 
 // ---------------------------------------------------------------- teams
 
-/** A team of an organization. Was `useGroupInfo`. */
+/** A team of an organization. */
 export function useTeam(orgId?: string | null, teamId?: string | null) {
   const client = useSignedInClient();
   return useResource<Record<string, unknown> | null>(
@@ -185,7 +185,7 @@ export interface CreateTeamInput {
   parent?: string;
 }
 
-/** Create a team; resolves its id. Was `useCreateGroupInNamespace`. */
+/** Create a team; resolves its id. */
 export function useCreateTeam(options?: MutationOptions) {
   const { withClient, ...state } = useClientAction(options);
   const create = useCallback(
@@ -222,7 +222,7 @@ export function useUpdateTeam(options?: MutationOptions) {
 }
 
 /**
- * Delete a team, the teams below it and their apps. Was `useDeleteGroup`.
+ * Delete a team, the teams below it and their apps.
  * Asks for the passkey only when one of those teams holds apps (the node
  * answers `412 CONFIRM_REQUIRED`); a team with no apps goes without one.
  */
@@ -240,10 +240,7 @@ export function useDeleteTeam(options?: MutationOptions) {
   return { deleteTeam, ...state };
 }
 
-/**
- * Add an org member to a team, or change their row (asks for the passkey).
- * Was `useAddGroupMembers`.
- */
+/** Add an org member to a team, or change their row (asks for the passkey). */
 export function useSetTeamMember(options?: MutationOptions) {
   const { passkey } = useMero();
   const { withClient, ...state } = useClientAction(options);
@@ -252,7 +249,7 @@ export function useSetTeamMember(options?: MutationOptions) {
       orgId: string,
       teamId: string,
       account: string,
-      row: { role?: TeamRole; lead?: boolean; capabilities?: number } = {},
+      row: { role?: TeamRole; capabilities?: number } = {},
     ) =>
       withClient(async (c) => {
         await c.orgs.teamSetMember({ org: orgId, team: teamId, account, ...row }, confirmWith(passkey));
@@ -263,7 +260,7 @@ export function useSetTeamMember(options?: MutationOptions) {
   return { setTeamMember, ...state };
 }
 
-/** Remove someone from a team (asks for the passkey). Was `useRemoveGroupMembers`. */
+/** Remove someone from a team (asks for the passkey). */
 export function useRemoveTeamMember(options?: MutationOptions) {
   const { passkey } = useMero();
   const { withClient, ...state } = useClientAction(options);

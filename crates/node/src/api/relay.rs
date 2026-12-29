@@ -46,7 +46,7 @@ use crate::node::Node;
 pub const RELAYED_HEADER: &str = "x-calimero-relayed";
 
 /// On a relayed request, the organization the relaying node already chose for it (`POST /apps`
-/// with no `org`: the account's only or personal organization, or one made for the instance),
+/// with no `org`: the account's only organization, or one made for the instance),
 /// so the node that holds it does not choose again. Taken only from an identified peer
 /// ([`chosen_org`]); a client's own is never passed on.
 pub const CHOSEN_ORG_HEADER: &str = "x-calimero-relay-org";

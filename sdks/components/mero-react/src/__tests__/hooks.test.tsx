@@ -135,7 +135,7 @@ describe('calls and views', () => {
     expect(result.current.data).toBe('two');
 
     // An app error answer is the hook's error; the next answer clears it.
-    act(() => watched[0]!.opts.onError?.(new AppError('nope', { error: { code: 'NotFound' } })));
+    act(() => watched[0]!.opts.onError?.(new AppError('nope', { code: 'NotFound' })));
     expect(result.current.error).toBeInstanceOf(AppError);
     expect(result.current.data).toBe('two');
     act(() => watched[0]!.opts.onAnswer('three', 5));

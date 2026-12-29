@@ -57,11 +57,8 @@ cluster name (u32-BE length-prefixed) and the node id (u64 BE), and
 expects, not the document's own fields: `verify_app_cluster` takes the cluster
 from the entry node's sealed answer (`GET /apps/{app}/attestation` names it)
 and each replica's id from the same answer
-(`a_receipt_key_quote_is_bound_to_its_node_and_cluster`). Nodes before
-`RECEIPT_KEY_BOUND_SINCE` (1.0.0-rc.19) quote the unbound `receipt-key.v2`
-form; `verify_unbound_receipt_key` checks it for `calimero-node` alone, while
-its cluster still runs such a node, and a client never takes it
-(`an_unbound_receipt_key_quote_is_not_a_bound_one`).
+(`a_receipt_key_quote_is_bound_to_its_node_and_cluster`). The unbound `receipt-key.v2`
+form is never accepted (`unboundMockDoc` in the receipt vectors).
 
 `verify_job_key` (`purpose=jobs`, a job node's attestation, `AttestationDoc::job_key`,
 absent from every other document) shares `verify_report`: report data =
@@ -167,11 +164,9 @@ Tests: `transport::tests::a_request_is_about_the_organization_or_app_its_route_o
 `export_app` checks the stream's manifest against its pieces (each id is the hash of its segment list), cuts the bytes into `state.rows` and `refs/<id>` checking each file's SHA-256, and writes `manifest.json` last, so a directory with one has every file its manifest lists; its `complete` says whether the manifest also lists nothing left out (`missing`).
 It refuses an id the answer does not name, and against a node of a release without the route (a `404` that is not the node's `NOT_FOUND`) it exports each file on its own.
 
-`client.apps().run_logs(app, run)` lists the module log of each attempt of a compute run that kept one (`{ logs: [{ attempt, id, size, sha256 }] }`, the app's file handlers only); a log is no file that leaves the node, so a cluster keeps none to show: `meroctl local compute run` prints a run's lines.
-
 `receipt.rs` holds the signed job receipt (`JobReceipt`, `StepRunProof`) and the one message the node signs and `verify_signed_job_receipt` rebuilds: `"calimero.job.receipt.v1\0" || JCS(receipt)`, checked over the JSON as sent and held to the app, job and minimum version the caller expects (`JobExpect`).
 `verify_signed_job_receipt` answers the receipt parsed from the canonical bytes it verified: JCS writes every number as an f64, so a number past 2^53 has two spellings that verify, and only the canonical one was signed.
-Version 2 also proves each run's report: `verify_job_runs` requires each run to be one of the job's own (`<job>:t<tick>` or `<job>:s<tick>.<index>`), listed once in start order, rebuilds the message the job signed (`report_message`, the one encoder; the node's `job_wire::report_message` calls it) from the proof and its `job` evidence (result hash, message, each output's segment hashes, the log), checks its SHA-256 against `reportSha256` and the job key's Ed25519 signature over it (strict), and refuses a leader-ended proof (`failed:` one of `LEADER_FAIL_REASONS`, or `cancelled` without a report) that names a report, outputs or usage; an outcome in neither list is refused.
+Version 2 also proves each run's report: `verify_job_runs` requires each run to be one of the job's own (`<job>:t<tick>` or `<job>:s<tick>.<index>`), listed once in start order, rebuilds the message the job signed (`report_message`, the one encoder; the node's `job_wire::report_message` calls it) from the proof and its `job` evidence (result hash, message, each output's segment hashes), checks its SHA-256 against `reportSha256` and the job key's Ed25519 signature over it (strict), and refuses a leader-ended proof (`failed:` one of `LEADER_FAIL_REASONS`, or `cancelled` without a report) that names a report, outputs or usage; an outcome in neither list is refused.
 Each job key is then held to `jobAttestations[key]` (`job_run_attestation`): the job node's `purpose=jobs` quote the leader admitted it on, checked with `verify_job_key` under this client's policy and required to name that key, the proof's node, the cluster the caller attested and the receipt's cluster identity. Without the attestation a job signature proves only what the replica already signed.
 What a job signed is proven this way; the rest (a leader-ended run's node and key, the delivered files, the usage in all and the end state) is the signing replica's word, and a job quote is judged under today's policy, so a platform whose TCB has since become `Revoked`, or `OutOfDate` under a release that lists `["uptodate"]`, fails it.
 A receipt of version 1 (the default answer) or a proof written before job evidence existed is refused where a caller asks for version 2, never passed. mero-js `src/client/receipts.ts` implements the same checks; change both or neither.

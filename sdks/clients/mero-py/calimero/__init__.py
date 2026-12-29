@@ -2,8 +2,7 @@
 Calimero Client Python Library
 
 A Python client for Calimero 1.0 clusters, over core's Rust `calimero-client`,
-built with PyO3. `Client` is the preferred name of the client class;
-`CloudClient` is the same class under the name earlier releases used.
+built with PyO3.
 """
 
 from importlib.metadata import version as _installed_version
@@ -17,7 +16,6 @@ __email__ = "team@calimero.network"
 from calimero_client_py import (
     Calimero,
     Client,
-    CloudClient,
     CloudError,
     FeatureNotActive,
     LoginRequired,
@@ -32,7 +30,6 @@ from calimero_client_py import (
 __all__ = [
     "Calimero",
     "Client",
-    "CloudClient",
     "CloudError",
     "FeatureNotActive",
     "LoginRequired",

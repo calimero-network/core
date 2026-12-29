@@ -15,7 +15,7 @@ A request is made only when every gate holds:
 3. That prefix is approved for the app's publisher (`Approval`). In merod it
    is the app's organization (whoever holds `MANAGE_PACKAGE` org-wide, with
    a passkey assertion), or the operator where `--outbound-approvals operator`
-   gives it the decision; every app is in an organization since 1.0.0-rc.20.
+   gives it the decision; every app is in an organization.
 4. Egress is on for the app: neither its organization (`Org::egress_off`) nor the
    instance (`AppRecord::egress_off`) turned it off (`SystemCmd::SetEgress`, an owner or
    admin; on again only through the consent page). The node wraps every run's client in

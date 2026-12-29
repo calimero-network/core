@@ -276,7 +276,6 @@ mod tests {
             }),
             job: None,
             pool: None,
-            log: None,
         }
     }
 

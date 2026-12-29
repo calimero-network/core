@@ -9,8 +9,7 @@
 //!
 //! This module decides which shard a command's scope belongs to ([`shard_for`](crate::system::shard::shard_for),
 //! [`tenant_of`](crate::system::shard::tenant_of), [`flipped`](crate::system::shard::flipped)) and names the tenant, tenant-app and session group
-//! id ranges. The single-group path is gone: there is no switch, and a cluster
-//! on a release before the split is not upgraded in place (a hard cutover).
+//! id ranges. The single-group path is gone: there is no switch.
 //! Design: <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>.
 
 use crate::system::Area;
@@ -152,7 +151,7 @@ pub fn refresh_prefix(shard: u32) -> String {
 }
 
 /// The session shard a refresh token names ([`refresh_prefix`]); `None` for a
-/// token of an unsharded session (`rt_<random>`), which lives on root.
+/// token without one, which no session was given and root is asked of.
 #[must_use]
 pub fn refresh_shard(token: &str) -> Option<u32> {
     let rest = token.strip_prefix("rt_s")?;

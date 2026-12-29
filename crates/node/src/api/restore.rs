@@ -440,7 +440,6 @@ async fn ops_restore_recovery(
             )));
         }
     }
-    node.require_current_release("restoring an app").await?;
     let source = RestoreSource {
         name: r.file.clone(),
         sha256: h.body_sha256.clone(),
@@ -530,7 +529,6 @@ pub(super) async fn ops_restore(
     Path(app_id): Path<String>,
     Json(b): Json<RestoreBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     operator(&node, &headers)?;
     if let Some(r) = b.recovery {
         if b.backup.is_some() {
@@ -563,14 +561,6 @@ pub(super) async fn ops_restore(
     found
         .check_release(env!("CARGO_PKG_VERSION"))
         .map_err(|e| refused(&e))?;
-    // A backup from before manifests names its group only in its file name,
-    // which nothing seals: it is taken only for the group the app is in now.
-    if found.manifest.is_none() && found.group != app.group {
-        return Err(ApiError::bad_request(
-            "BAD_BACKUP",
-            "this backup has no manifest and is not of the app's current group",
-        ));
-    }
     let (bundle, compute_bundle) =
         off_workers(|| backup_code(&key, &found)).map_err(|e| refused(&e))?;
     if node.sys(|s| !s.packages.bundles.contains_key(&bundle)) {
@@ -603,8 +593,6 @@ pub(super) async fn ops_restore(
             )));
         }
     }
-    // Nodes of an earlier release would not know the restore's entries.
-    node.require_current_release("restoring an app").await?;
     let source = RestoreSource {
         name: found.name.clone(),
         sha256: found.sha256.clone(),

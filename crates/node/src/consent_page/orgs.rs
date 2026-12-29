@@ -1124,7 +1124,7 @@ fn add_apps(
     let mut apps = Vec::new();
     for package in packages {
         let used = s
-            .package_used(&package, actor, false)
+            .package_used(&package, actor)
             .ok_or_else(|| ApiError::not_found("no such package"))?;
         if o.app_team(&package).is_some() {
             continue;

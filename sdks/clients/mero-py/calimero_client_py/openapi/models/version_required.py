@@ -14,10 +14,8 @@ T = TypeVar("T", bound="VersionRequired")
 @_attrs_define
 class VersionRequired:
     """`details` of a `400 VERSION_REQUIRED` for a package named with no version and no release of it the caller may use
-    (other `VERSION_REQUIRED` answers carry none): `notVisible`, one is installed that a session the package's frontend
-    opened may use (a release recorded before releases were public or private), so open it from there or install it
-    yourself; `notInstalled`, none is, or only a private release the caller may not see, which answers the same so
-    nothing of it shows.
+    (other `VERSION_REQUIRED` answers carry none): `notInstalled`, none is, or only a private release the caller may not
+    see, which answers the same so nothing of it shows.
 
         Attributes:
             reason (VersionRequiredReason):

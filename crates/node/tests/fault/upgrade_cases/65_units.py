@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from rv2 import items, run_apps, run_targets
+from rv2 import run_apps, run_targets
 from upgrade_deep import (DeepCase, Failed, check, decision, eq, install, join, kv_component, new_org, pack, people,
                           person, refused, scrub, subset, until)
 from upgrade_path import case
@@ -305,13 +305,13 @@ class AttachedAppDelegation(DeepCase):
 
     @staticmethod
     def _ungranted(w, s):
-        """Waits until an ungranted call is refused: the feature is on once its cluster version is logged."""
-        until("the cluster version brings declaredXcalls",
+        """Waits until an ungranted call is refused, as the grant's removal reaches the node."""
+        until("an ungranted call stops the listed method",
               lambda: _delegation_required(lambda: person(w, "bree").result(s["app"], "freeSlots"), "bree's free slots"), 90)
 
     @staticmethod
     def _link(bran, s):
-        rows = items(bran.get(f"apps/{s['app']}/links"), "links") or []
+        rows = bran.get(f"apps/{s['app']}/links")["items"] or []
         return next((r for r in rows if r.get("name") == "calendar"), None)
 
     def check(self, w, s):

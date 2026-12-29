@@ -3,7 +3,6 @@
 
 use super::*;
 
-/// Deploy `wasm` as a new app owned by `cl`; answers (app id, context id).
 /// Entries the running nodes appended that applied as conflicts.
 fn conflicts(c: &Cluster) -> u64 {
     c.nodes
@@ -91,7 +90,7 @@ async fn the_first_call_after_a_leader_change_commits_without_a_rerun() {
 async fn calls_without_a_key_each_run_once() {
     let c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 1, "alice").await;
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let a = alice
         .apps()
         .call(
@@ -161,7 +160,7 @@ async fn calls_without_a_key_each_run_once() {
 async fn a_node_past_its_request_bound_answers_503_and_calls_go_through() {
     let c = Cluster::start_with(3, |cfg| cfg.max_inflight_requests = 2).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let session = alice.session().await.unwrap();
     let clients: Vec<Client> = (0..32).map(|_| c.client(0)).collect();
     for cl in &clients {

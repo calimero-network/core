@@ -101,9 +101,7 @@ the node meet only at the `calimero:app` WIT world (`calimero-app-wit`). The
 Apps are `calimero:app` components (the WIT world in `calimero-app-wit`, built with
 `calimero-sdk` and `calimero-app-build`); they run on wasmtime
 (`calimero-app-engine-wasmtime`) through the host core `calimero-app-host`. SDK 0.12
-apps (core modules on wasmer) are no longer run: the node refuses their bundles, and
-an app a data directory still holds answers `410 UNSUPPORTED_ENGINE` until its owner
-deletes it.
+apps (core modules on wasmer) are no longer run: the node refuses their bundles.
 
 <Aside type="note">
   This is the map, not the territory. Read `crates/node/AGENTS.md` for the

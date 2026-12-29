@@ -417,7 +417,9 @@ fn a_joint_account_takes_an_organization_only_when_nobody_else_holds_the_owners_
     org(&mut r, &|o| o.recovery = None);
     // Whoever holds an invite can still add people once its maker is a plain member.
     for role in ["admin", "member"] {
-        let invite = json!({ "org": "org", "role": role, "expiresAt": 9, "usesLeft": 1 });
+        let invite = json!({
+            "org": "org", "role": role, "expiresAt": 9, "usesLeft": 1, "createdBy": "bob", "createdAt": 0
+        });
         let invite = serde_json::from_value(invite).unwrap();
         let _prev = r.m.state.orgs.invites.insert("inv".into(), invite);
         names(&mut r, "its pending invites");
@@ -488,8 +490,7 @@ fn nobody_alone_changes_who_reaches_an_app_after_the_handover() {
         org: "org".into(),
         team: "b".into(),
         account: account.into(),
-        lead,
-        role: None,
+        role: lead.then_some(crate::types::TeamRole::Lead),
         capabilities,
         actor: who.into(),
         consent: Value::Null,
@@ -505,7 +506,8 @@ fn nobody_alone_changes_who_reaches_an_app_after_the_handover() {
     let invite = |who: &str, key: &str, teams: Value| SystemCmd::CreateInvite {
         invite_key: key.into(),
         invite: serde_json::from_value(json!({
-            "org": "org", "role": "member", "teams": teams, "expiresAt": 9, "usesLeft": 1
+            "org": "org", "role": "member", "teams": teams, "expiresAt": 9, "usesLeft": 1,
+            "createdBy": who, "createdAt": 0
         }))
         .unwrap(),
         actor: who.into(),
@@ -1214,7 +1216,8 @@ fn no_invite_adds_anyone_to_an_organization_a_joint_account_owns() {
     let mut r = on_its_tenant();
     let key = crate::proof::invite_key("tok");
     let invite = json!({
-        "org": "org", "role": "admin", "expiresAt": 9_000_000, "usesLeft": 5, "createdBy": r.id
+        "org": "org", "role": "admin", "expiresAt": 9_000_000, "usesLeft": 5, "createdBy": r.id,
+        "createdAt": 0
     });
     let restored = SystemCmd::RestoreTenant {
         org: "org".into(),

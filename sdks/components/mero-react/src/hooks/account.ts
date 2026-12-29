@@ -1,6 +1,6 @@
 /**
- * The signed-in account. Was `useNodeIdentity`: there are no node identities
- * or executor keys any more, the caller is the account.
+ * The signed-in account: there are no node identities or executor keys,
+ * the caller is the account.
  */
 
 import { useCallback } from 'react';

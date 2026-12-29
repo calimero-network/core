@@ -11,7 +11,7 @@ async function sheetFor(browser, pkg, orgs) {
     Globex: ctl(owner, ['org', 'create', 'Globex']).orgId,
   };
   const mpk = pack({ pkg, version: '1.0.0', tag: pkg.split('.').pop() });
-  for (const o of orgs) ctl(owner, ['app', 'install', '--path', mpk, '--org', ids[o]]);
+  for (const o of orgs) ctl(owner, ['package', 'install', '--path', mpk, '--org', ids[o]]);
   const me = await person(browser, owner);
   const app = await appPage(me, { label: label(pkg) });
   const made = await askConsent(app, {

@@ -218,15 +218,10 @@ It is read from the instances the cluster holds and never stored, so a new custo
 The operator caps a developer's pool with a `POST /ops/quotas` override with `org` naming its payer in that form: a limit the override sets is the pool for that quota, however many customers come or go, and a limit it leaves unset still follows the customers.
 Clearing the override lets the pool follow its customers again.
 A customer's cap is set with an override naming the customer; a customer that is a developer itself is capped at its own limit, not its own pool.
-When the cluster reaches 1.0.2, a developer's override stays exactly as it was set, and no customer's cap changes.
-An override set before 1.0.2 capped only the developer's own apps.
-From 1.0.2 it caps the developer's whole pool, customers included, while a limit it leaves unset starts to follow the customers.
-If the customers need more, raise the override with `POST /ops/quotas` before or after upgrading.
 A deployment that changes owner moves its instances to its new owner's pool, which then counts their customers.
 Calimero Cloud bills an instance's usage to the same owner, so the quotas follow who is billed.
 The `org` label of the `calimero_app_*` metrics still names the customer organization.
-A cluster counts instances this way once its cluster version is 1.0.2 or newer (`deploymentQuotaPayer`); before that, every app counts against its own organization.
-When the cluster reaches 1.0.2, or a deployment changes owner, the bytes and runs of its instances are counted against the new payer.
+When a deployment changes owner, the bytes and runs of its instances are counted against the new payer.
 A payer already over its quota after such a change is not evicted: nothing is removed or stopped, and only new uploads and runs are refused.
 A customer's `GET /auth/usage` file bytes no longer include its deployment instances' files, and the developer's include those of all its customers.
 
@@ -283,8 +278,6 @@ A lowered cap never cuts a body or stream already admitted.
 A share of streams is at most the node's, the single-file export cap is at most the whole-export one, and the shares of callers without an account are at
 most the whole node's of them; a change that breaks that, or a cap outside its range, is refused
 `400 BAD_REQUEST` naming the field.
-A change from the defaults is written only once every node runs a release that knows it
-(`409 UPGRADE_PENDING`).
 
 The two connection caps follow the system state the same way, for the next connection a node takes.
 A lower cap closes only connections that have not asked for anything yet (in the reserve, those whose caller has not proven to be a peer or the operator).
@@ -302,8 +295,7 @@ peer has reported yet counts as nothing, so the cap fails open rather than close
 refusing every call to all of a developer's apps whenever one replica of one of them
 is unreachable would be worse than a developer briefly exceeding a daily cap. The cap is a
 decimal string in JSON, as every 64-bit integer is
-([Types](/build/app-abi/#types)); a node writes a non-zero cap only once every node runs
-its release or newer (`409 UPGRADE_PENDING`).
+([Types](/build/app-abi/#types)).
 
 ## Roles and capabilities
 
@@ -334,8 +326,8 @@ decimal string in JSON, a number refused, `system::decimal_u64`).
 It is charged to the app's developer, `usage::developer` (#4839), the same identity usage is billed
 to: the owner of the deployment an app was created from, else the app's organization or owner.
 So two payers' instances of one developer's deployment share one cap.
-Since `Feature::DeploymentQuotaPayer`, `SystemState::quota_payer` gives the file, run and fuel quotas the same identity.
-`SetClusterVersion` and `AcceptDeployment` call `requota` to count the held bytes and runs again.
+`SystemState::quota_payer` gives the file, run and fuel quotas the same identity.
+`AcceptDeployment` calls `requota` to count the held bytes and runs again.
 The fuel lives in the app groups' usage books, so it is checked where a client's call, a delivered
 xcall or a synchronous xcall runs (`Node::fuel_quota_refusal`, from `call_local_component`, after
 the idempotent replay and the delivered-xcall check, before the run); an action's own calls are not
@@ -350,14 +342,6 @@ attempts are never refused, and they still count toward the developer's day, as 
 or tick burned before it timed out (`componentUnloggedRun`;
 [The usage book](/protocol/execution/#the-usage-book)).
 The quota is fuel; wall time is information only (D76).
-A non-zero cap is written only once every registered node's attested release is this node's or newer
-(`Node::nodes_behind_release`, as D71 gates `base_seq`), else `409 UPGRADE_PENDING`
-(`api::UPGRADE_PENDING`, one code for every such release gate), judged before the operator is asked
-to sign (`__set_quotas`, #4791): an older node would drop the field and its snapshots would reset
-the cap.
-Accepted gap (#4809): an older node added after the cap is set, then sent a quota change itself,
-writes the quotas without the cap; the runbook says not to add nodes older than `1.0.0-rc.12` then,
-and the W19 minimum-release gate closes it.
 The bounds on the system state are `system::state_caps`: `SystemState::check_state_caps` judges
 `CreateTeam`, `SetOrgMetadata`, `SetMemberMetadata` and `UpdateTeam` with metadata, in
 `Node::sys_write` before a write is proposed and in `system/orgs.rs` at apply. An organization's metadata bytes

@@ -13,7 +13,7 @@ import hashlib
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from calimero_client_py import CloudClient, CloudError
+from calimero_client_py import Client, CloudError
 from test_cloud_v2 import KV_STORE_WASM, Cluster, code, person
 from test_cloud_v2 import pytestmark as needs_merod
 from test_cloud_v2_api import mpk
@@ -34,11 +34,11 @@ def core_api_key_public(key: str) -> str:
 def test_an_api_keys_public_half_is_the_one_core_derives():
     # Pinned, so a change on either side shows here and not only on a node.
     assert (
-        CloudClient.api_key_public("cal_ci")
+        Client.api_key_public("cal_ci")
         == "288164f1279d77ba71dd86e20149ecf9398f0e884bad8644a096ecefd5555a27"
     )
     for key in ("cal_0123456789abcdef", "cal_" + "x" * 64, ""):
-        assert CloudClient.api_key_public(key) == core_api_key_public(key)
+        assert Client.api_key_public(key) == core_api_key_public(key)
 
 
 def test_apikey_create_and_upgrade_take_what_an_upgrade_key_needs():
@@ -95,7 +95,7 @@ def test_an_upgrade_key_upgrades_its_app_and_nothing_else(cluster):
     listed = {k["keyId"]: k for k in alice.json.auth.apikey_list()["items"]}[key_id]
     assert listed["upgrades"]["app"] == app
     assert listed["upgrades"]["package"] == package
-    assert listed["upgrades"]["proofKey"] == CloudClient.api_key_public(key)
+    assert listed["upgrades"]["proofKey"] == Client.api_key_public(key)
 
     # CI: the key alone, on another node, no passkey.
     ci = cluster.client(1)

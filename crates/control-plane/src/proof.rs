@@ -94,8 +94,8 @@ pub struct Consent {
     /// When the passkey gave it (Unix seconds, the clock of the node that
     /// took the step-up): the time of the account's activity entry
     /// (`types::Account::activity`). Outside what the passkey signs, so a
-    /// release that does not know it checks the same consent; 0 (a consent
-    /// an earlier release logged, or a sign-in's): no entry.
+    /// release that does not know it checks the same consent; 0 (a sign-in's
+    /// consent): no entry.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub at: u64,
 }

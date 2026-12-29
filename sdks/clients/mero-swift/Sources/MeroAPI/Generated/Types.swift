@@ -44,7 +44,7 @@ public protocol APIProtocol: Sendable {
     func appList(_ input: Operations.AppList.Input) async throws -> Operations.AppList.Output
     /// Create an app instance
     ///
-    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
+    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -53,7 +53,7 @@ public protocol APIProtocol: Sendable {
     func appCreate(_ input: Operations.AppCreate.Input) async throws -> Operations.AppCreate.Output
     /// One app
     ///
-    /// `{app}` is an app id or its context id (`hex(SHA-256(app_id))`), here and on every `/apps/{app}` route. A guest sees only their own grant in `grants`.
+    /// A guest sees only their own grant in `grants`.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -206,7 +206,7 @@ public protocol APIProtocol: Sendable {
     func events(_ input: Operations.Events.Input) async throws -> Operations.Events.Output
     /// Export the whole app
     ///
-    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -548,7 +548,7 @@ public protocol APIProtocol: Sendable {
     func appUpdate(_ input: Operations.AppUpdate.Input) async throws -> Operations.AppUpdate.Output
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared). Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -759,7 +759,7 @@ public protocol APIProtocol: Sendable {
     func logoutAll(_ input: Operations.LogoutAll.Input) async throws -> Operations.LogoutAll.Output
     /// The caller's account
     ///
-    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -1035,7 +1035,7 @@ public protocol APIProtocol: Sendable {
     func deploymentGateSet(_ input: Operations.DeploymentGateSet.Input) async throws -> Operations.DeploymentGateSet.Output
     /// The organizations a deployment serves
     ///
-    /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.
+    /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339). Never who the members are.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -1301,7 +1301,7 @@ public protocol APIProtocol: Sendable {
     func orgEgress(_ input: Operations.OrgEgress.Input) async throws -> Operations.OrgEgress.Output
     /// The organization's invites
     ///
-    /// Their keys and terms, never a token: `expiresAt` Unix seconds; `createdBy` and `createdAt` are `null` on an invite from before they were kept.
+    /// Their keys and terms, never a token: `expiresAt` Unix seconds.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -1673,7 +1673,7 @@ public protocol APIProtocol: Sendable {
     func packageHandoverState(_ input: Operations.PackageHandoverState.Input) async throws -> Operations.PackageHandoverState.Output
     /// Hand a package to a new signing key
     ///
-    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -1839,7 +1839,7 @@ extension APIProtocol {
     }
     /// Create an app instance
     ///
-    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
+    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -1856,7 +1856,7 @@ extension APIProtocol {
     }
     /// One app
     ///
-    /// `{app}` is an app id or its context id (`hex(SHA-256(app_id))`), here and on every `/apps/{app}` route. A guest sees only their own grant in `grants`.
+    /// A guest sees only their own grant in `grants`.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -2163,7 +2163,7 @@ extension APIProtocol {
     }
     /// Export the whole app
     ///
-    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2865,7 +2865,7 @@ extension APIProtocol {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared). Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3282,7 +3282,7 @@ extension APIProtocol {
     }
     /// The caller's account
     ///
-    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -3810,7 +3810,7 @@ extension APIProtocol {
     }
     /// The organizations a deployment serves
     ///
-    /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.
+    /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339). Never who the members are.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -4346,7 +4346,7 @@ extension APIProtocol {
     }
     /// The organization's invites
     ///
-    /// Their keys and terms, never a token: `expiresAt` Unix seconds; `createdBy` and `createdAt` are `null` on an invite from before they were kept.
+    /// Their keys and terms, never a token: `expiresAt` Unix seconds.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -5124,7 +5124,7 @@ extension APIProtocol {
     }
     /// Hand a package to a new signing key
     ///
-    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -6646,8 +6646,6 @@ public enum Components {
         public struct TeamMemberBody: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/TeamMemberBody/account`.
             public var account: Swift.String
-            /// - Remark: Generated from `#/components/schemas/TeamMemberBody/lead`.
-            public var lead: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/TeamMemberBody/role`.
             public var role: Components.Schemas.TeamRole?
             /// - Remark: Generated from `#/components/schemas/TeamMemberBody/capabilities`.
@@ -6658,29 +6656,50 @@ public enum Components {
             ///
             /// - Parameters:
             ///   - account:
-            ///   - lead:
             ///   - role:
             ///   - capabilities:
             ///   - confirm:
             public init(
                 account: Swift.String,
-                lead: Swift.Bool? = nil,
                 role: Components.Schemas.TeamRole? = nil,
                 capabilities: Swift.Int64? = nil,
                 confirm: Components.Schemas.Confirm? = nil
             ) {
                 self.account = account
-                self.lead = lead
                 self.role = role
                 self.capabilities = capabilities
                 self.confirm = confirm
             }
             public enum CodingKeys: String, CodingKey {
                 case account
-                case lead
                 case role
                 case capabilities
                 case confirm
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.account = try container.decode(
+                    Swift.String.self,
+                    forKey: .account
+                )
+                self.role = try container.decodeIfPresent(
+                    Components.Schemas.TeamRole.self,
+                    forKey: .role
+                )
+                self.capabilities = try container.decodeIfPresent(
+                    Swift.Int64.self,
+                    forKey: .capabilities
+                )
+                self.confirm = try container.decodeIfPresent(
+                    Components.Schemas.Confirm.self,
+                    forKey: .confirm
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "account",
+                    "role",
+                    "capabilities",
+                    "confirm"
+                ])
             }
         }
         /// The request body of `POST /orgs/{org}/members/{account}/teams`.
@@ -10309,7 +10328,7 @@ public enum Components {
                 case passkeyTag
             }
         }
-        /// One organization of an [`AccountView`]: the caller's role; `personal` is always false (a 1.0 cluster has no personal organization), kept for older clients.
+        /// One organization of an [`AccountView`]: the caller's role.
         ///
         /// - Remark: Generated from `#/components/schemas/AccountOrg`.
         public struct AccountOrg: Codable, Hashable, Sendable {
@@ -10319,31 +10338,25 @@ public enum Components {
             public var name: Swift.String
             /// - Remark: Generated from `#/components/schemas/AccountOrg/role`.
             public var role: Components.Schemas.OrgRole
-            /// - Remark: Generated from `#/components/schemas/AccountOrg/personal`.
-            public var personal: Swift.Bool
             /// Creates a new `AccountOrg`.
             ///
             /// - Parameters:
             ///   - orgId:
             ///   - name:
             ///   - role:
-            ///   - personal:
             public init(
                 orgId: Swift.String,
                 name: Swift.String,
-                role: Components.Schemas.OrgRole,
-                personal: Swift.Bool
+                role: Components.Schemas.OrgRole
             ) {
                 self.orgId = orgId
                 self.name = name
                 self.role = role
-                self.personal = personal
             }
             public enum CodingKeys: String, CodingKey {
                 case orgId
                 case name
                 case role
-                case personal
             }
         }
         /// One passkey of an [`AccountView`]: its label, and when it was added and last signed in (`null`: before the node kept it).
@@ -11857,31 +11870,25 @@ public enum Components {
             public var items: [Components.Schemas.DeploymentCustomer]
             /// - Remark: Generated from `#/components/schemas/DeploymentOrgs/next`.
             public var next: Swift.String?
-            /// - Remark: Generated from `#/components/schemas/DeploymentOrgs/outsideOrgs`.
-            public var outsideOrgs: Swift.Int64
             /// Creates a new `DeploymentOrgs`.
             ///
             /// - Parameters:
             ///   - deployment:
             ///   - items:
             ///   - next:
-            ///   - outsideOrgs:
             public init(
                 deployment: Swift.String,
                 items: [Components.Schemas.DeploymentCustomer],
-                next: Swift.String? = nil,
-                outsideOrgs: Swift.Int64
+                next: Swift.String? = nil
             ) {
                 self.deployment = deployment
                 self.items = items
                 self.next = next
-                self.outsideOrgs = outsideOrgs
             }
             public enum CodingKeys: String, CodingKey {
                 case deployment
                 case items
                 case next
-                case outsideOrgs
             }
         }
         /// What `ClearDeploymentSecret` answers.
@@ -12763,7 +12770,7 @@ public enum Components {
                 case setAt
             }
         }
-        /// An organization invite as its list shows it, never its token: `createdBy`/`createdAt` `null` for one made before they were kept.
+        /// An organization invite as its list shows it, never its token.
         ///
         /// - Remark: Generated from `#/components/schemas/InviteView`.
         public struct InviteView: Codable, Hashable, Sendable {
@@ -12780,9 +12787,9 @@ public enum Components {
             /// - Remark: Generated from `#/components/schemas/InviteView/expired`.
             public var expired: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/InviteView/createdBy`.
-            public var createdBy: Swift.String?
+            public var createdBy: Swift.String
             /// - Remark: Generated from `#/components/schemas/InviteView/createdAt`.
-            public var createdAt: Swift.Int64?
+            public var createdAt: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/InviteView/allApps`.
             public var allApps: Swift.Bool
             /// Creates a new `InviteView`.
@@ -12804,8 +12811,8 @@ public enum Components {
                 usesLeft: Swift.Int64,
                 expiresAt: Swift.Int64,
                 expired: Swift.Bool,
-                createdBy: Swift.String? = nil,
-                createdAt: Swift.Int64? = nil,
+                createdBy: Swift.String,
+                createdAt: Swift.Int64,
                 allApps: Swift.Bool
             ) {
                 self.inviteKey = inviteKey
@@ -14041,7 +14048,7 @@ public enum Components {
                 case learners
             }
         }
-        /// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`.
+        /// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream. `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator).
         ///
         /// - Remark: Generated from `#/components/schemas/Quotas`.
         public struct Quotas: Codable, Hashable, Sendable {
@@ -15543,7 +15550,7 @@ public enum Components {
                 case sha256
             }
         }
-        /// A compute run's record, without its arguments or keys: its method, state, caps (`fuel` a JSON number here), inputs, attempts (`tsMs` Unix milliseconds) and final outcome (`null` while it runs; `message` the failure text, `null` unless the caller may list the app's files). `progress` is the leader's last poll (`null` elsewhere, when it is not active, or to a caller who may not list files); `queue` where the run waits for a job node, to a caller who may list files only; `logs` (deprecated: a run keeps no log) is always empty, to the same callers.
+        /// A compute run's record, without its arguments or keys: its method, state, caps (`fuel` a JSON number here), inputs, attempts (`tsMs` Unix milliseconds) and final outcome (`null` while it runs; `message` the failure text, `null` unless the caller may list the app's files). `progress` is the leader's last poll (`null` elsewhere, when it is not active, or to a caller who may not list files); `queue` where the run waits for a job node, to a caller who may list files only.
         ///
         /// - Remark: Generated from `#/components/schemas/Run`.
         public struct Run: Codable, Hashable, Sendable {
@@ -15809,8 +15816,6 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/Run/queue`.
             public var queue: Components.Schemas.Run.QueuePayload?
-            /// - Remark: Generated from `#/components/schemas/Run/logs`.
-            public var logs: [OpenAPIRuntime.OpenAPIValueContainer]?
             /// Creates a new `Run`.
             ///
             /// - Parameters:
@@ -15825,7 +15830,6 @@ public enum Components {
             ///   - final:
             ///   - progress:
             ///   - queue:
-            ///   - logs:
             public init(
                 run: Swift.String,
                 method: Swift.String,
@@ -15837,8 +15841,7 @@ public enum Components {
                 attempts: Components.Schemas.Run.AttemptsPayload,
                 final: Components.Schemas.Run.FinalPayload? = nil,
                 progress: Components.Schemas.Run.ProgressPayload? = nil,
-                queue: Components.Schemas.Run.QueuePayload? = nil,
-                logs: [OpenAPIRuntime.OpenAPIValueContainer]? = nil
+                queue: Components.Schemas.Run.QueuePayload? = nil
             ) {
                 self.run = run
                 self.method = method
@@ -15851,7 +15854,6 @@ public enum Components {
                 self.final = final
                 self.progress = progress
                 self.queue = queue
-                self.logs = logs
             }
             public enum CodingKeys: String, CodingKey {
                 case run
@@ -15865,7 +15867,6 @@ public enum Components {
                 case final
                 case progress
                 case queue
-                case logs
             }
         }
         /// A statement, signed with the answering node's receipt key (hex, Ed25519 over the statement's canonical JSON after its domain), that the account asked to bind `nonce` for `audience`, valid from `issuedAt` to `expiresAt` (Unix seconds).
@@ -16461,7 +16462,7 @@ public enum Components {
                 case next
             }
         }
-        /// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`; `embedSites`: the websites its owner or an admin named that may frame the pages its release marks (`PUT /apps/{app}/embed-sites`), absent while none.
+        /// An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `release` is the package release it runs, absent for a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`; `embedSites`: the websites its owner or an admin named that may frame the pages its release marks (`PUT /apps/{app}/embed-sites`), absent while none.
         ///
         /// - Remark: Generated from `#/components/schemas/App`.
         public struct App: Codable, Hashable, Sendable {
@@ -16479,15 +16480,6 @@ public enum Components {
             public var org: Swift.String?
             /// - Remark: Generated from `#/components/schemas/App/grants`.
             public var grants: [Components.Schemas.Grant]
-            /// - Remark: Generated from `#/components/schemas/App/confirmMethods`.
-            public var confirmMethods: [Swift.String]
-            /// - Remark: Generated from `#/components/schemas/App/executor`.
-            @frozen public enum ExecutorPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case component = "component"
-                case wasmer = "wasmer"
-            }
-            /// - Remark: Generated from `#/components/schemas/App/executor`.
-            public var executor: Components.Schemas.App.ExecutorPayload?
             /// - Remark: Generated from `#/components/schemas/App/replicas`.
             public var replicas: [Swift.Int64]
             /// - Remark: Generated from `#/components/schemas/App/createdAt`.
@@ -16659,8 +16651,6 @@ public enum Components {
             ///   - owner:
             ///   - org:
             ///   - grants:
-            ///   - confirmMethods:
-            ///   - executor:
             ///   - replicas:
             ///   - createdAt:
             ///   - initArgs: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
@@ -16687,8 +16677,6 @@ public enum Components {
                 owner: Swift.String,
                 org: Swift.String? = nil,
                 grants: [Components.Schemas.Grant],
-                confirmMethods: [Swift.String],
-                executor: Components.Schemas.App.ExecutorPayload? = nil,
                 replicas: [Swift.Int64],
                 createdAt: Swift.Int64,
                 initArgs: OpenAPIRuntime.OpenAPIValueContainer? = nil,
@@ -16715,8 +16703,6 @@ public enum Components {
                 self.owner = owner
                 self.org = org
                 self.grants = grants
-                self.confirmMethods = confirmMethods
-                self.executor = executor
                 self.replicas = replicas
                 self.createdAt = createdAt
                 self.initArgs = initArgs
@@ -16744,8 +16730,6 @@ public enum Components {
                 case owner
                 case org
                 case grants
-                case confirmMethods
-                case executor
                 case replicas
                 case createdAt
                 case initArgs
@@ -16974,7 +16958,7 @@ public enum Components {
                 case undo
             }
         }
-        /// A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of.
+        /// A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it). `orgs`: of a private release's organizations, only those the caller is a member of.
         ///
         /// - Remark: Generated from `#/components/schemas/Package`.
         public struct Package: Codable, Hashable, Sendable {
@@ -17132,7 +17116,7 @@ public enum Components {
                 case _private = "private"
             }
             /// - Remark: Generated from `#/components/schemas/PackageRelease/visibility`.
-            public var visibility: Components.Schemas.PackageRelease.VisibilityPayload?
+            public var visibility: Components.Schemas.PackageRelease.VisibilityPayload
             /// - Remark: Generated from `#/components/schemas/PackageRelease/OrgsPayload`.
             public struct OrgsPayloadPayload: Codable, Hashable, Sendable {
                 /// - Remark: Generated from `#/components/schemas/PackageRelease/OrgsPayload/orgId`.
@@ -17186,7 +17170,7 @@ public enum Components {
                 outbound: [Swift.String],
                 installedBy: Swift.String,
                 installedAt: Swift.Int64,
-                visibility: Components.Schemas.PackageRelease.VisibilityPayload? = nil,
+                visibility: Components.Schemas.PackageRelease.VisibilityPayload,
                 orgs: Components.Schemas.PackageRelease.OrgsPayload
             ) {
                 self.version = version
@@ -17217,7 +17201,7 @@ public enum Components {
                 case orgs
             }
         }
-        /// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
+        /// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key.
         ///
         /// - Remark: Generated from `#/components/schemas/ApiKey`.
         public struct ApiKey: Codable, Hashable, Sendable {
@@ -17274,8 +17258,6 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/ApiKey/upgrades`.
             public var upgrades: Components.Schemas.ApiKey.UpgradesPayload?
-            /// - Remark: Generated from `#/components/schemas/ApiKey/pipelines`.
-            public var pipelines: [Swift.String]?
             /// Creates a new `ApiKey`.
             ///
             /// - Parameters:
@@ -17288,7 +17270,6 @@ public enum Components {
             ///   - allowConfirm:
             ///   - expiresAt:
             ///   - upgrades:
-            ///   - pipelines:
             public init(
                 keyId: Swift.String,
                 account: Swift.String,
@@ -17298,8 +17279,7 @@ public enum Components {
                 readOnly: Swift.Bool,
                 allowConfirm: Swift.Bool,
                 expiresAt: Swift.Int64,
-                upgrades: Components.Schemas.ApiKey.UpgradesPayload? = nil,
-                pipelines: [Swift.String]? = nil
+                upgrades: Components.Schemas.ApiKey.UpgradesPayload? = nil
             ) {
                 self.keyId = keyId
                 self.account = account
@@ -17310,7 +17290,6 @@ public enum Components {
                 self.allowConfirm = allowConfirm
                 self.expiresAt = expiresAt
                 self.upgrades = upgrades
-                self.pipelines = pipelines
             }
             public enum CodingKeys: String, CodingKey {
                 case keyId
@@ -17322,7 +17301,6 @@ public enum Components {
                 case allowConfirm
                 case expiresAt
                 case upgrades
-                case pipelines
             }
         }
         /// An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests, `allowPublicLinks` whether their public links admit visitors and `allowEmbedding` whether other websites may frame their marked pages (its owner or an admin sets them, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).
@@ -17523,8 +17501,6 @@ public enum Components {
             public var recovery: Components.Schemas.Org.RecoveryPayload?
             /// - Remark: Generated from `#/components/schemas/Org/allApps`.
             public var allApps: [Swift.String]?
-            /// - Remark: Generated from `#/components/schemas/Org/personal`.
-            public var personal: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/Org/allowGuests`.
             public var allowGuests: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/Org/allowPublicLinks`.
@@ -17746,7 +17722,6 @@ public enum Components {
             ///   - upgradeRuns:
             ///   - recovery:
             ///   - allApps:
-            ///   - personal:
             ///   - allowGuests:
             ///   - allowPublicLinks:
             ///   - allowEmbedding:
@@ -17773,7 +17748,6 @@ public enum Components {
                 upgradeRuns: Components.Schemas.Org.UpgradeRunsPayload,
                 recovery: Components.Schemas.Org.RecoveryPayload? = nil,
                 allApps: [Swift.String]? = nil,
-                personal: Swift.Bool? = nil,
                 allowGuests: Swift.Bool? = nil,
                 allowPublicLinks: Swift.Bool? = nil,
                 allowEmbedding: Swift.Bool? = nil,
@@ -17800,7 +17774,6 @@ public enum Components {
                 self.upgradeRuns = upgradeRuns
                 self.recovery = recovery
                 self.allApps = allApps
-                self.personal = personal
                 self.allowGuests = allowGuests
                 self.allowPublicLinks = allowPublicLinks
                 self.allowEmbedding = allowEmbedding
@@ -17828,7 +17801,6 @@ public enum Components {
                 case upgradeRuns
                 case recovery
                 case allApps
-                case personal
                 case allowGuests
                 case allowPublicLinks
                 case allowEmbedding
@@ -18855,69 +18827,7 @@ public enum Components {
                     /// - Remark: Generated from `#/components/schemas/ReportApp/latestBlocked/NodesPayload/node`.
                     public var node: Swift.Int64
                     /// - Remark: Generated from `#/components/schemas/ReportApp/latestBlocked/NodesPayload/runtime`.
-                    public struct RuntimePayload: Codable, Hashable, Sendable {
-                        /// - Remark: Generated from `#/components/schemas/ReportApp/latestBlocked/NodesPayload/runtime/value1`.
-                        public var value1: Swift.String?
-                        /// - Remark: Generated from `#/components/schemas/ReportApp/latestBlocked/NodesPayload/runtime/value2`.
-                        public struct Value2Payload: Codable, Hashable, Sendable {
-                            /// - Remark: Generated from `#/components/schemas/ReportApp/latestBlocked/NodesPayload/runtime/value2/before`.
-                            public var before: Swift.String
-                            /// Creates a new `Value2Payload`.
-                            ///
-                            /// - Parameters:
-                            ///   - before:
-                            public init(before: Swift.String) {
-                                self.before = before
-                            }
-                            public enum CodingKeys: String, CodingKey {
-                                case before
-                            }
-                        }
-                        /// - Remark: Generated from `#/components/schemas/ReportApp/latestBlocked/NodesPayload/runtime/value2`.
-                        public var value2: Components.Schemas.ReportApp.LatestBlockedPayload.NodesPayloadPayload.RuntimePayload.Value2Payload?
-                        /// Creates a new `RuntimePayload`.
-                        ///
-                        /// - Parameters:
-                        ///   - value1:
-                        ///   - value2:
-                        public init(
-                            value1: Swift.String? = nil,
-                            value2: Components.Schemas.ReportApp.LatestBlockedPayload.NodesPayloadPayload.RuntimePayload.Value2Payload? = nil
-                        ) {
-                            self.value1 = value1
-                            self.value2 = value2
-                        }
-                        public init(from decoder: any Decoder) throws {
-                            var errors: [any Error] = []
-                            do {
-                                self.value1 = try decoder.decodeFromSingleValueContainer()
-                            } catch {
-                                errors.append(error)
-                            }
-                            do {
-                                self.value2 = try .init(from: decoder)
-                            } catch {
-                                errors.append(error)
-                            }
-                            try Swift.DecodingError.verifyAtLeastOneSchemaIsNotNil(
-                                [
-                                    self.value1,
-                                    self.value2
-                                ],
-                                type: Self.self,
-                                codingPath: decoder.codingPath,
-                                errors: errors
-                            )
-                        }
-                        public func encode(to encoder: any Encoder) throws {
-                            try encoder.encodeFirstNonNilValueToSingleValueContainer([
-                                self.value1
-                            ])
-                            try self.value2?.encode(to: encoder)
-                        }
-                    }
-                    /// - Remark: Generated from `#/components/schemas/ReportApp/latestBlocked/NodesPayload/runtime`.
-                    public var runtime: Components.Schemas.ReportApp.LatestBlockedPayload.NodesPayloadPayload.RuntimePayload?
+                    public var runtime: Swift.String?
                     /// Creates a new `NodesPayloadPayload`.
                     ///
                     /// - Parameters:
@@ -18925,7 +18835,7 @@ public enum Components {
                     ///   - runtime:
                     public init(
                         node: Swift.Int64,
-                        runtime: Components.Schemas.ReportApp.LatestBlockedPayload.NodesPayloadPayload.RuntimePayload? = nil
+                        runtime: Swift.String? = nil
                     ) {
                         self.node = node
                         self.runtime = runtime
@@ -19626,27 +19536,21 @@ public enum Components {
             public var kind: Components.Schemas.AppScopeOrg.KindPayload
             /// - Remark: Generated from `#/components/schemas/AppScopeOrg/org`.
             public var org: Swift.String
-            /// - Remark: Generated from `#/components/schemas/AppScopeOrg/personal`.
-            public var personal: Swift.Bool?
             /// Creates a new `AppScopeOrg`.
             ///
             /// - Parameters:
             ///   - kind:
             ///   - org:
-            ///   - personal:
             public init(
                 kind: Components.Schemas.AppScopeOrg.KindPayload,
-                org: Swift.String,
-                personal: Swift.Bool? = nil
+                org: Swift.String
             ) {
                 self.kind = kind
                 self.org = org
-                self.personal = personal
             }
             public enum CodingKeys: String, CodingKey {
                 case kind
                 case org
-                case personal
             }
         }
         /// - Remark: Generated from `#/components/schemas/AppScopeAccount`.
@@ -22604,7 +22508,7 @@ public enum Operations {
     }
     /// Create an app instance
     ///
-    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
+    /// From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
     ///
     /// **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
     ///
@@ -22722,6 +22626,66 @@ public enum Operations {
                         case metadata
                         case deployment
                     }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.name = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .name
+                        )
+                        self.bundle = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .bundle
+                        )
+                        self.package = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .package
+                        )
+                        self.version = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .version
+                        )
+                        self.service = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .service
+                        )
+                        self.org = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .org
+                        )
+                        self.newOrg = try container.decodeIfPresent(
+                            Operations.AppCreate.Input.Body.JsonPayload.NewOrgPayload.self,
+                            forKey: .newOrg
+                        )
+                        self.grants = try container.decodeIfPresent(
+                            [Components.Schemas.Grant].self,
+                            forKey: .grants
+                        )
+                        self.initArgs = try container.decodeIfPresent(
+                            OpenAPIRuntime.OpenAPIValueContainer.self,
+                            forKey: .initArgs
+                        )
+                        self.metadata = try container.decodeIfPresent(
+                            OpenAPIRuntime.OpenAPIValueContainer.self,
+                            forKey: .metadata
+                        )
+                        self.deployment = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .deployment
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "name",
+                            "bundle",
+                            "package",
+                            "version",
+                            "service",
+                            "org",
+                            "newOrg",
+                            "grants",
+                            "initArgs",
+                            "metadata",
+                            "deployment"
+                        ])
+                    }
                 }
                 /// - Remark: Generated from `#/paths/apps/POST/requestBody/content/application\/json`.
                 case json(Operations.AppCreate.Input.Body.JsonPayload)
@@ -22825,7 +22789,7 @@ public enum Operations {
     }
     /// One app
     ///
-    /// `{app}` is an app id or its context id (`hex(SHA-256(app_id))`), here and on every `/apps/{app}` route. A guest sees only their own grant in `grants`.
+    /// A guest sees only their own grant in `grants`.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -25384,7 +25348,7 @@ public enum Operations {
     }
     /// Export the whole app
     ///
-    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -31525,7 +31489,7 @@ public enum Operations {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared). Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -35494,7 +35458,7 @@ public enum Operations {
     }
     /// The caller's account
     ///
-    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+    /// The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -40218,7 +40182,7 @@ public enum Operations {
     }
     /// The organizations a deployment serves
     ///
-    /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.
+    /// For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339). Never who the members are.
     ///
     /// **Who:** signed in (a session or an API key).
     ///
@@ -44685,7 +44649,7 @@ public enum Operations {
     }
     /// The organization's invites
     ///
-    /// Their keys and terms, never a token: `expiresAt` Unix seconds; `createdBy` and `createdAt` are `null` on an invite from before they were kept.
+    /// Their keys and terms, never a token: `expiresAt` Unix seconds.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -50941,7 +50905,7 @@ public enum Operations {
     }
     /// Hand a package to a new signing key
     ///
-    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    /// The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers.
     ///
     /// **Who:** signed in (a session or an API key).
     ///

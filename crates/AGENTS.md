@@ -47,8 +47,7 @@ list with more detail: [crate guide](../docs/src/content/docs/contribute/crate-g
 SDK 0.12 (the 0.x `calimero-sdk`, `calimero-storage`, `calimero-runtime` on wasmer, and
 its `wasm-abi/1` schema, `calimero-wasm-abi`) is gone, and its crate name now belongs to
 the component SDK above; the
-node refuses its bundles and answers `410 UNSUPPORTED_ENGINE` for an app it left behind
-([node](node/AGENTS.md), "SDK 0.12 apps").
+node refuses its bundles ([node](node/AGENTS.md), "SDK 0.12 apps").
 
 ## Shared types
 
@@ -69,7 +68,7 @@ Each sits in the directory of the crate it serves; none ships a binary of its ow
 - `meroctl/compute` (`meroctl-compute`) - the library behind `meroctl local compute run` (meroctl's `compute` feature, on by default): one compute method of a compute component alone, as a job node would; its `README.md` has the flags and what it leaves out.
 - `client/gen` (`calimero-client-gen`) - generates `calimero-client`'s route layer (`client/src/generated/`) from `docs/public/openapi.json`: `cargo run -p calimero-client-gen`. Its test (`the_checked_in_client_is_what_the_document_generates`) fails while the checked-in code differs.
 
-These were `tools/mero-sign`, `tools/mero-compute` and `tools/client-gen`. The binaries `mero-app-build`, `mero-sign`, `mero-compute` and `scripts/pack-component.py` were removed after 1.0.0-rc.24, which shipped them as shims; `meroctl` replaces them. A stopped node's store is inspected with `merod inspect`.
+These were `tools/mero-sign`, `tools/mero-compute` and `tools/client-gen`. The binaries `mero-app-build`, `mero-sign`, `mero-compute` and `scripts/pack-component.py` were removed; `meroctl` replaces them. A stopped node's store is inspected with `merod inspect`.
 
 ## Removed crates
 

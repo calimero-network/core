@@ -61,14 +61,9 @@ export {
 } from './runtime/holder.js';
 export type { HolderKeyStoreOptions, HolderProof, SessionHolder } from './runtime/holder.js';
 
-// `Calimero.fromEnv().kv()`: the Confidential KV's client, generated from its ABI
-// (`KvClient`; its argument, answer and error types under `Kv`).
+// `Calimero.fromEnv()`: a client from a service's environment.
 export { Calimero } from './products/calimero.js';
 export type { CalimeroEnv } from './products/calimero.js';
-/** @deprecated Use `kv` from `@calimero-network/confidential-kv`. */
-export { KvClient } from './products/kv/client.js';
-/** @deprecated Use the types of `@calimero-network/confidential-kv`. */
-export * as Kv from './products/kv/client.js';
 
 // Sealed transport: requests encrypted end to end to a TEE node's attested key,
 // and the checks that decide whether a quote is trusted.

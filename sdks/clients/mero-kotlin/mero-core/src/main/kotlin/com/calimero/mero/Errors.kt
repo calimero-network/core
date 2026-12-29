@@ -355,11 +355,10 @@ class AppError(
     val fields: JsonObject
 
     init {
-        // The node puts them in `details` as `{ code, fields }`; an older node nests the app's
-        // error under `details.error`. Positional payloads (`"0"`, `"1"`) are never read as fields.
-        val source = if (details.string("code") != null) details else (details["error"] as? JsonObject ?: JsonObject(emptyMap()))
-        appCode = source.string("code").orEmpty()
-        fields = source["fields"] as? JsonObject ?: JsonObject(emptyMap())
+        // The node puts them in `details` as `{ code, fields }`. Positional payloads (`"0"`, `"1"`)
+        // are never read as fields.
+        appCode = details.string("code").orEmpty()
+        fields = details["fields"] as? JsonObject ?: JsonObject(emptyMap())
     }
 }
 

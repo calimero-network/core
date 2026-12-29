@@ -66,7 +66,7 @@ EXCLUDED=(
   withdrawApp        # ditto
   deploymentOrgs     # ditto
   checkConsentCode   # run by openConsentPage / ConsentLauncher
-  signUpPolicy       # core rc.9/rc.10 routes, kept out of the sample as in the Swift sample
+  signUpPolicy       # sign-up policy and recovery routes, kept out of the sample as in the Swift sample
   verifyAppCluster   # ditto (receipt verification: compute apps, which the sample does not run)
   packageOrigins     # ditto (a package manager's, for a web frontend)
   addPackageOrigin   # ditto

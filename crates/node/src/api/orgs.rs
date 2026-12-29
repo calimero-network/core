@@ -174,8 +174,8 @@ pub(super) struct InviteView {
     uses_left: u32,
     expires_at: u64,
     expired: bool,
-    created_by: Option<String>,
-    created_at: Option<u64>,
+    created_by: String,
+    created_at: u64,
     all_apps: bool,
 }
 
@@ -717,10 +717,9 @@ async fn team_create(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct TeamMemberBody {
     account: String,
-    #[serde(default)]
-    lead: bool,
     #[serde(default)]
     role: Option<crate::types::TeamRole>,
     #[serde(default)]
@@ -739,7 +738,7 @@ async fn team_set_member(
     p.within_team(&node, &org, &team, OwnTeam::AppTeamOrBelow)?;
     let actor = p.account()?;
     let args = json!({
-        "team": team, "account": body.account, "lead": body.lead,
+        "team": team, "account": body.account,
         "role": body.role, "capabilities": body.capabilities,
     });
     let consent = org_consent(&node, &p, &org, "__set_team_member", &args, body.confirm).await?;
@@ -748,7 +747,6 @@ async fn team_set_member(
             org,
             team,
             account: body.account,
-            lead: body.lead,
             role: body.role,
             capabilities: body.capabilities,
             actor,
@@ -1052,7 +1050,7 @@ pub(super) struct TeamDeleteBody {
     /// Keep the instances only the team (and the teams below it) admit, without its grants:
     /// they keep their other grants (named members, guests, `anyone`, public links), or with
     /// none left only their owner reaches them. Absent or `false`: they are deleted with the
-    /// team. Needs cluster version 1.0.0-rc.33 (`409 FEATURE_NOT_ACTIVE`).
+    /// team.
     #[serde(default)]
     keep_apps: bool,
     #[serde(default)]
@@ -1505,8 +1503,8 @@ fn invite_json(key: &str, inv: &Invite, now: u64) -> InviteView {
         uses_left: inv.uses_left,
         expires_at: inv.expires_at,
         expired: inv.expires_at <= now,
-        created_by: (!inv.created_by.is_empty()).then(|| inv.created_by.clone()),
-        created_at: (inv.created_at != 0).then_some(inv.created_at),
+        created_by: inv.created_by.clone(),
+        created_at: inv.created_at,
         all_apps: inv.all_apps,
     }
 }
@@ -1722,7 +1720,7 @@ pub(crate) async fn scope_apps(
     let unusable = node.sys(|s| {
         apps.iter()
             .flatten()
-            .any(|a| s.package_used(&a.package, &actor, false).is_none())
+            .any(|a| s.package_used(&a.package, &actor).is_none())
     });
     if unusable {
         return Err(crate::node::rejected("no such package"));
@@ -1877,7 +1875,8 @@ mod answer_tests {
         }))
         .expect("an invite");
         let without: Invite = serde_json::from_value(json!({
-            "org": "o1", "role": "admin", "teams": [], "expiresAt": 5, "usesLeft": 1
+            "org": "o1", "role": "admin", "teams": [], "expiresAt": 5, "usesLeft": 1,
+            "createdBy": "bob", "createdAt": 3
         }))
         .expect("an invite");
         for (inv, now) in [(&with, 99), (&without, 10)] {
@@ -1889,8 +1888,8 @@ mod answer_tests {
                 "usesLeft": inv.uses_left,
                 "expiresAt": inv.expires_at,
                 "expired": inv.expires_at <= now,
-                "createdBy": (!inv.created_by.is_empty()).then_some(&inv.created_by),
-                "createdAt": (inv.created_at != 0).then_some(inv.created_at),
+                "createdBy": inv.created_by,
+                "createdAt": inv.created_at,
                 "allApps": inv.all_apps,
             });
             same(&invite_json(key, inv, now), &before);

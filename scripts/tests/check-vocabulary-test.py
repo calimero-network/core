@@ -24,7 +24,7 @@ PAGES = [
     ("a subgroup is a team", "Subgroups nest.\n", 1),
     ("an application is a package", "Install the application first.\n", 1),
     ("a Raft group is a group", "The system group and each app group elect a leader.\n", 0),
-    ("the context id is the glossary's", "The API takes the app id or its context id.\n", 0),
+    ("a context id is retired with SDK 0.12", "The API takes the app id or its context id.\n", 1),
     ("v1's name for a thing may be given", "App instances (v1's contexts) and organizations (v1's namespaces).\n", 0),
     ("a media type is not an application", "Sent as `application/json` or application/octet-stream.\n", 0),
     ("a secure context is the web's", "Passkeys work only in a secure context.\n", 0),
@@ -61,7 +61,7 @@ def main() -> int:
     doc = {
         "paths": {
             "/apps/{app}": {"get": {"operationId": "app_get", "parameters": [{"name": "app"}],
-                                    "description": "One app instance; `{app}` may be its context id."}},
+                                    "description": "One app instance."}},
             "/contexts/{context}": {"get": {"operationId": "context_get",
                                             "parameters": [{"name": "context"}]}},
         },

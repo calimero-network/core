@@ -62,7 +62,7 @@ dependencies {
 }
 ```
 
-`<version>` is core's release (`1.0.0-rc.30`, ...): the SDK ships with core, on the same version.
+`<version>` is core's release (`1.0.0`, ...): the SDK ships with core, on the same version.
 
 **Renamed artifacts.** Up to its last release from `calimero-network/kotlin-sdk` the SDK was
 `network.calimero:mero-core` and `network.calimero:mero-compose` (`mero-testkit` was not

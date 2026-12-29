@@ -416,7 +416,7 @@ async fn an_app_whose_init_has_not_applied_is_upgraded_by_its_recorded_executor(
     let _s = alice.sign_in(&mut pk).await.unwrap();
     for i in 0..3 {
         let g = hosted_on(&c, i, &app).await;
-        assert_eq!(g.read_local(|m, _| m.state.executor()), None, "node {i}");
+        assert!(!g.read_local(|m, _| m.state.started()), "node {i}");
     }
     // A component bundle: taken, and init then runs on it.
     let up = alice
@@ -454,19 +454,9 @@ async fn an_app_whose_init_has_not_applied_is_upgraded_by_its_recorded_executor(
             || g.read_local(|m, _| m.state.initialized),
         )
         .await;
-        let (bundle, executor, initialized) = g.read_local(|m, _| {
-            (
-                m.state.bundle.clone(),
-                m.state.executor(),
-                m.state.initialized,
-            )
-        });
+        let (bundle, initialized) =
+            g.read_local(|m, _| (m.state.bundle.clone(), m.state.initialized));
         assert_eq!(bundle, Some(fixed.clone()), "node {i}");
-        assert_eq!(
-            executor,
-            Some(calimero_node::types::Executor::Component),
-            "node {i}"
-        );
         assert!(initialized, "node {i}");
     }
 }

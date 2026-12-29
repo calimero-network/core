@@ -10,7 +10,7 @@ import re
 
 import pytest
 
-from calimero_client_py import CloudClient, CloudError, Visitor, new_visitor_seed
+from calimero_client_py import Client, CloudError, Visitor, new_visitor_seed
 
 LINK = "d4205f1ac7bb3fe43278131b6e621ebf952f0a5f51a38505327572d863c46c42"
 KEY = "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
@@ -52,13 +52,13 @@ def test_a_seed_that_is_not_32_bytes_is_refused():
     with pytest.raises(ValueError):
         Visitor("pl_token", bytes(31))
     with pytest.raises(ValueError):
-        CloudClient("https://127.0.0.1:9", allow_mock=True).use_visitor(
+        Client("https://127.0.0.1:9", allow_mock=True).use_visitor(
             "pl_token", bytes(31)
         )
 
 
 def test_use_visitor_answers_the_visitor_in_place_of_a_key():
-    client = CloudClient("https://127.0.0.1:9", allow_mock=True)
+    client = Client("https://127.0.0.1:9", allow_mock=True)
     client.use_api_key("cal_key")
     assert client._native.has_api_key
     v = client.use_visitor("pl_token", bytes([9] * 32))
@@ -70,7 +70,7 @@ def test_use_visitor_answers_the_visitor_in_place_of_a_key():
 def test_sign_out_drops_the_visitor_even_when_the_revoke_fails():
     # The node is out of reach, so the revoke fails; the credential still goes,
     # as in mero-js, mero-swift and mero-kotlin.
-    client = CloudClient("https://127.0.0.1:9", allow_mock=True)
+    client = Client("https://127.0.0.1:9", allow_mock=True)
     client.use_visitor("pl_token", bytes([9] * 32))
     assert client._native.has_visitor
     with pytest.raises(CloudError):

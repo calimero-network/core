@@ -26,10 +26,6 @@
 //!   inner     u32 BE head length || head (JSON) || body
 //! ```
 //!
-//! Nodes up to 1.0.0-rc.24 served the two at `/sealed/v2/handshake` and
-//! `/sealed/v2` only; this client does not reach them. Every node from
-//! 1.0.0-rc.25 serves the paths above.
-//!
 //! WebSockets cannot be sealed: an upgrade cannot cross a POST.
 
 use core::time::Duration;

@@ -15,13 +15,11 @@ import kotlinx.serialization.json.put
  * In a link it travels as `base58(deflate(json))` in the `invitation` query parameter:
  *
  * ```json
- * {"invitation": "inv_…", "orgId": "<orgId>", "instanceId": "<appId, optional>", "name": "<org name, optional>",
- *  "namespaceId": "<orgId>", "contextId": "<appId, optional>"}
+ * {"invitation": "inv_…", "orgId": "<orgId>", "instanceId": "<appId, optional>", "name": "<org name, optional>"}
  * ```
  *
  * `invitation` is the token string, which is all `POST /invites/{token}/redeem` needs. [decode]
- * refuses a payload where it is an object. It writes and reads both `orgId`/`instanceId` and the
- * 0.x keys `namespaceId`/`contextId`, so builds before and after the rename read each other's links.
+ * refuses a payload where it is an object, or one that names the organization by anything but `orgId`.
  */
 data class OrgInvitation(
     /** The organization it opens. */
@@ -33,22 +31,12 @@ data class OrgInvitation(
     /** The organization's name, for the confirmation dialog. Unsigned: a hint only. */
     val name: String? = null,
 ) {
-    @Deprecated("renamed orgId", ReplaceWith("orgId"))
-    val namespaceId: String get() = orgId
-
-    @Deprecated("renamed instanceId", ReplaceWith("instanceId"))
-    val contextId: String? get() = instanceId
-
     /** The payload as JSON. */
     fun toJson(): JsonObject =
         buildJsonObject {
             put("invitation", token)
             put("orgId", orgId)
-            put("namespaceId", orgId)
-            instanceId?.let {
-                put("instanceId", it)
-                put("contextId", it)
-            }
+            instanceId?.let { put("instanceId", it) }
             name?.let { put("name", it) }
         }
 
@@ -83,9 +71,8 @@ data class OrgInvitation(
 
             fun s(key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
             val token = s("invitation")?.takeIf { it.isNotBlank() } ?: return null
-            // 0.x links and persisted invitations carry namespaceId and contextId.
-            val org = (s("orgId") ?: s("namespaceId"))?.takeIf { it.isNotBlank() } ?: return null
-            return OrgInvitation(org, token, s("instanceId") ?: s("contextId"), s("name"))
+            val org = s("orgId")?.takeIf { it.isNotBlank() } ?: return null
+            return OrgInvitation(org, token, s("instanceId"), s("name"))
         }
     }
 }

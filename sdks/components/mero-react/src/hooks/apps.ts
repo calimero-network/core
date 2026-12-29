@@ -18,7 +18,7 @@ interface AppUpgradeResult {
   error: unknown;
 }
 
-/** The app instances this account can see. Was `useContexts`. */
+/** The app instances this account can see. */
 export function useApps(filter: { package?: string; bundle?: string } = {}) {
   const client = useSignedInClient();
   const { package: pkg, bundle } = filter;
@@ -39,12 +39,10 @@ export interface CreateAppInput {
   org?: string;
   /** Who reaches it: `org`, `team`, `account` and `anyone` grants (absent: the organization; empty: the owner alone). */
   grants?: AppGrant[];
-  /** Methods that need the caller's passkey on every call. */
-  confirmMethods?: string[];
   initArgs?: unknown;
 }
 
-/** Create an app instance. Was `useCreateContext`. Resolves its app id. */
+/** Create an app instance. Resolves its app id. */
 export function useCreateApp(options?: MutationOptions) {
   const client = useSignedInClient();
   const action = useAsyncAction(options);
@@ -66,7 +64,7 @@ export function useCreateApp(options?: MutationOptions) {
   return { create, loading: action.loading, error: action.error, failure: action.failure };
 }
 
-/** Delete an app instance. Was `useDeleteContext`. */
+/** Delete an app instance. */
 export function useDeleteApp(options?: MutationOptions) {
   const client = useSignedInClient();
   const action = useAsyncAction(options);
@@ -82,7 +80,7 @@ export function useDeleteApp(options?: MutationOptions) {
   return { deleteApp: remove, loading: action.loading, error: action.error, failure: action.failure };
 }
 
-/** Set an app instance's metadata. Was `useSetContextMetadata`. */
+/** Set an app instance's metadata. */
 export function useSetAppMetadata(options?: MutationOptions) {
   const client = useSignedInClient();
   const action = useAsyncAction(options);
@@ -107,7 +105,7 @@ export interface UpgradeTarget {
 }
 
 /**
- * Upgrade an app instance. Was `useUpgradeGroup`. Asks for the passkey (the
+ * Upgrade an app instance. Asks for the passkey (the
  * node confirms an upgrade). A session opened on an app's own frontend cannot
  * upgrade (`403`): send the person to the consent page instead
  * (`useConsent` with `upgradeConsent`).

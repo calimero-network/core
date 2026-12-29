@@ -35,7 +35,7 @@ pub const PEER_QUOTE_WAIT: Duration = Duration::from_secs(10);
 /// The header a node sends with its `GET /attestation` of a peer of its
 /// cluster: [`peer_attest_tag`] over the request's nonce. A request whose
 /// header the answering node computes alike takes [`Lane::Peer`]; any other,
-/// or none (a client, a node of an older release), takes [`Lane::Anyone`].
+/// or none (a client), takes [`Lane::Anyone`].
 pub const PEER_ATTEST_HEADER: &str = "x-calimero-peer-attest";
 
 /// [`PEER_ATTEST_HEADER`]'s value for `nonce`: a MAC under a key derived from

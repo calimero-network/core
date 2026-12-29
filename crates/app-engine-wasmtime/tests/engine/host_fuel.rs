@@ -1,16 +1,16 @@
 //! Host calls pay fuel for the work they do (guest `tests/guests/host_work`): reads per byte,
-//! refused arguments, stdout past a full log; and the search interface's stub.
+//! refused arguments, stdout past a full log.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use calimero_app_host::{
     stored_key, Budget, Engine, HostCore, InvocationKind, Outcome, Status, TrapKind,
-    FUEL_HOST_CALL, FUEL_PER_BYTE, FUEL_STATE_ACCESS, GENERATION, SEARCH_MOVED,
+    FUEL_HOST_CALL, FUEL_PER_BYTE, FUEL_STATE_ACCESS, GENERATION,
 };
 
 use crate::common::{assert_ok, assert_trap, host_over, invocation, trap_kind, u64_at};
-use crate::fixture::{heavy, Fixture};
+use crate::fixture::Fixture;
 
 /// A 64 KiB value under `big`, as the node's state holds it.
 const BIG_VALUE_BYTES: usize = 64 << 10;
@@ -64,24 +64,6 @@ fn reading_megabytes_of_state_costs_fuel() {
         out.usage.fuel
     );
     assert_eq!(out.usage.fuel, budget.fuel);
-}
-
-/// A component built against the search interface still links, and every query answers that
-/// search moved.
-#[test]
-fn a_component_importing_search_links_and_every_query_answers_it_moved() {
-    let fx = Fixture::new();
-    let app = fx.prepare("host_work");
-    let out = fx.engine.invoke(
-        &app,
-        host_work(InvocationKind::View, "searches", 0),
-        heavy(),
-    );
-    assert_ok(&out);
-    assert_eq!(
-        String::from_utf8_lossy(&out.result),
-        format!("{SEARCH_MOVED}\n{SEARCH_MOVED}")
-    );
 }
 
 /// One more read costs what the table says: the engine's base, a state access and a fuel

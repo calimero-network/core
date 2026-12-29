@@ -170,8 +170,7 @@ pub fn read_lock(dir: &Path) -> EyreResult<Vec<Locked>> {
                 name: field("name")?,
                 package: field("package")?,
                 version: field("version")?,
-                // A lock written before ranges were recorded reads as stale.
-                range: field("range").unwrap_or_default(),
+                range: field("range")?,
                 mode: field("mode")?,
                 abi: field("abi")?,
             })

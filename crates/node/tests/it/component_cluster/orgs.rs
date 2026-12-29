@@ -230,15 +230,21 @@ async fn teams_work_like_v1_subgroups() {
     assert_eq!(err.code(), Some("NOT_FOUND"), "{err}");
     let _ok = alice
         .orgs()
-        .team_set_member(
-            &org,
-            &open,
-            typed(json!({ "account": bob_id })),
-            Some(&mut a),
-        )
+        .team_set_member(&org, &open, &bob_id, None, None, Some(&mut a))
         .await
         .unwrap();
     set(&bob, &open_app, "back").await.unwrap();
+
+    // The old `lead` flag is refused, not read as a member row.
+    let err = alice
+        .transport()
+        .json(
+            Request::new(Method::POST, format!("orgs/{org}/teams/{open}/members"))
+                .json(json!({ "account": bob_id, "lead": true })),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some("BAD_REQUEST"), "{err}");
 
     // A restricted folder is a wall, invisible to Bob until he is added.
     let secret = team("Secret", "invite", None).await;
@@ -254,7 +260,9 @@ async fn teams_work_like_v1_subgroups() {
         .team_set_member(
             &org,
             &secret,
-            typed(json!({ "account": bob_id, "role": "member" })),
+            &bob_id,
+            Some(TeamRole::Member),
+            None,
             Some(&mut a),
         )
         .await
@@ -271,7 +279,9 @@ async fn teams_work_like_v1_subgroups() {
         .team_set_member(
             &org,
             &child,
-            typed(json!({ "account": bob_id, "role": "readOnly" })),
+            &bob_id,
+            Some(TeamRole::ReadOnly),
+            None,
             Some(&mut a),
         )
         .await
@@ -301,7 +311,9 @@ async fn teams_work_like_v1_subgroups() {
         .team_set_member(
             &org,
             &child,
-            typed(json!({ "account": bob_id, "role": "readOnly" })),
+            &bob_id,
+            Some(TeamRole::ReadOnly),
+            None,
             Some(&mut a),
         )
         .await
@@ -540,12 +552,7 @@ async fn removal_from_a_team_reaches_its_sub_teams() {
     for t in [&chat, &private] {
         let _ok = alice
             .orgs()
-            .team_set_member(
-                &org,
-                t,
-                typed(json!({ "account": bob_id, "role": "member" })),
-                Some(&mut a),
-            )
+            .team_set_member(&org, t, &bob_id, Some(TeamRole::Member), None, Some(&mut a))
             .await
             .unwrap();
     }
@@ -928,12 +935,7 @@ async fn an_owner_out_of_the_apps_team_no_longer_reaches_or_manages_it() {
     for who in [&bob_id, &carol_id] {
         let _ok = alice
             .orgs()
-            .team_set_member(
-                &org,
-                &chat,
-                typed(json!({ "account": who, "role": "member" })),
-                Some(&mut a),
-            )
+            .team_set_member(&org, &chat, who, Some(TeamRole::Member), None, Some(&mut a))
             .await
             .unwrap();
     }
@@ -1020,7 +1022,9 @@ async fn an_owner_out_of_the_apps_team_no_longer_reaches_or_manages_it() {
         .team_set_member(
             &org,
             &blocks,
-            typed(json!({ "account": dave_id, "role": "member" })),
+            &dave_id,
+            Some(TeamRole::Member),
+            None,
             Some(&mut a),
         )
         .await

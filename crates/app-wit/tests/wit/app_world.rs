@@ -12,7 +12,7 @@ fn the_world_is_named_at_the_package_version() {
 #[test]
 fn imports_exactly_the_allow_list() {
     assert_eq!(Wit::load().imports("app"), set(allowed_imports()));
-    assert_eq!(allowed_imports().len(), 25);
+    assert_eq!(allowed_imports().len(), 24);
 }
 
 #[test]
@@ -29,6 +29,7 @@ fn does_not_import_job() {
 fn the_blobs_interface_and_the_runs_functions_of_removed_routes_are_gone() {
     let wit = Wit::load();
     assert!(!wit.imports("app").contains(&app_interface("blobs")));
+    assert!(!wit.imports("app").contains(&app_interface("search")));
     for gone in [
         "uploader",
         "publish",

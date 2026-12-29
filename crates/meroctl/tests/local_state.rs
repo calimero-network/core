@@ -61,18 +61,6 @@ fn status_finds_the_cluster_from_another_directory() {
     assert_eq!(answer["urls"][0], url.as_str());
 }
 
-// A cluster an older meroctl started keeps its state in `./.merod-local`.
-#[test]
-fn status_still_finds_a_cluster_in_the_old_place() {
-    let tmp = tempfile::tempdir().unwrap();
-    let node = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/", node.local_addr().unwrap());
-    running_cluster(&tmp.path().join(".merod-local"), &url);
-
-    let answer = status(tmp.path(), &tmp.path().join("home"));
-    assert_eq!(answer["running"], true, "{answer}");
-}
-
 fn up(home: &Path, dir: &Path, extra: &[&str]) -> std::process::Output {
     let mut args = vec!["local", "up", "--dir", dir.to_str().unwrap()];
     args.extend_from_slice(extra);
@@ -86,9 +74,8 @@ fn up(home: &Path, dir: &Path, extra: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-// A first `local up` that stopped before any node started (Docker not running)
-// left a `merod.log` behind, and the next `up` took it for a cluster an earlier
-// meroctl had made: three nodes, refusing `--nodes 1`, the default.
+// A first `local up` that stops before any node starts (Docker not running) leaves
+// no cluster the next `up` would have to match.
 #[test]
 fn an_up_that_never_started_leaves_no_cluster_behind() {
     let tmp = tempfile::tempdir().unwrap();

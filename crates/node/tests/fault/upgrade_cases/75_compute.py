@@ -13,7 +13,7 @@ import base64
 import hashlib
 import json
 
-from rv2 import items, next_page
+from rv2 import next_page
 from upgrade_deep import (DeepCase, check, compute_app, decisions, eq, not_covered, person,
                           refused, same_decisions, scrub, subset, until)
 from upgrade_path import case
@@ -90,8 +90,8 @@ def run_ids(p, app) -> list:
     ids, more = [], None
     while True:
         page = p.get(f"apps/{app}/runs" + (f"?{more}" if more else ""))
-        ids += [r["run"] for r in items(page, "runs")]
-        more = next_page(page, "before")
+        ids += [r["run"] for r in page["items"]]
+        more = next_page(page)
         if more is None:
             return ids
 

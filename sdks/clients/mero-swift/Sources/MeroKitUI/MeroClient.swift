@@ -9,8 +9,7 @@ import Combine
 /// How a ``MeroClient`` reaches its cluster. (== mero-react `MeroProviderConfig`.)
 public struct MeroProviderConfig: Sendable {
     /// A node of the cluster the app talks to (from Calimero Cloud's console).
-    /// `nil` falls back to ``cloudBaseURL``; with neither, sign-in asks for one
-    /// (``MeroClient/connect(nodeURL:nodes:allowMock:)``).
+    /// With `nil`, sign-in asks for one (``MeroClient/connect(nodeURL:nodes:allowMock:)``).
     public var nodeURL: String?
     /// Other nodes of the same cluster, to move to on `421 WRONG_NODE`.
     public var nodes: [String]
@@ -21,29 +20,20 @@ public struct MeroProviderConfig: Sendable {
     public var packageName: String?
     /// The version new app instances run; the latest when `nil`.
     public var packageVersion: String?
-    /// The pre-1.0 Cloud manager URL. Read as the node URL when ``nodeURL`` is `nil`.
-    public var cloudBaseURL: URL?
-    /// Unused on 1.0 (packages install from the cluster's registry); kept so apps that set it build.
-    public var registryURL: String?
     /// The name a new account is registered under (`signUp`).
     public var accountName: String?
 
     public init(
         nodeURL: String? = nil, nodes: [String] = [], policy: CloudPolicy = .production, packageName: String? = nil,
-        packageVersion: String? = nil, cloudBaseURL: URL? = nil, registryURL: String? = nil, accountName: String? = nil
+        packageVersion: String? = nil, accountName: String? = nil
     ) {
         self.nodeURL = nodeURL
         self.nodes = nodes
         self.policy = policy
         self.packageName = packageName
         self.packageVersion = packageVersion
-        self.cloudBaseURL = cloudBaseURL
-        self.registryURL = registryURL
         self.accountName = accountName
     }
-
-    /// The node to use: ``nodeURL``, else ``cloudBaseURL``.
-    public var resolvedNodeURL: String? { nodeURL ?? cloudBaseURL?.absoluteString }
 }
 
 /// The SwiftUI side of a ``CalimeroClient``: who is signed in, to which
@@ -97,7 +87,7 @@ public final class MeroClient: ObservableObject {
         #else
         self.platformPasskey = passkey
         #endif
-        if let url = config.resolvedNodeURL {
+        if let url = config.nodeURL {
             connect(nodeURL: url, nodes: config.nodes, allowMock: config.policy.allowMock)
         }
     }

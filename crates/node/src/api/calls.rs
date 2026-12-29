@@ -17,14 +17,9 @@ use crate::system::SystemState;
 use axum::extract::FromRequest;
 use serde_json::value::RawValue;
 
-/// A page session's key as the leader keeps it: with the page prefix once the cluster version
-/// brings its retention class, else as before, so an older API node sends the same key.
-fn page_key(node: &Node, key: String) -> String {
-    if node.feature_logged(Feature::PageKeyRetention) {
-        format!("{PAGE_KEY_PREFIX}{key}")
-    } else {
-        key
-    }
+/// A page session's key as the leader keeps it: with the page prefix.
+fn page_key(key: String) -> String {
+    format!("{PAGE_KEY_PREFIX}{key}")
 }
 
 const MAX_STATED_FUEL: u64 = 1_000_000_000_000_000_000; // a call's maxUsage fuel, 20,000 runs at 10^12 and more
@@ -198,7 +193,7 @@ async fn component_intents(
     crate::types::require_app_component(app)?;
     let args = std::mem::take(&mut body.args).parse()?;
     if p.bound_app().is_some() {
-        body.idempotency_key = (body.idempotency_key.take()).map(|k| page_key(node, k));
+        body.idempotency_key = (body.idempotency_key.take()).map(page_key);
     }
     let app_id = app.app_id.clone();
     let method = node
@@ -316,7 +311,7 @@ pub(super) async fn call_consented(
     let (a, opened) = node
         .call_component_reading(&CallRequest {
             idempotency_key: Some(if p.bound_app().is_some() {
-                page_key(node, idempotency_key)
+                page_key(idempotency_key)
             } else {
                 idempotency_key
             }),
@@ -353,12 +348,8 @@ async fn intents(
             "this idempotency key is the node's own",
         ));
     }
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, &body.method, true).await?;
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::unsupported_engine());
-    }
     component_intents(&node, &app, p, body).await
 }
 
@@ -394,7 +385,6 @@ async fn views(
     Json(body): Json<ViewBody>,
 ) -> Result<Response, ApiError> {
     not_reserved(&body.method)?;
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, &body.method, false).await?;
     let args = body.args.parse()?;
@@ -493,7 +483,6 @@ async fn events(
     Path(app_id): Path<String>,
     Query(q): Query<EventsQuery>,
 ) -> Result<Response, ApiError> {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, super::EVENTS_GATE, false).await?;
     let subscriber = p.caller.account().map(str::to_owned);
@@ -667,7 +656,6 @@ async fn presence_publish(
     Path(app_id): Path<String>,
     Json(body): Json<PresenceBody>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = presence_gate(&node, &headers, &app).await?;
     let (account, device, visitor) = presence_author(&p)?;
@@ -699,7 +687,6 @@ async fn presence_get(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<PresenceList>> {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = presence_gate(&node, &headers, &app).await?;
     Ok(Json(PresenceList {
@@ -729,7 +716,6 @@ async fn presence_stream(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = presence_gate(&node, &headers, &app).await?;
     let slot = stream_slot(&node, &p, &app_id)?;
@@ -807,9 +793,8 @@ async fn app_method(
     };
     not_reserved(&method)?;
     let _judged = stated_budget(body.max_usage.as_deref())?;
-    let app = node.app(&node.canonical_app_id(&app_id)).await?;
+    let app = node.app(&app_id).await?;
     let view = bytes.is_none()
-        && app.executor == crate::types::Executor::Component
         && node
             .prepared_for(&node.running_bundle(&app))
             .await
@@ -847,11 +832,7 @@ async fn app_run(
     headers: HeaderMap,
     Path((app_id, run)): Path<(String, String)>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::not_found("no such run"));
-    }
     let p = gate(&node, &headers, &app, "*", false).await?;
     let files = may_handle_files(&node, &app, p.caller.account());
     let answer = node
@@ -876,11 +857,7 @@ async fn app_runs(
     Path(app_id): Path<String>,
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    if app.executor != crate::types::Executor::Component {
-        return Err(ApiError::not_found("no such run"));
-    }
     let p = gate(&node, &headers, &app, "*", false).await?;
     let files = may_handle_files(&node, &app, p.caller.account());
     let limit = q.limit()?;

@@ -65,26 +65,17 @@ class Spans:
 
 
 class ListShapes(unittest.TestCase):
-    """A list route answers `items`/`cursor` on this tree and a per-route key/`after` on a released node."""
+    def test_the_next_page_is_a_cursor(self):
+        self.assertEqual(rv2.next_page({"items": [], "next": "c"}), "cursor=c")
+        self.assertIsNone(rv2.next_page({"items": [], "next": None}))
 
-    def test_rows_come_from_either_shape(self):
-        self.assertEqual(rv2.items({"items": [1], "next": None}, "runs"), [1])
-        self.assertEqual(rv2.items({"runs": [2], "next": None}, "runs"), [2])
-
-    def test_the_next_page_uses_the_shape_the_page_came_in(self):
-        self.assertEqual(rv2.next_page({"items": [], "next": "c"}, "after"), "cursor=c")
-        self.assertEqual(rv2.next_page({"groups": [], "next": "c"}, "after"), "after=c")
-        self.assertIsNone(rv2.next_page({"items": [], "next": None}, "after"))
-
-    def test_an_upgrade_runs_apps_come_from_either_shape(self):
-        here = {"items": [{"app": "a", "status": "done"}, {"app": "b", "status": "failed", "error": {}},
-                          {"app": "c", "status": "pending", "target": {"package": "p", "version": "1"}}]}
-        old = {"apps": ["a", "b", "c"], "done": ["a"], "failed": {"b": {}}, "targets": {"c": {"package": "p", "version": "1"}}}
-        for run in (here, old):
-            self.assertEqual(rv2.run_apps(run, "done"), ["a"])
-            self.assertEqual(rv2.run_apps(run, "failed"), ["b"])
-            self.assertEqual(rv2.run_apps(run, "pending"), ["c"])
-            self.assertEqual(rv2.run_targets(run), {"c": {"package": "p", "version": "1"}})
+    def test_an_upgrade_runs_apps_come_from_its_items(self):
+        run = {"items": [{"app": "a", "status": "done"}, {"app": "b", "status": "failed", "error": {}},
+                         {"app": "c", "status": "pending", "target": {"package": "p", "version": "1"}}]}
+        self.assertEqual(rv2.run_apps(run, "done"), ["a"])
+        self.assertEqual(rv2.run_apps(run, "failed"), ["b"])
+        self.assertEqual(rv2.run_apps(run, "pending"), ["c"])
+        self.assertEqual(rv2.run_targets(run), {"c": {"package": "p", "version": "1"}})
 
 
 class Concurrency(unittest.TestCase):
@@ -589,7 +580,7 @@ class DrainingRemoval(unittest.TestCase):
             def ops_get(self, path, node=None):
                 if node == 5:
                     raise rv2.HttpError(503, "down")
-                return {"groups": [{"group": 4294967297, "role": "leader", "leader": 6, "term": 3,
+                return {"items": [{"group": 4294967297, "role": "leader", "leader": 6, "term": 3,
                                     "voters": [6, 7, 8], "learners": [5]},
                                    {"group": 1, "role": "voter"}]}
 

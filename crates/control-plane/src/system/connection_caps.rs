@@ -16,13 +16,6 @@ pub const MAX_CLIENT_CONNECTIONS_PER_NODE: u32 = 12_288; // the most an operator
 pub const MAX_RESERVED_CONNECTIONS_PER_NODE: u32 = 8_192; // the most an operator may allow
 
 impl Quotas {
-    /// Whether both connection caps are their defaults.
-    #[must_use]
-    pub fn connection_caps_are_default(&self) -> bool {
-        self.max_client_connections_per_node == DEFAULT_CLIENT_CONNECTIONS_PER_NODE
-            && self.max_reserved_connections_per_node == DEFAULT_RESERVED_CONNECTIONS_PER_NODE
-    }
-
     /// The connection cap that is out of range, named by its JSON key.
     ///
     /// # Errors

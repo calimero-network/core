@@ -66,7 +66,6 @@ final class MeroAppSessionTests: XCTestCase {
         XCTAssertEqual(session.account, FakeCloud.me)
         XCTAssertEqual(session.applicationId, Self.package)
         XCTAssertTrue(session.backend is CalimeroAppBackend)
-        XCTAssertTrue(session.hasRelay)
         XCTAssertTrue(session.contract is CloudInstanceContract)
         // The observer persists the session asynchronously.
         for _ in 0..<50 where store.load() == nil { try await Task.sleep(nanoseconds: 10_000_000) }

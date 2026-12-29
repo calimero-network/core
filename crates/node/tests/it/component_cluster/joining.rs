@@ -490,38 +490,6 @@ async fn a_body_waits_for_the_only_replica_to_open_the_app() {
     assert_eq!(mark.size, 100_000);
 }
 
-/// What a peer on an earlier release answers from its empty copy, that the app's engine is gone,
-/// is not taken as the app's answer: with no other replica up, the request is one to retry.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_earlier_releases_answer_from_an_empty_copy_is_not_final() {
-    let mut m = Moving::start(5, one_exchanged).await;
-    let record = m.node(0).sys(|s| s.apps.records[&m.app].clone());
-    let outside = (0..5).find(|i| !record.replicas.contains(&(*i as u64 + 1)));
-    let outside = outside.unwrap();
-    let caller = account(&m.clients[outside]).await;
-    let args = json!({ "key": "k" });
-    let view = ViewRequest::new(m.app.clone(), "get".into(), args, caller);
-    let _read = m.node(outside).view(&view).await.unwrap();
-    calimero_node::testing::earlier_empty_copies(&m.c.configs[m.new[0]].data_dir, true);
-    for id in record.replicas.iter().map(|r| *r as usize - 1) {
-        if id != m.new[0] {
-            m.c.stop(id).await;
-        }
-    }
-    let empty = &m.c.urls[m.new[0]];
-    let asked = m.node(outside);
-    let body = serde_json::to_value(&view).unwrap();
-    let e = asked.peer_forward(empty, "internal/view", &body).await;
-    let e = e.unwrap_err().downcast::<ApiError>().unwrap();
-    assert_eq!(e.code, "UNSUPPORTED_ENGINE", "the peer answers as it did");
-
-    let command = command(&m.app);
-    let (read, ran) = tokio::join!(asked.view(&view), asked.call(&command));
-    for e in [read.unwrap_err(), ran.unwrap_err()] {
-        assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"));
-    }
-}
-
 /// A replica commits a write and does not answer in time, and the next one is asked: the write
 /// runs once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -671,9 +639,9 @@ async fn a_call_an_empty_replica_passes_on_is_judged_where_it_runs() {
         .await)
         .unwrap();
     let team = wire(team)["teamId"].as_str().unwrap().to_owned();
-    let member = typed(json!({ "account": bob_id, "role": "readOnly" }));
+    let read_only = Some(TeamRole::ReadOnly);
     let _added = (alice.orgs())
-        .team_set_member(&org, &team, member, Some(&mut pk))
+        .team_set_member(&org, &team, &bob_id, read_only, None, Some(&mut pk))
         .await
         .unwrap();
     let grants = json!({ "org": org, "grants": [{ "kind": "team", "team": team }] });

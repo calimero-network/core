@@ -1,0 +1,5 @@
+error: expected `key`, `unique`, `index` or `count`
+ --> tests/ui/unknown_table_key.rs:4:21
+  |
+4 | #[table(key = "id", bogus = ["title"])]
+  |                     ^^^^^

@@ -10,7 +10,6 @@ from ..models.package_release_components import PackageReleaseComponents
 from ..models.package_release_source import PackageReleaseSource
 from ..models.package_release_visibility import PackageReleaseVisibility
 from typing import cast
-from typing import Union
 
 if TYPE_CHECKING:
     from ..models.package_release_services import PackageReleaseServices
@@ -35,8 +34,8 @@ class PackageRelease:
         outbound (list[str]):
         installed_by (str):
         installed_at (int):
+        visibility (PackageReleaseVisibility):
         orgs (list['PackageReleaseOrgsItem']):
-        visibility (Union[Unset, PackageReleaseVisibility]):
     """
 
     version: str
@@ -49,8 +48,8 @@ class PackageRelease:
     outbound: list[str]
     installed_by: str
     installed_at: int
+    visibility: PackageReleaseVisibility
     orgs: list["PackageReleaseOrgsItem"]
-    visibility: Union[Unset, PackageReleaseVisibility] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -77,14 +76,12 @@ class PackageRelease:
 
         installed_at = self.installed_at
 
+        visibility = self.visibility.value
+
         orgs = []
         for orgs_item_data in self.orgs:
             orgs_item = orgs_item_data.to_dict()
             orgs.append(orgs_item)
-
-        visibility: Union[Unset, str] = UNSET
-        if not isinstance(self.visibility, Unset):
-            visibility = self.visibility.value
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -100,11 +97,10 @@ class PackageRelease:
                 "outbound": outbound,
                 "installedBy": installed_by,
                 "installedAt": installed_at,
+                "visibility": visibility,
                 "orgs": orgs,
             }
         )
-        if visibility is not UNSET:
-            field_dict["visibility"] = visibility
 
         return field_dict
 
@@ -134,19 +130,14 @@ class PackageRelease:
 
         installed_at = d.pop("installedAt")
 
+        visibility = PackageReleaseVisibility(d.pop("visibility"))
+
         orgs = []
         _orgs = d.pop("orgs")
         for orgs_item_data in _orgs:
             orgs_item = PackageReleaseOrgsItem.from_dict(orgs_item_data)
 
             orgs.append(orgs_item)
-
-        _visibility = d.pop("visibility", UNSET)
-        visibility: Union[Unset, PackageReleaseVisibility]
-        if isinstance(_visibility, Unset):
-            visibility = UNSET
-        else:
-            visibility = PackageReleaseVisibility(_visibility)
 
         package_release = cls(
             version=version,
@@ -159,8 +150,8 @@ class PackageRelease:
             outbound=outbound,
             installed_by=installed_by,
             installed_at=installed_at,
-            orgs=orgs,
             visibility=visibility,
+            orgs=orgs,
         )
 
         package_release.additional_properties = d

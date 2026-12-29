@@ -1903,9 +1903,8 @@ async fn companies_export_only_what_their_own_team_reaches_and_the_host_the_whol
             .await
             .unwrap();
         let team = id_of(&wire(team)["teamId"]);
-        let member = typed(json!({ "account": account }));
         let _ok = (w.alice.orgs())
-            .team_set_member(&w.org, &team, member, Some(&mut *alice_pk))
+            .team_set_member(&w.org, &team, &account, None, None, Some(&mut *alice_pk))
             .await
             .unwrap();
         let own = make(name, SENDER_PACKAGE).await;

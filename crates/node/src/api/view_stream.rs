@@ -57,7 +57,7 @@ type Record = (u64, FileSeal);
 /// The size and record of `app`'s file `id` as its leader holds it, else 404.
 async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<Record, ApiError> {
     let raw = parse_blob_id(id)?;
-    sealed_file(node, app, &raw, |seal| !seal.log && seal.leaves()).await
+    sealed_file(node, app, &raw, |seal| seal.leaves()).await
 }
 
 /// The bytes `pieces` load beyond the `size` sent, or `422` past the slack. A segment loads again

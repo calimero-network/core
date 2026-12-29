@@ -1,5 +1,5 @@
 """
-How CloudClient reports a refusal the node sends in the clear, before any
+How Client reports a refusal the node sends in the clear, before any
 envelope is opened. A stand-in node (no merod needed) attests with a mock
 quote and refuses the sealed handshake the way merod refuses a request past
 its 64 MiB sealed cap.
@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from calimero_client_py import CloudClient, CloudError
+from calimero_client_py import Client, CloudError
 
 MOCK_QUOTE_HEADER = b"MOCK_TDX_QUOTE_V1"
 TRANSPORT_BINDING_DOMAIN = b"calimero.tee-attest.transport-key.v1"
@@ -106,7 +106,7 @@ def test_a_stale_transport_key_is_attested_again_in_either_envelope(envelope):
 
     server, url = serve(StaleNode)
     try:
-        client = CloudClient(url, allow_mock=True)
+        client = Client(url, allow_mock=True)
         with pytest.raises(CloudError):
             client.json.packages.bundle_put(body=b"x")
     finally:

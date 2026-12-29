@@ -248,12 +248,7 @@ async fn a_member_reads_the_switch_only_of_an_app_their_grants_reach() {
     let _ok = w
         .alice
         .orgs()
-        .team_set_member(
-            &w.org,
-            &team,
-            typed(json!({ "account": w.bob_id })),
-            Some(&mut w.alice_pk),
-        )
+        .team_set_member(&w.org, &team, &w.bob_id, None, None, Some(&mut w.alice_pk))
         .await
         .unwrap();
     let mut read = None;

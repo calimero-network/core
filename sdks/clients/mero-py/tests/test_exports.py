@@ -3,8 +3,7 @@
 The v1 client (`create_connection`, `create_client`, v1's `Client`, warrants,
 request proofs, `TeePolicy`, the token cache) was deleted with v1's peer-to-peer
 node; CHANGELOG.md says what replaces each name. This keeps one from coming back
-half-wired. `Client` is a name again, for the 1.0 client: the same class as
-`CloudClient`.
+half-wired. `Client` is a name again, for the 1.0 client.
 """
 
 import inspect
@@ -15,7 +14,6 @@ import calimero_client_py
 CLIENT = {
     "Calimero",
     "Client",
-    "CloudClient",
     "CloudError",
     "FeatureNotActive",
     "LoginRequired",
@@ -78,12 +76,7 @@ def test_the_client_names_the_node_in_use():
     assert hasattr(calimero_client_py.Client, "node_url")
 
 
-def test_client_is_the_cloud_client():
-    assert calimero_client_py.Client is calimero_client_py.CloudClient
-    assert calimero.Client is calimero.CloudClient
-
-
-# The Ops API calls mdma makes through `CloudClient` (mdma_common.cloud_v2), and
+# The Ops API calls mdma makes through `Client` (mdma_common.cloud_v2), and
 # the rest of core's `calimero-client`: a missing one is a missing binding.
 METHODS = {
     # a cluster by name, from the node directory

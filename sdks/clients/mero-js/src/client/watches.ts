@@ -258,7 +258,7 @@ class AppStream {
   private fail(entry: Entry, error: unknown, index: number): void {
     if (entry.closed || (Number.isFinite(index) && index < entry.index)) return;
     if (Number.isFinite(index)) entry.index = index;
-    entry.onError?.(new AppError('the watched view answered an app error', { error }));
+    entry.onError?.(new AppError('the watched view answered an app error', { ...(error as Record<string, unknown>) }));
   }
 
   private deliver(entry: Entry, answer: unknown, index: number): void {

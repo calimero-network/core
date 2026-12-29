@@ -13,20 +13,17 @@ T = TypeVar("T", bound="AccountOrg")
 
 @_attrs_define
 class AccountOrg:
-    """One organization of an [`AccountView`]: the caller's role; `personal` is always false (a 1.0 cluster has no personal
-    organization), kept for older clients.
+    """One organization of an [`AccountView`]: the caller's role.
 
-        Attributes:
-            org_id (str):
-            name (str):
-            role (OrgRole): A member's role in an organization.
-            personal (bool):
+    Attributes:
+        org_id (str):
+        name (str):
+        role (OrgRole): A member's role in an organization.
     """
 
     org_id: str
     name: str
     role: OrgRole
-    personal: bool
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -36,8 +33,6 @@ class AccountOrg:
 
         role = self.role.value
 
-        personal = self.personal
-
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -45,7 +40,6 @@ class AccountOrg:
                 "orgId": org_id,
                 "name": name,
                 "role": role,
-                "personal": personal,
             }
         )
 
@@ -60,13 +54,10 @@ class AccountOrg:
 
         role = OrgRole(d.pop("role"))
 
-        personal = d.pop("personal")
-
         account_org = cls(
             org_id=org_id,
             name=name,
             role=role,
-            personal=personal,
         )
 
         account_org.additional_properties = d

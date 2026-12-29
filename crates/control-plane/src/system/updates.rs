@@ -253,13 +253,10 @@ fn approve_upgrade(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         .running(app)
         .is_some_and(|running| running.package != package)
     {
-        // A pinned instance's move off its lineage is approved for its target package, once
-        // the cluster version brings it; anything else runs another package.
+        // A pinned instance's move off its lineage is approved for its target package;
+        // anything else runs another package.
         if !state.leaves_lineage(app, Some(&to)) {
             return Err(RUNS_ANOTHER_PACKAGE);
-        }
-        if !state.cluster_brings(super::cluster_version::Feature::LineageMove) {
-            return Err(super::OUTSIDE_LINEAGE);
         }
         if owner_may_not_use {
             return Err(super::apps::RELEASE_NOT_USABLE);

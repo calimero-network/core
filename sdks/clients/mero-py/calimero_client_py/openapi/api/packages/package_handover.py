@@ -119,7 +119,7 @@ def sync_detailed(
     governing the package until it binds the new key, and no other organization may, whatever the old
     key is bound to later; refused `409` for a key bound to an organization other than the one governing
     the package (an ungoverned package included) and for a package the operator manages. A package takes
-    any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    any number of handovers.
 
     **Who:** signed in (a session or an API key).
 
@@ -166,7 +166,7 @@ def sync(
     governing the package until it binds the new key, and no other organization may, whatever the old
     key is bound to later; refused `409` for a key bound to an organization other than the one governing
     the package (an ungoverned package included) and for a package the operator manages. A package takes
-    any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    any number of handovers.
 
     **Who:** signed in (a session or an API key).
 
@@ -208,7 +208,7 @@ async def asyncio_detailed(
     governing the package until it binds the new key, and no other organization may, whatever the old
     key is bound to later; refused `409` for a key bound to an organization other than the one governing
     the package (an ungoverned package included) and for a package the operator manages. A package takes
-    any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    any number of handovers.
 
     **Who:** signed in (a session or an API key).
 
@@ -253,7 +253,7 @@ async def asyncio(
     governing the package until it binds the new key, and no other organization may, whatever the old
     key is bound to later; refused `409` for a key bound to an organization other than the one governing
     the package (an ungoverned package included) and for a package the operator manages. A package takes
-    any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+    any number of handovers.
 
     **Who:** signed in (a session or an API key).
 

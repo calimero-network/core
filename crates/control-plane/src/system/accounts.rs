@@ -33,10 +33,9 @@ pub struct Accounts {
     /// What each account's passkeys did, oldest first: each sign-in and each
     /// change one approved, the last [`crate::types::SECURITY_KEPT`] security entries and [`crate::types::ROUTINE_KEPT`] others. Shown
     /// to the account holder alone (`GET /auth/activity`). Written at apply
-    /// from entries that carry their time; an earlier release's entries carry
-    /// none and add nothing. Kept beside the accounts, not in them, so the
-    /// account a sign-up's passkey signs (`account_args`) is unchanged; left
-    /// out when empty, so state from before reads and writes as it did.
+    /// from entries that carry their time; an entry with none adds nothing. Kept beside the accounts, not in them, so
+    /// the account a sign-up's passkey signs (`account_args`) is unchanged; left
+    /// out when empty, so the default adds nothing to the encoding.
     #[serde(default, skip_serializing_if = "Rows::is_empty")]
     pub activity: Rows<ActivityRows>,
     /// credential id -> account
@@ -439,7 +438,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
 }
 
 /// Create an account: the rules it must meet, judged before anything
-/// changes, then its passkeys, first session, personal organization and
+/// changes, then its passkeys, first session and
 /// invite redemption.
 fn create_account(
     state: &mut SystemState,
@@ -525,7 +524,7 @@ fn check_new_sign_up(
 }
 
 /// The sign-up adds its passkey (`added`) and signs in with it at `at`, the time the entry
-/// carries (none: an earlier release's).
+/// carries.
 fn stamp_sign_up_times(
     account: &mut Account,
     refresh: Option<&mut RefreshGrant>,
@@ -533,9 +532,6 @@ fn stamp_sign_up_times(
     added: u64,
 ) {
     account.passkey_times = BTreeMap::new();
-    if at == 0 {
-        return;
-    }
     let signs_in = refresh.is_some();
     for credential in &account.passkeys {
         let mut times = crate::types::PasskeyTimes {
@@ -642,15 +638,13 @@ fn add_passkey(
     if record.passkeys.len() >= MAX_PASSKEYS {
         return Err(TOO_MANY_PASSKEYS);
     }
-    if at > 0 {
-        let _prev = record.passkey_times.insert(
-            credential.id.clone(),
-            crate::types::PasskeyTimes {
-                added_at: Some(at),
-                last_sign_in_at: None,
-            },
-        );
-    }
+    let _prev = record.passkey_times.insert(
+        credential.id.clone(),
+        crate::types::PasskeyTimes {
+            added_at: Some(at),
+            last_sign_in_at: None,
+        },
+    );
     record.passkeys.push(credential.clone());
     drop(record);
     let added = Activity::PasskeyAdded {

@@ -78,8 +78,6 @@ export interface MeroContextValue {
    * until the directory has named its nodes).
    */
   client: CalimeroClient | null;
-  /** @deprecated The same object as `client`; kept so `const { mero } = useMero()` still compiles. */
-  mero: CalimeroClient | null;
   /** The node the client talks to (for a cluster, the node in use when it connected). */
   nodeUrl: string | null;
   /** The cluster the client was connected to by name, or `null`. */
@@ -110,8 +108,6 @@ export interface MeroContextValue {
   signOut: () => Promise<void>;
   /** End every session of the account, on every device. */
   signOutEverywhere: () => Promise<void>;
-  /** @deprecated Use `signOut`. */
-  logout: () => void;
   /** The app instance hooks default to. */
   appId: string | null;
   setAppId: (appId: string | null) => void;

@@ -17,7 +17,7 @@ import hashlib
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from calimero_client_py import CloudClient, CloudError, LoginRequired, SoftPasskey
+from calimero_client_py import Client, CloudError, LoginRequired, SoftPasskey
 from test_cloud_v2 import ORIGIN, Cluster, code, person
 from test_cloud_v2 import pytestmark as needs_merod
 
@@ -38,11 +38,11 @@ def test_a_codes_key_is_the_one_core_derives():
     canonical = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
     # Pinned, so a change on either side shows here and not only on a node.
     assert (
-        CloudClient.recovery_code_key(canonical)
+        Client.recovery_code_key(canonical)
         == "88736a23467015382f969b313598e1349b61839bd057843f679ab9eb92d637ef"
     )
     for c in (canonical, "Z" * 32, "0" * 32):
-        assert CloudClient.recovery_code_key(c) == core_recovery_key(c)
+        assert Client.recovery_code_key(c) == core_recovery_key(c)
 
 
 def test_a_code_reads_back_however_it_is_written_down():
@@ -52,16 +52,16 @@ def test_a_code_reads_back_however_it_is_written_down():
         "o123 4567 89ab cdef ghjk mnpq rstv wxyz",
         "OL23456789abcdefghjkmnpqrstvwxyz",
     ):
-        assert CloudClient.normalize_recovery_code(typed) == canonical
-        assert CloudClient.recovery_code_key(typed) == core_recovery_key(canonical)
+        assert Client.normalize_recovery_code(typed) == canonical
+        assert Client.recovery_code_key(typed) == core_recovery_key(canonical)
     for bad in ("ABCD-EFGH", canonical + "U", canonical + " " * 80, ""):
         with pytest.raises(ValueError):
-            CloudClient.normalize_recovery_code(bad)
+            Client.normalize_recovery_code(bad)
 
 
 def test_a_mistyped_code_is_refused_before_anything_is_sent():
     # No node at this address: a ValueError means nothing was sent.
-    c = CloudClient("http://127.0.0.1:9", allow_mock=True)
+    c = Client("http://127.0.0.1:9", allow_mock=True)
     with pytest.raises(ValueError):
         c.start_account_recovery("not-a-code", SoftPasskey("localhost", ORIGIN))
 

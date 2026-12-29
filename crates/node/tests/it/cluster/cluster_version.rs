@@ -105,7 +105,7 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
     let mut c = Cluster::start(3).await;
     at("three founders are up");
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (kv, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let kv = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let _ = alice
         .apps()
         .call(

@@ -15,7 +15,6 @@ use super::{person, ApiResult};
 use crate::app::Status;
 use crate::error::ApiError;
 use crate::node::Node;
-use crate::types::Executor;
 
 /// Cancels a running job: it ends `cancelled` and its active runs stop. The app's owner only,
 /// in a passkey session.
@@ -24,7 +23,6 @@ pub(super) async fn cancel(
     headers: HeaderMap,
     Path((app_id, job)): Path<(String, String)>,
 ) -> ApiResult {
-    let app_id = node.canonical_app_id(&app_id);
     let p = person(&node, &headers).await?;
     let account = p.account()?;
     let app = node.app_caught_up(&app_id).await?;
@@ -34,9 +32,6 @@ pub(super) async fn cancel(
         return Err(hidden_from(&node, &app, Some(&account), refused));
     }
     let no_such_job = || ApiError::new(404, NO_SUCH_JOB, "no such job");
-    if app.executor != Executor::Component {
-        return Err(no_such_job());
-    }
     let a = node.cancel_job(&app, &job, p.caller, p.sys_index).await?;
     match (a.status, a.error.as_str()) {
         (Status::Ok, _) => Ok(Json(json!(JobCancelled { job }))),

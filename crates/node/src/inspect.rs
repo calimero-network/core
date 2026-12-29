@@ -12,10 +12,11 @@ pub fn inspect(data_dir: &Path, storage_key: Option<[u8; 32]>) -> eyre::Result<V
     if !store.exists() {
         eyre::bail!("{} holds no node store", data_dir.display());
     }
-    // The store is sealed under the cluster key, which K_r unwraps; a store
-    // from before the cluster key is sealed under K_r itself.
+    // The store is sealed under the cluster key, which K_r unwraps.
     let key = match storage_key {
-        Some(k_r) => Some(crate::cluster_key::load(data_dir, &k_r)?.unwrap_or(k_r)),
+        Some(k_r) => Some(crate::cluster_key::load(data_dir, &k_r)?.ok_or_else(|| {
+            eyre::eyre!("{} holds a store but no cluster key", data_dir.display())
+        })?),
         None => None,
     };
     let db = calimero_log::store::Db::open(data_dir, &key.unwrap_or([0; 32]))?;

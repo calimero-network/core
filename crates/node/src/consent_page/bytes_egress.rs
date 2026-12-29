@@ -32,8 +32,7 @@ pub(super) async fn request(
     subject: SetBytesEgressSubject,
 ) -> Result<(Action, Value), ApiError> {
     bounded("app", &subject.app)?;
-    let app =
-        may_set_bytes_egress(node, p, &node.canonical_app_id(&subject.app), subject.on).await?;
+    let app = may_set_bytes_egress(node, p, &subject.app, subject.on).await?;
     let name = app_name(&app);
     let on = subject.on;
     let (headline, points, before, after) = if on {

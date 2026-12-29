@@ -2,7 +2,7 @@
 //! ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
 
 use calimero_client::transport::Request;
-use calimero_client::types::TeamJoin;
+use calimero_client::types::{TeamJoin, TeamRole};
 use calimero_client::{Client, Error};
 use calimero_identity::recovery::recovery_public;
 use calimero_identity::testing::SoftAuthenticator;
@@ -137,12 +137,7 @@ impl World {
         };
         for id in w.member_ids().into_iter().filter(|id| *id != w.alice.id) {
             let added = (w.alice.client.orgs())
-                .team_set_member(
-                    &w.org,
-                    &w.team,
-                    typed(json!({ "account": id })),
-                    Some(&mut w.alice.pk),
-                )
+                .team_set_member(&w.org, &w.team, &id, None, None, Some(&mut w.alice.pk))
                 .await;
             let _ok = added.unwrap();
         }
@@ -249,9 +244,16 @@ impl World {
     }
 
     async fn give_up_lead(&mut self) {
-        let body = typed(json!({ "account": self.alice.id, "lead": false }));
+        let member = Some(TeamRole::Member);
         let set = (self.alice.client.orgs())
-            .team_set_member(&self.org, &self.team, body, Some(&mut self.alice.pk))
+            .team_set_member(
+                &self.org,
+                &self.team,
+                &self.alice.id,
+                member,
+                None,
+                Some(&mut self.alice.pk),
+            )
             .await;
         let _ok = set.unwrap();
     }
@@ -507,9 +509,8 @@ async fn an_organization_goes_to_a_joint_account_only_once_nobody_else_has_a_way
         let got = who.client.apps().access(&app, opened).await;
         let no = why("may change its access", hidden);
         denied(got, no, &what("access"));
-        let added = typed(json!({ "account": carol_id }));
         let got = (who.client.orgs())
-            .team_set_member(&org, &team, added, Some(&mut who.pk))
+            .team_set_member(&org, &team, &carol_id, None, None, Some(&mut who.pk))
             .await;
         denied(got, "not allowed to manage this team", &what("team member"));
         let invited = typed(json!({ "role": "member" }));

@@ -194,9 +194,6 @@ class MeroAppSession(
     /** The app's package: what 0.x called its application. */
     val applicationId: String get() = packageName
 
-    /** Whether the account reaches the cluster: `true` while signed in (0.x: "a relay serves it"). */
-    val hasRelay: Boolean get() = _backend.value?.hasRelay ?: false
-
     /** Whether [MeroInstanceBackend.events] streams: `true` while signed in. */
     val canSubscribe: Boolean get() = _backend.value?.canSubscribe ?: false
 

@@ -1,7 +1,7 @@
 # Publishing & releasing
 
 There's no "npm" for Android — the package registry is **Maven**. Artifacts are addressed by
-`group:artifact:version` coordinates (e.g. `network.calimero:mero-kotlin:1.0.0-rc.30`) and resolved
+`group:artifact:version` coordinates (e.g. `network.calimero:mero-kotlin:1.0.0`) and resolved
 by Gradle from a Maven repository. The public target is **Maven Central**: it resolves through the
 `mavenCentral()` every Android project already declares, with no credentials on the consumer side.
 
@@ -72,9 +72,9 @@ No repository block, no credentials — `mavenCentral()` is already there:
 
 ```kotlin
 dependencies {
-    implementation("network.calimero:mero-kotlin:1.0.0-rc.30")
-    implementation("network.calimero:mero-kotlin-compose:1.0.0-rc.30") // optional UI kit
-    testImplementation("network.calimero:mero-kotlin-testkit:1.0.0-rc.30")
+    implementation("network.calimero:mero-kotlin:1.0.0")
+    implementation("network.calimero:mero-kotlin-compose:1.0.0") // optional UI kit
+    testImplementation("network.calimero:mero-kotlin-testkit:1.0.0")
 }
 ```
 

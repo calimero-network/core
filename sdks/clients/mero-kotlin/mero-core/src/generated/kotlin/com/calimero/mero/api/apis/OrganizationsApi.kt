@@ -354,7 +354,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}/invites
      * The organization&#39;s invites
-     * Their keys and terms, never a token: &#x60;expiresAt&#x60; Unix seconds; &#x60;createdBy&#x60; and &#x60;createdAt&#x60; are &#x60;null&#x60; on an invite from before they were kept.  **Who:** a passkey session (an API key is refused).
+     * Their keys and terms, never a token: &#x60;expiresAt&#x60; Unix seconds.  **Who:** a passkey session (an API key is refused).
      * @param org 
      * @param cursor  (optional)
      * @param limit  (optional)
@@ -388,7 +388,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}/invites
      * The organization&#39;s invites
-     * Their keys and terms, never a token: &#x60;expiresAt&#x60; Unix seconds; &#x60;createdBy&#x60; and &#x60;createdAt&#x60; are &#x60;null&#x60; on an invite from before they were kept.  **Who:** a passkey session (an API key is refused).
+     * Their keys and terms, never a token: &#x60;expiresAt&#x60; Unix seconds.  **Who:** a passkey session (an API key is refused).
      * @param org 
      * @param cursor  (optional)
      * @param limit  (optional)

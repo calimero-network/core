@@ -17,7 +17,6 @@ pub(crate) const SHA256_LEN: usize = 32; // bytes of a SHA-256
 pub const BUNDLE_SIGNATURE_HEADER: &str = "x-bundle-signature"; // the header carrying the cluster identity's signature over a component's hash
 pub const LOAD_SIGNATURE_HEADER: &str = "x-load-signature"; // the header carrying the cluster identity's signature that lets a node ask a job node's load
 pub const MAX_REPORT_MESSAGE_BYTES: usize = 512; // the failure text a signed report carries
-pub const MAX_RUN_LOG_BYTES: usize = 1 << 20; // the most a run log an earlier release kept may weigh when its final applies
 const MICROS_PER_SECOND: u128 = 1_000_000; // to turn GiB-microseconds into GiB-seconds
 const BYTES_PER_GIB: u128 = 1 << 30; // a GiB, the unit of memory billed
 
@@ -319,8 +318,8 @@ pub enum FailReason {
     Integrity,
     Cancelled,
     /// The attempt ran until its wall cap. The leader charges the usage it signs and ends the
-    /// run with its own `timeout` outcome, never retried; the report itself is never in a final
-    /// entry. An earlier leader cannot decode it and reads the attempt as lost, as before.
+    /// run with its own `timeout` outcome, never retried; the report itself is never in a
+    /// final entry.
     Timeout,
 }
 
@@ -397,11 +396,6 @@ pub struct Report {
     #[serde(with = "b64")]
     pub result: Vec<u8>,
     pub outputs: Vec<OutputRef>,
-    /// The module's log as a sealed file: none from a job node of this release, which keeps no log
-    /// (an app's log lines may hold user data). Kept so a final an earlier release logged with one
-    /// still verifies, and a leader refuses a report that names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub log: Option<OutputRef>,
     pub usage: ReportUsage,
 }
 
@@ -435,7 +429,6 @@ pub fn report_message(report: &Report, assignment: &[u8; 32]) -> EyreResult<Vec<
             report.usage.gib_micros,
             report.usage.fuel,
         ],
-        log: report.log.as_ref(),
     })
 }
 
@@ -491,7 +484,6 @@ pub(crate) fn sample_assignment() -> Assignment {
 
 #[cfg(test)]
 mod tests {
-    use calimero_client::receipt::JOB_REPORT_LOG_DOMAIN;
 
     use super::*;
 
@@ -520,7 +512,6 @@ mod tests {
                 sha256: "bb".repeat(32),
                 segments: vec!["cc".repeat(32)],
             }],
-            log: None,
             usage: ReportUsage {
                 cpu_micros: 11,
                 gib_micros: 12,
@@ -802,7 +793,6 @@ mod tests {
             message: String::new(),
             result: Vec::new(),
             outputs: Vec::new(),
-            log: None,
             usage: ReportUsage {
                 cpu_micros: 1,
                 gib_micros: 2,
@@ -836,7 +826,7 @@ mod tests {
     }
 
     #[test]
-    fn a_report_without_a_log_signs_the_same_bytes_as_before() {
+    fn a_report_signs_the_same_bytes_as_before() {
         let golden =
             |r: &Report| hex::encode(calimero_identity::sha256(&report_message(r, &FOR).unwrap()));
         assert_eq!(
@@ -853,69 +843,9 @@ mod tests {
         );
     }
 
-    fn logged() -> Report {
-        Report {
-            log: Some(OutputRef {
-                id: "dd".repeat(32),
-                size: 4,
-                sha256: "ee".repeat(32),
-                segments: vec!["ff".repeat(32)],
-            }),
-            ..report()
-        }
-    }
-
     #[test]
-    fn a_report_with_a_log_signs_the_log_after_everything_else() {
-        let plain = report_message(&report(), &FOR).unwrap();
-        let with = report_message(&logged(), &FOR).unwrap();
-        assert_eq!(with[..plain.len()], plain);
-        let mut tail = JOB_REPORT_LOG_DOMAIN.to_vec();
-        tail.extend([0xdd; 32]);
-        tail.extend(4u64.to_be_bytes());
-        tail.extend([0xee; 32]);
-        tail.extend(1u32.to_be_bytes());
-        tail.extend([0xff; 32]);
-        assert_eq!(with[plain.len()..], tail);
-    }
-
-    #[test]
-    fn a_report_with_a_log_verifies_and_changing_any_log_field_breaks_the_signature() {
-        let signature = sign_report(&key(3), &FOR, &logged()).unwrap();
-        assert!(verify_report(&public(3), &FOR, &logged(), &signature));
-        let edits: Vec<Edit<Report>> = vec![
-            (
-                "log id",
-                Box::new(|r| r.log.as_mut().unwrap().id = "00".repeat(32)),
-            ),
-            ("log size", Box::new(|r| r.log.as_mut().unwrap().size += 1)),
-            (
-                "log sha256",
-                Box::new(|r| r.log.as_mut().unwrap().sha256 = "00".repeat(32)),
-            ),
-            (
-                "log segment",
-                Box::new(|r| r.log.as_mut().unwrap().segments[0] = "00".repeat(32)),
-            ),
-            ("no log", Box::new(|r| r.log = None)),
-        ];
-        for (name, edit) in edits {
-            let mut r = logged();
-            edit(&mut r);
-            assert!(!verify_report(&public(3), &FOR, &r, &signature), "{name}");
-        }
-        let mut added = report();
-        added.log = logged().log;
-        let unlogged = sign_report(&key(3), &FOR, &report()).unwrap();
-        assert!(!verify_report(&public(3), &FOR, &added, &unlogged));
-    }
-
-    #[test]
-    fn a_failed_report_may_carry_a_log_but_never_outputs() {
-        let failed = Report {
-            log: logged().log,
-            ..failed_report(FailReason::Trap)
-        };
+    fn a_failed_report_never_carries_outputs() {
+        let failed = failed_report(FailReason::Trap);
         let signature = sign_report(&key(3), &FOR, &failed).unwrap();
         assert!(verify_report(&public(3), &FOR, &failed, &signature));
         let with_outputs = Report {
@@ -926,12 +856,9 @@ mod tests {
     }
 
     #[test]
-    fn a_report_wire_without_a_log_has_no_log_field_and_reads_back() {
+    fn a_report_wire_reads_back() {
         let wire = serde_json::to_value(report()).unwrap();
-        assert!(wire.get("log").is_none());
         assert_eq!(serde_json::from_value::<Report>(wire).unwrap(), report());
-        let wire = serde_json::to_value(logged()).unwrap();
-        assert_eq!(serde_json::from_value::<Report>(wire).unwrap(), logged());
     }
 
     #[test]
@@ -1009,8 +936,8 @@ mod tests {
         assert_eq!(usage.fuel, 7);
     }
 
-    /// An earlier release's job node signs its report over the SHA-256 of the whole assignment
-    /// message; the leader now holds a report to the digest of the public fields, so it refuses one.
+    /// A report signed over the SHA-256 of the whole assignment message is refused: the leader
+    /// holds a report to the digest of the public fields.
     #[test]
     fn a_report_signed_over_the_old_whole_message_digest_is_not_the_assignments() {
         let a = sample_assignment();

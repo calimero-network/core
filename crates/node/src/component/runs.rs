@@ -27,7 +27,6 @@ use crate::app::AppMachine;
 use crate::attest::AttestationDoc;
 use crate::job_wire::{
     hash_bytes, verify_report, FailReason, OutputRef, Report, ReportStatus, ReportUsage,
-    MAX_RUN_LOG_BYTES,
 };
 use crate::types::Caller;
 
@@ -52,7 +51,6 @@ const FOREIGN_REPORT: &str = "report is for another run";
 const BAD_SIGNATURE: &str = "report not signed by the assigned job node";
 const OUTCOME_MISMATCH: &str = "report does not match the outcome";
 const OUTPUTS_MISMATCH: &str = "outputs differ from the report";
-const LOG_MISMATCH: &str = "the log differs from the report";
 const USAGE_MISMATCH: &str = "usage differs from the report";
 const OUTPUT_TAKEN: &str = "output is already a file";
 const BAD_OUTPUT_ID: &str = "output id is not a blob id";
@@ -157,7 +155,7 @@ pub struct Attempt {
     /// Hex SHA-256 of the exact assignment the leader built; the report binds it.
     pub assignment_digest: String,
     pub ts_ms: u64,
-    /// The job node's attestation, as its entry carried it; absent in a record from before.
+    /// The job node's attestation, as its entry carried it; absent when the entry carried none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_attestation: Option<AttestationDoc>,
     /// The app's owner its assignment named, read by the leader when it assigned the attempt.
@@ -227,9 +225,6 @@ pub struct RunRecord {
     /// The pool the run was started on; its runs go there instead of by memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
-    /// The sealed module log of the final attempt, if it kept one; held while the record is.
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "log")]
-    pub log: Option<RunInputRef>,
 }
 
 impl RunRecord {
@@ -239,8 +234,8 @@ impl RunRecord {
         self.attempts.get(usize::try_from(n.checked_sub(1)?).ok()?)
     }
 
-    /// The owner attempt `n`'s assignment names: the one recorded with it (the run's, for an
-    /// entry from before), else `current`.
+    /// The owner attempt `n`'s assignment names: the one recorded with it (the run's, when the
+    /// attempt records none), else `current`.
     #[must_use]
     pub fn owner_of(&self, n: u32, current: &str) -> String {
         match self.attempt(n) {
@@ -407,9 +402,6 @@ pub struct FinalEntry {
     pub signature: Option<String>,
     #[serde(default)]
     pub outputs: Vec<FileMark>,
-    /// The attempt's module log, stored as a sealed file; only the report's log, if it fetched it.
-    #[serde(default)]
-    pub log: Option<FileMark>,
     pub usage: ReportUsage,
     #[serde(default)]
     pub result: Outcome,
@@ -784,7 +776,6 @@ impl AppMachine {
             final_: None,
             job: job.map(str::to_owned),
             pool: None,
-            log: None,
         };
         self.put_run(record);
         if job.is_none() {
@@ -860,13 +851,6 @@ impl AppMachine {
             return Applied::conflict(index, STALE_BASE);
         }
         record.state = entry.outcome.state();
-        // A job run's log is the runner's or a step's writing, which app code never reads.
-        let log = self.kept_log(entry).filter(|_| record.job.is_none());
-        record.log = log.map(|log| RunInputRef {
-            id: log.id.clone(),
-            size: log.size,
-            sha256: hex::encode(&log.sha256.0),
-        });
         record.final_ = Some(Final {
             attempt: entry.attempt,
             outcome: entry.outcome,
@@ -885,7 +869,7 @@ impl AppMachine {
         self.put_run(record.clone());
         // A job's run ends with its job's rows, never among the app's finished runs.
         if record.job.is_none() {
-            self.finish_run(tx, &entry.run, entry.ts_ms);
+            self.finish_run(&entry.run);
         }
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
@@ -905,11 +889,6 @@ impl AppMachine {
                 let drop = format!("run-drop:{}", entry.run);
                 (self.state.component).queue_collect(drop, Some(unkept));
             }
-        }
-        if let (Some(log), Some(held)) = (log, &record.log) {
-            let blobs = &mut self.state.component.blobs;
-            blobs.add_log(tx, log, entry.ts_ms, taint);
-            self.pin_inputs(tx, std::slice::from_ref(held), 1, entry.ts_ms);
         }
         self.write_step_proof(&record, entry);
         self.end_job_run(tx, &record, entry);
@@ -952,7 +931,7 @@ impl AppMachine {
         inputs.iter().all(|i| {
             parse_hex32(&i.id)
                 .and_then(|id| blobs.get(&id))
-                .is_some_and(|r| !r.file.log && r.file.leaves())
+                .is_some_and(|r| r.file.leaves())
         })
     }
 
@@ -972,7 +951,7 @@ impl AppMachine {
     }
 
     /// Takes `run` out of the active set and keeps its record among the last finished ones.
-    fn finish_run(&mut self, tx: &mut StateTx<'_>, run: &str, ts_ms: u64) {
+    fn finish_run(&mut self, run: &str) {
         let head = &mut self.state.component.head;
         let _was = head.active_runs.remove(run);
         head.finished_runs.push_back(run.to_owned());
@@ -983,10 +962,7 @@ impl AppMachine {
             }
         }
         for old in dropped {
-            if let Some(record) = self.state.component.tables.runs().remove(&old) {
-                let logs: Vec<RunInputRef> = record.log.into_iter().collect();
-                self.pin_inputs(tx, &logs, -1, ts_ms);
-            }
+            let _gone = self.state.component.tables.runs().remove(&old);
         }
     }
 
@@ -1018,17 +994,6 @@ impl AppMachine {
             Some(reason) => self.check_job_final(record, entry, reason),
             None => Self::check_leader_final(record, entry),
         }
-    }
-
-    /// The entry's log if it can be a new file of the app, else none: a log never refuses a final.
-    /// Every replica judges it on the same state, so all keep it or all drop it.
-    fn kept_log<'a>(&self, entry: &'a FinalEntry) -> Option<&'a FileMark> {
-        let log = entry.log.as_ref()?;
-        let id = parse_hex32(&log.id).filter(|_| log.segment_hashes().is_some())?;
-        let fits = log.size <= MAX_RUN_LOG_BYTES as u64;
-        let taken = self.state.component.blobs.records.contains_key(&id)
-            || entry.outputs.iter().any(|o| o.id == log.id);
-        (fits && !taken).then_some(log)
     }
 
     /// The outputs fit what a run may write: how many, how large each, how large together.
@@ -1117,12 +1082,6 @@ impl AppMachine {
         if !same_outputs {
             return Err(OUTPUTS_MISMATCH);
         }
-        // The leader may leave a log it could not fetch out, never put one in.
-        if let Some(log) = &entry.log {
-            if !report.log.as_ref().is_some_and(|r| names(r, log)) {
-                return Err(LOG_MISMATCH);
-            }
-        }
         if report.usage != entry.usage {
             return Err(USAGE_MISMATCH);
         }
@@ -1137,7 +1096,7 @@ impl AppMachine {
         if entry.report.is_some() || entry.signature.is_some() {
             return Err(HAS_REPORT);
         }
-        if !entry.outputs.is_empty() || entry.log.is_some() {
+        if !entry.outputs.is_empty() {
             return Err(LEADER_OUTPUTS);
         }
         match entry.outcome {

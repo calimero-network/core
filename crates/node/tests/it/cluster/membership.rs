@@ -10,7 +10,7 @@ use super::*;
 async fn a_node_added_to_a_running_cluster_hosts_replicas() {
     let mut c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let _ = alice
         .apps()
         .call(
@@ -108,7 +108,7 @@ async fn a_node_added_to_a_running_cluster_hosts_replicas() {
 async fn a_replica_move_sent_to_a_node_without_the_app_is_made_by_a_replica() {
     let mut c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let _ = alice
         .apps()
         .call(
@@ -211,7 +211,7 @@ async fn a_node_is_removed_once_no_app_keeps_a_replica_on_it() {
     // index.
     let mut c = Cluster::start_dense(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let _ = alice
         .apps()
         .call(
@@ -341,7 +341,7 @@ async fn replica_moves_are_idempotent_and_one_at_a_time() {
     // index.
     let mut c = Cluster::start_dense(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let new = c.join().await;
     let _ = ops_at(&c, 0)
         .await
@@ -419,7 +419,7 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
     // Placement takes the least loaded node: the third app lands on node 3.
     let mut app = None;
     for i in 0..3 {
-        let (id, _) = deploy(&alice, &format!("kv{i}"), kv_wasm(), json!({})).await;
+        let id = deploy(&alice, &format!("kv{i}"), kv_wasm(), json!({})).await;
         if alice.apps().get(&id).await.map(wire).unwrap()["replicas"] == json!([3]) {
             app = Some(id);
             break;

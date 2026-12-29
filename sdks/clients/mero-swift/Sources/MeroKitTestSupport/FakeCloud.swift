@@ -121,7 +121,7 @@ public final class FakeCloud: @unchecked Sendable {
                     mine.map {
                         [
                             "orgId": .string($0.key), "name": .string($0.value.name),
-                            "role": .string($0.value.members[Self.me]!), "personal": false,
+                            "role": .string($0.value.members[Self.me]!),
                         ]
                     }),
             ])
@@ -320,7 +320,7 @@ extension FakeCloud {
             "appId": .string(id), "name": .string(name), "group": 1, "bundle": "b", "owner": .string(me),
             "org": org.map { .string($0) } ?? .null,
             "grants": [team.map { ["kind": "team", "team": .string($0)] } ?? ["kind": "org"]],
-            "confirmMethods": [], "replicas": [1], "createdAt": 1, "initArgs": [:], "metadata": .null,
+            "replicas": [1], "createdAt": 1, "initArgs": [:], "metadata": .null,
             "release": ["package": .string(package), "version": "1.0.0"], "package": .string(package),
         ]
     }

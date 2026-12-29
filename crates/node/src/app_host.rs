@@ -17,8 +17,8 @@
 //!   routes survive a reload); otherwise the path with leading segments
 //!   dropped (an entry built with a relative base on a deep link); else 404.
 //! - `GET /app/{app}/{path}` redirects to `/{version}/{path}` of the release
-//!   of this package that instance runs (`AppRecord::release`; for a record
-//!   from before, the newest release shipping its WASM; else 404), so a link
+//!   of this package that instance runs (`AppRecord::release`; for a raw
+//!   upload, the newest release shipping its WASM; else 404), so a link
 //!   handed to a customer opens the frontend matching their instance. Two
 //!   answers are served at the instance's URL instead: a file the release
 //!   marks for framing (`frontend.embed`) while the instance's owner named
@@ -799,7 +799,7 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
         {
             return served;
         }
-        Some(pinned(node, |s| instance_release(s, node, package, tail)).await)
+        Some(pinned(node, |s| instance_release(s, package, tail)).await)
     } else if let Some(tail) = rest.strip_prefix("d/") {
         // A deployment's host knows its own deployment only.
         let mine = own.is_none_or(|id| tail.split('/').next() == Some(id));
@@ -951,7 +951,7 @@ struct InstanceFraming {
 /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
 fn instance_framing(node: &Node, package: &str, app: &str) -> Option<InstanceFraming> {
     let (version, sites, org) = node.sys(|s| {
-        let a = s.apps.records.get(&node.canonical_app_id(app))?;
+        let a = s.apps.records.get(app)?;
         if a.embed_sites.is_empty() {
             return None;
         }
@@ -991,16 +991,15 @@ async fn serve_instance(
     let package = site.package.as_str();
     let (app, file) = tail.split_once('/').unwrap_or((tail, ""));
     if file == WELL_KNOWN.trim_start_matches('/') {
-        let id = node.canonical_app_id(app);
         let runs = node.sys(|s| {
             s.apps
                 .records
-                .get(&id)
+                .get(app)
                 .and_then(|a| instance_version(s, a, package))
         });
         runs?;
         let mut body = well_known(node, package, site.deployment.as_deref(), versions);
-        body["app"] = serde_json::json!(id);
+        body["app"] = serde_json::json!(app);
         if let Some(framing) = instance_framing(node, package, app) {
             body["embedSites"] = serde_json::json!(framing.sites);
         }
@@ -1046,12 +1045,12 @@ fn with_query(location: String, query: &str) -> String {
 
 /// `{app}/{tail}`: `/{version}/{tail}` of the release of `package` that
 /// instance runs (`AppRecord::release`): its frontend works with that
-/// release's backend only, so never simply the newest. A record from before
+/// release's backend only, so never simply the newest. A raw upload's record
 /// names none: then the newest release shipping the WASM it runs (releases
 /// may share one).
-fn instance_release(s: &SystemState, node: &Node, package: &str, rest: &str) -> Option<String> {
+fn instance_release(s: &SystemState, package: &str, rest: &str) -> Option<String> {
     let (app, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    let a = s.apps.records.get(&node.canonical_app_id(app))?;
+    let a = s.apps.records.get(app)?;
     let version = instance_version(s, a, package)?;
     Some(format!("/{version}/{tail}"))
 }

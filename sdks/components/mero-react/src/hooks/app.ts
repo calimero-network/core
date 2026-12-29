@@ -99,9 +99,8 @@ export function useApp(appId?: string | null) {
 }
 
 /**
- * Calls with loading and error state. Was `useExecute(contextId, executorId)`:
- * there is no executor any more (the caller is the signed-in account), and the
- * context is now an app id.
+ * Calls with loading and error state. There is no executor (the caller is the
+ * signed-in account), and the context is an app id.
  *
  * `execute` resolves the method's result, `call` the whole `CallResult`
  * (`index`, `events`), and both resolve `null` on failure unless

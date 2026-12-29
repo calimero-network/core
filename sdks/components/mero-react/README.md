@@ -132,7 +132,6 @@ const {
 - The client refreshes by itself on a `401`. One refresh is shared by every request waiting on it, because reusing a refresh token revokes the session. When the node that issued the session is gone, the refresh goes to another node of the cluster (mero-js#318).
 - The provider saves every new session to `sessionStore`, so a reload resumes the session.
 - When a refresh is refused, hooks get `LoginRequired`, and the provider ends the session and sets `failure.kind = 'login'`.
-- `mero` is still on the value as a deprecated alias of `client`.
 
 ## Hooks
 
@@ -167,7 +166,7 @@ How `useSubscription` behaves:
 | Hook | Was (10.x) |
 | --- | --- |
 | `useApps({ package?, bundle? })` | `useContexts` |
-| `useCreateApp().create({ name, bundle, org?, grants?, confirmMethods?, initArgs? })` | `useCreateContext` |
+| `useCreateApp().create({ name, bundle, org?, grants?, initArgs? })` | `useCreateContext` |
 | `useDeleteApp().deleteApp(appId)` | `useDeleteContext` |
 | `useSetAppMetadata().setMetadata(appId, metadata)` | `useSetContextMetadata` |
 | `useUpgradeApp(appId?).upgrade({ version, … })` | `useUpgradeGroup`. It asks for the passkey. |
@@ -398,7 +397,7 @@ core 1.0 is a different node, and mero-js 28 is a different client, so 11.0 is a
 | 10.x | 11.0 |
 | --- | --- |
 | `MeroProvider mode={AppMode.X}` | `MeroProvider minReleaseVersion=… \| allowMock` (no modes, no permission scopes) |
-| `useMero().mero` | `useMero().client` (`mero` is kept as a deprecated alias) |
+| `useMero().mero` | `useMero().client` |
 | `useMero().contextId` / `contextIdentity` / `applicationId` | `useMero().appId` / `accountId` / none |
 | `useMero().isOnline` | none: the client retries and fails over by itself |
 | `connectToNode(url)` + redirect login | `connectToNode(url)` + `signIn()` / `signUp(name)` |

@@ -21,12 +21,11 @@ exchange    POST /sealed
   response  frames: u32 BE length ‖ AES-256-GCM(resp key, nonce = request_id ‖ index, aad = header, kind ‖ data)
 ```
 
-Both paths are served by nodes from core 1.0.0-rc.25 on. An older node
-answers the handshake with a refusal (`404`, say), which is reported as a
+A node that answers the handshake with a refusal (`404`, say) is reported as a
 `SealedTransportError`; no other path is tried.
 
 A session is renewed a minute before it lapses, first from inside itself (a sealed
-`/sealed/renew` request on the node's own renewal budget; a refusal, or an older node, falls
+`/sealed/renew` request on the node's own renewal budget; a refusal falls
 back to a handshake), reopened when the node forgot
 it (`unknown_session`), and the node is attested again when it restarted
 (`stale_transport_key`). A request the node answered `unknown_session` is sent

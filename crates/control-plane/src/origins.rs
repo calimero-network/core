@@ -90,17 +90,15 @@ pub struct PackageOrigin {
     pub added_by: AccountId,
     pub added_at: u64,
     /// Whether the cluster serves the package's frontend on this origin (a
-    /// custom domain). Left out when false, so a registration from before
-    /// reads and writes as it did.
+    /// custom domain). Left out when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub served: bool,
     /// The instance its sessions reach, alone; `None` for the package's own
     /// origin, whose sessions reach every instance of the package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<AppId>,
-    /// Random, from the entry that registered it (empty in one from before): a
-    /// session names it, so the origin removed and registered again ends it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// Random, from the entry that registered it: a session names it, so the
+    /// origin removed and registered again ends it.
     pub registration: String,
 }
 

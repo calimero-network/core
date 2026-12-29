@@ -6,7 +6,6 @@
 #   ../../../docs/public/openapi.json -> calimero_client_py/openapi/   (openapi-python-client)
 #                                     -> calimero_client_py/facade.py  (scripts/generate_facade.py)
 #                                     -> ../../../docs/src/content/docs/clients/mero-py/reference/methods.mdx
-#   abi-codegen/examples/schemas/example_abi.json -> abi-codegen/examples/generated_client/
 #   ../../../crates/client/tests/fixtures/stream-vectors.json -> tests/fixtures/
 #   ../../abi/kv.abi.json -> calimero_client_py/products/kv/client.py   (../../../scripts/app-codegen.sh)
 #
@@ -17,7 +16,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 venv=target/generate-venv
-tools=(openapi-python-client==0.26.2 black==26.10.1 ./abi-codegen)
+tools=(openapi-python-client==0.26.2 black==26.10.1)
 stamp="$venv/.tools"
 if [ ! -x "$venv/bin/python" ] || [ "$(cat "$stamp" 2>/dev/null)" != "${tools[*]}" ]; then
   rm -rf "$venv"
@@ -33,9 +32,3 @@ for name in stream-vectors; do
   cp "../../../crates/client/tests/fixtures/$name.json" "tests/fixtures/$name.json"
   echo "regenerated tests/fixtures/$name.json"
 done
-
-out=abi-codegen/examples/generated_client
-rm -rf "$out"
-"$venv/bin/calimero-abi-codegen" --input abi-codegen/examples/schemas/example_abi.json --output "$out" >/dev/null
-"$venv/bin/black" --quiet --config pyproject.toml "$out"
-echo "regenerated $out"

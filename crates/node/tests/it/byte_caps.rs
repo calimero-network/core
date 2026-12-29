@@ -150,22 +150,6 @@ async fn a_connection_cap_out_of_its_range_is_refused_naming_it() {
     }
 }
 
-/// An earlier release would drop the cap, and refuse the entry it is signed in.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_connection_cap_waits_until_every_node_runs_this_release() {
-    let c = Cluster::start_with(3, |cfg| {
-        cfg.release = if cfg.node_id == 3 { "0.9.0" } else { "1.0.0" }.into();
-    })
-    .await;
-    let ops = c.client(0);
-    ops.use_api_key("ops-secret").await;
-    for (field, default) in &DEFAULTS[7..] {
-        let e = set(&ops, json!({ *field: 2_048 })).await.unwrap_err();
-        assert_eq!(e.code(), Some("UPGRADE_PENDING"), "{field}: {e}");
-        set(&ops, json!({ *field: default })).await.unwrap();
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_key_that_names_no_cap_is_refused_and_only_the_operator_may_set_one() {
     let c = Cluster::start(3).await;

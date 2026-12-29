@@ -201,10 +201,9 @@ public final class MeroAppSession: ObservableObject {
     /// - Parameters:
     ///   - packageName: the app's package (`com.example.board`).
     ///   - config: the cluster; its `packageName` is replaced by `packageName`.
-    ///   - walletURL: ignored on 1.0 (there is no wallet); kept so apps that pass it build.
     public convenience init(
         packageName: String, callback: CloudCallback, config: MeroProviderConfig = MeroProviderConfig(),
-        walletURL: URL? = nil, keychainService: String = "network.calimero.merokit",
+        keychainService: String = "network.calimero.merokit",
         options: MeroAppSessionOptions = MeroAppSessionOptions()
     ) {
         var config = config
@@ -223,8 +222,6 @@ public final class MeroAppSession: ObservableObject {
     /// The app's package: what a new org is founded for and an app instance
     /// created from (1.0's word for the application).
     public var applicationId: String? { client.config.packageName }
-    /// True once signed in: a node serves every account on 1.0.
-    public var hasRelay: Bool { backend?.hasRelay ?? false }
     /// Whether ``MeroInstanceBackend/events(instanceId:)`` streams.
     public var canSubscribe: Bool { backend?.canSubscribe ?? false }
     /// The contract in any app instance: ``SignedOutInstanceContract`` while signed out.
@@ -264,9 +261,8 @@ public final class MeroAppSession: ObservableObject {
         rebuild()
     }
 
-    /// Sign out. `forgetDevice` is ignored on 1.0 (the passkey stays on the
-    /// device either way); kept so apps that pass it build.
-    public func signOut(forgetDevice: Bool = false) async {
+    /// Sign out. The passkey stays on the device.
+    public func signOut() async {
         await client.logout()
         rebuild()
     }

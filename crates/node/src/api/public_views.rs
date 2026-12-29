@@ -121,7 +121,7 @@ async fn replica_says_open(node: &Node, limits: &ExportLimits, app: &AppRecord) 
 /// Whether `app` declares `bytes.egress` and its release marks `method` a public view: a
 /// refusal before this says only `404`, so nothing tells an installed app from a missing one.
 async fn marked_view(node: &Node, app_id: &str, method: &str) -> Result<AppRecord, ApiError> {
-    let app = node.app(&node.canonical_app_id(app_id)).await?;
+    let app = node.app(app_id).await?;
     crate::types::require_app_component(&app)?;
     if !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(not_found());

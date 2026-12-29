@@ -41,8 +41,8 @@ data class ReportAppLatestBlockedNodesInner (
     @SerialName(value = "node")
     val node: kotlin.Long,
 
-    @Contextual @SerialName(value = "runtime")
-    val runtime: kotlinx.serialization.json.JsonElement?
+    @SerialName(value = "runtime")
+    val runtime: kotlin.String?
 
 ) {
 

@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `details` of a `400 VERSION_REQUIRED` for a package named with no version and no release of it the caller may use (other `VERSION_REQUIRED` answers carry none): `notVisible`, one is installed that a session the package's frontend opened may use (a release recorded before releases were public or private), so open it from there or install it yourself; `notInstalled`, none is, or only a private release the caller may not see, which answers the same so nothing of it shows.
+ * `details` of a `400 VERSION_REQUIRED` for a package named with no version and no release of it the caller may use (other `VERSION_REQUIRED` answers carry none): `notInstalled`, none is, or only a private release the caller may not see, which answers the same so nothing of it shows.
  *
  * @param reason 
  */
@@ -45,12 +45,11 @@ data class VersionRequired (
     /**
      * 
      *
-     * Values: NOT_INSTALLED,NOT_VISIBLE
+     * Values: NOT_INSTALLED
      */
     @Serializable
     enum class Reason(val value: kotlin.String) {
-        @SerialName(value = "notInstalled") NOT_INSTALLED("notInstalled"),
-        @SerialName(value = "notVisible") NOT_VISIBLE("notVisible");
+        @SerialName(value = "notInstalled") NOT_INSTALLED("notInstalled");
     }
 
 }

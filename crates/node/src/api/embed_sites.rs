@@ -72,7 +72,6 @@ async fn embed_sites_get(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<EmbedSites>> {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     let app = managed(&node, &actor, &app_id).await?;
@@ -89,7 +88,6 @@ async fn embed_sites_set(
     Path(app_id): Path<String>,
     Json(body): Json<EmbedSitesBody>,
 ) -> ApiResult<Json<EmbedSites>> {
-    let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     let app = managed(&node, &actor, &app_id).await?;

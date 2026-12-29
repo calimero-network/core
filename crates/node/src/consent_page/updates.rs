@@ -473,7 +473,7 @@ pub(super) async fn install_request(
         None => {
             let version = node
                 .sys(|s| {
-                    s.releases_used(&package, account, frontend)
+                    s.releases_used(&package, account)
                         .filter(|v| subject.version.as_ref().is_none_or(|w| &v.version == w))
                         .max_by(|a, b| crate::system::compare_versions(&a.version, &b.version))
                         .map(|v| v.version.clone())
@@ -513,7 +513,7 @@ pub(super) async fn install_request(
         subject.org = filled;
     }
     let private_to = node.sys(|s| {
-        (target.visibility_shown() == Some(crate::system::Visibility::Private)).then(|| {
+        (target.visibility_shown() == crate::system::Visibility::Private).then(|| {
             let mut names: Vec<String> = s
                 .release_orgs_of(&target, account)
                 .map(|o| o.name.clone())
@@ -704,7 +704,6 @@ pub(super) async fn install_request(
                 org: subject.org,
                 new_org: subject.new_org.map(|o| o.name),
                 init_args: subject.init_args,
-                from_frontend: frontend,
             },
             mpk: target.mpk,
         },
@@ -723,14 +722,14 @@ async fn org_choices(
     target: &PackageVersion,
 ) -> Result<(Option<String>, Option<Vec<Value>>), ApiError> {
     if named
-        || crate::api::apps::instance_org_of(node, Some(release)).await?
+        || crate::api::apps::instance_org_of(node, Some(release))
             == calimero_bundle::InstanceOrg::Standalone
     {
         return Ok((None, None));
     }
     let (mut orgs, private): (Vec<(String, String)>, bool) = node.sys(|s| {
         let named = |o: &crate::types::Org| (o.name.clone(), o.org_id.clone());
-        let private: Vec<_> = if target.visibility_shown() == Some(Visibility::Private) {
+        let private: Vec<_> = if target.visibility_shown() == Visibility::Private {
             s.release_orgs_of(target, account).map(named).collect()
         } else {
             Vec::new()
@@ -790,7 +789,7 @@ pub(super) async fn policy_request(
 ) -> Result<(Action, Value), ApiError> {
     let (org, app) = match (&subject.app, subject.org) {
         (Some(a), _) => {
-            let app = node.app(&node.canonical_app_id(a)).await?;
+            let app = node.app(a).await?;
             p.within(node, &app)?;
             (app.org.clone(), Some(app))
         }
@@ -973,7 +972,7 @@ pub(super) async fn hub_model(node: &Node, account: &str, only: Option<&str>) ->
                 break;
             }
             read += 1;
-            let view = crate::api::update_view(node, app, Some(account), None).await;
+            let view = crate::api::update_view(node, app, Some(account)).await;
             let available = &view["available"];
             let pending: Vec<Value> = view["pendingApprovals"]
                 .as_array()

@@ -135,7 +135,6 @@ final class InMemoryAppBackendGapsTests: XCTestCase {
 private struct MinimalBackend: MeroInstanceBackend {
     let account = ""
     var contract: any InstanceContract { SignedOutInstanceContract() }
-    let hasRelay = false
     let canSubscribe = false
     func listOrganizations() async throws -> [Organization] { [] }
     func listTeams(orgId: String) async throws -> [Team] { [] }
@@ -143,7 +142,7 @@ private struct MinimalBackend: MeroInstanceBackend {
     func isMember(instanceId: String) async throws -> Bool { false }
     func joinInstance(instanceId: String) async throws {}
     func foundOrganization(name: String) async throws -> AppFoundedOrganization {
-        AppFoundedOrganization(orgId: "", haEnabled: false)
+        AppFoundedOrganization(orgId: "")
     }
     func createTeam(orgId: String, name: String, isPublic: Bool) async throws -> String { "" }
     func createInstance(
@@ -155,7 +154,7 @@ private struct MinimalBackend: MeroInstanceBackend {
         InMemoryAppBackend.invitation(orgId: orgId)
     }
     func joinOrganization(orgId: String, invitation: OrgInvitation) async throws -> AppJoinedOrganization {
-        AppJoinedOrganization(orgId: orgId, published: false, nodeURL: "")
+        AppJoinedOrganization(orgId: orgId, nodeURL: "")
     }
     func events(instanceId: String) -> AsyncThrowingStream<AppInstanceEvent, Error> {
         AsyncThrowingStream { $0.finish() }

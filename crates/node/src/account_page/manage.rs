@@ -311,7 +311,6 @@ fn model(node: &Node, account: &str, expires_at: u64) -> Value {
                     "orgId": o.org_id,
                     "name": o.name,
                     "role": role,
-                    "personal": o.personal,
                 }))
             })
             .collect();

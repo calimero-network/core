@@ -1221,7 +1221,7 @@ impl AppMachine {
         false
     }
 
-    /// The refs of a submit's yaml and inputs: each a file the app holds, not a log, that may
+    /// The refs of a submit's yaml and inputs: each a file the app holds that may
     /// leave and goes with no run's scope; each input named once and at most `MAX_JOB_INPUTS`.
     /// None drops the submit.
     fn submitted_files(&self, s: &Submission) -> Option<(RunInputRef, Vec<RunInputRef>)> {
@@ -1370,7 +1370,7 @@ pub fn pin_for(
     let signer = own.map_or("", |(p, _)| p.signer_id.as_str());
     let private_for = own
         .map(|(_, v)| v)
-        .filter(|v| v.visibility == Some(Visibility::Private))
+        .filter(|v| v.visibility == Visibility::Private)
         .map(|v| &v.orgs);
     let same = own.is_some_and(|(p, v)| p.name == package && v.version == version);
     let mut pin = JobPin {

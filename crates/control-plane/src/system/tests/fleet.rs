@@ -159,7 +159,7 @@ fn governance_is_fixed_at_genesis() {
     assert!(m.run_authorized(genesis(all(Authority::Operator))).is_err());
     assert_eq!(m.state.governance(), all(Authority::Owner));
 
-    // State from before governance reads as owner-decided throughout.
+    // A state with no governance reads as owner-decided throughout.
     assert_eq!(SystemState::default().governance(), all(Authority::Owner));
 }
 

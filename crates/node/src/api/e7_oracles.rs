@@ -246,7 +246,7 @@ fn ops_answers_answer_as_before() {
         "rollback": null,
         "outbound": { "enabled": false, "anyHost": false, "hosts": 0 },
     }));
-    // A node of an earlier release sends no `outbound`.
+    // A status with no `outbound`.
     writes_as_before::<super::ops::OpsStatus>(&json!({
         "node": 1,
         "system": status(),
@@ -305,7 +305,6 @@ fn ops_answers_answer_as_before() {
 #[test]
 fn report_and_restore_answers_answer_as_before() {
     for scope in [
-        json!({ "kind": "org", "org": "o", "personal": true }),
         json!({ "kind": "org", "org": "o" }),
         json!({ "kind": "account" }),
     ] {

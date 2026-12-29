@@ -127,7 +127,7 @@ pub fn account_payer(account: &str) -> String {
 /// `deployment` is the [`Deployment`] the app names, if it still exists.
 ///
 /// The daily fuel cap (`Quotas::max_fuel_per_developer_per_day`) always follows the developer;
-/// the per-payer quotas do from `Feature::DeploymentQuotaPayer` (`SystemState::quota_payer`).
+/// the per-payer quotas do (`SystemState::quota_payer`).
 ///
 /// [`Deployment`]: crate::system::Deployment
 #[must_use]
@@ -229,7 +229,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Usage {
     /// `app`'s counters under `billed`. A payer or developer change (a
-    /// transferred personal app) starts a new series from zero, so the new one
+    /// transferred app) starts a new series from zero, so the new one
     /// is billed only for what follows.
     fn entry<'a>(
         apps: &'a mut HashMap<String, AppUsage>,

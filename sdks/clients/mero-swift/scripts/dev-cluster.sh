@@ -181,7 +181,7 @@ cmd_install() {
     local ctl=("${MEROCTL_BIN:-meroctl}" --home "$NATIVE_DIR/meroctl")
     "${ctl[@]}" node add dev-cluster "http://127.0.0.1:${PORTS[0]}/" --allow-mock >/dev/null 2>&1 || true
     "${ctl[@]}" --node dev-cluster login --dev-passkey "$NATIVE_DIR/dev-passkey.json" --name developer >/dev/null
-    "${ctl[@]}" --node dev-cluster app install --path "$file"
+    "${ctl[@]}" --node dev-cluster package install --path "$file"
   else
     local base
     base=$(basename "$file")
@@ -189,7 +189,7 @@ cmd_install() {
     docker cp "$file" "$NAME:/data/bundles/$base" >/dev/null
     docker exec "$NAME" meroctl node add dev-cluster http://127.0.0.1:2501/ --allow-mock >/dev/null 2>&1 || true
     docker exec "$NAME" meroctl --node dev-cluster login --dev-passkey /data/dev-passkey.json --name developer >/dev/null
-    docker exec "$NAME" meroctl --node dev-cluster app install --path "/data/bundles/$base"
+    docker exec "$NAME" meroctl --node dev-cluster package install --path "/data/bundles/$base"
   fi
 }
 

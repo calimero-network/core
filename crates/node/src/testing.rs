@@ -338,29 +338,6 @@ pub fn fail_egress_log(data_dir: &std::path::Path, writes: u32) {
     EGRESS_LOG_FAILS.set(data_dir, writes);
 }
 
-/// Per node: the shape its `internal/call` answers take, `0` this release's, `1` the previous
-/// release's (`opened` only when the run opened a file), `2` that with `opened` always present.
-pub(crate) static ANSWER_SHAPE: PerNode<u8> = PerNode::new();
-
-/// Make the node whose data directory is `data_dir` answer a peer's `internal/call` as a leader
-/// of the previous release does (`shape` 1, or 2 for an `opened` that is always present).
-pub fn previous_release_answers(data_dir: &std::path::Path, shape: u8) {
-    ANSWER_SHAPE.set(data_dir, shape);
-}
-
-pub(crate) fn answer_shaped(data_dir: &std::path::Path, answer: &mut serde_json::Value) {
-    let shape = ANSWER_SHAPE.get(data_dir).unwrap_or(0);
-    let Some(map) = answer.as_object_mut().filter(|_| shape > 0) else {
-        return;
-    };
-    for key in ["openedFrom", "rowLogged", "egressJudged"] {
-        let _gone = map.remove(key);
-    }
-    if shape == 2 {
-        let _kept = map.entry("opened").or_insert_with(|| serde_json::json!([]));
-    }
-}
-
 /// Per node: whether call answers wait before their post-commit egress check, and how many wait.
 pub(crate) static CALL_ANSWERS: PerNode<(bool, u32)> = PerNode::new();
 
@@ -511,19 +488,6 @@ fn toggle(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path, on:
 
 fn is_on(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path) -> bool {
     list.lock().is_ok_and(|l| l.iter().any(|d| d == data_dir))
-}
-
-/// Data directories whose node answers from an empty copy of an app as an earlier release does.
-static EARLIER_EMPTY_COPIES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
-
-/// Make the node whose data directory is `data_dir` answer what a peer passes on to its empty
-/// copy of an app as an earlier release does: as an app of the removed engine.
-pub fn earlier_empty_copies(data_dir: &std::path::Path, on: bool) {
-    toggle(&EARLIER_EMPTY_COPIES, data_dir, on);
-}
-
-pub(crate) fn empty_copies_answer_as_earlier(data_dir: &std::path::Path) -> bool {
-    is_on(&EARLIER_EMPTY_COPIES, data_dir)
 }
 
 /// Data directories whose node keeps the app groups it is no longer meant to hold.

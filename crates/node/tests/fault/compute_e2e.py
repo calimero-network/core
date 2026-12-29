@@ -39,7 +39,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rv2 import BIN, MEROD, ORIGIN, ROOT, Client, Cluster, HttpError, PackageRegistry, http, items  # noqa: E402
+from rv2 import BIN, MEROD, ORIGIN, ROOT, Client, Cluster, HttpError, PackageRegistry, http  # noqa: E402
 
 BASE_PORT = 7660  # replicas 1-3, job nodes 4 and 5 (+ WORKFLOW_PORT_OFFSET); kv-soak holds 7650
 PACKAGE = "com.calimero.compute-fixture"
@@ -412,7 +412,7 @@ def killed_mid_run(cl, member, app):
     deadline = time.time() + WAIT
     while time.time() < deadline:
         runs = http("GET", cl.url(1) + f"apps/{app}/runs?limit=100", headers=member.h)
-        runs = items(runs, "runs")
+        runs = runs["items"]
         for r in runs:
             if r["method"] == "redact" and r["state"] == "running" and r["attempts"]:
                 time.sleep(KILL_AFTER)
@@ -443,7 +443,7 @@ def redact_job(cl):
                     str(compute_wasm), "--package", REDACT_PACKAGE, "--app-version", VERSION, "--out", str(mpk)],
                    cwd=ROOT, check=True)
     package, version = cl.registry.publish(mpk)
-    cl.cli(1, "app", "install", f"{package}@{version}")
+    cl.cli(1, "package", "install", f"{package}@{version}")
     org = cl.cli(1, "org", "create", "Redact")["orgId"]
     app = cl.cli(1, "instance", "create", "--name", "redact", "--package", package, "--version", version,
                  "--org", org)["appId"]
@@ -537,7 +537,7 @@ def main():
         cl.cli(1, "login", "--dev-passkey", str(wd / "dev-passkey.json"), "--name", "owner", "--origin", ORIGIN)
         org = cl.cli(1, "org", "create", "Acme")["orgId"]
         package, version = registry.publish(mpk)
-        cl.cli(1, "app", "install", f"{package}@{version}")
+        cl.cli(1, "package", "install", f"{package}@{version}")
         app = cl.cli(1, "instance", "create", "--name", "compute", "--package", package, "--version", version,
                      "--org", org)["appId"]
         key = cl.cli(1, "account", "api-key", "create", "--label", "compute-e2e",

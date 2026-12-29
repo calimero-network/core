@@ -81,8 +81,7 @@ The short list. Each item links to the page that explains it.
 ## Build and ship
 
 - An SDK 0.12 app (a WASM core module, `wasm32-unknown-unknown`) is refused at
-  upload and install (`400 UNSUPPORTED_BUNDLE`); one left over from before
-  answers `410 UNSUPPORTED_ENGINE`. Rebuild on `calimero-sdk` for
+  upload and install (`400 UNSUPPORTED_BUNDLE`). Rebuild on `calimero-sdk` for
   `wasm32-wasip2` with `meroctl app build`.
 - Sign every release of a package with the same key: another key is another
   package, not an upgrade ([Packaging & signing](/build/packaging-signing/)).

@@ -25,7 +25,7 @@ pub struct SignUps {
     /// Cluster sign-up invites (`CreateSignUpInvite`), by the token's Ed25519
     /// public key ([`crate::proof::invite_key`]): what lets someone create an
     /// account where sign-up is `invite` or `closed`. Stored as the state's `sign_up_invites`
-    /// field was, and left out when empty, so state from before reads and writes as it did.
+    /// field was, and left out when empty, so the default adds nothing to the encoding.
     #[serde(
         rename = "signUpInvites",
         default,

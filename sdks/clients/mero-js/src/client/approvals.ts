@@ -57,10 +57,10 @@ export interface ReportedBundle {
 /** Who made an upgrade, by kind. */
 export type ActorKind = 'owner' | 'member' | 'operator';
 
-/** A replica's node whose runtime is older than a release needs, and what it runs: the version, or `{ before }` for a node on a release from before nodes named their runtime. */
+/** A replica's node whose runtime is older than a release needs, and the version it runs (`null`: not reported). */
 export interface RuntimeShortNode {
   node: number;
-  runtime: string | { before: string } | null;
+  runtime: string | null;
 }
 
 /**

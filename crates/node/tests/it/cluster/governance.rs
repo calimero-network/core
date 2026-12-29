@@ -15,7 +15,7 @@ async fn the_nodes_own_commands_cannot_be_called_as_methods() {
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let (bob, _bpk) = signed_up(&c, 1, "bob").await;
     let kv = kv_wasm();
-    let (public, _) = deploy(
+    let public = deploy(
         &alice,
         "public",
         kv.clone(),
@@ -73,7 +73,7 @@ async fn the_nodes_own_commands_cannot_be_called_as_methods() {
 async fn a_write_too_large_for_the_log_is_refused_at_once_on_every_node() {
     let c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (app, _) = deploy(
+    let app = deploy(
         &alice,
         "kv",
         kv_wasm(),
@@ -288,7 +288,7 @@ async fn the_deployment_decides_who_upgrades_and_users_can_prove_it(
     let c = Cluster::start_with(3, move |cfg| cfg.governance = configured.clone()).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let kv = kv_wasm();
-    let (app, _ctx) = deploy(&alice, "kv", kv.clone(), json!({})).await;
+    let app = deploy(&alice, "kv", kv.clone(), json!({})).await;
     let next = alice
         .packages()
         .bundle_put(variant(&kv, "next"))

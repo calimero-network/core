@@ -35,7 +35,7 @@ fn a_row_keeps_a_cap_only_when_it_is_not_the_default() {
     assert!(row.get("maxClientConnectionsPerNode").is_none());
     assert!(row.get("maxReservedConnectionsPerNode").is_none());
     let old: Quotas = serde_json::from_value(row).unwrap();
-    assert!(old.connection_caps_are_default());
+    assert_eq!(old, Quotas::default());
 
     for (clients, reserved) in [(100, 8_192), (8_192, 2_048)] {
         let q = Quotas {
@@ -43,7 +43,6 @@ fn a_row_keeps_a_cap_only_when_it_is_not_the_default() {
             max_reserved_connections_per_node: reserved,
             ..Quotas::default()
         };
-        assert!(!q.connection_caps_are_default());
         let back: Quotas = serde_json::from_value(serde_json::to_value(&q).unwrap()).unwrap();
         assert_eq!(back, q);
     }

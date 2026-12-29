@@ -68,12 +68,11 @@ def sync_detailed(
 ) -> Response[Union[AccountView, Error]]:
     """The caller's account
 
-     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none;
-    `personal` is always false, kept for older clients), recovery state, and how the caller came
-    (`via`). A session opened on an instance's own site reads the account's id and name and that
-    instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's
-    mirror of each organization on every node, one that holds a copy included, so it can trail a
-    membership change by the mirror's lag.
+     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none),
+    recovery state, and how the caller came (`via`). A session opened on an instance's own site reads
+    the account's id and name and that instance's organization alone: `passkeys` empty, no recovery
+    state. The listing is read from root's mirror of each organization on every node, one that holds a
+    copy included, so it can trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -100,12 +99,11 @@ def sync(
 ) -> Optional[Union[AccountView, Error]]:
     """The caller's account
 
-     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none;
-    `personal` is always false, kept for older clients), recovery state, and how the caller came
-    (`via`). A session opened on an instance's own site reads the account's id and name and that
-    instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's
-    mirror of each organization on every node, one that holds a copy included, so it can trail a
-    membership change by the mirror's lag.
+     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none),
+    recovery state, and how the caller came (`via`). A session opened on an instance's own site reads
+    the account's id and name and that instance's organization alone: `passkeys` empty, no recovery
+    state. The listing is read from root's mirror of each organization on every node, one that holds a
+    copy included, so it can trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -128,12 +126,11 @@ async def asyncio_detailed(
 ) -> Response[Union[AccountView, Error]]:
     """The caller's account
 
-     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none;
-    `personal` is always false, kept for older clients), recovery state, and how the caller came
-    (`via`). A session opened on an instance's own site reads the account's id and name and that
-    instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's
-    mirror of each organization on every node, one that holds a copy included, so it can trail a
-    membership change by the mirror's lag.
+     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none),
+    recovery state, and how the caller came (`via`). A session opened on an instance's own site reads
+    the account's id and name and that instance's organization alone: `passkeys` empty, no recovery
+    state. The listing is read from root's mirror of each organization on every node, one that holds a
+    copy included, so it can trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 
@@ -158,12 +155,11 @@ async def asyncio(
 ) -> Optional[Union[AccountView, Error]]:
     """The caller's account
 
-     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none;
-    `personal` is always false, kept for older clients), recovery state, and how the caller came
-    (`via`). A session opened on an instance's own site reads the account's id and name and that
-    instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's
-    mirror of each organization on every node, one that holds a copy included, so it can trail a
-    membership change by the mirror's lag.
+     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none),
+    recovery state, and how the caller came (`via`). A session opened on an instance's own site reads
+    the account's id and name and that instance's organization alone: `passkeys` empty, no recovery
+    state. The listing is read from root's mirror of each organization on every node, one that holds a
+    copy included, so it can trail a membership change by the mirror's lag.
 
     **Who:** signed in (a session or an API key).
 

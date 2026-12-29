@@ -4,10 +4,10 @@ import XCTest
 
 @testable import MeroKit
 
-/// What core 1.0.0-rc.30 answers that mero-swift now reads as mero-js does:
-/// the rollout and passkey refusals, event ids, presence states, and the
-/// account recovery ceremony.
-final class CoreRc30ParityTests: XCTestCase {
+/// What core answers that mero-swift reads as mero-js does: the rollout and
+/// passkey refusals, event ids, presence states, and the account recovery
+/// ceremony.
+final class RolloutEventsRecoveryTests: XCTestCase {
     override func tearDown() {
         MockURLProtocol.reset()
         super.tearDown()

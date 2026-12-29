@@ -42,8 +42,8 @@ import kotlinx.serialization.Contextual
  * @param outbound 
  * @param installedBy 
  * @param installedAt 
- * @param orgs 
  * @param visibility 
+ * @param orgs 
  */
 @Serializable
 
@@ -80,11 +80,11 @@ data class PackageRelease (
     @SerialName(value = "installedAt")
     val installedAt: kotlin.Long,
 
-    @SerialName(value = "orgs")
-    val orgs: kotlin.collections.List<PackageReleaseOrgsInner>,
-
     @SerialName(value = "visibility")
-    val visibility: PackageRelease.Visibility? = null
+    val visibility: PackageRelease.Visibility,
+
+    @SerialName(value = "orgs")
+    val orgs: kotlin.collections.List<PackageReleaseOrgsInner>
 
 ) {
 

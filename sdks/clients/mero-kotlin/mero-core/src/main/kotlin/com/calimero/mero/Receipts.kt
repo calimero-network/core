@@ -37,7 +37,6 @@ private fun refuse(message: String): Nothing = throw ReceiptVerificationExceptio
 
 private const val JOB_RECEIPT_DOMAIN = "calimero.job.receipt.v1\u0000"
 private const val JOB_REPORT_DOMAIN = "calimero.compute.report.v1\u0000"
-private const val JOB_REPORT_LOG_DOMAIN = "calimero.compute.report.log.v1\u0000"
 private const val JOB_ASSIGNMENT_DOMAIN = "calimero.compute.assignment.digest.v1\u0000"
 private const val JOB_KEY_DOMAIN = "calimero.tee-attest.job-key.v2"
 private const val RECEIPT_KEY_DOMAIN = "calimero.tee-attest.receipt-key.v3"
@@ -88,12 +87,11 @@ data class JobAssignment(
     val inputs: List<FileRef>,
 )
 
-/** The rest of what a job's report signs: the result's hash, the failure text, each output's segment hashes, the module log, and what its assignment digest hashes. */
+/** The rest of what a job's report signs: the result's hash, the failure text, each output's segment hashes, and what its assignment digest hashes. */
 data class JobEvidence(
     val resultSha256: String,
     val message: String? = null,
     val segments: List<List<String>>,
-    val log: JobOutput? = null,
     val assignment: JobAssignment? = null,
     /** What the run was started as: `<method>`, or `<package>@<version>:<method>` (a job receipt's runs only). */
     val reference: String = "",
@@ -268,7 +266,6 @@ private fun struct(
     }
 
 private val fileRef = struct(mapOf("id" to str, "size" to u64, "sha256" to str))
-private val jobOutput = struct(mapOf("id" to str, "size" to u64, "sha256" to str, "segments" to list(str)))
 private val jobAssignment =
     struct(
         mapOf(
@@ -287,7 +284,7 @@ private val jobAssignment =
 private val jobEvidence =
     struct(
         mapOf("resultSha256" to str, "segments" to list(list(str))),
-        mapOf("log" to jobOutput, "assignment" to jobAssignment),
+        mapOf("assignment" to jobAssignment),
         mapOf("message" to str, "reference" to str),
     )
 private val attestationDoc =
@@ -354,8 +351,6 @@ private fun JsonElement.strings(): List<String> = (this as JsonArray).map { (it 
 
 private fun fileRefOf(o: JsonObject) = FileRef(o.text("id"), o.getValue("size").integer()!!, o.text("sha256"))
 
-private fun jobOutputOf(o: JsonObject) = JobOutput(o.text("id"), o.getValue("size").integer()!!, o.text("sha256"), o.getValue("segments").strings())
-
 private fun jobAssignmentOf(o: JsonObject) =
     JobAssignment(
         method = o.text("method"),
@@ -391,7 +386,6 @@ private fun stepRunOf(o: JsonObject): StepRunProof {
                     resultSha256 = j.text("resultSha256"),
                     message = j.textOrNull("message"),
                     segments = (j.getValue("segments") as JsonArray).map { it.strings() },
-                    log = (j["log"] as? JsonObject)?.let(::jobOutputOf),
                     assignment = (j["assignment"] as? JsonObject)?.let(::jobAssignmentOf),
                     reference = j.textOrNull("reference").orEmpty(),
                 )
@@ -766,7 +760,6 @@ data class ReportFields(
     val outputs: List<JobOutput>,
     /** CPU micros, GiB micros, fuel, as decimal strings. */
     val usage: List<String>,
-    val log: JobOutput? = null,
 )
 
 @Suppress("SpreadOperator")
@@ -775,8 +768,8 @@ private fun outputBytes(o: JobOutput): ByteArray =
 
 /**
  * The bytes a job node signs for one report (core's `report_message`): the domain, the assignment
- * digest, the length-prefixed app, run, reason and message, the result's hash, the outputs, the
- * usage, then the log after its own domain; integers big-endian, hashes as their 32 bytes.
+ * digest, the length-prefixed app, run, reason and message, the result's hash, the outputs, then
+ * the usage; integers big-endian, hashes as their 32 bytes.
  */
 @Suppress("SpreadOperator")
 fun reportMessage(f: ReportFields): ByteArray {
@@ -794,7 +787,6 @@ fun reportMessage(f: ReportFields): ByteArray {
         u32be(f.outputs.size.toLong()),
         *f.outputs.map(::outputBytes).toTypedArray(),
         *f.usage.map { u64be(decimal(it)) }.toTypedArray(),
-        *(f.log?.let { arrayOf(utf8(JOB_REPORT_LOG_DOMAIN), outputBytes(it)) } ?: emptyArray()),
     )
 }
 
@@ -1000,7 +992,6 @@ private fun checkReport(
                     resultSha256 = job.resultSha256,
                     outputs = outputs,
                     usage = listOf(p.usage.cpuMicros, p.usage.gibMicros, p.usage.fuel),
-                    log = job.log,
                 ),
             )
         } catch (e: ReceiptVerificationException) {

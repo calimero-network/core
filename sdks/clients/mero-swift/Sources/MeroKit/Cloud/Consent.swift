@@ -226,7 +226,7 @@ extension CalimeroClient {
         do {
             started = try MeroJSON.decode(ConsentStarted.self, from: CanonicalJSON.data(answer))
         } catch {
-            throw AccountError.protocolViolation("a consent request answers requestId, url and expiresAt")
+            throw AccountError.protocolViolation("a consent request answers requestId, url, code and expiresAt")
         }
         try Self.checkConsentCode(started)
         return started

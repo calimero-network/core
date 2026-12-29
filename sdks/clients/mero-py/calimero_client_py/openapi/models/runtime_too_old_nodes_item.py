@@ -6,15 +6,6 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from typing import cast
-from typing import cast, Union
-
-if TYPE_CHECKING:
-    from ..models.runtime_too_old_nodes_item_runtime_type_1 import (
-        RuntimeTooOldNodesItemRuntimeType1,
-    )
-
-
 T = TypeVar("T", bound="RuntimeTooOldNodesItem")
 
 
@@ -23,25 +14,17 @@ class RuntimeTooOldNodesItem:
     """
     Attributes:
         node (int):
-        runtime (Union['RuntimeTooOldNodesItemRuntimeType1', str]):
+        runtime (str):
     """
 
     node: int
-    runtime: Union["RuntimeTooOldNodesItemRuntimeType1", str]
+    runtime: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.runtime_too_old_nodes_item_runtime_type_1 import (
-            RuntimeTooOldNodesItemRuntimeType1,
-        )
-
         node = self.node
 
-        runtime: Union[dict[str, Any], str]
-        if isinstance(self.runtime, RuntimeTooOldNodesItemRuntimeType1):
-            runtime = self.runtime.to_dict()
-        else:
-            runtime = self.runtime
+        runtime = self.runtime
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -56,27 +39,10 @@ class RuntimeTooOldNodesItem:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.runtime_too_old_nodes_item_runtime_type_1 import (
-            RuntimeTooOldNodesItemRuntimeType1,
-        )
-
         d = dict(src_dict)
         node = d.pop("node")
 
-        def _parse_runtime(
-            data: object,
-        ) -> Union["RuntimeTooOldNodesItemRuntimeType1", str]:
-            try:
-                if not isinstance(data, dict):
-                    raise TypeError()
-                runtime_type_1 = RuntimeTooOldNodesItemRuntimeType1.from_dict(data)
-
-                return runtime_type_1
-            except:  # noqa: E722
-                pass
-            return cast(Union["RuntimeTooOldNodesItemRuntimeType1", str], data)
-
-        runtime = _parse_runtime(d.pop("runtime"))
+        runtime = d.pop("runtime")
 
         runtime_too_old_nodes_item = cls(
             node=node,

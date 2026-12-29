@@ -16,8 +16,8 @@ import java.util.zip.Inflater
  * The format is `base58(deflate(JSON))` — what mero-blocks, merraria,
  * mero-stream, mero-chat and the web apps all emit. Compression is not
  * cosmetic: the payload is JSON carrying 32-byte arrays rendered as decimal
- * numbers, so it is enormously redundant. A real invitation is a ~930-character
- * link as plain base64url and ~540 this way.
+ * numbers, so it is enormously redundant. A real invitation would be a ~930-character
+ * link as plain base64url and is ~540 this way.
  *
  * **On the deflate flavour.** [Deflater] with `nowrap = true` produces *raw*
  * DEFLATE (RFC 1951) with no zlib header, which is what the JS side's
@@ -34,9 +34,8 @@ import java.util.zip.Inflater
 object InviteCodec {
     /**
      * The longest token [decode] looks at, in UTF-8 bytes. A real invitation is ~540
-     * characters and the largest legacy form (base64url of the JSON) under 4 KB; base58
-     * decoding is quadratic in the token length, so a pasted megabyte must be refused before
-     * it is decoded.
+     * characters; base58 decoding is quadratic in the token length, so a pasted megabyte must
+     * be refused before it is decoded.
      */
     const val MAX_TOKEN_LENGTH = 8 * 1024
 
@@ -157,18 +156,14 @@ object InviteCodec {
     fun encode(json: String): String = base58Encode(deflate(json.toByteArray(Charsets.UTF_8)))
 
     /**
-     * Decode any form the fleet has ever emitted, back to the JSON string:
+     * Decode a token back to the JSON string:
      *
      * 1. `base58(deflate(JSON))` — what [encode] produces
-     * 2. `base58(JSON)` — uncompressed, from older clients
-     * 3. `base64url(JSON)` — what several web apps emitted before compressing
-     * 4. raw JSON — hand-assembled, and useful when debugging
+     * 2. raw JSON — hand-assembled, and useful when debugging
      *
-     * base58 is attempted first because the two alphabets overlap: a short
-     * string can be valid in both and only one reading is right. Every branch
-     * additionally requires the result to *look* like JSON before accepting it —
-     * without that, a short base58 string decodes to arbitrary bytes and the
-     * caller gets mojibake instead of a clear failure.
+     * Every branch requires the result to *look* like JSON before accepting it — without that, a
+     * short base58 string decodes to arbitrary bytes and the caller gets mojibake instead of a
+     * clear failure.
      *
      * Returns null when nothing decodes, so a malformed invitation fails loudly. A token
      * longer than [MAX_TOKEN_LENGTH], or one that inflates past [MAX_INFLATED_BYTES], is
@@ -177,23 +172,8 @@ object InviteCodec {
     fun decode(token: String): String? {
         val trimmed = token.trim()
         if (trimmed.isEmpty() || utf8Length(trimmed) > MAX_TOKEN_LENGTH) return null
-        return firstDecodable(trimmed)
-    }
-
-    /**
-     * The forms above, tried in order, as a single expression — one exit point,
-     * so the sequence stays readable and detekt's return-count limit is not the
-     * thing shaping the code.
-     */
-    private fun firstDecodable(trimmed: String): String? {
         if (looksLikeJson(trimmed)) return trimmed
-
-        val base58 = base58Decode(trimmed)
-        val compressed = base58?.let { inflate(it) }?.let { asJson(it) }
-        val uncompressed = base58?.let { asJson(it) }
-        val legacyBase64 = base64UrlDecode(trimmed)?.let { asJson(it) }
-
-        return compressed ?: uncompressed ?: legacyBase64
+        return base58Decode(trimmed)?.let { inflate(it) }?.let { asJson(it) }
     }
 
     private fun looksLikeJson(s: String): Boolean = s.trimStart().startsWith("{")
@@ -206,30 +186,6 @@ object InviteCodec {
                 return null
             }
         return if (looksLikeJson(text)) text else null
-    }
-
-    /**
-     * Hand-rolled rather than `java.util.Base64`, which is API 26+ — this has to
-     * work on the minSdk the SDK supports, same reasoning as `Jwt.kt`.
-     */
-    private fun base64UrlDecode(value: String): ByteArray? {
-        val chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-        val normalized = value.replace('-', '+').replace('_', '/')
-        var buffer = 0
-        var bits = 0
-        val out = ByteArrayOutputStream(normalized.length * 3 / 4 + 3)
-        for (ch in normalized) {
-            if (ch == '=') break
-            val index = chars.indexOf(ch)
-            if (index < 0) return null
-            buffer = (buffer shl 6) or index
-            bits += 6
-            if (bits >= 8) {
-                bits -= 8
-                out.write((buffer shr bits) and 0xff)
-            }
-        }
-        return out.toByteArray()
     }
 }
 

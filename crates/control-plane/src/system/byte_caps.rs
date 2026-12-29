@@ -52,12 +52,6 @@ impl Quotas {
         }
     }
 
-    /// Whether every byte cap is its default.
-    #[must_use]
-    pub fn byte_caps_are_default(&self) -> bool {
-        self.byte_caps() == Self::default().byte_caps()
-    }
-
     /// The cap that is out of range or past the cap it must stay within, named by its JSON key.
     ///
     /// # Errors

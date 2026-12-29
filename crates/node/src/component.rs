@@ -1,15 +1,11 @@
 //! The component executor's side of an app group: what a `calimero:app` component's
 //! entries are, and how a replica applies them.
 //!
-//! An app runs on one executor, chosen once from its bundle's WASM when the app is
-//! created ([`crate::types::Executor`]) and recorded by its `init` entry in the
-//! group's state. A component (the v2 SDK) runs on wasmtime through the host core
+//! An app is a `calimero:app` component (the v2 SDK), run on wasmtime through the host core
 //! (`calimero-app-host`); the leader appends `{ call, outcome { status, result,
 //! error, diff, events, logs } }` and every replica applies the diff, never
 //! re-executing. The entries here ([`ComponentCmd`]) are a format of their own,
-//! applied to a keyspace of their own (`app::rows::CKV`), so a replica never
-//! applies a component's diff to an SDK 0.12 app's state (which no longer runs,
-//! [`crate::app::WASMER_GONE`]) or the other way round.
+//! applied to a keyspace of their own (`app::rows::CKV`).
 //!
 //! Storage: the component's keys are hidden rows of the group's state (sealed, keyed by an
 //! HMAC), and a replica keeps them in memory too, ordered, as a persistent map ([`Kv`]): a run
@@ -98,8 +94,7 @@ pub struct Outcome {
     #[serde(default)]
     pub events: Vec<EventOut>,
     // No app log: the run's log lines (`env::log`, stdout, stderr) may hold user data, so the
-    // entry keeps none, and apply never read them. An entry an earlier release logged carries a
-    // `logs` key, which is ignored on read (`a_runs_log_lines_never_reach_its_entry`).
+    // entry keeps none, and apply never read them (`a_runs_log_lines_never_reach_its_entry`).
     /// The xcalls the run sent; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub xcalls: Vec<XcallOut>,
@@ -133,12 +128,6 @@ pub struct Outcome {
     /// The jobs the run submitted; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub job_changes: Vec<jobs::JobChange>,
-    /// Whether an xcall past a full outbox goes to the dead letters alone, the messages
-    /// queued before it staying queued; the leader sets it for a run that sent any. An entry
-    /// without it skips every queued message
-    /// ([Outbox](https://calimero-network.github.io/core/protocol/xcall/#outbox)).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub keep_queue: bool,
     /// The most linear memory the engine granted the run, in bytes, for this node's memory
     /// meter ([`crate::usage`]); `None` for a run the engine never ran (a fault before it
     /// started). Never in the entry: only the node that ran it bills it.
@@ -565,7 +554,6 @@ impl Outcome {
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             job_changes: Vec::new(),
-            keep_queue: false,
             peak_memory: None,
         }
     }
@@ -656,14 +644,6 @@ pub struct CallEntry {
     /// carries app data: the idempotency record keeps them, so a replay is judged on the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened: Option<Vec<String>>,
-    /// The leader read the key's retention class past its `page:` prefix: set only once the
-    /// cluster version brings `Feature::PageKeyRetention`, so every replica classes the key alike.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub page_key: bool,
-    /// The entry was written under the logged version that brings `Feature::CallEgressRows`, so
-    /// its record says what the run opened; an unset mark is an entry from before.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub judged: bool,
     /// The entry was written under the logged version that brings `Feature::RingReplayEvents`:
     /// a `node:` key's record keeps where the call's events sit in the event ring, not a copy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -901,13 +881,10 @@ pub enum ComponentCmd {
         ts_ms: u64,
         /// The attempt that ended (`ActionRecord::attempts` when it started): an end of an
         /// attempt the action is past (another leader logged it first) applies as nothing.
-        /// Absent in an entry an earlier release logged, which applied whichever came.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt: Option<u32>,
+        attempt: u32,
         /// What the attempt cost, measured by the leader that ran it: applied, it goes into
         /// the usage book as one run. Absent where the attempt never ran (its method is
-        /// gone), where the node could not serve it (`Unavailable`), and in an entry an
-        /// earlier release logged.
+        /// gone) or where the node could not serve it (`Unavailable`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<RunUsage>,
     },
@@ -969,8 +946,7 @@ pub enum ComponentCmd {
 }
 
 impl ComponentCmd {
-    /// Whether `command` is a component's `init` entry, which is what decides an
-    /// app group's executor before anything else applied.
+    /// Whether `command` is a component's `init` entry.
     #[must_use]
     pub fn is_init(command: &[u8]) -> bool {
         #[derive(Deserialize)]
@@ -980,20 +956,6 @@ impl ComponentCmd {
         entry_body(command)
             .and_then(|b| crate::stored::read::<Op>(b).ok())
             .is_some_and(|o| o.op == "componentInit")
-    }
-
-    /// Whether `command` is any component entry: before the group's state names an
-    /// executor, a component's entry (its `init`, or an upgrade taken while its
-    /// init had not applied) is what names it.
-    #[must_use]
-    pub fn is_component(command: &[u8]) -> bool {
-        #[derive(Deserialize)]
-        struct Op {
-            op: String,
-        }
-        entry_body(command)
-            .and_then(|b| crate::stored::read::<Op>(b).ok())
-            .is_some_and(|o| o.op.starts_with("component"))
     }
 }
 
@@ -1063,8 +1025,6 @@ struct IdemRecord {
     opened: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     logged: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    judged: bool,
     /// Where the answer's events sit in the app's event ring, when the record keeps that and not
     /// a copy of them (`applied.events` is then empty): a `node:` key's record of an entry marked
     /// `ring_events`. A replay reads them back from the ring
@@ -1089,7 +1049,6 @@ pub struct Spent {
     pub call_hash: Option<String>,
     pub opened: Option<Vec<String>>,
     pub logged: bool,
-    pub judged: bool,
 }
 
 /// The hash a call's idempotency record keeps of its method and arguments (as the guest takes
@@ -1201,8 +1160,7 @@ pub struct ComponentHead {
     /// The timestamp of the newest entry that wrote the app's data: a
     /// call that applied with a diff or files, or an uploaded blob or file
     /// the app took. The leader stamps it into the entry, so every replica
-    /// keeps the same one. Zero before the first write, and in a state
-    /// written before it was kept, which then reads and writes as it did.
+    /// keeps the same one. Zero before the first write.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub last_write_ms: u64,
     /// The highest `(id_term, id_seq)` any logged run carried, conflicted ones
@@ -1417,18 +1375,11 @@ impl AppMachine {
         self.component_record(caller, key).map(|r| r.applied)
     }
 
-    /// What `key` was spent on, if it was. A `page:` key with no record finds the same caller's
-    /// unjudged record under the bare key: a call sent before the class applied wrote it there.
+    /// What `key` was spent on, if it was.
     pub fn component_record(&self, caller: &Caller, key: &str) -> Option<Spent> {
         let group = self.state.kv.group()?;
-        let read = |key: &str| {
-            let raw = group.get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
-            crate::stored::read::<IdemRecord>(&raw).ok()
-        };
-        let record = read(key).or_else(|| {
-            let bare = key.strip_prefix(idempotency::PAGE_KEY_PREFIX)?;
-            read(bare).filter(|r| !r.judged)
-        })?;
+        let raw = group.get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
+        let record = crate::stored::read::<IdemRecord>(&raw).ok()?;
         let mut applied = record.applied;
         if let Some(span) = record.ring {
             let index = applied.index;
@@ -1449,7 +1400,6 @@ impl AppMachine {
             call_hash: record.call_hash,
             opened: record.opened,
             logged: record.logged,
-            judged: record.judged,
         })
     }
 
@@ -1694,7 +1644,6 @@ impl AppMachine {
                     tx,
                     &c.tables,
                     &outcome.xcalls,
-                    outcome.keep_queue,
                     (ts_ms, &self.app_id),
                     &mut c.blobs,
                 );
@@ -1756,17 +1705,11 @@ impl AppMachine {
         caller: &Caller,
         key: &str,
         (applied, body_hash, call_hash): (&Applied, Option<String>, Option<String>),
-        (opened, logged, page_key, judged, ring_events): (
-            Option<&[String]>,
-            bool,
-            bool,
-            bool,
-            bool,
-        ),
+        (opened, logged, ring_events): (Option<&[String]>, bool, bool),
     ) {
         let id = idem_key(caller, key);
         // The class (and so the TTL) is the call's key's prefix.
-        let class = idempotency::class_of(key, page_key);
+        let class = idempotency::class_of(key);
         let mut applied = applied.clone();
         // A `node:` key serves quick retries, the node's own or an SDK's (`node:c-…`), so its record
         // points at the ring's events; a retry after the ring dropped them answers without them.
@@ -1784,7 +1727,6 @@ impl AppMachine {
             call_hash,
             opened: opened.map(<[String]>::to_vec),
             logged,
-            judged,
             ring,
         };
         match crate::stored::row(&record) {
@@ -1897,7 +1839,7 @@ impl AppMachine {
                 &Caller::System,
                 key,
                 (applied, None, None),
-                (None, false, false, false, false),
+                (None, false, false),
             );
         }
     }
@@ -1969,8 +1911,8 @@ impl AppMachine {
                          entry format {ENTRY_FORMAT}"
                     ),
                     Some(f) => format!(
-                        "entry format {f}, from an earlier release's hard cutover; this \
-                         release reads entry format {ENTRY_FORMAT}"
+                        "entry format {f}, which this release does not read; it reads \
+                         entry format {ENTRY_FORMAT}"
                     ),
                 };
                 return crate::app::applied_bytes(
@@ -2068,7 +2010,6 @@ impl AppMachine {
                         self.state.component.head.compute_bundle = before_compute;
                     } else {
                         self.state.component.head.usage.note(ts_ms, &outcome.usage);
-                        self.state.executor = Some(crate::types::Executor::Component);
                         self.state.bundle = Some(bundle);
                         self.state.component.head.job_delivery = job_delivery;
                         self.state.component.head.install_ts_ms = ts_ms;
@@ -2098,8 +2039,6 @@ impl AppMachine {
                     (jobs::Acting::SYSTEM, None, &[], &[]),
                 );
                 if !a.conflict {
-                    // Taken before `init` applied: the entry names the executor.
-                    self.state.executor = Some(crate::types::Executor::Component);
                     self.state.bundle = Some(bundle);
                     self.state.component.head.compute_bundle = compute_bundle;
                     self.state.component.head.job_delivery = job_delivery;
@@ -2166,8 +2105,6 @@ impl AppMachine {
                     let opened = (
                         call.opened.as_deref(),
                         call.egressed.is_some(),
-                        call.page_key,
-                        call.judged,
                         call.ring_events,
                     );
                     self.remember_component(tx, call.ts_ms, &call.caller, key, spent, opened);
@@ -2289,9 +2226,7 @@ impl AppMachine {
                 // Each attempt ends once, so its usage counts once, whichever leaders ran it.
                 let ended = match c.tables.actions().get(&id) {
                     None => Err("no such pending action"),
-                    Some(record) if attempt.is_some_and(|a| a != record.attempts) => {
-                        Err("that attempt ended already")
-                    }
+                    Some(record) if attempt != record.attempts => Err("that attempt ended already"),
                     Some(record) if retry => {
                         let c = &mut self.state.component;
                         c.head.actions.retried(&c.tables, record);
@@ -2975,9 +2910,7 @@ mod tests {
                     body_hash: None,
                     egressed: None,
                     opened: None,
-                    page_key: false,
                     ring_events: false,
-                    judged: false,
                     via: None,
                     max_usage: None,
                     method: "addNote".into(),
@@ -3197,8 +3130,7 @@ mod tests {
     }
 
     /// App logs (`env::log`, stdout, stderr) can hold user data, so neither a call's nor a
-    /// timer's entry keeps them, whatever the status; an entry an earlier release logged with
-    /// `logs` still decodes and applies.
+    /// timer's entry keeps them, whatever the status.
     #[test]
     fn a_runs_log_lines_never_reach_its_entry() {
         const LINE: &str = "user typed: my secret diagnosis";
@@ -3240,9 +3172,7 @@ mod tests {
                 body_hash: None,
                 egressed: None,
                 opened: None,
-                page_key: false,
                 ring_events: false,
-                judged: false,
                 via: None,
                 max_usage: None,
                 method: "m".into(),
@@ -3278,16 +3208,6 @@ mod tests {
                 assert!(!has(b"logs"), "{bytes:02x?}");
             }
         }
-        // An entry that carries a `logs` field (as entries once did) reads, the field ignored.
-        let old = raw_entry(
-            &json!({"op":"componentCall", "args": { "method":"m","args":null,
-            "caller":{"kind":"account","account":"a"},"tsMs":1,"baseIndex":1,"idTerm":1,"idSeq":1,
-            "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[],
-            "logs":["user typed: my secret diagnosis"]} }}),
-        );
-        let mut r = Rig::new();
-        let _i = r.apply(1, &init(0));
-        assert!(!r.apply(2, &old).conflict);
     }
 
     #[test]
@@ -3492,9 +3412,7 @@ mod tests {
             body_hash: None,
             egressed: None,
             opened: None,
-            page_key: false,
             ring_events: false,
-            judged: false,
             via: None,
             max_usage: None,
             method: "m".into(),
@@ -3619,53 +3537,24 @@ mod tests {
         sorted(r.machine.state.component.head.collect.clone())
     }
 
-    /// A `page:` key is classed past its prefix only on an entry the leader marked, so every
-    /// node gives an unmarked one the expiry it always had, whatever it runs.
+    /// A `page:` key is classed by the key it wraps.
     #[test]
-    fn a_page_key_is_classed_past_its_prefix_only_on_a_marked_entry() {
+    fn a_page_key_is_classed_past_its_prefix() {
         let who = Caller::Account {
             account: "a".into(),
         };
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let (unmarked, marked) = ("page:node:u", "page:node:m");
-        let _u = r.apply(2, &call(1, Some(unmarked), vec![]));
-        let mut entry = entry_value(&call(2, Some(marked), vec![]));
-        entry["args"]["pageKey"] = json!(true);
-        let _m = r.apply(3, &raw_entry(&entry));
+        let (own, node) = ("page:u", "page:node:m");
+        let _u = r.apply(2, &call(1, Some(own), vec![]));
+        let _m = r.apply(3, &call(2, Some(node), vec![]));
         let expires = |key: &str| r.machine.component_expiry(&who, key).expect("a record");
-        assert_eq!(expires(unmarked), 1 + idempotency::ttl_ms(0));
-        assert_eq!(expires(marked), 1 + idempotency::ttl_ms(1));
+        assert_eq!(expires(own), 1 + idempotency::ttl_ms(0));
+        assert_eq!(expires(node), 1 + idempotency::ttl_ms(1));
     }
 
-    /// A `page:` key finds its caller's unjudged record under the bare key, as a call sent
-    /// before the class applied wrote it, and no other caller's, nor a judged one.
-    #[test]
-    fn a_page_key_finds_its_callers_record_under_the_bare_key() {
-        let mine = Caller::Account {
-            account: "a".into(),
-        };
-        let other = Caller::Account {
-            account: "b".into(),
-        };
-        let mut r = Rig::new();
-        let _i = r.apply(1, &init(0));
-        let judged = CallEntry {
-            judged: true,
-            ..call_entry("j", None, false)
-        };
-        let _j = r.apply(2, &enc(&ComponentCmd::Call(Box::new(judged))).unwrap());
-        let _k = r.apply(3, &call(2, Some("k"), vec![]));
-        let found = |who: &Caller, key: &str| r.machine.component_record(who, key).is_some();
-        assert!(found(&mine, "page:k"));
-        assert!(!found(&other, "page:k"));
-        assert!(!found(&mine, "page:other"));
-        assert!(found(&mine, "j"));
-        assert!(!found(&mine, "page:j"), "a judged record is its own key's");
-    }
-
-    /// A call entry with the fields of the egress row and the retention class.
-    fn call_entry(key: &str, egressed: Option<Egressed>, page_key: bool) -> CallEntry {
+    /// A call entry with the fields of the egress row.
+    fn call_entry(key: &str, egressed: Option<Egressed>) -> CallEntry {
         let ComponentCmd::Call(mut entry) =
             serde_json::from_value(entry_value(&call(1, Some(key), vec![]))).unwrap()
         else {
@@ -3673,7 +3562,6 @@ mod tests {
         };
         entry.opened = egressed.as_ref().map(|e| e.refs.clone());
         entry.egressed = egressed;
-        entry.page_key = page_key;
         *entry
     }
 
@@ -3691,10 +3579,10 @@ mod tests {
         };
         let entries = [
             init(0),
-            enc(&ComponentCmd::Call(Box::new(CallEntry {
-                judged: true,
-                ..call_entry("page:node:k", Some(row), true)
-            })))
+            enc(&ComponentCmd::Call(Box::new(call_entry(
+                "page:node:k",
+                Some(row),
+            ))))
             .unwrap(),
         ];
         let [mut leader, mut follower] = [Rig::new(), Rig::new()];
@@ -3709,7 +3597,7 @@ mod tests {
                 r.machine.state.component.blobs.egress_log.rows.clone(),
                 r.machine
                     .component_record(&who, "page:node:k")
-                    .map(|s| (s.opened, s.logged, s.judged)),
+                    .map(|s| (s.opened, s.logged)),
             )
         };
         let got = seen(&leader);
@@ -3758,7 +3646,7 @@ mod tests {
             #[serde(skip_serializing_if = "Option::is_none")]
             call_hash: Option<String>,
         }
-        let e = call_entry("k", None, false);
+        let e = call_entry("k", None);
         let prev = PrevCall {
             method: e.method.clone(),
             args: e.args.clone(),
@@ -3788,7 +3676,6 @@ mod tests {
             call_hash: Some("h".into()),
             opened: None,
             logged: false,
-            judged: false,
             ring: None,
         };
         let prev = PrevRecord {
@@ -4382,10 +4269,10 @@ mod tests {
         assert_eq!(again.last_write_ms(), Some(600), "read back from the head");
     }
 
-    /// A head written before the last write was kept reads with none and writes
-    /// back the same bytes; one that has it reads back as written.
+    /// A head that never wrote reads with none and writes back the same bytes;
+    /// one that has it reads back as written.
     #[test]
-    fn a_head_from_before_the_last_write_reads_and_writes_as_it_did() {
+    fn a_head_that_never_wrote_reads_and_writes_as_it_did() {
         let before = serde_json::to_value(ComponentHead::default()).unwrap();
         assert!(before.get("lastWriteMs").is_none(), "{before}");
         let read: ComponentHead = serde_json::from_value(before.clone()).unwrap();
@@ -5027,10 +4914,7 @@ mod tests {
         let mut fresh = AppMachine::new("app".into());
         calimero_log::Machine::attach(&mut fresh, r.engine.group_state(5));
         calimero_log::Machine::restore(&mut fresh, &[]).unwrap();
-        assert_eq!(
-            fresh.state.executor,
-            Some(crate::types::Executor::Component)
-        );
+        assert!(fresh.state.started());
         assert_eq!(fresh.state.component.head, r.machine.state.component.head);
         assert_eq!(fresh.state.component.kv, r.machine.state.component.kv);
         assert!(fresh
@@ -5254,7 +5138,7 @@ mod tests {
         assert_eq!(pair(&rig), (Some("b2".into()), None));
         let _ = rig.apply(3, &upgrade("b3", Some("c3"), 2));
         assert_eq!(pair(&rig), (Some("b3".into()), Some("c3".into())));
-        // An entry logged before the field existed names no compute component.
+        // An entry that names no compute component leaves the head with none.
         let old = json!({ "op": "componentUpgrade", "args": { "bundle": "b4", "base_index": 3 } });
         let _ = rig.apply(4, &raw_entry(&old));
         assert_eq!(pair(&rig), (Some("b4".into()), None));
@@ -5370,8 +5254,8 @@ mod tests {
     }
 
     /// A replica after an outbox filled to `MAX_OUTBOX`, one more xcall, and its head
-    /// delivered; the two sending entries carry `keep_queue`.
-    fn past_a_full_outbox(keep_queue: bool) -> Value {
+    /// delivered.
+    fn past_a_full_outbox() -> Value {
         let x = XcallOut {
             refs: Vec::new(),
             app: "b".into(),
@@ -5382,13 +5266,7 @@ mod tests {
             budget: None,
         };
         let full = usize::try_from(xcall::MAX_OUTBOX).unwrap();
-        let send = |base, xcalls| {
-            let mut cmd: ComponentCmd = decode_entry(&sending(base, xcalls, vec![])).unwrap();
-            if let ComponentCmd::Call(c) = &mut cmd {
-                c.outcome.keep_queue = keep_queue;
-            }
-            host_cmd(&cmd)
-        };
+        let send = |base, xcalls| sending(base, xcalls, vec![]);
         let delivered = host_cmd(&ComponentCmd::XcallDone {
             seq: 0,
             dead: None,
@@ -5409,26 +5287,13 @@ mod tests {
     /// queued stay queued and are still delivered, in order.
     #[test]
     fn a_full_outbox_keeps_its_queued_messages() {
-        let r = past_a_full_outbox(true);
+        let r = past_a_full_outbox();
         let head = &r["head"]["xcall"];
         let dead = r["deadLetters"].as_array().unwrap();
         assert_eq!(dead.len(), 1, "{dead:?}");
         assert_eq!(dead[0]["reason"], json!("the outbox is full"));
         assert_eq!(head["first"], json!(1), "the head is delivered: {head}");
         assert_eq!(head["next"], json!(xcall::MAX_OUTBOX), "{head}");
-    }
-
-    /// An entry an earlier release logged (no `keepQueue`) replays as it applied then: the
-    /// outbox skipped its queued messages, so a replica replaying it ends where the others
-    /// did.
-    #[test]
-    fn a_full_outbox_entry_logged_before_replays_as_it_applied() {
-        let r = past_a_full_outbox(false);
-        let head = &r["head"]["xcall"];
-        assert_eq!(r["deadLetters"].as_array().unwrap().len(), 1, "{r}");
-        let past = xcall::MAX_OUTBOX + 1;
-        assert_eq!(head["first"], json!(past), "{head}");
-        assert_eq!(head["next"], json!(past), "{head}");
     }
 
     /// An action started, retried twice and failed within one batch ends as it did on
@@ -5440,21 +5305,21 @@ mod tests {
             method: "work".into(),
             args: json!({}),
         };
-        let end = |failed: Option<&str>, retry: bool| {
+        let end = |attempt: u32, failed: Option<&str>, retry: bool| {
             host_cmd(&ComponentCmd::ActionEnd {
                 id: "a1".into(),
                 failed: failed.map(str::to_owned),
                 retry,
                 ts_ms: 2,
-                attempt: None,
+                attempt,
                 usage: None,
             })
         };
         let retried = applies_alike_in_one_batch(&[
             init(0),
             sending(1, vec![], vec![start.clone()]),
-            end(None, true),
-            end(None, true),
+            end(0, None, true),
+            end(1, None, true),
         ]);
         assert_eq!(
             retried["pendingActions"][0]["attempts"],
@@ -5464,8 +5329,8 @@ mod tests {
         let failed = applies_alike_in_one_batch(&[
             init(0),
             sending(1, vec![], vec![start]),
-            end(None, true),
-            end(Some("boom"), false),
+            end(0, None, true),
+            end(1, Some("boom"), false),
         ]);
         assert_eq!(failed["pendingActions"], json!([]), "{failed}");
         let events = failed["events"].as_array().unwrap();
@@ -5491,7 +5356,7 @@ mod tests {
     fn action_end(
         failed: Option<&str>,
         retry: bool,
-        attempt: Option<u32>,
+        attempt: u32,
         usage: Option<RunUsage>,
     ) -> Vec<u8> {
         host_cmd(&ComponentCmd::ActionEnd {
@@ -5545,13 +5410,13 @@ mod tests {
         let r = applies_alike_in_one_batch(&[
             init(0),
             started_action(1),
-            action_end(None, true, Some(0), Some(cost(5, 1))),
+            action_end(None, true, 0, Some(cost(5, 1))),
             // Another leader ran attempt 0 too and logged its end second.
-            action_end(None, true, Some(0), Some(cost(1_000, 1))),
-            action_end(None, true, Some(1), Some(cost(7, 2))),
-            action_end(Some("boom"), false, Some(2), Some(cost(11, 3))),
+            action_end(None, true, 0, Some(cost(1_000, 1))),
+            action_end(None, true, 1, Some(cost(7, 2))),
+            action_end(Some("boom"), false, 2, Some(cost(11, 3))),
             // The action ended: an end of it now changes nothing either.
-            action_end(None, false, Some(2), Some(cost(1_000, 1))),
+            action_end(None, false, 2, Some(cost(1_000, 1))),
         ]);
         let answers = r["answers"].as_array().unwrap();
         assert_eq!(answers[3]["status"], json!("appError"), "{r}");
@@ -5579,15 +5444,14 @@ mod tests {
     }
 
     /// An action done on its first attempt is one run; an end with no usage (its method was
-    /// gone, so nothing ran) and an end an earlier release logged (no attempt, no usage)
-    /// count nothing, and the earlier release's end still applies as it did.
+    /// gone, so nothing ran) counts nothing, and the end still applies.
     #[test]
     fn an_action_end_without_usage_counts_nothing() {
         let done = replica_after(
             &[
                 init(0),
                 started_action(1),
-                action_end(None, false, Some(0), Some(cost(9, 4))),
+                action_end(None, false, 0, Some(cost(9, 4))),
             ],
             false,
         );
@@ -5597,23 +5461,23 @@ mod tests {
             &[
                 init(0),
                 started_action(1),
-                action_end(Some("method removed"), false, Some(0), None),
+                action_end(Some("method removed"), false, 0, None),
             ],
             false,
         );
         assert_eq!(removed["pendingActions"], json!([]), "{removed}");
         assert_eq!(day0(&removed), before_the_action(), "{removed}");
-        let earlier = replica_after(
+        let retried = replica_after(
             &[
                 init(0),
                 started_action(1),
-                action_end(None, true, None, None),
-                action_end(None, true, None, None),
+                action_end(None, true, 0, None),
+                action_end(None, true, 1, None),
             ],
             false,
         );
-        assert_eq!(earlier["pendingActions"][0]["attempts"], json!(2));
-        assert_eq!(day0(&earlier), before_the_action(), "{earlier}");
+        assert_eq!(retried["pendingActions"][0]["attempts"], json!(2));
+        assert_eq!(day0(&retried), before_the_action(), "{retried}");
     }
 
     /// A call or tick that timed out goes into the book as one run, with the fuel it burned up

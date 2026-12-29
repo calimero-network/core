@@ -62,5 +62,4 @@ closed (`additionalProperties: false`). What is left:
   string or `{ before }`, an app's `scope` and a run's `outcome` (sealed classes no branch extends),
   an app's attestation `replicas` (one class with every branch's fields required).
 - **Untyped answers**: `GET /apps/{app}/runs` and `/apps/{app}/runs/{run}` are still free-form.
-- **`POST /apps`** has no `confirmMethods`; the deprecated `createApp` still sends it when given.
 - **A property named `keys`** is generated as `propertyKeys` (`GET /auth/apikeys`, `GET /apps/{app}/storage`).

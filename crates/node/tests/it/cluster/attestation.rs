@@ -7,8 +7,8 @@ use super::*;
 /// KMS, but only to a client that asks (`purpose=kms`), and only inside the
 /// quote: the record is bound into the report data with the transport key, so
 /// a relay that swaps, adds or strips it fails the same check that attests the
-/// key. Not asking (every client before this) gets the report data it always
-/// has, and a node with no record answers as an older node does.
+/// key. Not asking gets the report data it always
+/// has, and a node with no record answers the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_reports_the_kms_it_verified_inside_its_quote() {
     use calimero_client::attest::{report_data, verify, AttestationDoc, KmsKeys};
@@ -98,7 +98,7 @@ async fn a_node_reports_the_kms_it_verified_inside_its_quote() {
         .await
         .expect("an unasked attestation");
 
-    // A node with no record answers `purpose=kms` as a node from before it.
+    // A node with no record answers `purpose=kms` as it does unasked.
     let bare = Cluster::start(1).await;
     let (nonce, doc) = attest(bare.urls[0].clone(), Some("kms")).await;
     assert!(doc.kms.is_none());
@@ -369,7 +369,7 @@ async fn new_clients_attest_and_sign_in_while_the_quote_queue_is_full() {
 }
 
 /// `/attestation` answers both forms, and each verifies under the shared
-/// check: without `form` (a client of an earlier release) a quote over the
+/// check: without `form` a quote over the
 /// caller's nonce and no `interval`, byte for byte as before; with
 /// `form=interval` the interval quote and its signature over the nonce. A
 /// `purpose` keeps the per-request quote, and an unknown form is refused.

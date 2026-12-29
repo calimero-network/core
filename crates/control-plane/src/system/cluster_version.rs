@@ -36,12 +36,6 @@ use super::{compare_versions, PackageRecord, SystemCmd, SystemState, MAX_RELEASE
 pub enum Feature {
     /// `SetClusterVersion` itself.
     ClusterVersion,
-    /// Root keeps a system-family group's founding voters (`SystemState::founding`) once it
-    /// is formed (`MarkGroupsFormed`), until its leader records its voters
-    /// (`NoteGroupVoters`), so a group just formed still weighs on its voters when the next
-    /// one is placed. An apply rule, judged at the entry's position
-    /// (`SystemState::cluster_brings`); no command is refused for it.
-    FoundingUntilVoters,
     /// The operator's monthly ceiling on a secret it grants: `SetOperatorSecret` with
     /// `limits`, and the nodes' `NoteOperatorSecretUse`
     /// ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
@@ -50,27 +44,12 @@ pub enum Feature {
     ManagedPackages,
     /// A grant of an operator's secret to a deployment (`Grantee::Deployment`).
     DeploymentGrants,
-    /// A call entry's egress row (`CallEntry::egressed`) and the apps its files came from
-    /// (`CallEntry::opened`), kept in the call's idempotency record: an older node applies
-    /// such a call without logging the row.
-    CallEgressRows,
-    /// A page session's idempotency key (`page:`) takes the retention class of the key it wraps,
-    /// for an entry the leader marked (`CallEntry::page_key`): an older node gives it its own.
-    PageKeyRetention,
     /// `HandOverPackage`: a package's signing key hands it to another, and its pinned instances
     /// follow.
     PackageHandover,
     /// An `UpgradeApp` carrying `Reason::MovesLineage`: the owner moves a pinned instance to
     /// another lineage.
     LineageMove,
-    /// A release's record keeps the methods it calls as the person (`ReleaseUse::methods`), and
-    /// an outbox row whether its sender's release lists its method (`XcallOut::declared`): an
-    /// older node drops both.
-    DeclaredXcalls,
-    /// A deployment's instances count against its owner's per-payer quotas, each customer capped
-    /// at its own limit inside the pool, which is the sum of its customers' limits unless the
-    /// operator overrides it (`quota_payer`, `payer_quotas`). An apply rule.
-    DeploymentQuotaPayer,
     /// A deployment's sign-up gate (`SetDeploymentGate`): a command an older node does not
     /// know ([Sign-up gates](https://calimero-network.github.io/core/protocol/consent-page/#sign-up-gates)).
     DeploymentGates,
@@ -145,16 +124,11 @@ pub enum Feature {
 /// Every feature, oldest first.
 pub const FEATURES: &[Feature] = &[
     Feature::ClusterVersion,
-    Feature::FoundingUntilVoters,
     Feature::OperatorSecretLimits,
     Feature::ManagedPackages,
     Feature::DeploymentGrants,
-    Feature::CallEgressRows,
-    Feature::PageKeyRetention,
     Feature::PackageHandover,
     Feature::LineageMove,
-    Feature::DeclaredXcalls,
-    Feature::DeploymentQuotaPayer,
     Feature::DeploymentGates,
     Feature::InstanceCaps,
     Feature::ChangeWaits,
@@ -184,16 +158,11 @@ impl Feature {
     pub const fn name(self) -> &'static str {
         match self {
             Self::ClusterVersion => "clusterVersion",
-            Self::FoundingUntilVoters => "foundingUntilVoters",
             Self::OperatorSecretLimits => "operatorSecretLimits",
             Self::ManagedPackages => "managedPackages",
             Self::DeploymentGrants => "deploymentGrants",
-            Self::CallEgressRows => "callEgressRows",
-            Self::PageKeyRetention => "pageKeyRetention",
             Self::PackageHandover => "packageHandover",
             Self::LineageMove => "lineageMove",
-            Self::DeclaredXcalls => "declaredXcalls",
-            Self::DeploymentQuotaPayer => "deploymentQuotaPayer",
             Self::DeploymentGates => "deploymentGates",
             Self::InstanceCaps => "instanceCaps",
             Self::ChangeWaits => "changeWaits",
@@ -220,23 +189,17 @@ impl Feature {
     pub const fn since(self) -> &'static str {
         match self {
             Self::ClusterVersion
-            | Self::FoundingUntilVoters
             | Self::OperatorSecretLimits
             | Self::ManagedPackages
-            | Self::DeploymentGrants => "1.0.0",
-            // Above 1.0.0, which every build before them advertises (`supported`).
-            Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
-            // Above 1.0.1, which rc.45 and rc.46 already advertise.
-            Self::PackageHandover | Self::LineageMove => "1.0.2",
-            Self::DeclaredXcalls => "1.0.2",
-            Self::DeploymentQuotaPayer => "1.0.2",
-            Self::DeploymentGates => "1.0.2",
-            Self::InstanceCaps => "1.0.2",
-            // Above 1.0.1, the newest release shipped.
-            Self::ChangeWaits => "1.0.2",
-            Self::DeploymentSignUp => "1.0.2",
-            Self::UnitJoin => "1.0.2",
-            // Above 1.0.2, which rc.47 already advertises.
+            | Self::DeploymentGrants
+            | Self::PackageHandover
+            | Self::LineageMove => "1.0.0",
+            // Above 1.0.0, the version genesis logs.
+            Self::DeploymentGates
+            | Self::InstanceCaps
+            | Self::ChangeWaits
+            | Self::DeploymentSignUp
+            | Self::UnitJoin => "1.0.2",
             Self::RingReplayEvents
             | Self::JointAccounts
             | Self::VisitorPresence
@@ -290,12 +253,6 @@ impl NotActive {
             self.needs,
             self.needs
         )
-    }
-
-    /// The refusal's details: `{ feature, needs, active }`.
-    #[must_use]
-    pub fn details(&self) -> Value {
-        json!({ "feature": self.feature.name(), "needs": self.needs, "active": self.active })
     }
 }
 
@@ -375,13 +332,11 @@ pub fn effective(logged: Option<&str>, floor: Option<&str>) -> Option<String> {
     }
 }
 
-/// What a node advertises in `/health`: `clusterVersion`, or, from a release
-/// before it, the core `release` (both are core releases).
+/// What a node advertises in `/health`: `clusterVersion`.
 #[must_use]
 pub fn advertised(health: &Value) -> Option<String> {
     health["clusterVersion"]
         .as_str()
-        .or_else(|| health["release"].as_str())
         .filter(|v| v.len() <= MAX_RELEASE_VERSION_BYTES)
         .map(str::to_owned)
 }
@@ -517,15 +472,8 @@ impl SystemCmd {
                 grantee: super::Grantee::Deployment(_),
                 ..
             } => vec![Feature::DeploymentGrants],
-            Self::InstallPackage { release, .. } => {
-                let mut out = Vec::new();
-                if release.uses.values().any(|u| u.methods.is_some()) {
-                    out.push(Feature::DeclaredXcalls);
-                }
-                if !release.frontend_embed.is_empty() {
-                    out.push(Feature::EmbedPages);
-                }
-                out
+            Self::InstallPackage { release, .. } if !release.frontend_embed.is_empty() => {
+                vec![Feature::EmbedPages]
             }
             Self::SetDeploymentGate { .. } => vec![Feature::DeploymentGates],
             Self::SetInstanceCap { .. }
@@ -642,9 +590,9 @@ mod tests {
     const V1_0: &str = "1.0.0";
     const V1_1: &str = "1.1.0";
     const V1_2: &str = "1.2.0";
-    // The newest cluster version a published release advertises, and the features it knows.
-    const NEWEST_SHIPPED: &str = "1.0.2";
-    const KNOWN_TO_IT: usize = 16;
+    // The cluster version the first release of this cluster epoch advertises, and the features it knows.
+    const NEWEST_SHIPPED: &str = "1.0.0";
+    const KNOWN_TO_IT: usize = 6;
     const BEFORE_1_0_2: &str = "1.0.1"; // refuses the features 1.0.2 brings
 
     /// `cmd` uses exactly `feature`: refused `409 FEATURE_NOT_ACTIVE` naming it at the
@@ -652,7 +600,7 @@ mod tests {
     fn assert_gated(cmd: &SystemCmd, feature: Feature) {
         assert_eq!(cmd.features(), vec![feature], "{cmd:?}");
         let refused = check(Some(BEFORE_1_0_2), &cmd.features()).unwrap_err();
-        assert_eq!(refused.details()["feature"], feature.name());
+        assert_eq!(refused.feature, feature);
         assert!(check(Some(supported()), &cmd.features()).is_ok());
     }
 
@@ -726,32 +674,9 @@ mod tests {
         for cmd in [gate(Some(named)), gate(None)] {
             assert_eq!(cmd.features(), vec![Feature::DeploymentGates], "{cmd:?}");
             let refused = check(Some(BEFORE_1_0_2), &cmd.features()).unwrap_err();
-            assert_eq!(refused.details()["feature"], "deploymentGates");
+            assert_eq!(refused.feature.name(), "deploymentGates");
             assert!(check(Some(supported()), &cmd.features()).is_ok());
         }
-    }
-
-    /// A release that keeps the methods it calls as the person is an entry an older node
-    /// applies without them: it is refused below the version that brings them.
-    #[test]
-    fn installing_a_release_with_methods_needs_declared_xcalls() {
-        let install = |uses: Value| {
-            let release = serde_json::from_value(json!({
-                "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
-                "services": {}, "installedBy": "alice", "installedAt": 0, "uses": uses,
-            }))
-            .unwrap();
-            SystemCmd::InstallPackage {
-                package: "p".into(),
-                signer_id: String::new(),
-                release,
-            }
-        };
-        let with = json!({ "cal": { "package": "q", "range": "^1", "methods": ["send"] } });
-        let without = json!({ "cal": { "package": "q", "range": "^1" } });
-        assert_eq!(install(with).features(), vec![Feature::DeclaredXcalls]);
-        assert!(install(without).features().is_empty());
-        assert!(install(json!({})).features().is_empty());
     }
 
     /// A release that marks pages other websites may frame is an entry an older node applies
@@ -763,6 +688,7 @@ mod tests {
             let release = serde_json::from_value(json!({
                 "version": "1.0.0", "mpk": "", "mpkSize": 0, "source": "upload",
                 "services": {}, "installedBy": "alice", "installedAt": 0, "frontendEmbed": embed,
+                "visibility": "private",
             }))
             .unwrap();
             SystemCmd::InstallPackage {
@@ -786,7 +712,7 @@ mod tests {
         for cmd in [install(json!(["widget/*"])), approval(added)] {
             assert_gated(&cmd, Feature::EmbedPages);
             let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
-            assert_eq!(refused.details()["needs"], "1.0.13");
+            assert_eq!(refused.feature.since(), "1.0.13");
         }
         assert!(install(json!([])).features().is_empty());
         let pinned = json!([{ "code": "pinsLineage", "member": null, "package": "p" }]);
@@ -818,7 +744,7 @@ mod tests {
         for cmd in [sites, settings(Some(true)), settings(Some(false))] {
             assert_gated(&cmd, Feature::EmbedSites);
             let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
-            assert_eq!(refused.details()["needs"], "1.0.13");
+            assert_eq!(refused.feature.since(), "1.0.13");
         }
         assert!(settings(None).features().is_empty());
     }
@@ -921,7 +847,7 @@ mod tests {
         for cmd in [create(1 << 20), set] {
             assert_gated(&cmd, Feature::VisitorBodies);
             let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
-            assert_eq!(refused.details()["needs"], "1.0.3");
+            assert_eq!(refused.needs, "1.0.3");
         }
         assert!(create(0).features().is_empty());
         let without = serde_json::to_value(create(0)).unwrap();
@@ -1133,26 +1059,11 @@ mod tests {
             advertised(&json!({ "release": V1_0, "clusterVersion": V1_1 })),
             Some(V1_1.into())
         );
-        assert_eq!(advertised(&json!({ "release": V1_0 })), Some(V1_0.into()));
+        assert_eq!(advertised(&json!({ "release": V1_0 })), None);
         assert_eq!(advertised(&json!({ "waiting": "key" })), None);
-        assert_eq!(advertised(&json!({ "release": "x".repeat(65) })), None);
-    }
-
-    /// A build before them advertises 1.0.0 (`supported`): the features after it are above that,
-    /// so such a node holds them back, and a build that has them does not.
-    #[test]
-    fn the_features_after_the_last_release_candidate_need_more_than_it_advertises() {
-        for f in [Feature::CallEgressRows, Feature::PageKeyRetention] {
-            assert!(check(Some(V1_0), &[f]).is_err(), "{f:?}");
-            assert!(check(Some(supported()), &[f]).is_ok(), "{f:?}");
-            assert!(matches!(
-                admit(Some(V1_0), Some(V1_0), &[f]),
-                Admission::Refused(_)
-            ));
-        }
         assert_eq!(
-            compare_versions(supported(), V1_0),
-            std::cmp::Ordering::Greater
+            advertised(&json!({ "clusterVersion": "x".repeat(65) })),
+            None
         );
     }
 
@@ -1160,23 +1071,13 @@ mod tests {
     /// must need more, or a node of that release passes the gate and stops on an entry it cannot decode.
     #[test]
     fn features_outside_the_shipped_list_need_more_than_it_advertises() {
-        const SHIPPED: [&str; 16] = [
+        const SHIPPED: [&str; 6] = [
             "clusterVersion",
-            "foundingUntilVoters",
             "operatorSecretLimits",
             "managedPackages",
             "deploymentGrants",
-            "callEgressRows",
-            "pageKeyRetention",
             "packageHandover",
             "lineageMove",
-            "declaredXcalls",
-            "deploymentQuotaPayer",
-            "deploymentGates",
-            "instanceCaps",
-            "changeWaits",
-            "deploymentSignUp",
-            "unitJoin",
         ];
         for &f in FEATURES.iter().filter(|f| !SHIPPED.contains(&f.name())) {
             assert_eq!(
@@ -1223,51 +1124,11 @@ mod tests {
         }
     }
 
-    /// Logging the version that brings `DeploymentQuotaPayer` counts a deployment
-    /// instance's files and runs against the developer from then on, on every
-    /// replica alike (five nodes, so a replica quorum exists).
-    #[test]
-    fn logging_the_version_moves_an_instances_usage_to_the_developer() {
-        let mut m = registered(5);
-        *m.state.cluster_version = Some(V1_0.into());
-        for (id, org) in [("inst", "cust"), ("own", "cust")] {
-            let app = serde_json::from_value(json!({
-                "appId": id, "name": id, "group": 2, "bundle": "b", "owner": "alice",
-                "org": org, "replicas": [1], "createdAt": 0
-            }))
-            .unwrap();
-            let _prev = m.state.apps.records.insert(id.into(), app);
-        }
-        m.state.apps.records.get_mut("inst").unwrap().deployment = Some("d".into());
-        let _prev = m.state.deployments.records.insert(
-            "d".into(),
-            serde_json::from_value(json!({
-                "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
-                "createdBy": "alice", "createdAt": 0
-            }))
-            .unwrap(),
-        );
-        for app in ["inst", "own"] {
-            let _ok = m
-                .run_unproven(SystemCmd::ChargeFileBytes {
-                    app_id: app.into(),
-                    delta: 10,
-                })
-                .unwrap();
-        }
-        assert_eq!(m.state.file_bytes("cust"), 20);
-
-        let all: Vec<(u64, &str)> = (1..=5).map(|id| (id, "1.0.2")).collect();
-        let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
-        assert_eq!(m.state.file_bytes("dev"), 10);
-        assert_eq!(m.state.file_bytes("cust"), 10);
-    }
-
-    /// A developer's pool at the crossing is the sum of its customers' limits (an override of a
+    /// A developer's pool is the sum of its customers' limits (an override of a
     /// customer counted), once per customer organization however many instances it has, plus its
     /// own limit when it keeps apps of its own. A developer with no customers keeps its limits.
     #[test]
-    fn the_crossing_gives_a_developer_the_sum_of_its_customers_limits() {
+    fn a_developers_pool_is_the_sum_of_its_customers_limits() {
         use crate::system::OrgQuotas;
         let mut m = registered(5);
         *m.state.cluster_version = Some(V1_0.into());
@@ -1316,8 +1177,6 @@ mod tests {
         };
         let _prev = m.state.fleet.org_quotas.insert("dev".into(), dev_own);
 
-        let all: Vec<(u64, &str)> = (1..=5).map(|id| (id, "1.0.2")).collect();
-        let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
         // runs 4 + 1 + 4 + 4 and fuel 1000 + 5 + 1000 + 1000; its override of 30 file bytes stays.
         assert_eq!(m.state.payer_quotas("dev"), (13, 3_005, 30));
         assert_eq!(m.state.payer_quotas("solo"), (4, 1_000, 100));
@@ -1376,24 +1235,13 @@ mod tests {
         .map_err(|e| e.to_string())
     }
 
-    fn cross(m: &mut SystemMachine) {
-        let all: Vec<(u64, &str)> = (1..=5).map(|id| (id, "1.0.2")).collect();
-        let _ok = m.run_authorized(set("1.0.2", &all)).unwrap();
-    }
-
-    /// After the crossing a developer's pool follows its customers: one that arrives adds its share, and
+    /// A developer's pool follows its customers: one that arrives adds its share, and
     /// one whose last instance goes takes it back.
     #[test]
-    fn a_developers_pool_follows_its_customers_after_the_crossing() {
+    fn a_developers_pool_follows_its_customers() {
         let mut m = developers();
         instance(&mut m, "i1", "c1", "d");
         instance(&mut m, "i2", "c2", "d");
-        assert_eq!(
-            m.state.payer_quotas("dev"),
-            (4, 1_000, 100),
-            "before, its own"
-        );
-        cross(&mut m);
         assert_eq!(m.state.payer_quotas("dev"), (8, 2_000, 200));
         for app in ["i1", "i2"] {
             let _ok = charge(&mut m, app, 100).unwrap();
@@ -1419,7 +1267,6 @@ mod tests {
     fn an_override_for_a_developer_caps_its_pool() {
         let mut m = developers();
         instance(&mut m, "i1", "c1", "d");
-        cross(&mut m);
         let cap = crate::system::OrgQuotas {
             max_file_bytes: Some(150),
             ..crate::system::OrgQuotas::default()
@@ -1434,25 +1281,7 @@ mod tests {
         assert!(charge(&mut m, "i3", 1).is_err(), "the override is the pool");
     }
 
-    /// A developer's explicit override is the same before the crossing, at it and after it: the
-    /// crossing raises none of its set limits, and an unset one follows the customers.
-    #[test]
-    fn the_crossing_keeps_a_developers_override() {
-        let mut m = developers();
-        instance(&mut m, "i1", "c1", "d");
-        instance(&mut m, "i2", "c2", "d");
-        let cap = crate::system::OrgQuotas {
-            max_file_bytes: Some(150),
-            ..crate::system::OrgQuotas::default()
-        };
-        let _prev = m.state.fleet.org_quotas.insert("dev".into(), cap.clone());
-        assert_eq!(m.state.payer_quotas("dev"), (4, 1_000, 150), "before");
-        cross(&mut m);
-        assert_eq!(m.state.payer_quotas("dev"), (8, 2_000, 150), "after");
-        assert_eq!(m.state.fleet.org_quotas.get("dev"), Some(&cap));
-    }
-
-    /// An override already below what its customers hold at the crossing stays: nothing is removed,
+    /// An override already below what its customers hold stays: nothing is removed,
     /// new bytes are refused `429 QUOTA_EXCEEDED`, and raising it lets them in.
     #[test]
     fn an_override_below_its_customers_usage_refuses_new_bytes_until_raised() {
@@ -1476,7 +1305,6 @@ mod tests {
             .unwrap()
         };
         let _ok = set_cap(&mut m, 150);
-        cross(&mut m);
         assert_eq!(m.state.payer_quotas("dev").2, 150, "the override is kept");
         assert_eq!(m.state.file_bytes("dev"), 200, "nothing is removed");
         assert!(m.state.apps.records.contains_key("i1") && m.state.apps.records.contains_key("i2"));
@@ -1506,7 +1334,6 @@ mod tests {
         for (id, org) in [("x1", "x1"), ("x2", "x2")] {
             instance(&mut m, id, org, "e");
         }
-        cross(&mut m);
         assert_eq!(m.state.payer_quotas("c1"), (8, 2_000, 200), "c1's own pool");
         let i1 = m.state.apps.records.get("i1").cloned().unwrap();
         assert_eq!(m.state.file_room(&i1).2, 100, "its share of dev's pool");

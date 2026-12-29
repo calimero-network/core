@@ -7,7 +7,6 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..models.app_components import AppComponents
-from ..models.app_executor import AppExecutor
 from typing import cast
 from typing import cast, Union
 from typing import Union
@@ -35,8 +34,7 @@ T = TypeVar("T", bound="App")
 class App:
     """An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to
     see: a member who does not manage its grants is answered neither (`grants` holds the others and their own).
-    `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package
-    release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way;
+    `release` is the package release it runs, absent for a raw upload; `restore` is a restore from a backup under way;
     `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST
     /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not
     declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST
@@ -53,11 +51,9 @@ class App:
             owner (str):
             org (Union[None, str]):
             grants (list[Union['GrantType0', 'GrantType1', 'GrantType2', 'GrantType3', 'GrantType4', 'GrantType5']]):
-            confirm_methods (list[str]):
             replicas (list[int]):
             created_at (int):
             metadata (Any): Free-form JSON: its shape is not this API's (see the description around it for whose it is).
-            executor (Union[Unset, AppExecutor]):
             init_args (Union[Unset, Any]): Free-form JSON: its shape is not this API's (see the description around it for
                 whose it is).
             compute_bundle (Union[Unset, str]):
@@ -102,11 +98,9 @@ class App:
             "GrantType5",
         ]
     ]
-    confirm_methods: list[str]
     replicas: list[int]
     created_at: int
     metadata: Any
-    executor: Union[Unset, AppExecutor] = UNSET
     init_args: Union[Unset, Any] = UNSET
     compute_bundle: Union[Unset, str] = UNSET
     components: Union[Unset, AppComponents] = UNSET
@@ -170,17 +164,11 @@ class App:
 
             grants.append(grants_item)
 
-        confirm_methods = self.confirm_methods
-
         replicas = self.replicas
 
         created_at = self.created_at
 
         metadata = self.metadata
-
-        executor: Union[Unset, str] = UNSET
-        if not isinstance(self.executor, Unset):
-            executor = self.executor.value
 
         init_args = self.init_args
 
@@ -241,14 +229,11 @@ class App:
                 "owner": owner,
                 "org": org,
                 "grants": grants,
-                "confirmMethods": confirm_methods,
                 "replicas": replicas,
                 "createdAt": created_at,
                 "metadata": metadata,
             }
         )
-        if executor is not UNSET:
-            field_dict["executor"] = executor
         if init_args is not UNSET:
             field_dict["initArgs"] = init_args
         if compute_bundle is not UNSET:
@@ -380,20 +365,11 @@ class App:
 
             grants.append(grants_item)
 
-        confirm_methods = cast(list[str], d.pop("confirmMethods"))
-
         replicas = cast(list[int], d.pop("replicas"))
 
         created_at = d.pop("createdAt")
 
         metadata = d.pop("metadata")
-
-        _executor = d.pop("executor", UNSET)
-        executor: Union[Unset, AppExecutor]
-        if isinstance(_executor, Unset):
-            executor = UNSET
-        else:
-            executor = AppExecutor(_executor)
 
         init_args = d.pop("initArgs", UNSET)
 
@@ -473,11 +449,9 @@ class App:
             owner=owner,
             org=org,
             grants=grants,
-            confirm_methods=confirm_methods,
             replicas=replicas,
             created_at=created_at,
             metadata=metadata,
-            executor=executor,
             init_args=init_args,
             compute_bundle=compute_bundle,
             components=components,

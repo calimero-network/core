@@ -9,5 +9,4 @@ Full-text search moved to Confidential Docs: index the text there and query it w
 
 Core keeps no full-text index.
 `#[table(search = [..])]` is a compile error that says where search went, and the SDK has no `Table::search`.
-A component built against the WIT `search` interface still installs and runs; every query answers
-`"full-text search moved to Confidential Docs"`.
+The WIT has no `search` interface from `calimero:app` 1.2.0, and a component importing it is refused at install.

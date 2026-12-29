@@ -30,12 +30,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * One organization of an [`AccountView`]: the caller's role; `personal` is always false (a 1.0 cluster has no personal organization), kept for older clients.
+ * One organization of an [`AccountView`]: the caller's role.
  *
  * @param orgId 
  * @param name 
  * @param role 
- * @param personal 
  */
 @Serializable
 
@@ -48,10 +47,7 @@ data class AccountOrg (
     val name: kotlin.String,
 
     @Contextual @SerialName(value = "role")
-    val role: OrgRole,
-
-    @SerialName(value = "personal")
-    val personal: kotlin.Boolean
+    val role: OrgRole
 
 ) {
 

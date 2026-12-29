@@ -192,8 +192,7 @@ A node can write two kinds of backup, and a production cluster wants both:
 Nothing is written to the recovery disk for a holder that set no backup key;
 the node warns `apps whose holder set no backup key are not on the recovery
 disk` on each pass. Where the operator upgrades apps (`--app-upgrades
-operator`), set the operator's key once the cluster is formed (needs every
-node on 1.0.0-rc.20 or later, else `409 FEATURE_NOT_ACTIVE`):
+operator`), set the operator's key once the cluster is formed:
 
 ```bash
 # on a machine that is not a node; keep operator-backup.key offline

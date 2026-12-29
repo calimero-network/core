@@ -69,7 +69,7 @@ iterating) to close the stream.
 `auth.me()` lists the account's organizations; `orgs.get(org:)` answers the organization, its teams, members and their metadata; `OrgInfo(json: try JSONValue(encoding: org))` reads it as MeroKit's type.
 
 An owner who loses every passkey gets the organization back with its recovery
-seed (core rc.9+). The seed never leaves the device: the node stores only its
+seed. The seed never leaves the device: the node stores only its
 public key and checks a signature the seed makes for the recovering account.
 
 ```swift

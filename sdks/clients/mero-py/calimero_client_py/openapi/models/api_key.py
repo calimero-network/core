@@ -20,8 +20,7 @@ T = TypeVar("T", bound="ApiKey")
 @_attrs_define
 class ApiKey:
     """An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one;
-    `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its
-    `methods` (none when `null`).
+    `upgrades` makes it an upgrade key.
 
         Attributes:
             key_id (str):
@@ -33,7 +32,6 @@ class ApiKey:
             allow_confirm (bool):
             expires_at (int):
             upgrades (Union[Unset, ApiKeyUpgrades]):
-            pipelines (Union[Unset, list[str]]):
     """
 
     key_id: str
@@ -45,7 +43,6 @@ class ApiKey:
     allow_confirm: bool
     expires_at: int
     upgrades: Union[Unset, "ApiKeyUpgrades"] = UNSET
-    pipelines: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -81,10 +78,6 @@ class ApiKey:
         if not isinstance(self.upgrades, Unset):
             upgrades = self.upgrades.to_dict()
 
-        pipelines: Union[Unset, list[str]] = UNSET
-        if not isinstance(self.pipelines, Unset):
-            pipelines = self.pipelines
-
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -101,8 +94,6 @@ class ApiKey:
         )
         if upgrades is not UNSET:
             field_dict["upgrades"] = upgrades
-        if pipelines is not UNSET:
-            field_dict["pipelines"] = pipelines
 
         return field_dict
 
@@ -160,8 +151,6 @@ class ApiKey:
         else:
             upgrades = ApiKeyUpgrades.from_dict(_upgrades)
 
-        pipelines = cast(list[str], d.pop("pipelines", UNSET))
-
         api_key = cls(
             key_id=key_id,
             account=account,
@@ -172,7 +161,6 @@ class ApiKey:
             allow_confirm=allow_confirm,
             expires_at=expires_at,
             upgrades=upgrades,
-            pipelines=pipelines,
         )
 
         api_key.additional_properties = d

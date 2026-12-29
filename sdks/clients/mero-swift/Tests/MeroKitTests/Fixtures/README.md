@@ -10,7 +10,7 @@ Nothing here is hand-assembled from what the SDK expects, which is the point: a
 fixture written to match the model can only confirm the model agrees with
 itself.
 
-That is not hypothetical. `joinNamespace` shipped broken against core rc.25
+That is not hypothetical. `joinNamespace` shipped broken against core
 because every test asserted the *request* — verb, path, body — and none decoded
 a realistic reply, so a renamed response field went unnoticed until the call
 threw on every join. And the previous invitation model named 2 of the envelope's
@@ -33,7 +33,7 @@ git -C core show 0.11.0-rc.83:crates/server/primitives/fixtures/wire/groups/grou
 ## Refreshing after a core bump
 
 Boot a node at the pinned release (TESTING.md §4a) and re-capture. An
-application has to be installed first — since rc.32 that means coordinates the
+application has to be installed first, which means coordinates the
 node's own `[registry]` can resolve, and `merod init` writes the public registry
 into a fresh config:
 

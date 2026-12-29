@@ -15,7 +15,7 @@ fn a_refusals_status_comes_from_its_kind_not_its_wording() {
         .orgs
         .records
         .values()
-        .filter(|o| !o.personal && o.role("alice") == Some(OrgRole::Owner))
+        .filter(|o| o.role("alice") == Some(OrgRole::Owner))
         .count();
     m.state.fleet.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
     let create = |id: &str| SystemCmd::CreateOrg {

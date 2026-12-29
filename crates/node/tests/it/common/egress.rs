@@ -7,7 +7,6 @@ use std::time::Duration;
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
-use calimero_node::system::cluster_version::{check, Feature};
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -81,43 +80,6 @@ pub async fn post(
     let req = Request::new(Method::POST, path.to_owned()).json(body);
     who.transport().approved(req, Some(pk), None).await
 }
-
-/// Whether the cluster version node `i` logged brings the features of this release.
-pub fn logged_on(c: &Cluster, i: usize) -> bool {
-    let logged = c.nodes[i]
-        .as_ref()
-        .unwrap()
-        .node
-        .sys(|s| s.cluster_version.clone());
-    check(
-        logged.as_deref(),
-        &[
-            Feature::CallEgressRows,
-            Feature::PageKeyRetention,
-            Feature::DeclaredXcalls,
-        ],
-    )
-    .is_ok()
-}
-
-/// Has the cluster version logged on every node, as the system leader's background pass does
-/// within seconds, so a test does not race it. Every node advertises this build's version.
-pub async fn activate(c: &Cluster) {
-    for url in &c.urls {
-        calimero_node::testing::advertise_cluster_version(url, None);
-    }
-    for _ in 0..200 {
-        for n in c.nodes.iter().flatten() {
-            let _pass = n.node.raise_cluster_version_once().await;
-        }
-        if (0..c.nodes.len()).all(|i| logged_on(c, i)) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("the cluster version was not logged");
-}
-
 /// An app of alice's organization anyone signed in reaches, from a release that declares
 /// `bytes.egress` when `declared`, holding one file.
 pub async fn open(declared: bool) -> World {
@@ -150,12 +112,6 @@ pub async fn open_inside_with(
 }
 
 async fn open_inside_in(c: Cluster, declared: bool) -> World {
-    let held = |cfg: &calimero_node::Config| {
-        calimero_node::testing::advertised_cluster_version(&cfg.public_url).is_some()
-    };
-    if !c.configs.iter().any(held) {
-        activate(&c).await;
-    }
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
     let (carol0, mut carol_pk) = signed_up(&c, 2, "carol").await;
