@@ -314,7 +314,10 @@ pub(crate) struct At {
 
 /// The rows of `app` on node `i` now.
 pub(crate) async fn now(c: &Cluster, i: usize, app: &str) -> At {
-    let node = &c.nodes[i].as_ref().unwrap().node;
+    now_on(&c.nodes[i].as_ref().unwrap().node, app).await
+}
+
+async fn now_on(node: &calimero_node::Node, app: &str) -> At {
     eventually(EVENTUALLY, "the app stands still", || async {
         let g = node.hosted(app).ok_or("no replica")?;
         let applied = g.status().applied;
@@ -332,6 +335,17 @@ pub(crate) async fn now(c: &Cluster, i: usize, app: &str) -> At {
         still.then_some(At { id, rows }).ok_or("it goes on")
     })
     .await
+}
+
+/// Writes a full copy of what `node` holds of the app into `dir`, as made in `minute`.
+pub(crate) async fn copy_now(node: &calimero_node::Node, app: &str, dir: &Path, minute: u64) {
+    let of = History {
+        app: app.to_owned(),
+        group: node.hosted(app).unwrap().id(),
+        founding: FOUNDING.into(),
+    };
+    let state = now_on(node, app).await;
+    let _name = write_copy(dir, node.cluster_key(), &of, &state, minute * 60, None);
 }
 
 /// Backs up what node `i` holds of the app's log from `began` to `end`, as minute `minute`: a full

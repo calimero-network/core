@@ -2,7 +2,7 @@
 //! by a clock the test sets
 //! ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#pieces)).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -882,22 +882,44 @@ async fn a_restore_refuses_a_full_copy_and_says_how_to_restore_it() {
     assert_eq!(named.unwrap()["backup"]["name"], json!(whole));
 }
 
+/// The old cluster's backups, as an upload of every node's directory leaves them.
+async fn collected(nodes: &[Option<Running>], minute: u64) -> tempfile::TempDir {
+    let store = tempfile::tempdir().unwrap();
+    for r in nodes.iter().flatten() {
+        pass(&r.node, minute).await.unwrap();
+        let dir = r.node.config.backup_dir.as_ref().unwrap();
+        crate::restore::collect(dir, store.path());
+    }
+    store
+}
+
+/// Every file under `dir`, with its bytes.
+fn all_files(dir: &std::path::Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all.extend(all_files(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            let _new = all.insert(path, bytes);
+        }
+    }
+    all
+}
+
 /// A cluster founded again from backups with a full copy and packs of an app: the founder builds
-/// the app's state once both lie in its own backup directory, and restores it.
+/// the app's state from the directory it was founded from, also once its own holds later ones.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_comes_back_from_a_copy_and_packs_after_a_founding() {
     let mut w = World::new().await;
     let (_node, had) = with_a_copy_and_packs(&w).await;
-    let store = tempfile::tempdir().unwrap();
-    for r in w.c.nodes.iter().flatten() {
-        pass(&r.node, START + 5).await.unwrap();
-        let dir = r.node.config.backup_dir.as_ref().unwrap();
-        crate::restore::collect(dir, store.path());
-    }
     let name = w.c.name.clone();
+    let store = collected(&w.c.nodes, START + 5).await;
     for i in 0..3 {
         w.c.stop(i).await;
     }
+    let before = all_files(store.path());
 
     let new = crate::restore::found_again(&name, store.path()).await;
     let founder = Arc::clone(&new.nodes[0].as_ref().unwrap().node);
@@ -906,15 +928,7 @@ async fn an_app_comes_back_from_a_copy_and_packs_after_a_founding() {
     let path = format!("ops/apps/{}/restore", w.app);
     let e = ops_signed(&ops, &path, json!({})).await.unwrap_err();
     assert_eq!(e.code(), Some("UNKNOWN_BACKUP_FORMAT"), "{e}");
-    let e = ops.ops().build(&w.app, START + 1, None, None).await;
-    assert_eq!(e.unwrap_err().code(), Some("BACKUP_NOT_FOUND"));
 
-    let own = founder.config.backup_dir.as_ref().unwrap();
-    for sub in [w.app.as_str(), "pieces"] {
-        crate::restore::collect(&store.path().join(sub), &own.join(sub));
-    }
-    // Its own passes go on beside them.
-    let _own = founder.backup().await.unwrap();
     let built = ops.ops().build(&w.app, START + 1, None, None).await;
     let built = wire(built.unwrap());
     assert_eq!(built["proven"], json!(true), "{built}");
@@ -932,6 +946,59 @@ async fn an_app_comes_back_from_a_copy_and_packs_after_a_founding() {
     let _fresh = alice.refresh().await.unwrap();
     set(&alice, &w.app, 1).await;
     let _own = founder.backup().await.unwrap();
+
+    // Once the founder's own directory has a copy of the app, it is asked first.
+    let own = founder.config.backup_dir.as_ref().unwrap();
+    crate::builds::copy_now(&now, &w.app, own, START + 9).await;
+    let e = ops.ops().build(&w.app, START + 2, None, None).await;
+    assert_eq!(e.unwrap_err().code(), Some("MINUTE_NOT_BACKED_UP"));
+    let founding = built["founding"].as_str();
+    let built = ops.ops().build(&w.app, START + 2, founding, None).await;
+    let built = wire(built.unwrap());
+    assert_eq!(built["proven"], json!(true), "{built}");
+    assert_eq!(built["founding"].as_str(), founding);
+    assert!(all_files(store.path()) == before, "written to");
+}
+
+/// The bytes of a built state's files come from beside the backups the cluster was founded from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_files_of_a_built_state_come_back_after_a_founding() {
+    let (mut w, node) = with_a_file().await;
+    for minute in START..START + 3 {
+        pass_and_copies(&node, minute).await;
+    }
+    assert_eq!(copies(&node, &w.app).len(), 1);
+    drop(node);
+    let name = w.c.configs[0].cluster.clone();
+    let store = collected(&w.c.nodes, START + 3).await;
+    for i in 0..3 {
+        w.c.stop(i).await;
+    }
+    let before = all_files(store.path());
+
+    w.c = crate::common::Cluster::start_with(3, |config| {
+        config.cluster.clone_from(&name);
+        if config.node_id == 1 {
+            config.restore_from = Some(store.path().to_owned());
+        }
+    })
+    .await;
+    let ops = w.c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let built = ops.ops().build(&w.app, START + 1, None, None).await;
+    let built = wire(built.unwrap());
+    assert_eq!(built["proven"], json!(true), "{built}");
+    assert_eq!(built["missingSegments"], json!([]), "{built}");
+    let path = format!("ops/apps/{}/restore", w.app);
+    let body = json!({ "built": built["name"] });
+    let _restored = ops_signed(&ops, &path, body).await.unwrap();
+
+    let alice = w.c.client(0);
+    alice.use_session(w.alice.session().await.unwrap()).await;
+    let _fresh = alice.refresh().await.unwrap();
+    let streamed = egress::stream(&w, &alice).await.unwrap();
+    assert!(streamed == egress::file_bytes(), "not the file's bytes");
+    assert!(all_files(store.path()) == before, "written to");
 }
 
 /// The code a request for the app's state in `minute` ends with, `None` once it is built.

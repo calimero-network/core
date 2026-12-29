@@ -151,7 +151,7 @@ fn unknown_format(file: &str, format: u32, merod: &str) -> String {
     format!(
         "{file} is a full copy, which is restored together with the packs of the app's log: build \
          the state of a minute with `ops build {app} --minute <time>` on a node whose --backup-dir \
-         holds the copy and pieces/, then `ops restore {app} --built <name>` there; or name a \
+         or --restore-from holds the copy and pieces/, then `ops restore {app} --built <name>` there; or name a \
          whole state with --backup"
     )
 }

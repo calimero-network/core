@@ -570,8 +570,12 @@ the release that wrote it or a later one ([Restore an app](/operate/runbooks/#re
 last entry of a minute (a Unix minute: seconds since the epoch, divided by 60), as a backup the
 [restore](#restore) takes. The node it is sent to builds it, from full copies of the app's state
 (backup format 2, in `{dir}/{app}/`) and the packs of log entries after them (`{dir}/pieces/`) in its
-own `--backup-dir`: it loads the newest copy before the minute and replays the entries. The app runs
+own `--backup-dir` or in the `--restore-from` it was founded from: it loads the newest copy before the minute and replays the entries. The app runs
 on meanwhile, and nothing of it changes.
+
+It takes all of them from one directory: `--restore-from` first while the app waits for its backup, else its own.
+It asks the other one only where the first has nothing of the app, or of the `founding` that is named.
+It writes nothing into either.
 
 **A build never gives a state newer than the end of the minute, and says as of when it is.**
 What counts is when an entry was applied, not the minute in a file's name.

@@ -1234,6 +1234,12 @@ impl Node {
         dirs
     }
 
+    /// `app_id`'s own directory in each of [`Self::backup_dirs`], this node's own first.
+    fn dirs_beside(&self, app_id: &str) -> Vec<PathBuf> {
+        let dirs = (self.config.backup_dir.iter()).chain(&self.config.restore_from);
+        dirs.map(|dir| dir.join(app_id)).collect()
+    }
+
     /// Refuses a restore from the file `from` before anything changes, where this node, its seed, has
     /// no room for the state in it.
     pub(crate) fn require_room_for(&self, from: &Path) -> Result<(), ApiError> {
@@ -1255,7 +1261,7 @@ impl Node {
     }
 
     /// The segments of the files the state `found` lists that lie neither in this node's store nor
-    /// in its backup directory, by their names there. The caller gives it a thread.
+    /// beside the app's backups, by their names there. The caller gives it a thread.
     pub(super) fn segments_not_here(
         &self,
         app_id: &str,
@@ -1263,13 +1269,13 @@ impl Node {
         go_on: impl Fn() -> Result<(), ApiError>,
     ) -> Result<Vec<String>, ApiError> {
         let file_key = crate::backup::file_key(&self.cluster_key, app_id);
-        let beside = (self.config.backup_dir.as_ref()).map(|dir| dir.join(app_id));
+        let beside = self.dirs_beside(app_id);
         let files = self.files_of_backup(found)?;
         let all: std::collections::BTreeSet<&String> = files.iter().flatten().collect();
         let here = |hash: &str| {
             self.engine.has_segment(hash).unwrap_or(false)
-                || (beside.as_ref())
-                    .is_some_and(|dir| crate::backup::kept_segment(dir, &file_key, hash).is_some())
+                || (beside.iter())
+                    .any(|dir| crate::backup::kept_segment(dir, &file_key, hash).is_some())
         };
         let mut missing = Vec::new();
         for hash in all {
@@ -1329,16 +1335,21 @@ impl Node {
         named.sort();
         named.truncate(MISSING_NAMED);
         // The backups to take instead of a state built here lie where it was built from.
-        let mut near = found.clone();
-        if let Some(dir) =
-            (self.config.backup_dir.as_ref()).filter(|_| found.path.starts_with(self.built_dir()))
-        {
-            near.path = dir.join(app_id).join(&found.name);
-        }
-        let instead = self.complete_instead(app_id, &near, &missing);
-        let app_dir = near.path.parent().unwrap_or(Path::new(""));
-        let dir = app_dir.parent().unwrap_or(app_dir);
-        let unread = super::off_workers(|| crate::backup::unread_after(dir, &key, app_id, found));
+        let app_dirs = if found.path.starts_with(self.built_dir()) {
+            self.dirs_beside(app_id)
+        } else {
+            found.path.parent().map(PathBuf::from).into_iter().collect()
+        };
+        let instead = app_dirs.iter().find_map(|dir| {
+            let mut near = found.clone();
+            near.path = dir.join(&found.name);
+            self.complete_instead(app_id, &near, &missing)
+        });
+        let unread: Vec<String> = super::off_workers(|| {
+            let dirs = app_dirs.iter().filter_map(|dir| dir.parent());
+            dirs.flat_map(|dir| crate::backup::unread_after(dir, &key, app_id, found))
+                .collect()
+        });
         let offer = instead.as_ref().map_or_else(
             || "no complete backup was found near it in this directory".to_owned(),
             |name| format!("the nearest complete backup is {name}"),
@@ -1414,8 +1425,8 @@ impl Node {
         #[cfg(feature = "testing")]
         let wait = (crate::testing::SEGMENT_WAIT.get(&self.config.data_dir)).unwrap_or(wait);
         let file_key = crate::backup::file_key(&self.cluster_key, app_id);
-        let backups = (self.config.backup_dir.as_ref()).map(|dir| dir.join(app_id));
-        let beside = [found.path.parent().map(PathBuf::from), backups];
+        let mut beside = self.dirs_beside(app_id);
+        beside.extend(found.path.parent().map(PathBuf::from));
         let app = self.sys(|s| s.apps.records.get(app_id).cloned());
         let mut peers = app.map_or_else(Vec::new, |app| self.other_replicas(&app));
         for addr in self.other_nodes() {
@@ -1439,7 +1450,7 @@ impl Node {
             };
             if !here {
                 let kept = super::off_workers(|| {
-                    (beside.iter().flatten())
+                    (beside.iter())
                         .find_map(|dir| crate::backup::kept_segment(dir, &file_key, hash))
                 });
                 if let Some(bytes) = kept {

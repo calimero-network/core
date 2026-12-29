@@ -214,6 +214,37 @@ fn room(to: &Path) -> Room {
     }
 }
 
+/// What `build` makes of the first of `dirs` with files to build `want` from. The next one is asked
+/// only where a directory has nothing of the app, or of the founding that is named: any other
+/// refusal is about the app's own files.
+fn build_from<T>(
+    dirs: &[PathBuf],
+    want: &Want,
+    build: impl Fn(&Path) -> Result<T, BuildError>,
+) -> Result<T, BuildError> {
+    let mut built = Err(BuildError::Refused {
+        why: Refusal::None,
+        unread: build::Unreads::default(),
+    });
+    for dir in dirs {
+        let Err(BuildError::Refused { why, .. }) = &built else {
+            break;
+        };
+        let others = matches!(why, Refusal::Foundings(_));
+        if *why != Refusal::None && !(others && want.founding.is_some()) {
+            break;
+        }
+        let next = build(dir);
+        let nothing =
+            matches!(&next, Err(BuildError::Refused { why, .. }) if *why == Refusal::None);
+        // The foundings that can be named say more than that there is nothing.
+        if !(others && nothing) {
+            built = next;
+        }
+    }
+    built
+}
+
 impl Node {
     pub(crate) fn built_dir(&self) -> PathBuf {
         self.config.data_dir.join(BUILT_DIR)
@@ -231,11 +262,12 @@ impl Node {
         })
     }
 
-    /// Builds the state `app` had at the minute wanted, from the files in `dir`. Blocks, for
-    /// minutes: the caller gives it a thread, which the node's stop ends unless it writes the file.
+    /// Builds the state `app` had at the minute wanted, from the files in the first of `dirs` that
+    /// has any of the app, or of the founding wanted. Blocks, for minutes: the caller gives it a
+    /// thread, which the node's stop ends unless it writes the file.
     pub(crate) fn build_state(
         &self,
-        dir: &Path,
+        dirs: &[PathBuf],
         app: &str,
         want: &Want,
     ) -> Result<StateBuilt, ApiError> {
@@ -251,25 +283,29 @@ impl Node {
         // One that this node does not live to end is found as one that runs, and does not.
         build::keep_last(&to, &self.cluster_key, app, &status).map_err(BuildError::from)?;
         let release = self.own_release();
-        let build = Build {
-            dir,
-            cluster_key: &self.cluster_key,
-            app,
-            want,
-            own: crate::RELEASE_VERSION,
-            release: &release,
-            node: self.config.node_id,
-            to: &to,
-            stopping: &self.stopping,
-            until: Instant::now() + MAX_BUILD_TIME,
-            known: &self.doubts_of(app),
-        };
-        let built = build.run(&turn, room(&to));
+        let until = Instant::now() + MAX_BUILD_TIME;
+        let known = self.doubts_of(app);
+        let built = build_from(dirs, want, |dir| {
+            let build = Build {
+                dir,
+                cluster_key: &self.cluster_key,
+                app,
+                want,
+                own: crate::RELEASE_VERSION,
+                release: &release,
+                node: self.config.node_id,
+                to: &to,
+                stopping: &self.stopping,
+                until,
+                known: &known,
+            };
+            build.run(&turn, room(&to))
+        });
         if let Err(BuildError::Other(e)) = &built {
             debug!(app, "a build failed on this node: {e:#}");
         }
         let built = built.map(StateBuilt::from).map_err(ApiError::from);
-        let built = built.and_then(|built| self.with_missing(app, built, build.until));
+        let built = built.and_then(|built| self.with_missing(app, built, until));
         match &built {
             Ok(b) => {
                 info!(
@@ -539,6 +575,39 @@ mod tests {
         );
         let e = built().with_segments(Err(BuildError::Stopping.into()));
         assert_eq!(e.unwrap_err().code, "NODE_STOPPING");
+    }
+
+    #[test]
+    fn a_directory_is_asked_only_for_what_the_one_before_it_has_nothing_of() {
+        let foundings = |f: &str| Err(Refusal::Foundings([f.to_owned()].into()));
+        let gap = Err(Refusal::Gap {
+            after: 9,
+            near: Near::default(),
+        });
+        let from = |said: &[Result<u8, Refusal>], founding: Option<&str>| {
+            let dirs: Vec<_> = (0..said.len()).map(|n| n.to_string().into()).collect();
+            let want = Want {
+                minute: 1,
+                founding: founding.map(str::to_owned),
+                unproven: false,
+            };
+            let build = |dir: &Path| {
+                let n: usize = dir.to_str().unwrap().parse().unwrap();
+                said[n].clone().map_err(|why| BuildError::Refused {
+                    why,
+                    unread: build::Unreads::default(),
+                })
+            };
+            build_from(&dirs, &want, build).map_err(|e| e.refusal().unwrap().clone())
+        };
+        let none = || Err(Refusal::None);
+        assert_eq!(from(&[Ok(0), Ok(1)], None), Ok(0));
+        assert_eq!(from(&[none(), Ok(1)], None), Ok(1));
+        assert_eq!(from(&[none(), gap.clone()], None), gap);
+        assert_eq!(from(&[gap.clone(), Ok(1)], None), gap);
+        assert_eq!(from(&[foundings("a"), Ok(1)], None), foundings("a"));
+        assert_eq!(from(&[foundings("a"), Ok(1)], Some("b")), Ok(1));
+        assert_eq!(from(&[foundings("a"), none()], Some("b")), foundings("a"));
     }
 
     #[test]
