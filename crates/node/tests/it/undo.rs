@@ -2628,88 +2628,95 @@ async fn a_run_notes_an_app_whose_restore_did_not_end() {
     .await;
 }
 
-/// An undo made while a run waits for the app's restore point wins: the run fails the app.
+/// An undo made while a run waits for the app's restore point wins: the run fails the app, also
+/// where the undone release is of the same code, so that the app keeps its group.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_leaves_an_app_an_undo_took_back_since_it_began() {
-    run_before_an_undo_of("1.1.0", false).await;
-}
-
-/// ... also where the undone release is of the same code, so that the app keeps its group.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_leaves_an_app_taken_back_in_its_group_since_it_began() {
-    run_before_an_undo_of("1.0.1", false).await;
+    run_before_an_undo_of(&["1.1.0", "1.0.1"], false).await;
 }
 
 /// ... and where the run began after the undo was asked for, but before it was written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_leaves_an_app_whose_undo_was_asked_for_before_it_began() {
-    run_before_an_undo_of("1.1.0", true).await;
+    run_before_an_undo_of(&["1.1.0"], true).await;
 }
 
-/// Undoes the app's upgrade to `first` while a run to 1.2.0 waits for its restore point; with
-/// `asked_first` the undo was asked for before the run began, and is written then.
-async fn run_before_an_undo_of(first: &str, asked_first: bool) {
+/// Undoes the app's upgrade to each of `firsts` in turn, while a run to 1.2.0 waits for its
+/// restore point; with `asked_first` the undo was asked for before the run began, and is written
+/// then.
+async fn run_before_an_undo_of(firsts: &[&str], asked_first: bool) {
     let mut w = upgradable().await;
     release_of(&w, "1.0.1", &common::component("fixture-files")).await;
     release(&w, "1.2.0").await;
     let (dave, mut dave_pk) = second_admin(&mut w, 1).await;
     let on = alice_on(&w, 0).await;
     let was = runs_code(&w);
-    let _up = upgrade_as(&mut w, &on, json!({ "version": first }))
-        .await
-        .unwrap();
-    poll::until(poll::EVENTUALLY, "node 0 knows of the upgrade", || {
-        node(&w, 0).sys(|s| s.apps.records[&w.app].restore_point.is_some())
-    })
-    .await;
-    let _file = put(&w, &[7; 50]).await;
-    let app = w.app.clone();
-    hold_builds(&w, true);
-    let waits = waits_for_snapshot(&w);
-    let old = group_of(&w, 0);
-    let dirs: Vec<_> = (0..3).map(|i| data_dir(&w, i)).collect();
-    let hold = |step| dirs.iter().for_each(|data| hold_undos(data, step));
-    let (run_waits, run_waiting) = tokio::sync::oneshot::channel();
-    if asked_first {
-        hold(Some(UndoStep::Write));
-    }
-    let undo = async {
-        if !asked_first {
-            run_waiting.await.unwrap();
-        }
-        let undone = dave.apps().undo(&app, Some(true), None, Some(&mut dave_pk));
-        let undone = undone.await.map(wire).unwrap();
-        for data in &dirs {
-            calimero_log::testing::release_build(data, old);
-        }
-        undone
-    };
-    let run = async {
+    for first in firsts {
+        let _up = upgrade_as(&mut w, &on, json!({ "version": first }))
+            .await
+            .unwrap_or_else(|e| panic!("{first}: {e}"));
+        poll::until(
+            poll::EVENTUALLY,
+            &format!("node 0 knows of the upgrade to {first}"),
+            || {
+                node(&w, 0).sys(|s| {
+                    let point = s.apps.records[&w.app].restore_point.as_ref();
+                    point.is_some_and(|p| p.undone_at.is_none())
+                })
+            },
+        )
+        .await;
+        let _file = put(&w, &[7; 50]).await;
+        let app = w.app.clone();
+        hold_builds(&w, true);
+        let waits = waits_for_snapshot(&w);
+        let old = group_of(&w, 0);
+        let dirs: Vec<_> = (0..3).map(|i| data_dir(&w, i)).collect();
+        let hold = |step| dirs.iter().for_each(|data| hold_undos(data, step));
+        let (run_waits, run_waiting) = tokio::sync::oneshot::channel();
         if asked_first {
-            let held = || dirs.iter().any(|data| undo_waits(data));
-            poll::until(poll::EVENTUALLY, "the undo waits", held).await;
-            // Logged times are whole seconds, and an undo of the run's own second wins anyway.
-            tokio::time::sleep(Duration::from_millis(1100)).await;
+            hold(Some(UndoStep::Write));
         }
-        run_to_its_end(&mut w, &on, "1.2.0").await
-    };
-    let let_go = async {
-        waits.await;
-        hold(None);
-        let _sent = run_waits.send(());
-    };
-    let (run, undone, ()) = tokio::join!(run, undo, let_go);
-    assert_eq!(undone["restored"], true, "{undone}");
-    let why = run.failed.get(&w.app).map(|e| e["message"].clone());
-    let undone = calimero_node::system::RUN_UNDONE;
-    assert_eq!(why, Some(json!(undone)), "{run:?}");
-    let app = w.alice.apps().get(&w.app).await.map(wire).unwrap();
-    assert_eq!(app["lastUpgrade"]["undo"], true, "{app}");
-    assert_eq!(app["release"]["version"], "1.0.0", "{app}");
-    poll::until(poll::EVENTUALLY, "the app runs its old code", || {
-        runs_code(&w) == was
-    })
-    .await;
+        let undo = async {
+            if !asked_first {
+                run_waiting.await.unwrap();
+            }
+            let undone = dave.apps().undo(&app, Some(true), None, Some(&mut dave_pk));
+            let undone = undone.await.map(wire).unwrap();
+            for data in &dirs {
+                calimero_log::testing::release_build(data, old);
+            }
+            undone
+        };
+        let run = async {
+            if asked_first {
+                let held = || dirs.iter().any(|data| undo_waits(data));
+                poll::until(poll::EVENTUALLY, "the undo waits", held).await;
+                // Logged times are whole seconds, and an undo of the run's own second wins anyway.
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+            }
+            run_to_its_end(&mut w, &on, "1.2.0").await
+        };
+        let let_go = async {
+            waits.await;
+            hold(None);
+            let _sent = run_waits.send(());
+        };
+        let (run, undone, ()) = tokio::join!(run, undo, let_go);
+        assert_eq!(undone["restored"], true, "{first}: {undone}");
+        let why = run.failed.get(&w.app).map(|e| e["message"].clone());
+        let undone = calimero_node::system::RUN_UNDONE;
+        assert_eq!(why, Some(json!(undone)), "{first}: {run:?}");
+        let app = w.alice.apps().get(&w.app).await.map(wire).unwrap();
+        assert_eq!(app["lastUpgrade"]["undo"], true, "{first}: {app}");
+        assert_eq!(app["release"]["version"], "1.0.0", "{first}: {app}");
+        poll::until(
+            poll::EVENTUALLY,
+            &format!("{first}: the app runs its old code"),
+            || runs_code(&w) == was,
+        )
+        .await;
+    }
 }
 
 /// An undo that keeps the app's group and lands once a run switched the app is followed by the
