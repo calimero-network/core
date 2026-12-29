@@ -2616,7 +2616,6 @@ impl<M: Machine> Group<M> {
         target: NodeId,
         deadline: Deadline,
     ) -> Result<u64, WriteError> {
-        use openraft::Instant as _;
         let refused = |why: &str| Err(WriteError::Unavailable(why.into()));
         if !self.reopen.batcher.transfer.load(Ordering::Relaxed) {
             return refused("leader transfer is off until every node carries it");

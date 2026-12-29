@@ -983,11 +983,7 @@ impl<M: Machine> StateMachine<M> {
             rows: 0,
             n: 0,
         };
-        let prefix = {
-            let mut p = self.group.to_be_bytes().to_vec();
-            p.extend_from_slice(&generation.to_be_bytes());
-            p
-        };
+        let prefix = crate::store::state_prefix(self.group, generation);
         let (then, mut bytes) = (st.size, 0);
         let mut guard = Some(st);
         self.db.scan_pinned(Column::State, &prefix, |k, v| {
