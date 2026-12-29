@@ -1185,3 +1185,27 @@ fn apply_reads_the_rows_not_the_cache() {
     assert_eq!(s.accounts.records.cached(), 0);
     store.applying(false);
 }
+
+/// A key has no limit of its own in the node's store: an id as long as the largest entry is
+/// absent, then written, indexed and read back as any other.
+#[test]
+fn an_id_of_any_length_reads_back_in_it_and_after() {
+    let long = "\0".repeat(1 << 20);
+    round_trip(
+        |s| {
+            assert!(!s.accounts.credentials.contains_key(&long));
+            let _new = s.accounts.credentials.insert(long.clone(), "alice".into());
+            let _new = s.accounts.records.insert(long.clone(), account("a"));
+        },
+        |s| {
+            let of_alice = rows::owned(shard::Family::Accounts, "alice");
+            let found = (s.accounts.credentials).find("account", &of_alice, None, None);
+            (
+                s.accounts.records.contains_key(&long),
+                s.accounts.credentials.iter().any(|(id, _)| id == long),
+                found.iter().any(|(id, _)| *id == long),
+            )
+        },
+        &(true, true, true),
+    );
+}

@@ -417,7 +417,7 @@ impl<T: Serialize + DeserializeOwned, S: Store> List<T, S> {
 
     /// Remove every item, a batch at a time; returns how many stored entries there were.
     pub fn clear(&mut self) -> Result<u64, StorageError> {
-        let all = crate::commons::encode(self.name.parts())?;
+        let all = self.name.encode(self.name.parts())?;
         clear_prefix(&mut self.store, &all)
     }
 

@@ -23,7 +23,7 @@ use serde::Serialize;
 
 use crate::collections::{Nestable, StateField};
 use crate::commons::{
-    bounds, clear_prefix, encode, iter_entries, read_page, read_value, removed_delta, scan, KeyPath,
+    bounds, clear_prefix, iter_entries, read_page, read_value, removed_delta, scan, KeyPath,
 };
 use crate::encoding::key::{self, KeyPart, ToKey};
 use crate::encoding::value;
@@ -289,7 +289,7 @@ impl<T: Record, S: Store + Default> Table<T, S> {
 impl<T: Record, S: Store> Table<T, S> {
     /// A table on a given store.
     pub fn with_store(name: impl Into<String>, store: S) -> Self {
-        Self::at(KeyPath::root(name), store)
+        Self::at(KeyPath::on::<S>(name), store)
     }
 
     /// The parts `(table, kind, name?, parts..)`.
@@ -308,7 +308,7 @@ impl<T: Record, S: Store> Table<T, S> {
         name: Option<&str>,
         parts: &[KeyPart],
     ) -> Result<Vec<u8>, StorageError> {
-        encode(&self.prefix(kind, name, parts))
+        self.name.encode(&self.prefix(kind, name, parts))
     }
 
     /// The key of the record with key parts `key`.
@@ -682,7 +682,7 @@ impl<T: Record, S: Store> Table<T, S> {
     pub fn clear(&mut self) -> Result<u64, StorageError> {
         let records = self.records()?;
         let removed = clear_prefix(&mut self.store, &records)?;
-        let all = encode(self.name.parts())?;
+        let all = self.name.encode(self.name.parts())?;
         let _ = clear_prefix(&mut self.store, &all)?;
         Ok(removed)
     }

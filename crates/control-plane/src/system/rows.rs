@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use calimero_collections::encoding::key::{self, FromKey, KeyPart, ToKey};
 use calimero_collections::encoding::value;
-use calimero_collections::store::RangeCursor;
+use calimero_collections::store::{RangeCursor, MAX_SDK_KEY_BYTES};
 use calimero_collections::table::FieldSet;
 use calimero_collections::{FindOpts, Record, StorageError, Table};
 use serde::de::DeserializeOwned;
@@ -532,6 +532,8 @@ impl Store {
 
 impl calimero_collections::Store for Store {
     type Range = Cursor;
+    /// None: the host's limit is the apps'; what a command may name is held to its own.
+    const KEY_LIMIT: usize = usize::MAX;
 
     fn get(&self, k: &[u8]) -> Option<Vec<u8>> {
         self.lock().get(k)
@@ -1574,7 +1576,8 @@ impl<C: Collection> Rows<C> {
             .failed(self.table.get(parts.as_slice()))
             .flatten()
             .map(|r| r.value);
-        if cached {
+        // Absent ids are kept too, so none longer than the ids in use.
+        if cached && encoded(&parts).len() <= MAX_SDK_KEY_BYTES {
             self.cache
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

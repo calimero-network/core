@@ -42,7 +42,7 @@ impl<T: ToKey, S: Store + Default> Set<T, S> {
 impl<T: ToKey, S: Store> Set<T, S> {
     /// A set on a given store.
     pub fn with_store(name: impl Into<String>, store: S) -> Self {
-        Self::at(KeyPath::root(name), store)
+        Self::at(KeyPath::on::<S>(name), store)
     }
 
     fn storage_key(&self, v: &T) -> Result<Vec<u8>, StorageError> {

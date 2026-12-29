@@ -4354,6 +4354,7 @@ impl Node {
         deadline: tokio::time::Instant,
         read_here: bool,
     ) -> Result<Value, ApiError> {
+        cmd.check_id_lengths().map_err(rejected)?;
         let bytes =
             crate::system::encode_cmd(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
         let shard = self.shard_of(cmd);
