@@ -191,6 +191,9 @@ pub enum Feature {
     /// A [package key](https://calimero-network.github.io/core/protocol/identities/#package-keys):
     /// an older node would drop its limit and read it as its account's, held to nothing.
     PackageKeys,
+    /// The system group's backup is a compressed full copy, which an older node does not read.
+    /// Nothing is refused for it.
+    CompressedSystemBackups,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -239,6 +242,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::BackupPieces,
     Feature::ExpiredSignIns,
     Feature::PackageKeys,
+    Feature::CompressedSystemBackups,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -293,6 +297,7 @@ impl Feature {
             Self::BackupPieces => "backupPieces",
             Self::ExpiredSignIns => "expiredSignIns",
             Self::PackageKeys => "packageKeys",
+            Self::CompressedSystemBackups => "compressedSystemBackups",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -351,6 +356,7 @@ impl Feature {
             Self::ExpiredSignIns => "1.0.18",
             // Above 1.0.18, which rc.49 already advertises.
             Self::PackageKeys => "1.0.19",
+            Self::CompressedSystemBackups => "1.0.20",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

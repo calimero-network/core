@@ -2,7 +2,8 @@
 //! bucket), and the keys the cluster derives per app from its cluster key K_c
 //! (`crate::cluster_key`).
 //!
-//! A backup is the app group's Raft snapshot file as the log wrote it, sealed
+//! A backup is the app group's Raft snapshot file as the log wrote it (the
+//! system group's a compressed copy of its state, [`copy`]), sealed
 //! frame by frame under K_c, beside its manifest ([`Manifest`]): which app,
 //! group and index it holds, the file's SHA-256, and the release and backup
 //! format that wrote it, sealed under a key derived from K_c and bound to the

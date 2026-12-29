@@ -1071,7 +1071,11 @@ async fn alice_and_her_app_come_back(
 /// release, another cluster name) cannot found it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_is_founded_again_from_its_backups() {
-    let mut old = Cluster::start(3).await;
+    // Below the version of compressed system backups: the test seals a snapshot file's manifest.
+    let mut old = Cluster::start_with(3, |config| {
+        testing::advertise_cluster_version(&config.public_url, Some("1.0.18"));
+    })
+    .await;
     let (alice, _pk) = signed_up(&old, 0, "alice").await;
     let kv = deploy(&alice, "kv").await;
     let _i = set(&alice, &kv, "a", "1").await;

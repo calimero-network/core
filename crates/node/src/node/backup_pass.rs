@@ -9,10 +9,13 @@ use std::time::Duration;
 use calimero_log::{Group, GroupId};
 use tracing::{info, warn};
 
+use super::pieces::Applied;
 use super::{applied_here, backup_files, off_workers, Node};
 use crate::app::AppMachine;
+use crate::backup::pack::History;
 use crate::backup::{reason, CheckedGroup, Covered, SegmentHash};
 use crate::cluster_key::is_being_founded;
+use crate::system::cluster_version::Feature;
 use crate::system::SystemMachine;
 
 /// How often an organization none of whose backed up rows changed is backed up again, so that the
@@ -120,7 +123,8 @@ impl Node {
     /// group's newest backup in the directory ([`crate::backup::check_newest`]) for
     /// [`Self::backups_checked`].
     ///
-    /// A backup is the group's snapshot file as the log wrote it: streamed
+    /// A backup is the group's snapshot file as the log wrote it, or the system group's rows of it
+    /// compressed ([`Self::back_up_as_copy`]): streamed
     /// from disk, sealed frame by frame, never the whole state in memory.
     /// Its file work (the copy, the kept code and cluster key, each synced)
     /// runs off the async workers ([`off_workers`]).
@@ -660,6 +664,10 @@ impl Node {
         if !ours() {
             return Ok(None);
         }
+        if subject == crate::backup::SYSTEM && self.feature_logged(Feature::CompressedSystemBackups)
+        {
+            return self.back_up_as_copy(dir, subject, g, index, (&snapshot_id, &file));
+        }
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
             merod: crate::RELEASE_VERSION.to_owned(),
@@ -676,6 +684,39 @@ impl Node {
             let wrote = crate::backup::write(dir, &self.cluster_key, &file, &manifest)?;
             let id = crate::backup::stored_id(subject, &manifest.snapshot_id);
             let name = crate::backup::file_name(index, g.id(), &id);
+            let sealed = at.join(format!("{name}{}", crate::backup::MANIFEST_SUFFIX));
+            let files = vec![at.join(name), sealed];
+            self.backups_written
+                .note(at, (g.id(), g.status().term), index, files);
+            Ok(Some((index, wrote)))
+        })
+    }
+
+    /// Keeps the sealed file of `g`'s state at `index` in `dir` as a compressed full copy.
+    fn back_up_as_copy<M: calimero_log::Machine>(
+        &self,
+        dir: &std::path::Path,
+        subject: &str,
+        g: &Group<M>,
+        index: u64,
+        file: (&str, &std::path::Path),
+    ) -> eyre::Result<Option<(u64, bool)>> {
+        let of = History {
+            app: subject.to_owned(),
+            group: g.id(),
+            founding: (self.founding_id())
+                .ok_or_else(|| eyre::eyre!("this node holds no cluster yet"))?,
+        };
+        let last = (self.id_at(g, index))
+            .ok_or_else(|| eyre::eyre!("the state's last entry is not in the log"))?;
+        off_workers(|| {
+            // When it is written, as every backup of a whole state says.
+            let at = Applied {
+                at: crate::types::now_secs(),
+                guessed: true,
+            };
+            let (name, wrote, _) = self.copy_sealed(dir, &of, file, last, &at, None)?;
+            let at = dir.join(subject);
             let sealed = at.join(format!("{name}{}", crate::backup::MANIFEST_SUFFIX));
             let files = vec![at.join(name), sealed];
             self.backups_written

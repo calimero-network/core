@@ -282,6 +282,11 @@ backup format and the `merod` and mero-tee release that wrote it, sealed under
 file name. Only a node holding the cluster's K_c can open either
 (`backup::find`, `backup::find_newest`). The directory stands in for object storage.
 
+The system group's backup is a compressed full copy of its state (backup format 2, `backup::copy`) once the cluster version brings [`compressedSystemBackups`](/protocol/upgrades/#the-cluster-version), and a snapshot file (format 1) before.
+It has the same place, name and `.manifest`, and a founding takes the newest of both kinds.
+A copy without its proof: a founding trusts the node that sealed it, as it does with a snapshot file.
+The rows with the operator's and the deployments' secret values (`system::holds_secret_values`) are in frames of their own, which are not compressed, so that their size says nothing of them.
+
 An organization's backup is not its whole state (`Node::back_up_organization`).
 It holds the rows a founding reads of it (`SystemMachine::founding_rows`), as the system group's backup has the rest: the organization's own record, for its metadata, its pending invites and the proofs it used.
 It is written once one of these rows changed, else once a day (`ORGANIZATION_EVERY`), and after the group's leader changed.
@@ -423,8 +428,9 @@ cannot read, as those of a later release, are named beside it (`unreadBackups`),
 
 - A name ending in `.tmp` is being written. Every other file is whole: it is written
   under such a name, synced and renamed.
-- `X.snap.manifest` is final once `X.snap` is there. A crash between the two leaves a
-  manifest alone, which a later pass may write again.
+- `X.snap` is a backup only beside its `X.snap.manifest`, and both are final once both are there.
+  A crash between the two leaves one alone: a snapshot file's manifest, which a later pass may write
+  again, or a full copy, which the node deletes after its next start.
 - No other file is changed after that, but the time of a segment that is dated in the future may be.
 - Names starting with `.` are the node's own notes: not part of a backup, and not to be
   copied into another node's directory, whose own they would replace.
@@ -617,6 +623,7 @@ The state from before the difference can still be built as a proven one.
 **It needs these files.** On a cluster whose nodes do not write
 [full copies and packs](#pieces), every build answers `404 BACKUP_NOT_FOUND`: there is nothing to build from.
 The snapshots a backup pass writes (format 1) are restored as they are, and are not built from.
+The full copies in `{dir}/system/` are the system group's: a [founding](/protocol/storage/#founding-again) reads them, and no build does.
 
 Full copies and packs are compressed (zstd) before they are sealed, frame by frame, and a frame that
 would not get smaller is kept as it is.
