@@ -222,7 +222,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   ([design note](../../docs/design/system-group-sharding.md)).
 - **App groups**: `app.rs` (`AppMachine`), `component.rs` (entries and apply),
   `component/` (`action`, `blobs`, `runs`, `proofs`, `tables`,
-  `xcall`), `idempotency.rs`.
+  `xcall`), `idempotency.rs`, `node/leads.rs` (handing leads on), `node/org_moves.rs` (the end of a move to another organization).
 - **Running components**: `node/component.rs` (calls, views, actions, xcalls), `node/engines.rs`
   (`Engines`: the app and compute wasmtime engines and the components prepared on them),
   `action_streams.rs` (an action's live answer, in memory),
@@ -259,7 +259,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
-  `node/segments.rs`, `node/disk.rs`, `backup.rs` and `backup/`, `node/backup_pass.rs` (one pass over the groups this node backs up), `node/backup_files.rs`, `node/builds.rs` (the state of a minute, `api/builds.rs`), `node/restore.rs`, `recovery_disk.rs` and
+  `node/segments.rs`, `node/disk.rs`, `backup.rs` (keys, writing) and `backup/` (`checked` what a pass found, `found` which backup is taken, `manifest`, `segments` files' bytes, `uploads`, `pack`, `copy`, `chain` and `build` for a minute's state), `last_written.rs`, `node/backup_pass.rs` (one pass over the groups this node backs up), `node/backup_files.rs`, `node/builds.rs` (the state of a minute, `api/builds.rs`), `node/restore.rs`, `node/present_secrets.rs`, `node/left_groups.rs`, `recovery_disk.rs` and
   `node/recovery_disk.rs`, `node/digests.rs`, `node/difference.rs` (a
   difference between an app's replicas, until root's log has it, and what is known of one),
   `node/pieces.rs` (the packs of apps' log entries and

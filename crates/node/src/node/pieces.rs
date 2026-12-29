@@ -1,6 +1,6 @@
 //! The writer of packs: once a minute, the log entries of every app this node backs up go into one
 //! file for all of them ([`crate::backup::pack`]), which a build replays to a minute
-//! ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#pieces)).
+//! ([operator](https://calimero-network.github.io/core/protocol/operator/#pieces)).
 //!
 //! An app's mark is the last of its entries that this node's packs hold. It moves only once the pack
 //! was read back under its name, and is read from the directory after a start.

@@ -3,6 +3,8 @@
 //!
 //! It takes only what [`super::chain`] accepts, and gives nothing out unless the replay finds every
 //! digest on its way: those the writer recorded, and those a majority of the replicas agreed on.
+//!
+//! Spec: [The state of a minute](https://calimero-network.github.io/core/protocol/operator/#the-state-of-a-minute)
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufReader, Read, Seek, SeekFrom};
