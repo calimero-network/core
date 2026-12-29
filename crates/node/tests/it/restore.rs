@@ -2711,17 +2711,18 @@ async fn a_session_signed_out_after_a_founding_stays_signed_out() {
     f.stays_over(&kept).await;
 }
 
-/// The app [`founded_with_an_opened_app`] opened.
+/// The app [`with_an_opened_app`] opened.
 const OPENED: &str = "com.example.opened";
 
 /// How long the opened app's token lasts: far less than the first one's.
 const OPENED_SECS: u64 = 600;
 
-/// [`founded_with_alice_on`], her session holding a second live token, of an app it opened.
-async fn founded_with_an_opened_app(
-    n: u64,
-    rotate_after: Duration,
-) -> (Founded, calimero_client::Session) {
+/// [`founded_with_alice_on`], her session holding a second live token, of an app it opened: each
+/// call of what it answers founds a cluster from the same backups.
+async fn with_an_opened_app() -> (
+    impl AsyncFn(u64, Duration) -> Founded,
+    calimero_client::Session,
+) {
     use calimero_node::system::shard::{refresh_prefix, session_shard};
 
     let mut old = Cluster::start(1).await;
@@ -2747,22 +2748,33 @@ async fn founded_with_an_opened_app(
     let _put = node.sys_write(&put).await.unwrap();
     drop(node);
     let (name, store) = backed_up_and_stopped(&mut old).await;
-    let c = founded(&name, store.path(), n, rotate_after).await;
     let opened = calimero_client::Session {
         refresh_token: token,
         ..first.clone()
     };
-    let alice = c.client(0);
-    alice.use_session(first).await;
-    let founded = Founded {
-        c,
-        alice,
-        pk,
-        session,
-        expires_at,
-        exchanged: Vec::new(),
+    let found = async move |n, rotate_after| {
+        let c = founded(&name, store.path(), n, rotate_after).await;
+        let alice = c.client(0);
+        alice.use_session(first.clone()).await;
+        Founded {
+            c,
+            alice,
+            pk: pk.clone(),
+            session: session.clone(),
+            expires_at,
+            exchanged: Vec::new(),
+        }
     };
-    (founded, opened)
+    (found, opened)
+}
+
+/// One cluster of [`with_an_opened_app`].
+async fn founded_with_an_opened_app(
+    n: u64,
+    rotate_after: Duration,
+) -> (Founded, calimero_client::Session) {
+    let (found, opened) = with_an_opened_app().await;
+    (found(n, rotate_after).await, opened)
 }
 
 fn token_hash(token: &str) -> String {
@@ -2815,28 +2827,39 @@ async fn a_session_group_backed_up_amid_a_clean_up_founds_a_cluster() {
     let _next = refresh_caught_up(&alice).await.unwrap();
 }
 
-/// A session that opened another app holds a token for each: both go on after a founding.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn every_app_a_session_opened_goes_on_after_a_founding() {
-    let (f, opened) = founded_with_an_opened_app(1, KEEP).await;
-    assert!(f.refreshes(&opened).await, "the opened app");
-    assert!(refresh_caught_up(&f.alice).await.is_ok(), "the first app");
-}
-
-/// ... also when the two come first at once, or one while the other's move is under way.
+/// A session that opened another app holds a token for each: both go on after a founding, on every
+/// node (also one that votes in no session group), whether the two come first at once or one
+/// comes while the other's move is under way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn two_apps_of_a_session_come_first_at_once_after_a_founding() {
-    for rotate_after in [KEEP, Duration::ZERO] {
-        let (f, opened) = founded_with_an_opened_app(3, rotate_after).await;
+async fn every_app_a_session_opened_goes_on_after_a_founding() {
+    let (found, opened) = with_an_opened_app().await;
+    for (nodes, rotate_after) in [(5, KEEP), (3, Duration::ZERO)] {
+        let mut f = found(nodes, rotate_after).await;
         let first = f.alice.session().await.unwrap();
         let both = tokio::join!(f.refreshes_on(0, &first), f.refreshes_on(1, &opened));
-        assert_eq!(both, (true, true), "{rotate_after:?}");
+        assert_eq!(both, (true, true), "both at once, {rotate_after:?}");
+        // Kept, not exchanged, it opens a session on each node.
+        for i in (0..f.c.nodes.len()).filter(|_| rotate_after == KEEP) {
+            assert!(f.refreshes_on(i, &first).await, "node {i}");
+        }
+        // The next founding is refused while a node of this cluster has an address of the old one.
+        for i in 0..f.c.nodes.len() {
+            f.c.stop(i).await;
+        }
     }
-    let (f, opened) = founded_with_an_opened_app(1, KEEP).await;
-    let copies = f.copies();
-    assert!(refresh_caught_up(&f.alice).await.is_ok(), "the first app");
-    assert!(!f.moves_all(copies).await, "it moved whole");
-    assert!(f.refreshes(&opened).await, "the opened app");
+    for order in ["the first app first", "the opened app first"] {
+        let mut f = found(1, KEEP).await;
+        let first = f.alice.session().await.unwrap();
+        let mut tokens = [&first, &opened];
+        if order == "the opened app first" {
+            tokens.reverse();
+        }
+        let copies = f.copies();
+        assert!(f.refreshes(tokens[0]).await, "{order}: the earlier");
+        assert!(!f.moves_all(copies).await, "{order}: it moved whole");
+        assert!(f.refreshes(tokens[1]).await, "{order}: the later");
+        f.c.stop(0).await;
+    }
 }
 
 /// A move that arrives late brings no exchanged token back: its second use ends the session for
@@ -3259,16 +3282,6 @@ async fn a_refresh_while_the_session_groups_stay_closed_is_to_be_tried_again() {
     assert!(e.starts_with("503"), "{e}");
     testing::close_session_groups(&f.c.urls[0], false);
     let _opened = f.alice.refresh().await.unwrap();
-}
-
-/// Every node of a cluster holds the session groups, also one that votes in none.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn every_node_refreshes_a_session_after_a_founding() {
-    let f = founded_with_alice_on(5, KEEP).await;
-    let live = f.alice.session().await.unwrap();
-    for i in 0..5 {
-        assert!(f.refreshes_on(i, &live).await, "node {i}");
-    }
 }
 
 /// A token no node issued ends nothing, and leaves nothing in a session group.
