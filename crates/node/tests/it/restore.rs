@@ -2917,19 +2917,22 @@ async fn an_opened_app_of_a_session_ended_before_it_moved_stays_signed_out() {
 }
 
 /// A move the log did not take leaves nothing behind and is made again whole: the other app goes
-/// on however long it stays away.
+/// on however long it stays away. A replica that applies that move and what followed it later
+/// holds what the others hold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_that_failed_is_made_again_whole() {
     use calimero_node::error::ApiError;
-    use calimero_node::system::shard::session_shard;
+    use calimero_node::system::shard::{session_group, session_shard};
     use calimero_node::system::{SystemCmd, MAX_ROTATED_PER_SESSION};
 
     let (f, opened) = founded_with_an_opened_app(3, Duration::ZERO).await;
     f.settles().await;
     let k = session_shard(&f.session);
-    let mut each = f.c.nodes.iter().flatten().map(|r| r.node.session_status(k));
-    let leader = each.position(|s| s.is_some_and(|s| s.is_leader)).unwrap();
-    let first = f.c.client((leader + 1) % 3);
+    let node = |i: usize| &f.c.nodes[i].as_ref().unwrap().node;
+    let leads = |i: &usize| node(*i).session_status(k).is_some_and(|s| s.is_leader);
+    let leader = (0..3).find(leads).unwrap();
+    let (asked, late) = ((leader + 1) % 3, (leader + 2) % 3);
+    let first = f.c.client(asked);
     first.use_session(f.alice.session().await.unwrap()).await;
     let refused: testing::WriteFilter = |cmd| {
         let moves = matches!(cmd, SystemCmd::MoveSession { .. });
@@ -2938,12 +2941,30 @@ async fn a_move_that_failed_is_made_again_whole() {
     testing::refuse_writes(&f.c.urls[leader], Some(refused));
     let _refused = first.refresh().await.unwrap_err();
     testing::refuse_writes(&f.c.urls[leader], None);
-    let node = &f.c.nodes[leader].as_ref().unwrap().node;
-    assert!(!node.refresh_sys(&opened.refresh_token, |s| s.sessions.holds(&f.session)));
-    for _ in 0..=MAX_ROTATED_PER_SESSION {
+    let held = node(leader).refresh_sys(&opened.refresh_token, |s| s.sessions.holds(&f.session));
+    assert!(!held, "the failed move left something behind");
+
+    let again = SystemCmd::MoveSession {
+        session: f.session.clone(),
+        tokens: f.copies(),
+    };
+    let rows = |i: usize| node(i).refresh_sys(&opened.refresh_token, |s| s.to_rows().unwrap());
+    let dir = &node(late).config.data_dir;
+    // Nothing fails while it is held: the process would not end.
+    calimero_log::testing::hold_apply(dir, session_group(k));
+    let next = refresh_caught_up(&first).await;
+    let same = node(leader).sys_write(&again).await;
+    let behind = rows(late) != rows(leader);
+    calimero_log::testing::release_apply(dir, session_group(k));
+    let (_next, _same) = (next.expect("the move is made again"), same.unwrap());
+    assert!(behind, "a replica had yet to apply the move");
+    let caught_up = "the replica that was behind holds the same";
+    crate::harness::poll::until(EVENTUALLY, caught_up, || rows(late) == rows(leader)).await;
+
+    for _ in 0..MAX_ROTATED_PER_SESSION {
         let _next = refresh_caught_up(&first).await.unwrap();
     }
-    assert!(f.refreshes(&opened).await);
+    assert!(f.refreshes(&opened).await, "the other app goes on");
 }
 
 /// A node whose move came second and that has not seen the first one yet calls no token unknown.
@@ -3026,37 +3047,6 @@ async fn a_session_moves_once_every_node_can_apply_a_move() {
         let node = &c.nodes[0].as_ref().unwrap().node;
         assert!(node.sys(|s| s.cluster_brings(Feature::SessionMoves)));
     }
-}
-
-/// A replica that applies a move and what followed it later holds what the others hold.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_replica_that_catches_up_on_a_move_holds_the_same() {
-    use calimero_node::system::shard::{session_group, session_shard};
-
-    let (f, opened) = founded_with_an_opened_app(3, Duration::ZERO).await;
-    f.settles().await;
-    let k = session_shard(&f.session);
-    let node = |i: usize| &f.c.nodes[i].as_ref().unwrap().node;
-    let leads = |i: &usize| node(*i).session_status(k).is_some_and(|s| s.is_leader);
-    let leader = (0..3).find(leads).unwrap();
-    let late = (leader + 1) % 3;
-    let copies = f.copies();
-    calimero_log::testing::hold_apply(&node(late).config.data_dir, session_group(k));
-    let on = f.c.client(leader);
-    on.use_session(opened.clone()).await;
-    let _next = refresh_caught_up(&on).await.unwrap();
-    let again = calimero_node::system::SystemCmd::MoveSession {
-        session: f.session.clone(),
-        tokens: copies,
-    };
-    let _same = node(leader).sys_write(&again).await.unwrap();
-    let rows = |i: usize| node(i).refresh_sys(&opened.refresh_token, |s| s.to_rows().unwrap());
-    assert_ne!(rows(late), rows(leader));
-    calimero_log::testing::release_apply(&node(late).config.data_dir, session_group(k));
-    crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "it caught up", || {
-        rows(late) == rows(leader)
-    })
-    .await;
 }
 
 /// ... and one the group has forgotten since stays refused, however few exchanged tokens of the
