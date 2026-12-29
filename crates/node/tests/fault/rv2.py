@@ -266,12 +266,16 @@ class Cluster:
     def dir(self, i):
         return self.workdir / f"node{i}"
 
+    def backup_dir(self, i):
+        """Each node's own: in one they shared, a node would judge the backups another writes meanwhile."""
+        return self.workdir / "backups" / f"node{i}"
+
     def args(self, i):
         peers = ",".join(f"{j}={self.url(j)}" for j in self.ids)
         a = [self.binaries[i], "run", "--node-id", str(i), "--listen", f"127.0.0.1:{self.base_port + i}",
              "--public-url", self.url(i), "--data-dir", str(self.dir(i)), "--peers", peers,
              "--cluster", self.cluster, "--dev", "--origins", ORIGIN, "--ops-token", self.ops_token,
-             "--backup-dir", str(self.workdir / "backups")]
+             "--backup-dir", str(self.backup_dir(i))]
         if self.registry is not None:
             a += ["--registry-url", self.registry.url]
         if i == 1:
