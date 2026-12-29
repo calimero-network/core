@@ -2047,6 +2047,7 @@ fn a_collect_names_its_inputs_by_selector_past_the_run_and_list_limits() {
 fn a_selector_names_only_this_jobs_steps() {
     let refused = [
         json!({ "outputsOf": { "step": "theirs" } }),
+        json!({ "outputsOf": { "step": "s".repeat(60_000) } }),
         json!({ "outputsOf": { "step": "s0", "job": "j9-9-9" } }),
         json!({ "outputsOf": { "tick": 5 } }),
     ];

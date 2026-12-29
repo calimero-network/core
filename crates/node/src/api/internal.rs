@@ -452,6 +452,8 @@ async fn internal_system(
     // Any node of the cluster may propose; what it proposes is judged where
     // it applies (`system::authorize` and each command's own checks).
     let _caller = peer(&node, &headers, key).await?;
+    // The leader checks what another node forwards.
+    cmd.check_id_lengths().map_err(crate::node::rejected)?;
     // Route to the command's shard, as the local propose path does, so a
     // tenant-scoped command forwarded here from another node's propose lands on
     // this node's tenant group, not the root group (which would refuse it as the

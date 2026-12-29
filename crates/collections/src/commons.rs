@@ -10,19 +10,11 @@ use serde::de::DeserializeOwned;
 use crate::encoding::key::{self, KeyPart};
 use crate::encoding::value;
 use crate::error::StorageError;
-use crate::store::{check_key, RangeCursor, Store, MAX_RANGE_BATCH, MAX_SDK_KEY_BYTES};
+use crate::store::{check_key_within, RangeCursor, Store, MAX_RANGE_BATCH, MAX_SDK_KEY_BYTES};
 use crate::table::{FindOpts, Iter, DEFAULT_LIMIT, MAX_LIMIT};
 
 /// One key-value entry read from the store.
 pub type Entry = (Vec<u8>, Vec<u8>);
-
-/// `parts` encoded, refused over [`MAX_SDK_KEY_BYTES`], one byte under the host's
-/// 1,024-byte key limit.
-pub fn encode(parts: &[KeyPart]) -> Result<Vec<u8>, StorageError> {
-    let encoded = key::encode(parts);
-    check_key(&encoded)?;
-    Ok(encoded)
-}
 
 /// Where a collection's keys start.
 ///
@@ -34,6 +26,8 @@ pub fn encode(parts: &[KeyPart]) -> Result<Vec<u8>, StorageError> {
 pub struct KeyPath {
     label: String,
     parts: Vec<KeyPart>,
+    /// The longest key under this path: its store's [`Store::KEY_LIMIT`].
+    limit: usize,
 }
 
 impl KeyPath {
@@ -43,7 +37,23 @@ impl KeyPath {
         Self {
             parts: vec![KeyPart::Str(name.clone())],
             label: name,
+            limit: MAX_SDK_KEY_BYTES,
         }
+    }
+
+    /// A state field's path on a store of type `S`.
+    pub fn on<S: Store>(name: impl Into<String>) -> Self {
+        Self {
+            limit: S::KEY_LIMIT,
+            ..Self::root(name)
+        }
+    }
+
+    /// `parts`, a key under this path, encoded; refused over the store's limit.
+    pub fn encode(&self, parts: &[KeyPart]) -> Result<Vec<u8>, StorageError> {
+        let encoded = key::encode(parts);
+        check_key_within(&encoded, self.limit)?;
+        Ok(encoded)
     }
 
     /// The path of the collection nested under the key `key` here.
@@ -54,6 +64,7 @@ impl KeyPath {
         Self {
             label: self.label.clone(),
             parts,
+            limit: self.limit,
         }
     }
 
@@ -85,7 +96,7 @@ pub fn collection_key(
     let mut parts = path.parts().to_vec();
     parts.push(KeyPart::Str(kind.into()));
     parts.extend_from_slice(rest);
-    encode(&parts)
+    path.encode(&parts)
 }
 
 /// The range covering every key that starts with `prefix`: tags never reach `0xFF`.
@@ -248,10 +259,10 @@ pub fn read_page<S: Store>(
 ) -> Result<(Vec<Entry>, Option<String>), StorageError> {
     let limit = opts.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT) as usize;
     if limit == 0 {
-        check_key(base)?;
+        check_key_within(base, S::KEY_LIMIT)?;
         return Ok((Vec::new(), None));
     }
-    let (start, end) = read_bounds(base, opts)?;
+    let (start, end) = read_bounds::<S>(base, opts)?;
     let mut cursor = store.range(&start, &end, opts.reverse);
     let mut entries = Vec::with_capacity(limit + 1);
     while entries.len() <= limit {
@@ -272,22 +283,22 @@ pub fn read_page<S: Store>(
 }
 
 /// The `[start, end)` a read under `base` covers with `opts`' `from`, `to` and `cursor`.
-fn read_bounds(base: &[u8], opts: &FindOpts) -> Result<(Vec<u8>, Vec<u8>), StorageError> {
-    check_key(base)?;
+fn read_bounds<S: Store>(base: &[u8], opts: &FindOpts) -> Result<(Vec<u8>, Vec<u8>), StorageError> {
+    check_key_within(base, S::KEY_LIMIT)?;
     let (mut start, mut end) = bounds(base);
     if let Some(from) = &opts.from {
         start = [base, &key::encode(from)].concat();
-        check_key(&start)?;
+        check_key_within(&start, S::KEY_LIMIT)?;
     }
     if let Some(to) = &opts.to {
         end = [base, &key::encode(to)].concat();
-        check_key(&end)?;
+        check_key_within(&end, S::KEY_LIMIT)?;
     }
     if let Some(cursor) = &opts.cursor {
         let last = URL_SAFE_NO_PAD
             .decode(cursor)
             .map_err(|_| StorageError::BadCursor)?;
-        if last.len() > MAX_SDK_KEY_BYTES || !last.starts_with(base) {
+        if last.len() > S::KEY_LIMIT || !last.starts_with(base) {
             return Err(StorageError::BadCursor);
         }
         if opts.reverse {
@@ -313,7 +324,7 @@ pub fn iter_entries<'a, S: Store, T: 'a>(
         .limit
         .unwrap_or(MAX_RANGE_BATCH)
         .clamp(1, MAX_RANGE_BATCH);
-    let (start, end) = match read_bounds(base, opts) {
+    let (start, end) = match read_bounds::<S>(base, opts) {
         Ok(b) => b,
         Err(e) => return Iter::failed(e),
     };

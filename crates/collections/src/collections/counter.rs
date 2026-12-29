@@ -27,7 +27,7 @@ impl<S: Store + Default> Counter<S> {
 impl<S: Store> Counter<S> {
     /// A counter on a given store.
     pub fn with_store(name: impl Into<String>, store: S) -> Self {
-        Self::at(KeyPath::root(name), store)
+        Self::at(KeyPath::on::<S>(name), store)
     }
 
     fn storage_key(&self) -> Result<Vec<u8>, StorageError> {
