@@ -220,6 +220,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
 - `Replay` (`machine/replay.rs`) builds a group's state again from its entries in a store of its
   own: the same rows and digest at the same index. `sealed_file.rs` is a file of sealed frames;
   `squeeze.rs` compresses each before it is sealed, where that is smaller, and pads it.
+  `state_copy.rs` is a group's rows in such a file, a backup's full copy.
   The node's build of an app's state at a minute (`crates/node/src/backup/build.rs`) uses both.
 - Snapshots: files of sealed frames under `<data-dir>/snapshots`, streamed from a
   RocksDB snapshot (never the whole state in memory). openraft hands the network the

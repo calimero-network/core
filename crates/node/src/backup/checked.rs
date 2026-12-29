@@ -1,5 +1,7 @@
 //! What a backup pass did and found: its report, and each group's newest backup as it was last
 //! judged ([`check_newest`]).
+//!
+//! Spec: [Backups](https://calimero-network.github.io/core/protocol/operator/#backups)
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};

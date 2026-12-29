@@ -1,5 +1,7 @@
 //! Finds a backup in a directory: the one a name says, the newest where nothing contradicts it, or
 //! those to take instead of one refused.
+//!
+//! Spec: [Backups](https://calimero-network.github.io/core/protocol/operator/#backups)
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};

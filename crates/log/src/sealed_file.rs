@@ -7,6 +7,8 @@
 //! its kind, its length and the caller's context are bound to it, so a frame moved, dropped,
 //! swapped or taken from another file does not open. What a frame seals is compressed and padded
 //! (`squeeze`): the length anyone can read is a whole number of steps, some of them random.
+//!
+//! Spec: [The state of a minute](https://calimero-network.github.io/core/protocol/operator/#the-state-of-a-minute)
 
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 

@@ -3,6 +3,8 @@
 //!
 //! The file is a [`calimero_log::sealed_file`]: the pieces one after another, then the table, which
 //! is read first. A pack is authentic once its table opened, a piece once it was read to its end.
+//!
+//! Spec: [Pieces](https://calimero-network.github.io/core/protocol/operator/#pieces)
 
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, Write};

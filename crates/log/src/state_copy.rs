@@ -2,6 +2,8 @@
 //!
 //! The file says nothing of whose state it is: `context` does, which the caller binds to every
 //! frame, and which it keeps with the file's name in the backup's manifest.
+//!
+//! Spec: [Pieces](https://calimero-network.github.io/core/protocol/operator/#pieces)
 
 use std::io::{Read, Seek, Write};
 

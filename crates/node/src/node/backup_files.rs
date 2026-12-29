@@ -1,5 +1,5 @@
 //! The bytes of apps' files in the backup directory
-//! ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
+//! ([operator](https://calimero-network.github.io/core/protocol/operator/#backups)).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::Path;

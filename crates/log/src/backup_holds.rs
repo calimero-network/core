@@ -1,5 +1,7 @@
 //! The log this node keeps for a backup that reads it ([`crate::Engine::hold_log`]): from which
 //! entry on, per group, and when the node lets go of it. In memory only.
+//!
+//! Spec: [State, restarts and snapshots](https://calimero-network.github.io/core/protocol/replication/#state-restarts-and-snapshots)
 
 use std::collections::HashMap;
 use std::future::Future;

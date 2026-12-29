@@ -2,6 +2,8 @@
 //!
 //! Each file is authentic by itself; this judges whether they belong together. It reads no file:
 //! what replaying finds (the digest, the entry at the end) is checked against [`Plan`] there.
+//!
+//! Spec: [The state of a minute](https://calimero-network.github.io/core/protocol/operator/#the-state-of-a-minute)
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};

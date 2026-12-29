@@ -1,5 +1,7 @@
 //! A full copy of an app's state, backup format 2: its rows ([`calimero_log::state_copy`]) beside a
 //! sealed manifest that says whose they are and where in its log, and later the proof of it.
+//!
+//! Spec: [Pieces](https://calimero-network.github.io/core/protocol/operator/#pieces)
 
 use std::io::{BufReader, BufWriter, Read, Seek};
 use std::path::{Path, PathBuf};

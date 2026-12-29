@@ -10,6 +10,8 @@
 //! holds this cluster's K_c, and a file moved under another app's name or
 //! swapped for another is refused ([`find`]). A restore or founding that names no
 //! backup takes the newest only where nothing contradicts it ([`find_newest`]).
+//!
+//! Spec: [Backups](https://calimero-network.github.io/core/protocol/operator/#backups)
 
 use std::ffi::OsString;
 use std::io::Read;

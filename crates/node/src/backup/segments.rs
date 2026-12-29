@@ -1,5 +1,7 @@
 //! The bytes of an app's files beside its backups: the segments kept, which a backup lists, which
 //! wait to be copied, and when one goes.
+//!
+//! Spec: [Backups](https://calimero-network.github.io/core/protocol/operator/#backups)
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Read;

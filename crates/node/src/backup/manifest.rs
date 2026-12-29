@@ -1,5 +1,7 @@
 //! A backup's name and its sealed manifest: what it says of the file beside it, and why a backup is
 //! not restored ([`BackupError`]).
+//!
+//! Spec: [Backups](https://calimero-network.github.io/core/protocol/storage/#backups)
 
 use std::path::{Path, PathBuf};
 

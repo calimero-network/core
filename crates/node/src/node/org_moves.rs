@@ -3,6 +3,8 @@
 //! whose request did not is ended by the node that leads the target's group, a while later. Both
 //! ask the source what it did, so both end it the same way
 //! ([design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
+//!
+//! Spec: [Moving an app to another organization](https://calimero-network.github.io/core/protocol/instance-lifecycle/#moving-an-app-to-another-organization)
 
 use std::sync::PoisonError;
 use std::time::Duration;

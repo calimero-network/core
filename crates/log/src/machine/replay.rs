@@ -3,6 +3,8 @@
 //!
 //! It keeps the group's id and indexes, so its rows are the group's rows, byte for byte, and its
 //! digest is the group's digest at the same index.
+//!
+//! Spec: [The state of a minute](https://calimero-network.github.io/core/protocol/operator/#the-state-of-a-minute)
 
 use std::io::Seek;
 use std::path::Path;

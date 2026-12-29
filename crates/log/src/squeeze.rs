@@ -4,6 +4,8 @@
 //! First come the length of the bytes and the length they are kept in (4 bytes each, big-endian),
 //! then the bytes, as they are where the two are equal and as a zstd frame where the second is
 //! smaller, then zeros up to a multiple of [`STEP`]: the next one, or up to [`SPARE`] further.
+//!
+//! Spec: [The state of a minute](https://calimero-network.github.io/core/protocol/operator/#the-state-of-a-minute)
 
 use std::io::{Error, ErrorKind};
 
