@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 import time
 from pathlib import Path
 
@@ -1131,7 +1132,7 @@ class RestoreBackup(DeepCase):
     name = "restore-backup"
     area = "Ops"
     since = "1.0.0-rc.42"
-    seeds = ("an app with a key and a file (a call's byte body), backed up on every node (`POST /ops/backup`), then given another "
+    seeds = ("an app with a key and a file (a call's byte body), backed up on every node (`POST /ops/backup?all=true`), then given another "
              "key and another file: the second ones are not in the backup")
     verifies = ("the app answers with both keys as before; on the new release the operator restores the old "
                 "release's backup by name (`ops restore --backup`), not a newer one, through a node that holds no "
@@ -1144,15 +1145,18 @@ class RestoreBackup(DeepCase):
         return {k: rowan.result(s["app"], "get", {"key": k}) for k in s["want"]}
 
     def _back_up(self, w, app):
-        """Back up on every node; the app's leader, the one that lists it, must hold all it applied in the directory.
-        A snapshot can come late, and a backup another case asks for at the same time can write the file first."""
-        answers = [_backup_answer(w, node) for node in w.members()]
+        """Back up on every node; one that holds the app must hold all it applied in the directory.
+        A snapshot can come late, and a backup another case asks for at the same time can write the file first.
+        Once nodes write packs, only a backup of every group writes the whole state that `--backup` names."""
+        answers = [_backup_answer(w, node, every=True) for node in w.members()]
         check(any(app in out.get("backedUp", []) and app not in [b["subject"] for b in out.get("behind", [])]
                   for out in answers), f"no node has a whole backup of {app}: {answers}")
 
     def _newest_backup(self, w, app):
-        """The newest backup file of `app` in the harness's backup directory (`<dir>/<app>/<name>`)."""
-        files = [f.name for f in (Path(w.fleet.workdir) / "backups" / app).glob("[!.]*.snap")]
+        """The newest whole state of `app` in the harness's backup directory (`<dir>/<app>/<name>`). A full copy
+        (`<index>.<group>.<index>-<32 hex digits>.snap`) is for `ops build`: a restore by name refuses it."""
+        files = [f.name for f in (Path(w.fleet.workdir) / "backups" / app).glob("[!.]*.snap")
+                 if not re.search(r"\.\d+-[0-9a-f]{32}\.snap$", f.name)]
         check(files, f"no backup of {app} was written")
         return max(files)
 
@@ -1163,11 +1167,12 @@ class RestoreBackup(DeepCase):
         kept = random.Random(21).randbytes(70_000)
         kept_id = rowan.a.put_file(app, kept)["id"]
         until("the app backed up", lambda: self._back_up(w, app), 60, 2)
+        backup = self._newest_backup(w, app)
         rowan.call(app, "set", {"key": "lost", "value": "after the backup"})
         lost_id = rowan.a.put_file(app, random.Random(22).randbytes(70_000))["id"]
         s = {"app": app, "want": {"kept": "before the backup", "lost": "after the backup"},
-             "kept": {"id": kept_id, "size": len(kept), "sha256": hashlib.sha256(kept).hexdigest()}, "lost": lost_id}
-        s["backup"] = self._newest_backup(w, app)
+             "kept": {"id": kept_id, "size": len(kept), "sha256": hashlib.sha256(kept).hexdigest()}, "lost": lost_id,
+             "backup": backup}
         eq(self._keys(w, s), s["want"], "the app's keys before a restore")
         return s
 
