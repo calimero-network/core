@@ -258,7 +258,7 @@ A customer's `GET /auth/usage` file bytes no longer include its deployment insta
 | Teams per organization, app teams included (`maxTeamsPerOrg`) | 1000 (`MAX_TEAMS_PER_ORG`) |
 | Metadata bytes per organization: its own, its members' and its teams', as JSON (`maxMetadataBytesPerOrg`) | 1 MiB (`MAX_METADATA_BYTES_PER_ORG`) |
 | Metadata bytes of the organizations one account owns, summed (`maxMetadataBytesPerAccount`) | 2 MiB (`MAX_METADATA_BYTES_PER_ACCOUNT`) |
-| A package's record as JSON: its releases without their icons, guides and other display metadata, who installed them and their signers; past it an install that adds to it answers `429 QUOTA_EXCEEDED` | 768 KiB (`MAX_PACKAGE_RECORD_BYTES`) |
+| A package's record as JSON: its releases without their icons, guides and other display metadata, who installed them and their signers; past it an install that adds to it answers `429 QUOTA_EXCEEDED`, as does a handover of its signing key after which the record no longer fits one log entry; the package's owner can uninstall a release | 768 KiB (`MAX_PACKAGE_RECORD_BYTES`) |
 | Request bodies one account, or one public link's visitors together, have in flight on an app's leader (`maxBodiesPerAccount`; 1 to 64) | 2 |
 | View streams a node serves at once (`maxViewStreamsPerNode`; 1 to 4096) | 16 |
 | One account's, one app's, and callers without an account's per app and on the whole node, of them (`maxViewStreamsPerAccount`, `maxViewStreamsPerApp`, `maxAnonymousViewStreamsPerApp`, `maxAnonymousViewStreamsPerNode`; each at least 1) | 4, 8, 2 and 8 |

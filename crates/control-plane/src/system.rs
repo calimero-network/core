@@ -976,6 +976,22 @@ impl PackageRecord {
             || self.governing_org.is_some()
     }
 
+    /// Hand it to the signing key `to`: every release here keeps the key that signed it.
+    pub(crate) fn hand_over(&mut self, to: String) {
+        self.handovers = self.generation() + 1;
+        let from = std::mem::replace(&mut self.signer_id, to);
+        for version in self.versions.keys() {
+            let _kept = self
+                .version_signers
+                .entry(version.clone())
+                .or_insert_with(|| from.clone());
+        }
+        self.previous_signers.push(from);
+        if self.previous_signers.len() > packages::MAX_PREVIOUS_SIGNERS {
+            let _oldest = self.previous_signers.remove(0);
+        }
+    }
+
     /// The generation the next handover signs: never below the keys kept, never lowered.
     #[must_use]
     pub fn generation(&self) -> u64 {

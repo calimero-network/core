@@ -2,7 +2,7 @@
 //! per organization, and the metadata bytes of an organization and of the organizations an
 //! account owns. Every node holds the system state in memory and writes all of it into each
 //! snapshot, so each bound is a quota checked at apply and before a write is proposed. A package's record is
-//! bounded too, only before its install is proposed.
+//! bounded too, only before its install or handover is proposed.
 //!
 //! Spec: [Limits](https://calimero-network.github.io/core/protocol/limits/#quotas)
 
@@ -10,6 +10,7 @@ use std::io::Write;
 
 use serde_json::Value;
 
+use super::tenant_sync::{oversized, RootRecord};
 use super::{PackageRecord, PackageVersion, Rejection, SystemCmd, SystemState};
 use crate::types::{Org, OrgRole};
 
@@ -37,11 +38,11 @@ pub enum MetadataSlot<'a> {
 
 impl SystemState {
     /// The bounds `cmd` would cross, judged before it is proposed: a new team past
-    /// `maxTeamsPerOrg`, or metadata past `maxMetadataBytesPerOrg` or
-    /// `maxMetadataBytesPerAccount`. Every other command passes.
+    /// `maxTeamsPerOrg`, metadata past `maxMetadataBytesPerOrg` or `maxMetadataBytesPerAccount`,
+    /// or a package's record too large for one log entry. Every other command passes.
     ///
     /// # Errors
-    /// `429 QUOTA_EXCEEDED`, as apply would refuse it.
+    /// `429 QUOTA_EXCEEDED`: apply would refuse it too, but for a package's record.
     pub fn check_state_caps(&self, cmd: &SystemCmd) -> Result<(), Rejection> {
         match cmd {
             SystemCmd::CreateTeam { org, .. } => self.check_new_team(org),
@@ -65,6 +66,7 @@ impl SystemState {
                 signer_id,
                 release,
             } => self.check_package_record(package, signer_id, release),
+            SystemCmd::HandOverPackage { package, to, .. } => self.check_handover(package, to),
             _ => Ok(()),
         }
     }
@@ -102,6 +104,33 @@ impl SystemState {
         if after > MAX_PACKAGE_RECORD_BYTES && after > before {
             return Err(Rejection::quota(
                 "releases of this package: uninstall one no app runs",
+            ));
+        }
+        Ok(())
+    }
+
+    /// `package` handed to the key `to` still fits the one log entry each organization's group is
+    /// sent it in. Not held to [`MAX_PACKAGE_RECORD_BYTES`], which leaves room for a handover.
+    fn check_handover(&self, package: &str, to: &str) -> Result<(), Rejection> {
+        let Some(held) = self.packages.records.get(package) else {
+            return Ok(());
+        };
+        let mut next = held.tenant_view();
+        next.hand_over(to.to_owned());
+        let longest = self.orgs.records.keys().max_by_key(|org| org.len());
+        let sync = SystemCmd::SyncTenantRoot {
+            org: longest.cloned().unwrap_or_default(),
+            base: u64::MAX,
+            through: u64::MAX,
+            records: vec![RootRecord::Package {
+                name: package.to_owned(),
+                record: Some(next),
+            }],
+            session: None,
+        };
+        if oversized(&sync).is_some() {
+            return Err(Rejection::quota(
+                "releases of this package after a handover: uninstall one no app runs",
             ));
         }
         Ok(())
@@ -373,22 +402,41 @@ mod tests {
         tenant_sync::chunks(diff).into_iter().map(entry).collect()
     }
 
-    /// Releases with versions of `version` bytes, 20 at a time while the first is admitted.
+    /// Releases with versions of `version` bytes, as many as are admitted.
     fn filled(version: usize) -> SystemState {
         let mut s = SystemState::default();
-        for batch in 0.. {
-            let of = |n| {
-                release(
-                    &format!("1.0.{:0>w$}", batch * 20 + n, w = version - 4),
-                    "P",
-                )
-            };
-            if !admits(&s, &of(0)) {
-                break;
+        let mut n = 0;
+        // In large steps first: each check measures the whole record.
+        for step in [400, 20, 1] {
+            loop {
+                let of = |n| release(&format!("1.0.{n:0>w$}", w = version - 4), "P");
+                let mut more = s.clone();
+                (n..n + step - 1).for_each(|n| record(&mut more, of(n)));
+                if !admits(&more, &of(n + step - 1)) {
+                    break;
+                }
+                record(&mut more, of(n + step - 1));
+                (s, n) = (more, n + step);
             }
-            (0..20).for_each(|n| record(&mut s, of(n)));
         }
         s
+    }
+
+    fn handover() -> SystemCmd {
+        let proof = crate::system::PublisherProof {
+            public_key: String::new(),
+            signature: String::new(),
+        };
+        SystemCmd::HandOverPackage {
+            package: "p".into(),
+            from: SIGNER.into(),
+            to: SIGNER.replace("2doK", "2doL"),
+            cluster: "c".into(),
+            proof: proof.clone(),
+            to_proof: proof,
+            actor: "a".into(),
+            standing: None,
+        }
     }
 
     /// Icons and guides count for nothing, everything else in the record does, and a release
@@ -422,7 +470,7 @@ mod tests {
 
     #[test]
     fn a_full_record_fits_one_entry_after_a_handover() {
-        for version in [9, 200] {
+        for version in [9, 400] {
             let mut s = filled(version);
             let p = s.packages.records.get_mut("p").unwrap();
             let signed = p.versions.keys().map(|v| (v.clone(), SIGNER.to_owned()));
@@ -432,6 +480,38 @@ mod tests {
                 assert!(tenant_sync::oversized(&sync).is_none(), "{version}");
             }
         }
+    }
+
+    /// A handover keeps each version's name once more. One whose record would not fit an entry is
+    /// refused, and its owner may still uninstall a release, after which it is taken.
+    #[test]
+    fn a_handover_past_one_entry_waits_for_an_uninstall() {
+        let mut m = SystemMachine::every_shard("c");
+        let [long, short] = ["1".repeat(380_000), "1.0.0".into()].map(|version| PackageVersion {
+            installed_by: "a".into(),
+            ..release(&version, "P")
+        });
+        assert!(admits(&m.state, &long));
+        record(&mut m.state, long.clone());
+        record(&mut m.state, short);
+        let refused = m.state.check_state_caps(&handover()).unwrap_err();
+        assert_eq!(refused.kind(), RejectionKind::QuotaExceeded);
+        assert!(refused.to_string().contains("uninstall one"), "{refused}");
+
+        let uninstall = SystemCmd::UninstallPackage {
+            package: "p".into(),
+            version: Some(long.version),
+            actor: "a".into(),
+        };
+        m.state.check_state_caps(&uninstall).unwrap();
+        let _gone = m.run_unproven(uninstall).unwrap();
+        m.state.check_state_caps(&handover()).unwrap();
+    }
+
+    /// A package filled to the bound may still change its key.
+    #[test]
+    fn a_full_package_is_handed_over() {
+        filled(9).check_state_caps(&handover()).unwrap();
     }
 
     /// Two installs asked at once are each judged before the other applied: their package's

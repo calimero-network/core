@@ -178,7 +178,7 @@ pub struct Uninstalled {
 }
 
 /// The newest earlier keys a package keeps for its pinned instances to follow.
-const MAX_PREVIOUS_SIGNERS: usize = 16;
+pub(super) const MAX_PREVIOUS_SIGNERS: usize = 16;
 
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
 // names was answered with; the message is what a client reads.
@@ -900,18 +900,7 @@ fn hand_over_package(
         // SAFETY: the record was read above and nothing removed it.
         unreachable!("a package checked above is still held")
     };
-    for version in record.versions.keys() {
-        let _kept = record
-            .version_signers
-            .entry(version.clone())
-            .or_insert_with(|| from.clone());
-    }
-    record.previous_signers.push(from);
-    if record.previous_signers.len() > MAX_PREVIOUS_SIGNERS {
-        let _oldest = record.previous_signers.remove(0);
-    }
-    record.handovers = generation + 1;
-    record.signer_id = to.clone();
+    record.hand_over(to.clone());
     record.governing_org = governing.filter(|_| taken.is_none());
     Ok(json!({ "package": package, "signer": to, "generation": generation + 1 }))
 }
