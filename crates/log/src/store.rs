@@ -364,8 +364,7 @@ impl SnapshotKeys {
         }
     }
 
-    /// Seal a state row for a snapshot file; the writer of tests that make one.
-    #[cfg(any(test, feature = "testing"))]
+    /// Seal a state row for a snapshot file.
     pub(crate) fn seal_row(
         &self,
         group: GroupId,
