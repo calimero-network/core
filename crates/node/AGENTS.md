@@ -195,7 +195,8 @@ that implements it. A module's own detail is in its `//!` doc. Read
 All paths are under `src/`. Each file's `//!` says what it owns; this is the index.
 
 - **Process and wiring**: `lib.rs` (`run`, `Config`, background loops), `node.rs` (`Node`: groups,
-  routing, peers, forwarding), `local.rs` (`merod local`), `inspect.rs` (`merod inspect`),
+  routing, peers, forwarding), `node/read_leases.rs` (the groups' read leases and the clock checks
+  that allow them), `node/removal.rs` (taking a removed node out of the system group), `local.rs` (`merod local`), `inspect.rs` (`merod inspect`),
   `testing.rs` (test hooks, feature `testing`).
 - **System group**: its state and rules are the
   [`calimero-control-plane`](../control-plane/AGENTS.md) crate (`crates/control-plane/src/`:
@@ -258,7 +259,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
-  `node/segments.rs`, `node/disk.rs`, `backup.rs` and `backup/`, `node/backup_files.rs`, `node/builds.rs` (the state of a minute, `api/builds.rs`), `node/restore.rs`, `recovery_disk.rs` and
+  `node/segments.rs`, `node/disk.rs`, `backup.rs` and `backup/`, `node/backup_pass.rs` (one pass over the groups this node backs up), `node/backup_files.rs`, `node/builds.rs` (the state of a minute, `api/builds.rs`), `node/restore.rs`, `recovery_disk.rs` and
   `node/recovery_disk.rs`, `node/digests.rs`, `node/difference.rs` (a
   difference between an app's replicas, until root's log has it, and what is known of one),
   `node/pieces.rs` (the packs of apps' log entries and
@@ -273,8 +274,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | Subject | Design | Code |
 | --- | --- | --- |
 | Write path, leader races, async workers | [write-path](../../docs/src/content/docs/protocol/write-path.mdx) | `node.rs`, `node/disk.rs` |
-| Fresh reads, strong views | [reads](../../docs/src/content/docs/protocol/reads.mdx) | `node.rs` |
-| Placement, membership, replica moves | [replication](../../docs/src/content/docs/protocol/replication.mdx) | `placement.rs`, `membership.rs` |
+| Fresh reads, strong views | [reads](../../docs/src/content/docs/protocol/reads.mdx) | `node.rs`, `node/read_leases.rs` |
+| Placement, membership, replica moves | [replication](../../docs/src/content/docs/protocol/replication.mdx) | `placement.rs`, `membership.rs`, `node/removal.rs` |
 | Peer channels, the gate, Raft addressee | [networking](../../docs/src/content/docs/protocol/networking.mdx) | `api/internal.rs`, `system/routing.rs` |
 | System commands and proofs | [system group](../../docs/src/content/docs/protocol/system-group.mdx) | `crates/control-plane/src/system.rs`, `proof.rs` |
 | Sessions, ceremonies, refresh | [sessions and authority](../../docs/src/content/docs/protocol/sessions-and-authority.mdx) | `api.rs`, `api/auth.rs` |
@@ -291,7 +292,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | Compute, job nodes | [compute actions](../../docs/src/content/docs/protocol/compute-actions.mdx) | `component/runs.rs`, `job_node.rs` |
 | Quotes, receipts, peer trust | [TEE attestation](../../docs/src/content/docs/protocol/tee-attestation.mdx) | `attest.rs`, `signing_key.rs` |
 | K_r and K_c | [encryption](../../docs/src/content/docs/protocol/encryption.mdx) | `kms.rs`, `cluster_key.rs` |
-| State on disk, backups, recovery | [storage](../../docs/src/content/docs/protocol/storage.mdx) | `backup.rs`, `recovery_disk.rs` |
+| State on disk, backups, recovery | [storage](../../docs/src/content/docs/protocol/storage.mdx) | `backup.rs`, `node/backup_pass.rs`, `recovery_disk.rs` |
 | Quotas and limits | [limits](../../docs/src/content/docs/protocol/limits.mdx) | control plane's `system.rs` (`Quotas`) |
 | Presence | [presence](../../docs/src/content/docs/protocol/presence.mdx) | `presence.rs` |
 | Metrics, usage, operator logs | [observability](../../docs/src/content/docs/operate/observability.mdx) | `metrics.rs`, `usage.rs` |
