@@ -264,8 +264,8 @@ while a majority of its replicas run.
 ## Backups
 
 With `--backup-dir`, every node writes, every 60 seconds (and on
-`POST /ops/backup`), a copy of a snapshot file of each app group and
-each organization's tenant group it leads.
+`POST /ops/backup`), a copy of a snapshot file of each app group it leads, and
+some rows of each organization's tenant group it leads (below).
 A group is left alone, nothing sealed or written, while the last backup this process wrote of it, or found good, is at exactly the index the node has applied, and its file and manifest still have the size and time they had.
 When a pass finds that the group's newest backup does not open, or cannot tell which it is, it opens the last one this process wrote; if that one does not open, the next pass writes the group again, though it has not moved.
 It does not where the snapshot it would copy does not open either: the backup fails and names the group, and the status goes on saying `unreadable`, until the group has a newer one.
@@ -281,6 +281,13 @@ backup format and the `merod` and mero-tee release that wrote it, sealed under
 `HMAC-SHA256(K_c, "calimero.backup.manifest.v1")` and bound to the app and the
 file name. Only a node holding the cluster's K_c can open either
 (`backup::find`, `backup::find_newest`). The directory stands in for object storage.
+
+An organization's backup is not its whole state (`Node::back_up_organization`).
+It holds the rows a founding reads of it (`SystemMachine::founding_rows`), as the system group's backup has the rest: the organization's own record, for its metadata, its pending invites and the proofs it used.
+It is written once one of these rows changed, else once a day (`ORGANIZATION_EVERY`), and after the group's leader changed.
+While the pass before found it `unclear` which backup is the newest, it is written as soon as the group moved on: a node that shares the directory may have written one further on.
+So its index may be behind what the group has applied, and the backup is still the newest and good.
+A used proof of a signed decision is kept for good, so this file grows by about 90 bytes with each.
 
 A backup lists the groups it takes, then backs each up in turn, and answers
 what it did with each (`backup::BackupReport`): `backedUp`, the groups whose
@@ -331,7 +338,8 @@ again once the directory changed, after a restart, and otherwise every 10 minute
   control-plane group in `GET /ops/groups`, left out while this node does not
   back the group up.
 
-A group is `good` only when the pass backed it up at what the node had applied,
+A group is `good` only when the pass backed it up at what the node had applied
+(an organization: once the rows its backup holds changed),
 and only while the key copy is: without it no new node could open the backup. The
 system group, a session group or an organization's group is also brought up to its
 leader first, and is `behind` when none answered: the copy may be an old one.
@@ -340,7 +348,8 @@ on this node), `behind`, `unreadable`, `files` (some bytes of the app's files ar
 not in the directory yet), `unclear` (below), `keyCopy`, or one of an app in [pieces](#pieces). `good` does not read again
 the segments and the code kept there before. A group that is idle is not written again while the backup this
 node wrote of it opens, so its backup is current
-while its `index` is what the group applied, however old `writtenAt` is. Each
+while its `index` is what the group applied, however old `writtenAt` is. An organization's is
+current below that too, and at most a day old. Each
 node reports its own directory and the groups it leads, so read every node, and
 take a group no node reports as not backed up.
 

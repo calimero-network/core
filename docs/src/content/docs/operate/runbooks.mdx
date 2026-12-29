@@ -237,8 +237,9 @@ Set `--backup-dir` on every node: a group is backed up by the node that leads it
 a node without it is not backed up. Each node then writes, every 60 seconds, a snapshot of
 each app group it leads that has moved since its last one:
 `{backup-dir}/{app-id}/{index:020}.{group}.{snapshot-id}.snap`, with its
-manifest beside it (`….snap.manifest`). Each organization's group is written the same
-way by the node that leads it, under `tenant-{org}/`. The system group's leader writes the
+manifest beside it (`….snap.manifest`). Each organization's metadata, pending invites and used proofs
+are written by the node that leads it, under `tenant-{org}/`, when they changed and at least once a day;
+the rest of an organization is in the system group's backup. The system group's leader writes the
 system group's the same way, under `{backup-dir}/system/` (accounts and
 passkeys, organizations and teams, packages, the app directory, governance,
 the operator key), with the code the directory names (`code/{hash}`, sealed).

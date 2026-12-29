@@ -270,7 +270,12 @@ impl Node {
                         })
                     };
                     if let Some(path) = there.into_iter().find(same) {
-                        self.recovery.apps.note(written, g.id(), index, vec![path]);
+                        self.recovery.apps.note(
+                            written,
+                            (g.id(), g.status().term),
+                            index,
+                            vec![path],
+                        );
                     } else {
                         let mut subject = self.recovery_subject(Kind::App, &holder);
                         subject.app = Some(app_id.clone());
@@ -301,7 +306,12 @@ impl Node {
                         if let Some(path) = &wrote {
                             pass.written += 1;
                             let files = vec![path.clone()];
-                            self.recovery.apps.note(written, g.id(), index, files);
+                            self.recovery.apps.note(
+                                written,
+                                (g.id(), g.status().term),
+                                index,
+                                files,
+                            );
                         }
                         let _pruned = disk::prune(&at, &prefix, g.id(), wrote.as_deref())?;
                     }

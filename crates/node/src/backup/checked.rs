@@ -50,7 +50,7 @@ pub struct BehindGroup {
     pub subject: String,
     /// The index of the snapshot backed up; `null` while the node still gets its first copy.
     pub index: Option<u64>,
-    /// What the node had applied of it: as `index`.
+    /// What the node has applied of it.
     pub applied: u64,
 }
 

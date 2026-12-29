@@ -196,7 +196,7 @@ and switches generations in one batch ([Replication](/protocol/replication/#stat
 
 ## Backups
 
-A backup is a copy of a snapshot file of what the node has applied of a group, under
+A backup is a copy of a snapshot file of what the node has applied of a group (of an organization's, [only some rows](/protocol/operator/#backups)), under
 `{backup-dir}/{app}/{index:020}.{group}.{snapshot}.snap`, with its sealed
 manifest beside it (`….snap.manifest`, backup format 1; a lone snapshot file is
 format 0) ([The operator](/protocol/operator/#backups)). `backup::find` checks a

@@ -188,7 +188,7 @@ pub(super) fn disk_is_low(at: &Path) -> bool {
 
 /// Whether `bytes` more leave [`COPY_LEAVES_PERCENT`] of the disk `at` is on free; `true` when it
 /// does not say.
-fn leaves_room(at: &Path, bytes: u64) -> bool {
+pub(super) fn leaves_room(at: &Path, bytes: u64) -> bool {
     let fits = |(free, all): (u64, u64)| {
         let left = u128::from(free).checked_sub(u128::from(bytes));
         left.is_some_and(|left| left * 100 >= u128::from(all) * u128::from(COPY_LEAVES_PERCENT))

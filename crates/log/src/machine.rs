@@ -1842,8 +1842,10 @@ pub fn filter_snapshot_file(
     w.finish()
 }
 
-/// A snapshot file of `rows` (machine key, plain value) as a build writes one. Tests only.
-#[cfg(any(test, feature = "testing"))]
+/// A snapshot file of `rows` (machine key, plain value) alone, as a build writes one.
+///
+/// # Errors
+/// The file cannot be written.
 pub fn write_snapshot_file(
     storage_key: &[u8; 32],
     group: GroupId,
