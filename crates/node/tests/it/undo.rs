@@ -643,7 +643,7 @@ async fn a_node_checks_two_restore_points_at_once() {
             state == "waiting",
             "{state}: {why}"
         );
-        assert_eq!(files(&w, &on).await["state"], state);
+        assert_eq!(files(&w, &on).await["state"], state, "app {app}");
     }
     w.app = read;
     let undo = check(&w, &on).await;
@@ -1359,10 +1359,18 @@ async fn a_run_names_an_app_it_could_not_upgrade() {
     }
     tokio::time::sleep(Duration::from_millis(500)).await; // the node sees the caller go
     let second = upgrade(&mut w, &on).await.unwrap_err();
-    assert_eq!(second.code(), Some("UPGRADE_IN_PROGRESS"), "{second}");
+    assert_eq!(
+        second.code(),
+        Some("UPGRADE_IN_PROGRESS"),
+        "a second one: {second}"
+    );
     let run = run_to_its_end(&mut w, &on, "1.1.0").await;
     let why = failed(&run, &w.app);
-    assert_eq!(why, Some(json!("UPGRADE_IN_PROGRESS")), "{run:?}");
+    assert_eq!(
+        why,
+        Some(json!("UPGRADE_IN_PROGRESS")),
+        "beside another: {run:?}"
+    );
     let app = record(&w).await;
     assert!(app["lastUpgrade"].is_null(), "beside another: {app}");
     hold_builds(&w, false);
@@ -1375,7 +1383,11 @@ async fn a_run_names_an_app_it_could_not_upgrade() {
     hold_snapshots(&w, true);
     let run = run_to_its_end(&mut w, &on, "1.2.0").await;
     let why = failed(&run, &w.app);
-    assert_eq!(why, Some(json!("RESTORE_POINT_NOT_TAKEN")), "{run:?}");
+    assert_eq!(
+        why,
+        Some(json!("RESTORE_POINT_NOT_TAKEN")),
+        "no restore point: {run:?}"
+    );
     let last = app["lastUpgrade"].clone();
     let app = record(&w).await;
     assert_eq!(app["lastUpgrade"], last, "no restore point: {app}");
