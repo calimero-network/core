@@ -53,8 +53,7 @@ const FAILED_IN_A_ROW: u32 = 3;
 const ROW_BYTES: u64 = 100;
 /// A full copy is due this long after the first piece since the last one, in seconds.
 const COPY_EVERY: u64 = 7 * DAY;
-/// The least time between two copies made for another reason than what was written since, in seconds:
-/// one another part of the node asks for, and one after a copy that was never proven.
+/// The least time between a copy that was never proven and the next, in seconds.
 const COPY_AGAIN_AFTER: u64 = DAY;
 /// How long after an app's full copy went from the directory another is due, in seconds.
 const COPY_GONE_FOR: u64 = 10 * 60;
@@ -175,8 +174,6 @@ struct Chain {
     doubt: Option<Doubt>,
     /// Since when root does not tell of them, Unix seconds.
     not_known_since: Option<u64>,
-    /// Why a full copy was asked for since the last.
-    asked: Option<CopyReason>,
     /// Why the last full copy that was due was not written, one of [`reason`]'s.
     copy_fault: Option<&'static str>,
 }
@@ -198,15 +195,6 @@ impl Applied {
             guessed: ago.is_none(),
         }
     }
-}
-
-/// Why another part of the node asks for a full copy before it is due.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CopyReason {
-    /// Its pieces hold packs back that no other app needs any more.
-    HeldBack,
-    /// The backup directory's disk runs low.
-    DiskLow,
 }
 
 /// What is done with each row of a state, its key and its value.
@@ -703,7 +691,7 @@ impl Chain {
         }
         self.gap.take_if(|gap| *gap <= copy.last);
         (self.copy, self.copy_went) = (Some(copy), false);
-        (self.asked, self.copy_fault) = (None, None);
+        self.copy_fault = None;
     }
 
     /// Its full copy is gone: another is due in a while, though the app stays quiet.
@@ -732,7 +720,7 @@ impl Chain {
         if self.lacks_copy() && !self.copy_went {
             return true;
         }
-        if self.asked.is_some() || self.never_proven(now) {
+        if self.never_proven(now) {
             return true;
         }
         let bytes: u64 = self.since.iter().map(|s| s.bytes).sum();
@@ -755,16 +743,6 @@ impl Chain {
                 && self.proven_at() > Some(c.last.index + DIGEST_EVERY)
                 && is_old(c.at, COPY_AGAIN_AFTER, now)
         })
-    }
-
-    /// Has a full copy be due at `now` for `why`, unless the last is too young. Answers whether.
-    fn ask(&mut self, why: CopyReason, now: u64) -> bool {
-        let young = |c: &Copied| !is_old(c.at, COPY_AGAIN_AFTER, now);
-        let granted = !self.since.is_empty() && !self.copy.as_ref().is_some_and(young);
-        if granted {
-            self.asked = Some(why);
-        }
-        granted
     }
 
     /// When `last` was applied, where the last pack or the full copy ends at it.
@@ -1754,21 +1732,6 @@ impl Node {
             let _group = found.insert(of.group, state);
         }
         found
-    }
-
-    /// Has the next pass write a full copy of `app` for `why`, at most one a day. Answers whether it
-    /// will: not of an app without a new entry since the last, or that this node writes nothing for,
-    /// and not while the uploader does not work.
-    pub fn ask_for_copy(&self, app: &str, why: CopyReason) -> bool {
-        let Some(g) = self.hosted(app) else {
-            return false;
-        };
-        let Some(of) = self.history(app, &g) else {
-            return false;
-        };
-        let now = self.backup_clock();
-        let mut state = self.pieces.state();
-        state.uploads && state.chains.get_mut(&of).is_some_and(|c| c.ask(why, now))
     }
 
     /// Told when a full copy may be due ([`Self::write_due_copies`]).

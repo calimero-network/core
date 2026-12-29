@@ -15,7 +15,7 @@ use calimero_node::backup::copy::{self, Copy, CopyManifest};
 use calimero_node::backup::pack::{Content, Doubt, History, Pack, Proving, Row};
 use calimero_node::backup::GroupBackup;
 use calimero_node::node::digests::Heard;
-use calimero_node::node::pieces::{CopyReason, Step};
+use calimero_node::node::pieces::Step;
 use calimero_node::node::proof::{prove, Outcome};
 use calimero_node::system::cluster_version::Feature;
 use calimero_node::system::SystemCmd;
@@ -1467,11 +1467,9 @@ async fn while_uploads_fail_an_app_with_a_copy_gets_no_other() {
     pass_and_copies(&node, START + 3 * week).await;
     assert_eq!(copies(&node, &w.app).len(), 1);
     assert_eq!(fault(&w, &node).await, json!("uploaderSilent"));
-    assert!(!node.ask_for_copy(&w.app, CopyReason::DiskLow));
     assert_whole(&node, &w.app);
     answered(&node, (START + 3 * week) * 60);
     pass(&node, START + 3 * week + 1).await.unwrap();
-    assert!(node.ask_for_copy(&w.app, CopyReason::DiskLow));
     assert_eq!(node.write_due_copies().await.len(), 0);
     assert_eq!(copies(&node, &w.app).len(), 2);
 }

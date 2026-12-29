@@ -1,8 +1,5 @@
 //! The API's routes for app upgrades and upgrade runs.
 
-use std::future::Future;
-use std::pin::Pin;
-
 #[allow(
     clippy::wildcard_imports,
     reason = "the handlers moved here from `api.rs` read its items"
@@ -1080,12 +1077,6 @@ async fn write_upgrade(node: &Node, cmd: &SystemCmd) -> Result<Value, ApiError> 
         }
     }
     out
-}
-
-/// The future `make` makes, on the heap and never in its caller's frame: an upgrade approved on the
-/// consent page nests nearly a worker's whole stack in a debug build.
-fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
-    Box::pin(make())
 }
 
 /// Whether `e` is no failure of a run's app, whose record stays as it is: this node or a group is

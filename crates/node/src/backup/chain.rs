@@ -172,7 +172,7 @@ impl Refusal {
 }
 
 /// The nearest minutes the app can be brought back to instead.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Near {
     pub before: Option<u64>,
     pub after: Option<u64>,

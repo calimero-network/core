@@ -159,18 +159,11 @@ impl From<&Asked> for BuildStatus {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct BuildRefused {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    nearest: Option<Nearest>,
+    nearest: Option<Near>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     foundings: Option<BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     building: Option<String>,
-}
-
-/// The nearest minutes that can be had, in Unix minutes.
-#[derive(Debug, Serialize, Deserialize)]
-struct Nearest {
-    before: Option<u64>,
-    after: Option<u64>,
 }
 
 impl From<BuildError> for ApiError {
@@ -185,7 +178,7 @@ impl From<BuildError> for ApiError {
         let refused = Self::new(status, e.code(), &e.to_string());
         let nearest = e.refusal().and_then(Refusal::nearest);
         let details = BuildRefused {
-            nearest: nearest.map(|Near { before, after }| Nearest { before, after }),
+            nearest,
             foundings: match e.refusal() {
                 Some(Refusal::Foundings(all)) => Some(all.clone()),
                 _ => None,

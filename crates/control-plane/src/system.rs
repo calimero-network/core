@@ -8450,8 +8450,7 @@ pub enum SystemCmd {
         actor: AccountId,
         at: u64,
         proof: Value,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -8670,8 +8669,7 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -8690,8 +8688,7 @@ pub enum SystemCmd {
         /// its private half.
         to_proof: PublisherProof,
         actor: AccountId,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -8904,8 +8901,7 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -8917,8 +8913,7 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -8935,8 +8930,7 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
@@ -8947,8 +8941,7 @@ pub enum SystemCmd {
         actor: AccountId,
         #[serde(default)]
         consent: Value,
-        /// The actor's standing at propose ([`SystemState::org_judged`]), written only once
-        /// `Feature::CarriedStandings` is logged.
+        /// The actor's standing at propose ([`SystemState::org_judged`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         standing: Option<Box<crate::types::Org>>,
     },
