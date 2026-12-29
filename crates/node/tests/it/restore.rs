@@ -2269,51 +2269,44 @@ async fn cut_a_move_short(c: &Cluster, alice: &Client) -> (String, usize, String
     (kv, at, name, on)
 }
 
-/// A restore takes the place of a move cut short: the app is on the nodes its record names, with
-/// what the backup holds and no move under way.
+/// A restore takes the place of a move cut short, also through a node that still joins the app's
+/// group, whose copy is empty: the app is on the nodes its record names, each with what the backup
+/// holds, and no move is under way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restore_takes_the_place_of_a_move_cut_short() {
     let c = Cluster::start_dense(4).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (kv, at, name, _on) = cut_a_move_short(&c, &alice).await;
-    let node = &c.nodes[at].as_ref().unwrap().node;
+    for through in ["its leader", "a node that joins"] {
+        let (kv, leader, name, on) = cut_a_move_short(&c, &alice).await;
+        let (at, body) = if through == "its leader" {
+            (leader, json!({ "backup": name }))
+        } else {
+            let joins = (0..4).find(|i| !on.contains(&(*i as u64 + 1))).unwrap();
+            let node = &c.nodes[joins].as_ref().unwrap().node;
+            let empty = || (node.hosted_even_empty(&kv)).is_some_and(|g| g.applied() == 0);
+            crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "it joins", empty).await;
+            let to = backup_dir(&c, joins).join(&kv);
+            std::fs::create_dir_all(&to).unwrap();
+            for file in [name.clone(), format!("{name}.manifest")] {
+                let from = backup_dir(&c, leader).join(&kv).join(&file);
+                let _bytes = std::fs::copy(from, to.join(file)).unwrap();
+            }
+            (joins, json!({}))
+        };
 
-    let out = restore(&c, at, &kv, json!({ "backup": name }))
-        .await
-        .unwrap();
-    assert_eq!(out["status"]["voters"], json!([1, 2, 3, 4]), "{out}");
-    let now = node.sys(|s| s.apps.records[&kv].clone());
-    assert_eq!((now.replicas.len(), now.moving), (4, None));
-    let index = set(&alice, &kv, "b", "2").await;
-    let restored = on_replica(&c, at, &alice, &kv, "a", index).await;
-    assert_eq!(restored, json!("1"));
-}
-
-/// A restore through a node that still joins the app's group, whose copy is empty, ends with what
-/// the backup there holds on every replica.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_restore_through_a_node_that_still_joins_the_app_ends() {
-    let c = Cluster::start_dense(4).await;
-    let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let (kv, at, name, on) = cut_a_move_short(&c, &alice).await;
-    let joins = (0..4).find(|i| !on.contains(&(*i as u64 + 1))).unwrap();
-    let node = &c.nodes[joins].as_ref().unwrap().node;
-    let empty = || (node.hosted_even_empty(&kv)).is_some_and(|g| g.applied() == 0);
-    crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "it joins", empty).await;
-    let to = backup_dir(&c, joins).join(&kv);
-    std::fs::create_dir_all(&to).unwrap();
-    for file in [name.clone(), format!("{name}.manifest")] {
-        let from = backup_dir(&c, at).join(&kv).join(&file);
-        let _bytes = std::fs::copy(from, to.join(file)).unwrap();
-    }
-
-    let _restored = restore(&c, joins, &kv, json!({})).await.unwrap();
-    let app = node.sys(|s| s.apps.records[&kv].clone());
-    assert_eq!((app.moving, app.restore), (None, None));
-    let index = set(&alice, &kv, "b", "2").await;
-    for i in 0..4 {
-        let restored = on_replica(&c, i, &alice, &kv, "a", index).await;
-        assert_eq!(restored, json!("1"), "node {i}");
+        let out = restore(&c, at, &kv, body).await;
+        let out = out.unwrap_or_else(|e| panic!("through {through}: {e}"));
+        let voters = &out["status"]["voters"];
+        assert_eq!(voters, &json!([1, 2, 3, 4]), "through {through}: {out}");
+        let node = &c.nodes[at].as_ref().unwrap().node;
+        let now = node.sys(|s| s.apps.records[&kv].clone());
+        let is = (now.replicas.len(), now.moving, now.restore);
+        assert_eq!(is, (4, None, None), "through {through}");
+        let index = set(&alice, &kv, "b", "2").await;
+        for i in 0..4 {
+            let restored = on_replica(&c, i, &alice, &kv, "a", index).await;
+            assert_eq!(restored, json!("1"), "through {through}, node {i}");
+        }
     }
 }
 
