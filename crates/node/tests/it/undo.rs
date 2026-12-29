@@ -1339,11 +1339,17 @@ async fn a_run_over_an_upgraded_app_keeps_its_undo() {
     undone(&mut w, was, &bytes).await;
 }
 
-/// A run says of an app that another upgrade was at it, and the app's own record says nothing.
+/// An upgrade whose caller went away while it waited for the restore point ends as any other, and
+/// none runs beside it. A run names an app another upgrade is at, and one that got no restore point
+/// once it stops going back to it; the app's own record says nothing of either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_names_an_app_another_upgrade_is_at() {
+async fn a_run_names_an_app_it_could_not_upgrade() {
     let mut w = upgradable().await;
+    release(&w, "1.2.0").await;
     let on = alice_on(&w, 0).await;
+    let failed = |run: &calimero_node::types::UpgradeRun, app: &String| {
+        run.failed.get(app).map(|e| e["code"].clone())
+    };
     let _file = put(&w, &[1; 50]).await;
     hold_builds(&w, true);
     let waits = waits_for_snapshot(&w);
@@ -1351,28 +1357,28 @@ async fn a_run_names_an_app_another_upgrade_is_at() {
         up = upgrade(&mut w, &on) => panic!("it did not wait: {up:?}"),
         () = waits => {}
     }
+    tokio::time::sleep(Duration::from_millis(500)).await; // the node sees the caller go
+    let second = upgrade(&mut w, &on).await.unwrap_err();
+    assert_eq!(second.code(), Some("UPGRADE_IN_PROGRESS"), "{second}");
     let run = run_to_its_end(&mut w, &on, "1.1.0").await;
-    let why = run.failed.get(&w.app).map(|e| e["code"].clone());
+    let why = failed(&run, &w.app);
     assert_eq!(why, Some(json!("UPGRADE_IN_PROGRESS")), "{run:?}");
-    let app = w.alice.apps().get(&w.app).await.map(wire).unwrap();
-    assert!(app["lastUpgrade"].is_null(), "{app}");
+    let app = record(&w).await;
+    assert!(app["lastUpgrade"].is_null(), "beside another: {app}");
     hold_builds(&w, false);
     let _point = restore_point(&w).await;
-}
+    let app = record(&w).await;
+    assert_eq!(app["release"]["version"], "1.1.0", "its caller gone: {app}");
 
-/// ... and of one that got no restore point, once it stops going back to it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_names_an_app_that_got_no_restore_point() {
-    let mut w = upgradable().await;
-    let on = alice_on(&w, 0).await;
-    let _file = put(&w, &[1; 50]).await;
+    let _file = put(&w, &[2; 50]).await;
     node(&w, 0).retry_runs_for(Duration::ZERO);
     hold_snapshots(&w, true);
-    let run = run_to_its_end(&mut w, &on, "1.1.0").await;
-    let why = run.failed.get(&w.app).map(|e| e["code"].clone());
+    let run = run_to_its_end(&mut w, &on, "1.2.0").await;
+    let why = failed(&run, &w.app);
     assert_eq!(why, Some(json!("RESTORE_POINT_NOT_TAKEN")), "{run:?}");
-    let app = w.alice.apps().get(&w.app).await.map(wire).unwrap();
-    assert!(app["lastUpgrade"].is_null(), "{app}");
+    let last = app["lastUpgrade"].clone();
+    let app = record(&w).await;
+    assert_eq!(app["lastUpgrade"], last, "no restore point: {app}");
     hold_snapshots(&w, false);
 }
 
@@ -1399,28 +1405,6 @@ fn waits_for_snapshot(w: &egress::World) -> impl std::future::Future<Output = ()
         })
         .await;
     }
-}
-
-/// An upgrade whose caller went away while it waited for the restore point ends as any other,
-/// and no second one runs beside it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_upgrade_ends_whole_though_its_caller_went_away() {
-    let mut w = upgradable().await;
-    let on = alice_on(&w, 0).await;
-    let _file = put(&w, &[1; 50]).await;
-    hold_builds(&w, true);
-    let waits = waits_for_snapshot(&w);
-    tokio::select! {
-        up = upgrade(&mut w, &on) => panic!("it did not wait: {up:?}"),
-        () = waits => {}
-    }
-    tokio::time::sleep(Duration::from_millis(500)).await; // the node sees the caller go
-    let second = upgrade(&mut w, &on).await.unwrap_err();
-    assert_eq!(second.code(), Some("UPGRADE_IN_PROGRESS"), "{second}");
-    hold_builds(&w, false);
-    let _point = restore_point(&w).await;
-    let app = w.alice.apps().get(&w.app).await.map(wire).unwrap();
-    assert_eq!(app["release"]["version"], "1.1.0", "{app}");
 }
 
 /// The same upgrade through two nodes at once: the one that finds the app switched already leaves
