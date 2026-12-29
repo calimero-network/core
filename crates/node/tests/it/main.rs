@@ -80,6 +80,7 @@ mod org_rename;
 mod org_standing;
 mod origin_proof;
 mod package_origins;
+mod package_records;
 mod paging;
 mod paging_ops;
 mod peer_tls;

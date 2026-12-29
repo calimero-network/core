@@ -17,7 +17,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use futures_util::FutureExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 use url::Url;
 
 use crate::app::{AppMachine, Applied, Status};
@@ -4074,8 +4074,9 @@ impl Node {
         // One deadline for the whole write: its syncs, its prejudge's and the propose all
         // wait within it, so a group that cannot commit answers in `SYSTEM_WRITE_TIMEOUT`.
         let synced = self.sys_prejudge(cmd, deadline).await?;
-        // A write past a bound on the system state is refused before it is logged; apply
-        // judges it again ([Quotas](https://calimero-network.github.io/core/protocol/limits/#quotas)).
+        // A write past a bound on the system state is refused before it is logged. Apply judges
+        // teams and metadata again, not a package's size
+        // ([Quotas](https://calimero-network.github.io/core/protocol/limits/#quotas)).
         self.sys(|s| s.check_state_caps(cmd)).map_err(rejected)?;
         // The prejudge brought the routed group's replica of root in step
         // already: the propose does not again.
@@ -7072,6 +7073,7 @@ impl Node {
                     Box::pin(self.sys_propose_until(&cmd, true, asked, deadline, true)).await?;
             }
         }
+        let mut told = std::collections::BTreeSet::new();
         loop {
             // Root's registries change only by root's entries that may change
             // one: a replica that matched them at root's current registries
@@ -7128,6 +7130,7 @@ impl Node {
             }
             let mut base = base;
             let mut synced = true;
+            let mut sent = false;
             for chunk in tenant_sync::chunks(records) {
                 let cmd = SystemCmd::SyncTenantRoot {
                     org: org.to_owned(),
@@ -7136,15 +7139,30 @@ impl Node {
                     records: chunk,
                     session: None,
                 };
+                if let Some(large) = tenant_sync::oversized(&cmd) {
+                    if told.insert(large.package.map(str::to_owned)) {
+                        error!(
+                            org,
+                            package = large.package,
+                            bytes = large.size,
+                            "a record of root's does not fit one log entry of an organization's group; a package's is left out"
+                        );
+                    }
+                    // Sent once root's registries change and it fits again.
+                    if large.package.is_some() {
+                        continue;
+                    }
+                }
                 if Box::pin(self.sys_propose(&cmd)).await.is_err() {
                     synced = false;
                     break;
                 }
+                sent = true;
                 base = base.max(through);
             }
             if synced {
                 mark();
-                return Ok(Some(through));
+                return Ok(sent.then_some(through));
             }
             if tokio::time::Instant::now() >= deadline {
                 return Ok(None);

@@ -21,11 +21,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use calimero_primitives::limits::MAX_ENTRY_BYTES;
 use serde::{Deserialize, Serialize};
 
 use super::{
     BundleRecord, Deployer, DeployerGrant, Deployment, Governance, Grantee, MovedOut, OrgQuotas,
-    PackageRecord, PoolConfig, PublisherBinding, Quotas, Rejection, SystemState,
+    PackageRecord, PoolConfig, PublisherBinding, Quotas, Rejection, SystemCmd, SystemState,
 };
 use crate::types::{AppId, AppInvite, AppRecord, NodeRecord, Org, OrgId};
 
@@ -327,6 +328,14 @@ pub fn named_orgs(root: &SystemState) -> BTreeSet<&OrgId> {
         .collect()
 }
 
+/// The packages as a tenant keeps them ([`PackageRecord::tenant_view`]). A whole record an
+/// earlier release brought there counts as the same: nodes of both releases in one cluster do
+/// not send it back and forth.
+fn tenant_packages(of: &BTreeMap<String, PackageRecord>) -> BTreeMap<String, PackageRecord> {
+    let views = of.iter().map(|(name, p)| (name.clone(), p.tenant_view()));
+    views.collect()
+}
+
 /// The part of [`root_diff`] that scans root's registries whole (the other
 /// organizations they name, packages, bundles, nodes, deployments, publishers,
 /// origins, the cluster's records): skipped when the caller knows the replica
@@ -358,9 +367,12 @@ fn registries_diff(tenant: &SystemState, root: &SystemState, own: &str, out: &mu
             }),
     );
     out.extend(
-        diff_map(&tenant.packages.records, &root.packages.records)
-            .into_iter()
-            .map(|(name, record)| RootRecord::Package { name, record }),
+        diff_map(
+            &tenant_packages(&tenant.packages.records),
+            &tenant_packages(&root.packages.records),
+        )
+        .into_iter()
+        .map(|(name, record)| RootRecord::Package { name, record }),
     );
     out.extend(
         diff_map(&tenant.packages.bundles, &root.packages.bundles)
@@ -828,6 +840,31 @@ pub fn named_accounts(cmd: &super::SystemCmd, root: &SystemState) -> BTreeSet<St
     out
 }
 
+/// A sync that one log entry cannot hold.
+#[derive(Clone, Copy, Debug)]
+pub struct Oversized<'a> {
+    pub size: usize,
+    /// The one record it carries, when that is a package's: the others go without it.
+    pub package: Option<&'a str>,
+}
+
+/// Whether `sync` is larger than one log entry.
+#[must_use]
+pub fn oversized(sync: &SystemCmd) -> Option<Oversized<'_>> {
+    let size = super::encode_cmd(sync).map_or(0, |bytes| bytes.len());
+    if size <= MAX_ENTRY_BYTES {
+        return None;
+    }
+    let package = match sync {
+        SystemCmd::SyncTenantRoot { records, .. } => match records.as_slice() {
+            [RootRecord::Package { name, .. }] => Some(name.as_str()),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some(Oversized { size, package })
+}
+
 /// Split `records` into runs that each serialize under [`SYNC_ENTRY_BYTES`]
 /// (a record larger than that goes alone).
 pub fn chunks<T: Serialize>(records: Vec<T>) -> Vec<Vec<T>> {
@@ -971,6 +1008,32 @@ mod tests {
         let _again = sync(&mut tenant, open(&[], none), 4);
         hold(&mut tenant, &["a1"]);
         assert!(sync(&mut tenant, serde_json::json!({}), 5).is_empty());
+    }
+
+    /// A tenant gets a package's releases with their names and without the rest of their metadata,
+    /// and one that holds them whole, from an earlier release, is sent nothing.
+    #[test]
+    fn a_tenant_keeps_of_a_releases_metadata_its_name() {
+        let mut root = SystemState::default();
+        let record: PackageRecord = serde_json::from_value(serde_json::json!({
+            "name": "p", "signerId": "did:key:z", "owner": "a", "versions": { "1.0.0": {
+                "version": "1.0.0", "mpk": "m", "mpkSize": 1, "source": "upload",
+                "services": { "": "b" }, "installedBy": "a", "installedAt": 0,
+                "metadata": { "name": "P", "icon": "i", "guide": "g" },
+            } },
+        }))
+        .unwrap();
+        let _prev = root.packages.records.insert("p".into(), record.clone());
+        let mut tenant = SystemState::default();
+        let diff = |tenant: &_| root_diff(tenant, &root, "acme", &BTreeSet::new(), true, None);
+        let first = diff(&tenant);
+        apply_sync(&mut tenant, "acme", 0, 1, first).unwrap();
+        let kept = &tenant.packages.records["p"].versions["1.0.0"];
+        assert_eq!(kept.metadata, serde_json::json!({ "name": "P" }));
+        assert_eq!(kept.services, record.versions["1.0.0"].services);
+        assert!(diff(&tenant).is_empty());
+        let _whole = tenant.packages.records.insert("p".into(), record);
+        assert!(diff(&tenant).is_empty());
     }
 
     /// With the accounts root changed since the replica last matched it known, a diff reads

@@ -178,7 +178,7 @@ pub struct Uninstalled {
 }
 
 /// The newest earlier keys a package keeps for its pinned instances to follow.
-const MAX_PREVIOUS_SIGNERS: usize = 16;
+pub(super) const MAX_PREVIOUS_SIGNERS: usize = 16;
 
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
 // names was answered with; the message is what a client reads.
@@ -536,7 +536,7 @@ fn install_package(
             return Err(OTHER_PUBLISHER_KEY);
         }
         if record.versions.contains_key(&release.version) {
-            return reinstall(state, package, actor, release);
+            return reinstall(state, package, release);
         }
     }
     if state.ships_in_other_package(&package, &signer_id, &release) {
@@ -583,14 +583,8 @@ fn install_package(
         .records
         .entry(package.clone())
         .or_insert_with(|| PackageRecord {
-            name: package.clone(),
-            signer_id,
-            previous_signers: Vec::new(),
-            governing_org: None,
             handovers: retired.unwrap_or(0),
-            version_signers: BTreeMap::new(),
-            owner: actor,
-            versions: BTreeMap::new(),
+            ..PackageRecord::new(package.clone(), signer_id, actor)
         })
         .versions
         .insert(version.clone(), release);
@@ -617,7 +611,6 @@ fn new_part_bytes(state: &SystemState, package: &str, release: &PackageVersion) 
 fn reinstall(
     state: &mut SystemState,
     package: String,
-    actor: AccountId,
     release: PackageVersion,
 ) -> Result<Value, Rejection> {
     let Some(recorded) = state
@@ -633,28 +626,9 @@ fn reinstall(
     if recorded.mpk != release.mpk {
         return Err(OTHER_CONTENTS);
     }
-    if !recorded.installed_by_any(&actor) {
-        let _new = recorded.installers.insert(actor);
-    }
-    for (name, u) in release.uses {
-        let kept = recorded.uses.entry(name).or_insert_with(|| u.clone());
-        if kept.methods.is_none() {
-            kept.methods = u.methods;
-        }
-    }
-    if recorded.instance_org.is_none() && release.instance_org.is_some() {
-        recorded.instance_org = release.instance_org;
-    }
-    if recorded.guests.is_none() && release.guests.is_some() {
-        recorded.guests = release.guests;
-    }
-    // The registry serving it to anyone makes it public; nothing makes it private again,
-    // and a private install leaves a record from before as it is.
-    if release.visibility == Some(Visibility::Public) {
-        recorded.visibility = release.visibility;
-    }
-    recorded.orgs.extend(release.orgs);
-    Ok(json!({ "package": package, "version": release.version }))
+    let version = release.version.clone();
+    recorded.install_again(release);
+    Ok(json!({ "package": package, "version": version }))
 }
 
 /// Uninstall a package's version, or every version: whoever installed it,
@@ -926,18 +900,7 @@ fn hand_over_package(
         // SAFETY: the record was read above and nothing removed it.
         unreachable!("a package checked above is still held")
     };
-    for version in record.versions.keys() {
-        let _kept = record
-            .version_signers
-            .entry(version.clone())
-            .or_insert_with(|| from.clone());
-    }
-    record.previous_signers.push(from);
-    if record.previous_signers.len() > MAX_PREVIOUS_SIGNERS {
-        let _oldest = record.previous_signers.remove(0);
-    }
-    record.handovers = generation + 1;
-    record.signer_id = to.clone();
+    record.hand_over(to.clone());
     record.governing_org = governing.filter(|_| taken.is_none());
     Ok(json!({ "package": package, "signer": to, "generation": generation + 1 }))
 }
