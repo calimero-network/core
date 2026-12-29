@@ -17,6 +17,7 @@ use calimero_node::{run, run_job, Config, JobConfig, Running, RunningJob};
 use crate::harness::poll;
 
 pub mod egress;
+pub mod node_log;
 pub mod paging;
 
 /// The app `apps/<name>` (e.g. "fixture-kv" or "team-space") as a component, built on first use and cached

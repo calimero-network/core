@@ -411,7 +411,9 @@ App ids and group numbers do appear. Lines worth knowing:
 | warn | `apps whose holder set no backup key are not on the recovery disk` | `--recovery-dir` is set, but the operator or some organizations set no backup key; their apps are not covered. |
 | warn | `recovery disk write failed` | A pass of the recovery disk could not be written; see the error. |
 | warn | `blob held by too few nodes`, `blob not stored`, `bundle not stored on peer` | Blob replication fell short of a majority, or a peer refused. |
-| warn | `event handler failed`, `timer method failed`, `xcall refused`, `xcall failed` | An app's follow-up work failed; the app's own logic is the usual cause. |
+| warn | `event handler failed`, `timer method failed` | An app's follow-up work failed; the app's own logic is the usual cause. |
+| warn | `xcall not delivered as sent` | A cross-app message from `app` to `target_app`'s `method` (`seq` in the source's outbox): `outcome` is `refused` or `answered_error` (the target's final answer), `retrying` (said once; it holds back the source's later messages until it is delivered or dead-lettered) or `dead_letter`, with its `code`. |
+| warn | `action failed` | An app's action failed for good (`code`, its `attempt`); the app's `onActionFailed` is told. |
 | error | `state read failed`, `reading events failed` | The store could not be read; check the disk and the storage key. |
 
 The Raft engine (openraft) is quiet by default; raise it with
