@@ -844,6 +844,12 @@ pub struct PackageVersion {
 }
 
 impl PackageVersion {
+    /// Its metadata as [`PackageRecord::tenant_view`] keeps it.
+    pub(crate) fn tenant_metadata(&self) -> Value {
+        let name = self.metadata.get("name");
+        name.map_or(Value::Null, |name| json!({ "name": name }))
+    }
+
     /// Service name -> the bundle an app of this release runs: the app component, or the
     /// compute component when that is all the release has.
     #[must_use]
@@ -910,6 +916,17 @@ impl PackageVersion {
 }
 
 impl PackageRecord {
+    /// What an organization's group keeps of it: each release's display metadata but its name (a
+    /// new app team takes it) stays in root, which serves it.
+    #[must_use]
+    pub fn tenant_view(&self) -> Self {
+        let mut view = self.clone();
+        for v in view.versions.values_mut() {
+            v.metadata = v.tenant_metadata();
+        }
+        view
+    }
+
     /// Whether a handover left its mark: a count, earlier keys or per-version signers.
     #[must_use]
     pub fn has_handover_state(&self) -> bool {
