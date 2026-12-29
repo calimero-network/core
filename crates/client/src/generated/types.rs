@@ -1915,7 +1915,7 @@ pub struct PlacedApp {
     pub extra: Map<String, Value>,
 }
 
-/// A node's zone, role, attested release (`null`: unknown) and how many apps it holds.
+/// A node's zone, role, attested release (`null`: unknown), how many apps it holds and whether it is being drained for its removal.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlacedNode {
     pub id: u64,
@@ -1923,6 +1923,8 @@ pub struct PlacedNode {
     pub role: NodeRole,
     pub release: Option<String>,
     pub apps: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draining: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

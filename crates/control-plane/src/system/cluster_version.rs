@@ -188,6 +188,9 @@ pub enum Feature {
     /// A live refresh token is forgotten a day after its expiry (`Sessions::forget_expired`). An
     /// apply rule, judged by the version the session's own group logged; nothing is refused.
     ExpiredSignIns,
+    /// A node drained while apps still keep replicas on it (`DrainNode::before_moves`), so a
+    /// cluster can go below 3 nodes: an older node would refuse the entry.
+    DrainBeforeMoves,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -235,6 +238,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::ProvenHistory,
     Feature::BackupPieces,
     Feature::ExpiredSignIns,
+    Feature::DrainBeforeMoves,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -288,6 +292,7 @@ impl Feature {
             Self::ProvenHistory => "provenHistory",
             Self::BackupPieces => "backupPieces",
             Self::ExpiredSignIns => "expiredSignIns",
+            Self::DrainBeforeMoves => "drainBeforeMoves",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -344,6 +349,8 @@ impl Feature {
             Self::BackupPieces => "1.0.17",
             // Above 1.0.17, the newest version a feature built beside it already takes.
             Self::ExpiredSignIns => "1.0.18",
+            // Above 1.0.18, which rc.49 already advertises.
+            Self::DrainBeforeMoves => "1.0.19",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -719,6 +726,9 @@ impl SystemCmd {
                 fleet_version: Some(_),
                 ..
             } => vec![Feature::RepeatedRemovals],
+            Self::DrainNode {
+                before_moves: true, ..
+            } => vec![Feature::DrainBeforeMoves],
             Self::CreatePublicLink { link, .. } if link.max_body_bytes > 0 => {
                 vec![Feature::VisitorBodies]
             }

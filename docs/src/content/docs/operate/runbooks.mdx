@@ -99,6 +99,12 @@ and grow:
    Add a replacement first when fewer than three nodes would be left: the system group and each
    tenant and session group keep three voters only while three nodes can vote.
 
+   To leave the cluster fewer than three nodes on purpose (one again, after an upgrade that added
+   three), drain every node that goes first: `meroctl --ops-token T --operator-key-file F ops
+   drain-node ID`. A move onto the nodes that stay is then taken, however few they are, where it is
+   refused `TOO_FEW` otherwise. The nodes that go leave one after the other, as below. On one node
+   an app has one copy: a disk lost is then a restore from a backup.
+
 2. Remove it, against the system leader (another node answers `421 NOT_LEADER`
    with `details.leaderUrl`): `meroctl --ops-token T --operator-key-file F ops remove-node ID`
    (`DELETE /ops/nodes/{id}`). It leaves the directory and the system group; a
@@ -176,7 +182,7 @@ and grow:
 
 </Steps>
 
-Refusals: `TOO_FEW` (fewer than `min(3, nodes in the cluster)` replicas, unless a majority of the app's group confirms that exactly those nodes vote in it now and the app is not being restored),
+Refusals: `TOO_FEW` (fewer than `min(3, nodes in the cluster)` replicas, a node being drained not counted, unless a majority of the app's group confirms that exactly those nodes vote in it now and the app is not being restored),
 `DUPLICATE_REPLICA`, `UNKNOWN_NODE` (an id not registered), `403` naming a node
 whose release the app's owner has not approved, `NOT_HOSTED` when the node
 asked does not hold the app, or `409 MOVE_IN_PROGRESS` while another move of

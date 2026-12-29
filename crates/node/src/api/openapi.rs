@@ -1250,8 +1250,8 @@ fn components() -> Vec<Component> {
         .of::<super::ops::PlacedApp>(),
         component(
             "PlacedNode",
-            "A node's zone, role, attested release (`null`: unknown) and how many apps it holds.",
-            "{ id: uint, zone: string, role: #NodeRole, release: string | null, apps: uint }",
+            "A node's zone, role, attested release (`null`: unknown), how many apps it holds and whether it is being drained for its removal.",
+            "{ id: uint, zone: string, role: #NodeRole, release: string | null, apps: uint, draining?: bool }",
         )
         .of::<super::ops::PlacedNode>(),
         component(
@@ -3564,6 +3564,12 @@ fn operations() -> Vec<Op> {
             .ok("#NodeRemoved")
             .operator()
             .errors(&[(400, "LAST_NODE"), (421, "NOT_LEADER"), (503, "UNAVAILABLE")]),
+        post("/ops/nodes/{id}/drain", "ops_drain_node", Ops, "Drain a node before its apps move")
+            .about("Marks a node that apps still keep replicas on as on its way out, to leave the cluster fewer than 3 replica nodes: nothing new is placed on it, tenant and session groups move their votes off it, and an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then `DELETE /ops/nodes/{id}`, which refuses as ever while an app is on the node. Signed as the removal is, over `cluster / __remove_node / { id }`, without spending it. Refused `400` where no other replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.19. Again: changes nothing. Registering the node again ends the drain.")
+            .proof_body()
+            .ok("{}")
+            .operator()
+            .errors(&[(409, "FEATURE_NOT_ACTIVE")]),
         get("/ops/job-nodes/{id}/attestation", "ops_job_node_attestation", Ops, "Whether the cluster accepts a job node")
             .about("Runs the check the leader makes before it sends a job node work: a quote that passes the release policy, this cluster and node, this cluster's identity, a release not retired (not the per-app release approval). `admitted` carries the attested `release`; `refused` (final), with the reason: a 400 or 404 from the node, a 2xx that is oversized or does not decode, a failed verification, or a 400 or 404 from the collateral source on the PCK certificate or TCB info request; `unreachable` (transient), with the reason: anything else, including no answer, any other status from the node and any other collateral failure. `503` when this node's directory is stale. A verified answer is reused for up to a minute.")
             .ok("#JobNodeVerdict")
@@ -3572,7 +3578,7 @@ fn operations() -> Vec<Op> {
             .ok("#ReceiptKey")
             .errors(&[(404, "NOT_FOUND")]),
         post("/ops/apps/{app}/replicas", "ops_set_replicas", Ops, "Move an app's replicas")
-            .about("Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).")
+            .about("Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes, a node being drained not counted (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).")
             .json::<super::ReplicaBody>("{ replicas: uint[], operatorProof?: #OperatorProof }")
             .ok("#ReplicasSet")
             .operator()

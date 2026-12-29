@@ -71,6 +71,7 @@ refused by the log. With no key recorded, operator decisions are refused
 | `GET /ops/orgs` | Each organization's id and the releases approved to hold its apps |
 | `POST /ops/nodes` | Register a node, signed (`428` first); the system leader then adds it as a learner ([Replication](/protocol/replication/#joining-nodes)). The nodes a cluster starts with are registered at genesis |
 | `DELETE /ops/nodes/{id}` | Remove a node, signed (`428` first; the proof in a JSON body) |
+| `POST /ops/nodes/{id}/drain` | Drain a node before its apps move, signed as its removal is, so a cluster can go below 3 nodes |
 | `POST /ops/apps/{app}/replicas` | Move an app to a new replica set, onto approved releases only, signed (`428` first) ([Replica moves](/protocol/replication/#replica-moves)) |
 | `POST /ops/apps/{app}/digest-difference` | Decide which state was right where an app's replicas differed, or that none was, signed (`428` first); it proves and replaces nothing ([State digests](/protocol/replication/#state-digests)) |
 | `GET /ops/differences` | The differences that wait for that decision, and the apps this node leads and could not compare yet |
@@ -204,7 +205,7 @@ After creation only the operator moves an app, with `POST
 anything is written:
 
 - a node named twice (`DUPLICATE_REPLICA`), fewer than 3 nodes, or than
-  the cluster's replica nodes where it has fewer (`TOO_FEW`; taken where a majority of the app's
+  the cluster's replica nodes where it has fewer, a node being drained not counted (`TOO_FEW`; taken where a majority of the app's
   group confirms that exactly those nodes vote in it now, and the app is not being restored), an unregistered node (`UNKNOWN_NODE`) or a job
   node (`JOB_NODE`);
 - a node whose attested release is not approved for the app (`403`): a move

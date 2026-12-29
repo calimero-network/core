@@ -1283,6 +1283,11 @@ not_covered("Ops", "A replica move with steps (`MoveStep`) after a roll of three
             "it needs a fourth node, which only the path with five has: `replica-moves` moves its app there. "
             "`component_files/replica_moves.rs` covers the steps, a restart at each and the files on one build")
 
+not_covered("Ops", "A node drained before its apps move (`POST /ops/nodes/{id}/drain`, `DrainNode`'s `before_moves`)",
+            "it is for a cluster that goes below three nodes, and every other case needs the nodes it would take away. "
+            "`a_cluster_shrinks_to_one_node_once_the_others_are_drained` (`component_files/replica_moves.rs`) covers it "
+            "on one build")
+
 not_covered("Ops", "A decision that was recorded on a difference between an app's replicas (`DecideDifference`)",
             "replicas of a healthy build never differ, and no case makes them: a node's store is not written from "
             "outside, and only a node of the cluster may report a difference. `digest-difference` covers the route, its "

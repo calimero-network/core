@@ -2745,6 +2745,13 @@ impl SystemState {
             .filter(|n| n.role == NodeRole::Replica)
     }
 
+    /// The replica nodes that are not being drained for their removal.
+    pub fn staying_nodes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.replica_nodes()
+            .map(|n| n.id)
+            .filter(|id| !self.fleet.draining_nodes.contains(id))
+    }
+
     /// The replica node `id`, if it is one.
     #[must_use]
     pub fn replica_node(&self, id: &u64) -> Option<&NodeRecord> {
@@ -7687,6 +7694,11 @@ pub enum SystemCmd {
     /// ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
     DrainNode {
         id: u64,
+        /// Drained while apps still keep replicas on it (`POST /ops/nodes/{id}/drain`), so they
+        /// can be moved onto the nodes that stay, however few
+        /// ([`cluster_version::Feature::DrainBeforeMoves`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        before_moves: bool,
         /// The operator's signature for the removal (`cluster / __remove_node / { id }`),
         /// judged but not spent: the `RemoveNode` that ends the removal spends it.
         #[serde(default)]

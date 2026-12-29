@@ -475,7 +475,7 @@ rest, deleting their data from that node.
 ## Replica moves
 
 `POST /ops/apps/{app}/replicas { replicas }` moves an app to a new replica set
-(at least three when the cluster has three nodes). It runs on the app group's
+(at least three when the cluster has three nodes that are not being drained). It runs on the app group's
 leader; any other replica answers `421 NOT_LEADER` with `details.leaderUrl`
 before writing anything. The leader:
 
@@ -744,7 +744,10 @@ Tenant and session groups are placed across the fleet once the cluster version b
 - **Removing a node** first drains it: while a tenant or session group still votes on the node or
   is led by it, `DELETE /ops/nodes/{id}` writes `DrainNode` on the removal's signature (unspent;
   refused, as the removal is, while an app keeps a replica there) and answers `503` naming the
-  groups. Each group's leader moves its vote; the same request then removes the node. Placement
+  groups. Each group's leader moves its vote; the same request then removes the node.
+  `POST /ops/nodes/{id}/drain` writes it while apps are still there (`before_moves`, behind
+  `drainBeforeMoves`; refused where no other replica node stays): a move may then leave an app on
+  the nodes that stay, however few, which is how a cluster goes below three nodes. Placement
   never picks a draining node, for these groups or for an app. Registering it again ends the
   drain.
 - **A leader voted out hands leadership on.** When a group's leader removes its own vote, it
