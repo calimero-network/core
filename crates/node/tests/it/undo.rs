@@ -501,17 +501,10 @@ async fn checked(w: &egress::World, on: &Client) {
     poll::eventually(poll::EVENTUALLY, "the files are checked", all).await;
 }
 
-/// An upgraded app with two files, whose bytes the node of its restore point lost and the others
-/// serve after `slow`; that node, and Alice's client of the first one.
-async fn two_files_lost(slow: Duration) -> (egress::World, Arc<Node>, Client) {
-    let (w, me, on, _segments) = two_files_and_segments_lost(slow).await;
-    (w, me, on)
-}
-
-/// [`two_files_lost`], with the segments of both.
-async fn two_files_and_segments_lost(
-    slow: Duration,
-) -> (egress::World, Arc<Node>, Client, Vec<String>) {
+/// What a check of the files answers and how often it reads them, on one restore point whose node
+/// lost the bytes of its two files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_check_of_the_files_reads_each_once_and_says_what_it_found() {
     let mut w = upgradable().await;
     let second = put(&w, &[3; 60]).await;
     let mut segments = recorded(&w, 0).expect("the file's record");
@@ -519,50 +512,74 @@ async fn two_files_and_segments_lost(
     segments.extend(recorded(&w, 0).expect("the second file's record"));
     let on = alice_on(&w, 0).await;
     let _up = upgrade(&mut w, &on).await.unwrap();
-    let at = holder(&w, &restore_point(&w).await);
-    lose_bytes(node(&w, at), &segments);
-    for i in (0..3).filter(|i| *i != at) {
-        let url = &node(&w, i).config.public_url;
-        calimero_node::testing::slow_segment_reads(url, slow);
-    }
-    let me = Arc::clone(node(&w, at));
-    (w, me, on, segments)
-}
+    let me = Arc::clone(node(&w, holder(&w, &restore_point(&w).await)));
+    let others = (0..3).map(|i| Arc::clone(node(&w, i)));
+    let others: Vec<_> = others.filter(|n| !Arc::ptr_eq(n, &me)).collect();
+    let data = &me.config.data_dir;
+    calimero_node::testing::checked_hold(data, Duration::ZERO);
+    // Its bytes lost anew, which the others serve after `slow`, and the check before forgotten.
+    let lost_again = async |slow: Duration| {
+        me.sweep_restore_points().await;
+        lose_bytes(&me, &segments);
+        for other in &others {
+            calimero_node::testing::slow_segment_reads(&other.config.public_url, slow);
+        }
+        me.segment_reads()
+    };
 
-/// A check that takes longer than the undo that asked for it waits goes on without another request,
-/// and the undo sent once it ended goes through.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_check_of_the_files_goes_on_after_its_undo_was_answered() {
-    let (mut w, me, on) = two_files_lost(Duration::from_millis(1200)).await;
-    calimero_node::testing::files_wait(&me.config.data_dir, Duration::from_secs(2));
-    let before = me.segment_reads();
-    let none = json!({ "state": "notChecked", "read": 0, "of": null });
-    assert_eq!(files(&w, &on).await, none);
-    assert_eq!(me.segment_reads(), before, "a look reads nothing");
+    let _before = lost_again(Duration::ZERO).await;
+    calimero_node::testing::keep_no_segments(data, true);
     let why = check(&w, &on).await.unwrap_err();
-    assert!(why.contains("1 of 2 segments so far; try again"), "{why}");
-    let reading = json!({ "state": "reading", "read": 1, "of": 2 });
-    assert_eq!(files(&w, &on).await, reading);
-    checked(&w, &on).await;
-    assert_eq!(me.segment_reads() - before, 2, "each looked for here once");
-    let undone = on
-        .apps()
-        .undo(&w.app, None, None, Some(&mut w.alice_pk))
-        .await;
-    let undone = undone.map(wire).unwrap();
-    assert_eq!(undone["restored"], true, "{undone}");
-}
+    let unkept = "could not be stored on its node";
+    assert!(why.contains(unkept), "files it cannot store: {why}");
+    let shown = files(&w, &on).await;
+    assert_eq!(shown["state"], "notChecked", "files it cannot store");
+    calimero_node::testing::keep_no_segments(data, false);
+    assert_eq!(check(&w, &on).await, Ok(()), "once it can store them");
 
-/// Undos that come at once share one check, and looks beside it read nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn undos_at_once_read_each_segment_once() {
-    let (w, me, on) = two_files_lost(Duration::from_millis(500)).await;
-    let before = me.segment_reads();
+    let before = lost_again(Duration::from_millis(500)).await;
     let undos = futures_util::future::join_all((0..4).map(|_| check(&w, &on)));
     let looks = futures_util::future::join_all((0..4).map(|_| files(&w, &on)));
     let (undos, _looks) = tokio::join!(undos, looks);
-    assert_eq!(undos, vec![Ok(()); 4]);
-    assert_eq!(me.segment_reads() - before, 2, "once for each of the two");
+    assert_eq!(undos, vec![Ok(()); 4], "undos at once");
+    let reads = me.segment_reads() - before;
+    assert_eq!(reads, 2, "undos at once: one for each of the two");
+
+    let bytes: Vec<_> = (segments.iter())
+        .map(|h| me.engine.get_segment(h).unwrap().unwrap())
+        .collect();
+    let before = lost_again(Duration::ZERO).await;
+    others.iter().for_each(|other| lose_bytes(other, &segments));
+    let why = check(&w, &on).await.unwrap_err();
+    assert!(why.contains("no longer on any node"), "files lost: {why}");
+    let reads = me.segment_reads() - before;
+    assert_eq!(
+        reads, 1,
+        "files lost: it ends at the first, as all are needed"
+    );
+    for other in &others {
+        for (hash, bytes) in segments.iter().zip(&bytes) {
+            other.engine.put_segment(hash, bytes).unwrap();
+        }
+    }
+
+    // It takes longer than the undo that asked for it waits, and goes on without another request.
+    let before = lost_again(Duration::from_millis(1200)).await;
+    calimero_node::testing::files_wait(data, Duration::from_secs(2));
+    let none = json!({ "state": "notChecked", "read": 0, "of": null });
+    assert_eq!(files(&w, &on).await, none, "a long check");
+    assert_eq!(me.segment_reads(), before, "a look reads nothing");
+    let why = check(&w, &on).await.unwrap_err();
+    let far = "1 of 2 segments so far; try again";
+    assert!(why.contains(far), "a long check: {why}");
+    let reading = json!({ "state": "reading", "read": 1, "of": 2 });
+    assert_eq!(files(&w, &on).await, reading, "a long check");
+    checked(&w, &on).await;
+    let reads = me.segment_reads() - before;
+    assert_eq!(reads, 2, "a long check: each looked for here once");
+    let undone = (on.apps()).undo(&w.app, None, None, Some(&mut w.alice_pk));
+    let undone = undone.await.map(wire).unwrap();
+    assert_eq!(undone["restored"], true, "after a long check: {undone}");
 }
 
 /// Reading the files off a slow disk holds no call up, also on a node with one worker thread.
@@ -597,26 +614,14 @@ async fn a_check_of_the_files_holds_no_call_up() {
     assert!(calls > 5, "beside the check");
 }
 
-/// A check ends at the first segment that no node has: an undo needs them all.
+/// A node checks two restore points at once: a third one waits its turn and says so, and an undo
+/// whose files were all read waits for none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_check_of_the_files_ends_at_the_first_one_lost() {
-    let (w, me, on, segments) = two_files_and_segments_lost(Duration::ZERO).await;
-    let others = (0..3).map(|i| node(&w, i));
-    for other in others.filter(|n| !Arc::ptr_eq(n, &me)) {
-        lose_bytes(other, &segments);
-    }
-    let before = me.segment_reads();
-    let why = check(&w, &on).await.unwrap_err();
-    assert!(why.contains("no longer on any node"), "{why}");
-    assert_eq!(me.segment_reads() - before, 1, "of one segment");
-}
-
-/// Three upgraded apps on one node, and Alice's client of it.
-async fn three_upgraded() -> (egress::World, Client, Vec<String>) {
+async fn a_node_checks_two_restore_points_at_once() {
     let mut w = upgradable_in(common::Cluster::start(1).await).await;
     let on = alice_on(&w, 0).await;
     let mut apps = vec![w.app.clone()];
-    for _ in 0..2 {
+    for _ in 0..3 {
         egress::with_grants(&mut w, json!([{ "kind": "anyone" }])).await;
         apps.push(w.app.clone());
     }
@@ -625,13 +630,8 @@ async fn three_upgraded() -> (egress::World, Client, Vec<String>) {
         let _up = upgrade(&mut w, &on).await.unwrap();
         let _point = restore_point(&w).await;
     }
-    (w, on, apps)
-}
-
-/// A node checks two restore points at once; a third one waits its turn and says so.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_node_checks_two_restore_points_at_once() {
-    let (mut w, on, apps) = three_upgraded().await;
+    let read = apps.pop().unwrap();
+    assert_eq!(check(&w, &on).await, Ok(()), "the last app's");
     let data = node(&w, 0).config.data_dir.clone();
     calimero_node::testing::files_wait(&data, Duration::from_millis(500));
     calimero_node::testing::slow_disk(&data, Duration::from_secs(6));
@@ -641,27 +641,13 @@ async fn a_node_checks_two_restore_points_at_once() {
         assert_eq!(
             why.contains("waits for its turn"),
             state == "waiting",
-            "{why}"
+            "{state}: {why}"
         );
         assert_eq!(files(&w, &on).await["state"], state);
     }
-}
-
-/// An undo whose files were all read waits for no other app's check.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_checked_undo_waits_for_no_turn() {
-    let (mut w, on, apps) = three_upgraded().await;
-    w.app.clone_from(&apps[0]);
-    check(&w, &on).await.unwrap();
-    let data = node(&w, 0).config.data_dir.clone();
-    calimero_node::testing::files_wait(&data, Duration::from_millis(500));
-    calimero_node::testing::slow_disk(&data, Duration::from_secs(15));
-    for app in &apps[1..] {
-        w.app.clone_from(app);
-        let _reading = check(&w, &on).await.unwrap_err();
-    }
-    w.app.clone_from(&apps[0]);
-    assert_eq!(check(&w, &on).await, Ok(()));
+    w.app = read;
+    let undo = check(&w, &on).await;
+    assert_eq!(undo, Ok(()), "read before, it waits for no turn");
 }
 
 /// A node that is down is not taken for one that lacks the bytes: once it is back they are found.
@@ -690,18 +676,6 @@ async fn a_node_that_is_down_makes_no_file_missing() {
     })
     .await;
     assert_eq!(files(&w, &on).await["state"], "checked");
-}
-
-/// Bytes that another node has and the restore point's node cannot store are not lost.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_file_that_cannot_be_stored_is_not_missing() {
-    let (w, me, on) = two_files_lost(Duration::ZERO).await;
-    calimero_node::testing::keep_no_segments(&me.config.data_dir, true);
-    let why = check(&w, &on).await.unwrap_err();
-    assert!(why.contains("could not be stored on its node"), "{why}");
-    assert_eq!(files(&w, &on).await["state"], "notChecked");
-    calimero_node::testing::keep_no_segments(&me.config.data_dir, false);
-    check(&w, &on).await.unwrap();
 }
 
 /// What a check found is known for a while after it, which looks do not extend, and no sweep ends a
