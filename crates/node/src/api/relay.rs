@@ -126,6 +126,14 @@ pub(crate) const NOT_SEEN_BY_THE_LAYER: &[(&str, &str, &str, Answered)] = &[
             "the caller's role is read from the organization's leader when this node holds no copy",
         ),
     ),
+    (
+        "post",
+        "/auth/apikeys",
+        "body.org",
+        Answered::Here(
+            "the caller's role is read from the organization's leader when this node holds no copy",
+        ),
+    ),
     ("post", "/apps", "body.org", Answered::Relayed),
     (
         "post",

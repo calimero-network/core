@@ -5699,6 +5699,18 @@ impl SystemState {
         Ok(scope)
     }
 
+    /// Whether `key`'s own limits admit `app`: its list of apps, its package (that of the
+    /// release the app runs) and its organization. Its account's access is judged apart.
+    #[must_use]
+    pub fn key_admits(&self, key: &ApiKeyRecord, app: &AppRecord) -> bool {
+        key.apps.as_ref().is_none_or(|a| a.contains(&app.app_id))
+            && key.org.as_ref().is_none_or(|o| *o == app.org)
+            && key
+                .package
+                .as_ref()
+                .is_none_or(|p| self.running_release(app).is_some_and(|r| r.package == *p))
+    }
+
     /// Whether `record` may be made with upgrade scope `scope`: nothing
     /// else scoped, an app its account may upgrade now, running a release
     /// of the package, whose pinned signer the scope names.
@@ -7248,6 +7260,14 @@ pub fn api_key_args(
     // Likewise a pipeline scope, which only a key made on 1.0.0-rc.45 or earlier carries.
     if let (Some(pipelines), Some(obj)) = (&record.legacy_pipelines, args.as_object_mut()) {
         let _prev = obj.insert("pipelines".to_owned(), json!(pipelines));
+    }
+    // Likewise a package key's package and organization.
+    if let Some(obj) = args.as_object_mut() {
+        for (name, limit) in [("package", &record.package), ("org", &record.org)] {
+            if let Some(limit) = limit {
+                let _prev = obj.insert(name.to_owned(), json!(limit));
+            }
+        }
     }
     // Likewise `then`, stated only by a key made with follow-up calls.
     if let Some(obj) = args.as_object_mut().filter(|_| !then.is_empty()) {

@@ -5439,7 +5439,7 @@ fn declared_in(
 }
 
 /// Whether the person `person` names may be served at `target`'s `method` through a
-/// delegation: an account always; an API key only within its own scope (its apps, its
+/// delegation: an account always; an API key only within its own scope (its apps or package, its
 /// methods, and no write from a read-only key), as `api::gate` holds a direct request, so
 /// a delegation never widens what the key reaches. A key no longer on record reaches
 /// nothing.
@@ -5459,7 +5459,10 @@ fn key_reaches(
         .find(|k| &k.key_id == key && &k.account == account)
         .is_some_and(|k| {
             k.expires_at > crate::types::now_secs()
-                && crate::api::key_scoped_to(k, target)
+                && s.apps
+                    .records
+                    .get(target)
+                    .is_some_and(|app| s.key_admits(k, app))
                 && k.calls(method)
                 && !(write && k.read_only)
         })

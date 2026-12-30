@@ -2254,6 +2254,7 @@ async fn me(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<Json
                 site.as_ref()
                     .is_none_or(|org| org.as_ref() == Some(&o.org_id))
             })
+            .filter(|o| p.within_org(&o.org_id).is_ok())
             .filter_map(|o| {
                 o.role(&account).map(|role| AccountOrg {
                     org_id: o.org_id.clone(),
@@ -2319,6 +2320,12 @@ pub(super) struct ApiKeyBody {
     label: String,
     #[serde(default)]
     apps: Option<Vec<String>>,
+    /// A package key: every instance of this package, and the making of more.
+    #[serde(default)]
+    package: Option<String>,
+    /// With `package`: only in this organization.
+    #[serde(default)]
+    org: Option<String>,
     #[serde(default)]
     methods: Option<Vec<String>>,
     #[serde(default)]
@@ -2781,6 +2788,40 @@ async fn apikey_create(
         .into_response()
 }
 
+/// Refuse a package key whose limits do not go together, or name a package its account cannot use
+/// or an organization it is not in: each reads as one that does not exist.
+async fn package_key_usable(
+    node: &Node,
+    p: &Principal,
+    record: &ApiKeyRecord,
+) -> Result<(), ApiError> {
+    record
+        .app_limits_fit()
+        .map_err(|e| ApiError::bad_request("BAD_PACKAGE_KEY", e))?;
+    let Some(package) = &record.package else {
+        return Ok(());
+    };
+    node.require_features(&[crate::system::cluster_version::Feature::PackageKeys])
+        .await?;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let account = &record.account;
+    let extra = node.release_org_view(package);
+    let known = node.sys(|s| {
+        s.newest_read_with(package, account, false, &extra)
+            .is_some()
+    });
+    if !known {
+        return Err(ApiError::not_found("no such package"));
+    }
+    if let Some(org) = &record.org {
+        let standing = node.standing(org, &[account]).await?;
+        if !standing.is_some_and(|o| o.role(account).is_some()) {
+            return Err(ApiError::not_found("no such organization"));
+        }
+    }
+    Ok(())
+}
+
 /// [`apikey_create`] on this node.
 async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyBody) -> ApiResult {
     let (node, headers) = (Arc::clone(node), headers.clone());
@@ -2809,6 +2850,8 @@ async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyB
         account: account.clone(),
         label: body.label,
         apps: body.apps,
+        package: body.package,
+        org: body.org,
         methods: body.methods,
         legacy_pipelines: None,
         read_only: body.read_only,
@@ -2820,6 +2863,7 @@ async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyB
                 .min(MAX_API_KEY_TTL),
         upgrades: with_key(&key),
     };
+    package_key_usable(&node, &p, &record).await?;
     if let Some(scope) = &record.upgrades {
         node.sys(|s| s.upgrade_key_fits(&record, scope))
             .map_err(|e| ApiError::bad_request("BAD_UPGRADE_KEY", e))?;
@@ -2978,6 +3022,7 @@ async fn alias_set(
     let app = node.canonical_app_id(&body.app);
     let rec = node.app(&app).await?;
     p.within(&node, &rec)?;
+    p.within_alias(&node, &account, &alias)?;
     // An alias opens nothing, so this copy may allow it; it refuses only as of now, as the
     // access may be a moment old.
     if !reaches(&node, &rec, Some(&account), None) {
@@ -3007,6 +3052,7 @@ async fn alias_delete(
     p.beyond_instance(&node)?;
     p.settings_write()?;
     let account = p.account()?;
+    p.within_alias(&node, &account, &alias)?;
     let _ok = node
         .sys_write(&SystemCmd::SetAlias {
             account,
@@ -3130,7 +3176,7 @@ async fn usage(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult<J
             .orgs
             .records
             .values()
-            .filter(|o| o.role(&account).is_some())
+            .filter(|o| o.role(&account).is_some() && p.reads_org(s, o))
             .map(|o| o.org_id.clone())
             .chain([format!("account:{account}")])
             .map(|payer| {

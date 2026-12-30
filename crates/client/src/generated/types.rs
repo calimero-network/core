@@ -7241,7 +7241,7 @@ pub struct ApiKeyUpgrades {
     pub extra: Map<String, Value>,
 }
 
-/// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
+/// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `package` makes it a package key, held to that package's instances, and `org` to those in one organization; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApiKey {
     #[serde(rename = "keyId")]
@@ -7249,6 +7249,10 @@ pub struct ApiKey {
     pub account: String,
     pub label: String,
     pub apps: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
     pub methods: Option<Vec<String>>,
     #[serde(rename = "readOnly")]
     pub read_only: bool,
@@ -8641,6 +8645,10 @@ pub struct ApikeyCreateRequest {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apps: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub methods: Option<Vec<String>>,
     #[serde(rename = "readOnly")]

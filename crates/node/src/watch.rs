@@ -97,7 +97,8 @@ impl Holder {
     pub(crate) fn reach(&self) -> crate::api::Reach {
         crate::api::Reach {
             site: self.session.as_ref().and_then(crate::api::site_of),
-            page: self.session.as_ref().is_some_and(|s| s.app.is_some()),
+            page: self.session.as_ref().is_some_and(|s| s.app.is_some())
+                || self.api_key.as_ref().is_some_and(|k| k.package.is_some()),
         }
     }
 

@@ -1015,3 +1015,15 @@ pub fn read_until_told(
         reader.join().unwrap();
     }
 }
+
+/// `client`, using the API key `body` asks for, which `person` approves with `pk`.
+pub async fn with_key(
+    client: Client,
+    person: &Client,
+    pk: &mut SoftAuthenticator,
+    body: serde_json::Value,
+) -> Client {
+    let made = person.auth().apikey_create(typed(body), Some(pk)).await;
+    client.use_api_key(&made.unwrap().key).await;
+    client
+}

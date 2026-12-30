@@ -188,6 +188,9 @@ pub enum Feature {
     /// A live refresh token is forgotten a day after its expiry (`Sessions::forget_expired`). An
     /// apply rule, judged by the version the session's own group logged; nothing is refused.
     ExpiredSignIns,
+    /// An API key held to a package (`ApiKeyRecord::package`): an older node would drop the
+    /// limit and read the key as its account's, held to nothing.
+    PackageKeys,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -235,6 +238,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::ProvenHistory,
     Feature::BackupPieces,
     Feature::ExpiredSignIns,
+    Feature::PackageKeys,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -288,6 +292,7 @@ impl Feature {
             Self::ProvenHistory => "provenHistory",
             Self::BackupPieces => "backupPieces",
             Self::ExpiredSignIns => "expiredSignIns",
+            Self::PackageKeys => "packageKeys",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -344,6 +349,8 @@ impl Feature {
             Self::BackupPieces => "1.0.17",
             // Above 1.0.17, the newest version a feature built beside it already takes.
             Self::ExpiredSignIns => "1.0.18",
+            // Above 1.0.18, which rc.49 already advertises.
+            Self::PackageKeys => "1.0.19",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -734,6 +741,9 @@ impl SystemCmd {
             | Self::SpendJointExport { .. }
             | Self::SetJointAccounts { .. } => vec![Feature::JointAccounts],
             Self::SetAppNames { .. } => vec![Feature::AppNames],
+            Self::CreateApiKey { record, .. } if record.package.is_some() => {
+                vec![Feature::PackageKeys]
+            }
             _ => Vec::new(),
         }
     }
@@ -957,6 +967,22 @@ mod tests {
         assert!(install(json!([])).features().is_empty());
         let pinned = json!([{ "code": "pinsLineage", "member": null, "package": "p" }]);
         assert!(approval(pinned).features().is_empty());
+    }
+
+    /// An older node drops a package key's package, and would read it as held to nothing.
+    #[test]
+    fn a_package_key_is_made_only_from_its_cluster_version_on() {
+        let create = |record| SystemCmd::CreateApiKey {
+            hash: "h".into(),
+            record: serde_json::from_value(record).unwrap(),
+            consent: Value::Null,
+            then: Vec::new(),
+        };
+        let plain = json!({ "keyId": "k", "account": "alice", "label": "", "expiresAt": 1 });
+        assert!(create(plain.clone()).features().is_empty());
+        let mut package_key = plain;
+        package_key["package"] = json!("chat");
+        assert_gated(&create(package_key), Feature::PackageKeys);
     }
 
     /// An older node cannot decode a session's move.

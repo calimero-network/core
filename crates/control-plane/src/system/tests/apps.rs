@@ -2495,6 +2495,8 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
         account: account.into(),
         label: "ci".into(),
         apps: None,
+        package: None,
+        org: None,
         methods: None,
         legacy_pipelines: None,
         read_only: false,

@@ -1293,9 +1293,16 @@ pub struct ApiKeyRecord {
     pub key_id: String,
     pub account: AccountId,
     pub label: String,
-    /// `None` = every app the account can reach.
+    /// `None` = every app the account can reach, within [`Self::package`] and [`Self::org`].
     #[serde(default)]
     pub apps: Option<Vec<AppId>>,
+    /// A package key: every instance of this package the account reaches, those made later
+    /// included, and the making of more of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    /// A package key's organization: only the package's instances in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<OrgId>,
     /// `None` = every method, or no method on a key with [`Self::legacy_pipelines`].
     #[serde(default)]
     pub methods: Option<Vec<String>>,
@@ -1324,6 +1331,21 @@ impl ApiKeyRecord {
         self.methods.as_ref().map_or(!self.pipeline_scoped(), |m| {
             m.iter().any(|x| x == method || x == "*")
         })
+    }
+
+    /// Whether the key's app limits go together: an organization only narrows a package, and
+    /// a package is not mixed with a list of apps or an upgrade scope.
+    ///
+    /// # Errors
+    /// They do not, so one of them would be ignored.
+    pub const fn app_limits_fit(&self) -> Result<(), &'static str> {
+        match (&self.package, &self.org) {
+            (None, Some(_)) => Err("an API key held to an organization names its app's `package`"),
+            (Some(_), _) if self.apps.is_some() || self.upgrades.is_some() => {
+                Err("an API key held to a `package` takes neither `apps` nor `upgrades`")
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether the key carries a pipeline scope ([`Self::legacy_pipelines`]): it reaches

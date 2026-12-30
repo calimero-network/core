@@ -368,6 +368,55 @@ class UpgradeKeys(DeepCase):
 
 
 @case
+class PackageKeys(DeepCase):
+    name = "package-keys"
+    since = "1.0.19"
+    area = "Keys"
+    seeds = "a package key (an API key held to one package in one organization), made on two packages' instances"
+    verifies = ("the key still reaches its package's instance and nothing else, and its listed limits; on the new "
+                "release it creates an instance of its package and none of the other's")
+
+    def populate(self, w):
+        ava = person(w, "ava")
+        org = new_org(ava, "Package Keys")
+        p, v = install(ava, w, "kv-u-1.0.0.mpk")
+        app = ava.raw("post", "apps", {"name": "chat", "package": p, "version": v, "org": org})["appId"]
+        other = ava.deploy(kv_wasm(w, self.since), "docs", org=org)
+        for a in (app, other):
+            ava.call(a, "set", {"key": "k", "value": "kept"})
+        # The rolled cluster logs the version that brings `packageKeys` within seconds.
+        key = until("a package key is made",
+                    lambda: ava.raw("post", "auth/apikeys", {"label": "app", "package": p, "org": org}), 60)
+        s = {"org": org, "package": p, "version": v, "app": app, "other": other, "key": key["key"],
+             "id": key["keyId"]}
+        s["decisions"] = self._decide(w, s)
+        return s
+
+    def _decide(self, w, s):
+        ava = person(w, "ava")
+        return decisions({
+            "reads its app": lambda: ava.view(s["app"], "get", {"key": "k"}, key=s["key"]),
+            "reads another": lambda: ava.view(s["other"], "get", {"key": "k"}, key=s["key"]),
+            "writes another": lambda: ava.call(s["other"], "set", {"key": "k", "value": "x"}, key=s["key"]),
+        })
+
+    def check(self, w, s):
+        same_decisions(self._decide(w, s), s["decisions"], "the package key")
+        eq(s["decisions"], {"reads its app": "ok", "reads another": "FORBIDDEN", "writes another": "FORBIDDEN"},
+           "what the package key reaches")
+        listed = next(k for k in items(person(w, "ava").get("auth/apikeys"), "keys") if k["keyId"] == s["id"])
+        eq((listed["package"], listed["org"]), (s["package"], s["org"]), "the package key's limits")
+
+    def exercise(self, w, s):
+        ava = person(w, "ava")
+        made = ava.http("POST", "apps", {"name": "by key", "package": s["package"], "version": s["version"]},
+                        key=s["key"])
+        eq(ava.get(f"apps/{made['appId']}")["org"], s["org"], "the organization of an instance the package key made")
+        refused("FORBIDDEN", lambda: ava.http("POST", "apps", {"name": "x", "package": "com.example.other"},
+                                              key=s["key"]), "the package key making another app")
+
+
+@case
 class JointAccounts(DeepCase):
     name = "joint-accounts"
     area = "Accounts"
