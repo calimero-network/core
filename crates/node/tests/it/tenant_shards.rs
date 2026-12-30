@@ -190,14 +190,33 @@ async fn wedged_tenant_leader() -> (Cluster, Client, SoftAuthenticator, String, 
             s.is_leader && s.voters.len() == 3 && s.applied == s.last_log.unwrap_or(0)
         }) && node(i).tenant_seed(&doomed, &account) == Some((true, true))
     };
-    let leader = poll_eventually(EVENTUALLY, "the tenant has a settled leader", || async {
-        (0..3).find(|i| settled(*i)).ok_or(())
-    })
+    let hold = |leader: usize, on: bool| {
+        for i in (0..3).filter(|i| *i != leader) {
+            calimero_node::testing::hold_raft(&c.urls[i], group, on);
+        }
+    };
+    // The log's end on every node, once each applied all of it.
+    let level = || {
+        let end = |i: usize| {
+            let s = node(i).tenant_status(&doomed)?;
+            s.last_log.filter(|last| s.applied == *last)
+        };
+        end(0).filter(|last| (1..3).all(|i| end(i) == Some(*last)))
+    };
+    let (leader, before) = poll_eventually(
+        EVENTUALLY,
+        "the tenant's nodes are level, their followers held",
+        || async {
+            let leader = (0..3).find(|i| settled(*i)).ok_or("no settled leader")?;
+            hold(leader, true);
+            // A follower that missed an entry as it was held would never get it, and answer `503`.
+            level().map(|last| (leader, last)).ok_or_else(|| {
+                hold(leader, false);
+                "not level"
+            })
+        },
+    )
     .await;
-    for i in (0..3).filter(|i| *i != leader) {
-        calimero_node::testing::hold_raft(&c.urls[i], group, true);
-    }
-    let before = node(leader).tenant_status(&doomed).unwrap().last_log;
     // A sign-in changes the member's account at root: the leader copies it into the tenant.
     let _s = alice.sign_in(&mut pk).await.unwrap();
     poll_eventually(
@@ -205,7 +224,7 @@ async fn wedged_tenant_leader() -> (Cluster, Client, SoftAuthenticator, String, 
         "the leader's tenant write is proposed and stuck",
         || async {
             let s = node(leader).tenant_status(&doomed).unwrap();
-            if s.last_log > before && s.applied < s.last_log.unwrap_or(0) {
+            if s.last_log > Some(before) && s.applied < s.last_log.unwrap_or(0) {
                 Ok(())
             } else {
                 Err(s)
