@@ -1045,6 +1045,81 @@ async fn a_voter_root_names_waits_for_its_own_copy_to_have_a_leader() {
     assert_eq!(node.relayed_requests(), passed_on);
 }
 
+/// A cluster with a voter that is cut off from its organization's group, which goes on without it:
+/// the voter and a client there, signed in, the group's leader and the organization.
+async fn a_voter_cut_off() -> (
+    Cluster,
+    Arc<calimero_node::Node>,
+    Client,
+    Arc<calimero_node::Node>,
+    String,
+) {
+    let (c, alice, _alice_pk, org, _outside) = without_a_copy().await;
+    let voters = voters_of(&c, &org, 3).await;
+    recorded_on_root(&c, &org, &voters, 0).await;
+    let running = || c.nodes.iter().flatten().map(|r| &r.node);
+    let leader = running().find(|n| n.leads_org(&org)).unwrap();
+    let follows = |n: &&Arc<calimero_node::Node>| {
+        voters.contains(&n.config.node_id) && n.config.node_id != leader.config.node_id
+    };
+    let (node, leader) = (
+        Arc::clone(running().find(follows).unwrap()),
+        Arc::clone(leader),
+    );
+    let clients = [&node, &leader].map(|n| c.client(n.config.node_id as usize - 1));
+    let [there, at_leader] = clients;
+    there.use_session(alice.session().await.unwrap()).await;
+    at_leader.use_session(alice.session().await.unwrap()).await;
+    let group = node.tenant_status(&org).unwrap().group;
+    testing::silence_raft(&node.config.public_url, group, true);
+    harness::poll::eventually(FOUNDED, "its copy knows no leader", || async {
+        // A quiet group's voter goes on counting its leader: writes keep the group awake.
+        let _awake = writes_metadata(&at_leader, &org, "port").await;
+        let known = node.tenant_status(&org).unwrap().leader;
+        known.map_or(Ok(()), Err)
+    })
+    .await;
+    (c, node, there, leader, org)
+}
+
+/// One request, never sent again, that writes `org`'s metadata.
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+async fn writes_metadata(there: &Client, org: &str, at: &str) -> Result<serde_json::Value, Error> {
+    let path = format!("orgs/{org}/metadata");
+    let write = calimero_client::Request::new(reqwest::Method::POST, path);
+    let write = write.json(json!({ "metadata": { "at": at } }));
+    there.transport().json(write).await
+}
+
+/// A voter that hears of no leader of its organization's group finds the one the others follow: a
+/// write there commits, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_at_a_voter_cut_off_from_its_group_goes_to_the_leader_it_finds() {
+    let (_c, _node, there, leader, org) = a_voter_cut_off().await;
+    let asked = std::time::Instant::now();
+    let written = writes_metadata(&there, &org, "sea").await;
+    let took = asked.elapsed();
+    let _written = written.unwrap_or_else(|e| panic!("{e} after {took:?}"));
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    assert_eq!(leader.org_of(&org).unwrap().metadata["at"], "sea");
+}
+
+/// A leader that was found may have made the write it does not answer: the write is answered `503`
+/// and sent to nobody again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_a_found_leader_may_have_made_is_not_sent_again() {
+    let (_c, _node, there, leader, org) = a_voter_cut_off().await;
+    let url = &leader.config.public_url;
+    testing::lose_written_answers(url);
+    let refused = writes_metadata(&there, &org, "sea").await.unwrap_err();
+    assert!(
+        matches!(refused, Error::Api { status: 503, .. }),
+        "{refused}"
+    );
+    assert_eq!(testing::written_answers_lost(url), 1);
+    assert_eq!(leader.org_of(&org).unwrap().metadata["at"], "sea");
+}
+
 /// Nodes that each take the others for the holders of an organization answer `503`: a request is
 /// passed on once to each of the others, never back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

@@ -276,6 +276,12 @@ The forwarding node names the time left for the write in `x-calimero-write-withi
 opened again while the request is sent is not counted), and the leader waits
 that long from when the request reaches it, `SYSTEM_WRITE_TIMEOUT` at most.
 A leader that has not opened the session's group yet answers `503` and writes nothing.
+A node whose own replica of the group hears of no leader when the write arrives asks the group's
+other voters which of them leads (`Node::leader_elsewhere`), and passes the whole write to the one a
+majority confirms (`internal/system/write`), which judges it on its own state.
+It is sent once: when that leader's answer is lost, the client gets a `503`, since the write may
+have applied.
+While no voter leads, the write waits for the election as before.
 A replica that does not apply the index by the deadline answers anyway: the write did commit, and a
 node that far behind is the [fresh reads](/protocol/reads/) story. A tenant write the leader also
 mirrored to root then catches up root too (`Node::sys_fresh`), since the mirror is a write of its

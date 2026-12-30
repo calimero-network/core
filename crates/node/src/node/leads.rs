@@ -16,14 +16,14 @@ use tracing::{debug, info};
 use super::Node;
 
 const PEER_ANSWERS_WITHIN: Duration = Duration::from_millis(300);
-const ALL_WITHIN: Duration = Duration::from_secs(3);
+pub(super) const ALL_WITHIN: Duration = Duration::from_secs(3);
 const SYSTEM_WITHIN: Duration = Duration::from_secs(1); // The last part of `ALL_WITHIN`
 const NEW_LEADER_WITHIN: Duration = Duration::from_secs(1);
 const ASKED_AT_ONCE: usize = 16; // A burst of new leaders' votes delays the other groups' answers
 
 /// What became of a group's lead.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Lead {
+pub(super) enum Lead {
     /// Another node leads it.
     HandedOn,
     /// A voter was asked to lead it, and this node did not hear that it does.
@@ -35,7 +35,7 @@ enum Lead {
 /// Hands `group`'s lead to one of the voters [`Node::fit_to_lead`] names, in its order.
 /// A second voter is tried only while none was asked, and each leaves the ones after it their share
 /// of the time. The wait for the new leader holds no place in `asking`.
-async fn hand_on<M: Machine>(
+pub(super) async fn hand_on<M: Machine>(
     node: &Node,
     group: Arc<Group<M>>,
     answering: &BTreeSet<NodeId>,

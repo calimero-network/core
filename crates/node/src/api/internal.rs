@@ -133,11 +133,12 @@ pub(crate) async fn request_peer(
 }
 
 /// The routes [`known_peer`] holds to [`peer`], as their handlers do.
-pub(super) const PEER_ROUTES: [&str; 9] = [
+pub(super) const PEER_ROUTES: [&str; 10] = [
     "/internal/app-members",
     "/internal/blob/delete",
     "/internal/clock",
     "/internal/digests",
+    "/internal/members",
     "/internal/read-index",
     "/internal/runtime",
     "/internal/session/index",
@@ -738,7 +739,12 @@ async fn internal_system_write(
 ) -> ApiResult {
     let caller = request_peer(&node, &headers, key).await?;
     node.judge_report(caller.caller.node, &mut cmd)?;
-    node.sys_write_here(&cmd).await.map(Json)
+    let written = node.sys_write_here(&cmd).await;
+    #[cfg(feature = "testing")]
+    if let Some(lost) = crate::testing::written_answer_lost(&node.config.public_url) {
+        return Err(lost);
+    }
+    written.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -1461,6 +1467,23 @@ async fn internal_clock(
     Ok(Json(json!({ "node": id, "tsc": tsc })))
 }
 
+/// The cluster's replica nodes, for a new node whose `--peers` are out of date
+/// (`Node::learn_members`).
+async fn internal_members(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    let applied = node.system.applied();
+    let members = node.sys(|s| {
+        let nodes = s.replica_nodes().map(|n| (n.id, n.addr.clone()));
+        nodes.collect()
+    });
+    let said = crate::node::ToldMembers { applied, members };
+    Ok(Json(serde_json::to_value(said).unwrap_or_default()))
+}
+
 /// The voters and learners of each app group asked about that this node leads, for a peer that
 /// may drop its copy (`Node::out_of`): node ids only, so any node of the cluster may ask.
 async fn internal_app_members(
@@ -1685,6 +1708,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/org-read", post(internal_org_read))
         .route("/internal/app/index", post(internal_app_index))
         .route("/internal/clock", post(internal_clock))
+        .route("/internal/members", post(internal_members))
         .route("/internal/app-members", post(internal_app_members))
         .route("/internal/await-leader", post(internal_await_leader))
         .route("/internal/runtime", post(internal_runtime))
