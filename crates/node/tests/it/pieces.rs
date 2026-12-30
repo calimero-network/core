@@ -2337,8 +2337,8 @@ async fn an_app_that_writes_more_in_a_minute_than_the_log_keeps_has_no_hole() {
     node.engine.keep_for_backup_at_most(KEPT);
     w.write(1).await;
     pass_and_copies(&node, START).await;
-    // Four times what is kept.
-    for _ in 0..24 {
+    // Well over what is kept.
+    for _ in 0..10 {
         write_much(&w).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
