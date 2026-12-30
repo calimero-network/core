@@ -1196,8 +1196,8 @@ fn components() -> Vec<Component> {
         .of::<crate::system::OperatorSecretCleared>(),
         component(
             "OpsStatus",
-            "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up.",
-            "{ node: uint, system: #GroupStatus, governance: #Governance, items: { app: string, status: #GroupStatus, backup?: #GroupBackup }[], next: string | null, nodes: #NodeRecord[], apps: uint, accounts: uint, rollback: #RollbackStatus | null, outbound?: { enabled: bool, anyHost: bool, hosts: uint }, backups?: #BackupsStatus }",
+            "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. `foundedAgain` is as in `GET /health`.",
+            "{ node: uint, system: #GroupStatus, governance: #Governance, items: { app: string, status: #GroupStatus, backup?: #GroupBackup }[], next: string | null, nodes: #NodeRecord[], apps: uint, accounts: uint, rollback: #RollbackStatus | null, outbound?: { enabled: bool, anyHost: bool, hosts: uint }, backups?: #BackupsStatus, foundedAgain?: { at: uint, backupAt: uint } }",
         )
         .of::<super::ops::OpsStatus>(),
         component(
@@ -1472,8 +1472,8 @@ fn components() -> Vec<Component> {
         .of::<crate::consent_page::ConsentResult>(),
         component(
             "Health",
-            "`GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter).",
-            "{ ok: bool, node: uint, systemLeader: uint | null, release: string, clusterVersion: string, rollbackEpoch: uint | null }",
+            "`GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`), both in Unix seconds.",
+            "{ ok: bool, node: uint, systemLeader: uint | null, release: string, clusterVersion: string, rollbackEpoch: uint | null, foundedAgain?: { at: uint, backupAt: uint } }",
         )
         .of::<super::Health>(),
         component(

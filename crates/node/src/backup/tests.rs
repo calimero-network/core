@@ -518,6 +518,16 @@ fn a_note_that_does_not_read_is_told_and_lost_and_found_is_no_app() {
     assert!(e.to_string().contains("unread/segments/.waiting"), "{e}");
 }
 
+/// An operator puts the backups a cluster is founded again from into such a folder.
+#[test]
+fn a_hidden_folder_of_a_backup_directory_is_no_app() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["app", ".restore"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    assert_eq!(app_names(dir.path()).unwrap(), ["app"]);
+}
+
 #[test]
 fn what_waited_before_a_note_read_is_added_to_it() {
     let waits = |first: u64, last: u64, lost: u64| Waiting {

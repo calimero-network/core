@@ -13,8 +13,8 @@ and, for billing, each app's usage under its opaque id.
 
 | Source | Access | What |
 | --- | --- | --- |
-| `GET /health` | public, in the clear | `{ ok, node, systemLeader, release, clusterVersion, rollbackEpoch }`, and `waiting` on a node still waiting for the cluster key |
-| `GET /ops/status` | ops token, sealed | Raft status of the system group and of every app group this node hosts, governance, the fleet directory, counts, the rollback counter, and `outbound: { enabled, anyHost, hosts }` (hosts is a count), and with `--backup-dir` whether the newest backups and the cluster key's copy open (`backups`, and each app's `backup`; [Backups](/protocol/operator/#backups)); `outbound` and `backups` are absent on a node of an earlier release |
+| `GET /health` | public, in the clear | `{ ok, node, systemLeader, release, clusterVersion, rollbackEpoch }`, `foundedAgain: { at, backupAt }` once the cluster was [founded again](/operate/security/#a-cluster-founded-again), and `waiting` on a node still waiting for the cluster key |
+| `GET /ops/status` | ops token, sealed | Raft status of the system group and of every app group this node hosts, governance, the fleet directory, counts, the rollback counter, and `outbound: { enabled, anyHost, hosts }` (hosts is a count), and with `--backup-dir` whether the newest backups and the cluster key's copy open (`backups`, and each app's `backup`; [Backups](/protocol/operator/#backups)); `outbound` and `backups` are absent on a node of an earlier release; `foundedAgain` as in `/health` |
 | `GET /ops/metrics` | ops token, sealed | Prometheus text (`text/plain; version=0.0.4`) |
 | `GET /metrics` on `--metrics-listen` | plain HTTP, no credential, off by default | The same Prometheus text |
 | stdout | the host | `tracing` log lines |
@@ -413,6 +413,7 @@ prints the text, or mdma's `OpsClient` (`mdma_common.cloud_v2`).
 | `calimero_apps_differing` | `0` | above `0`: a difference between an app's replicas waits for the operator's decision ([runbook](/operate/runbooks/#a-replicas-state-differs)) |
 | `calimero_apps_not_compared` | `0` | above `0`: a voter of an app is missing, and nobody can say that its replicas do not differ ([runbook](/operate/runbooks/#an-app-is-not-compared)) |
 | `rollbackEpoch` in `/health` | unchanged | a rise: some node was started with `--accept-rollback` ([Rollback](/operate/security/#rollback)) |
+| `foundedAgain` in `/health` | absent, or unchanged | new or changed on a node that has been running: the cluster was founded again, from a system backup written at `backupAt` ([A cluster founded again](/operate/security/#a-cluster-founded-again)) |
 | the `recovery disk` warnings below | absent | apps not covered by a backup key, or a disk that cannot be written |
 
 `ops status` gives the same Raft facts with leaders and member ids per group,

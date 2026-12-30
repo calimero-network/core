@@ -41612,6 +41612,25 @@
           },
           "backups": {
             "$ref": "#/components/schemas/BackupsStatus"
+          },
+          "foundedAgain": {
+            "type": "object",
+            "properties": {
+              "at": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "backupAt": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "at",
+              "backupAt"
+            ]
           }
         },
         "required": [
@@ -41625,7 +41644,7 @@
           "accounts",
           "rollback"
         ],
-        "description": "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up."
+        "description": "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. `foundedAgain` is as in `GET /health`."
       },
       "BackupsStatus": {
         "type": "object",
@@ -43471,6 +43490,25 @@
             ],
             "format": "int64",
             "minimum": 0
+          },
+          "foundedAgain": {
+            "type": "object",
+            "properties": {
+              "at": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "backupAt": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "at",
+              "backupAt"
+            ]
           }
         },
         "required": [
@@ -43481,7 +43519,7 @@
           "clusterVersion",
           "rollbackEpoch"
         ],
-        "description": "`GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter)."
+        "description": "`GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`), both in Unix seconds."
       },
       "InviteRedeemed": {
         "type": "object",

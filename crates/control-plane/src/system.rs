@@ -1078,6 +1078,17 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// When a cluster was founded again, and from a backup of when, as anyone may read it in `/health`
+/// ([A cluster founded again](https://calimero-network.github.io/core/operate/security/#a-cluster-founded-again)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundedAgain {
+    /// Unix seconds, by the founder's clock.
+    pub at: u64,
+    /// When the system backup or recovery file was written, Unix seconds; its state may be older.
+    pub backup_at: u64,
+}
+
 /// Make `s`, a system state restored from a backup, that of the cluster
 /// founded again on `founders` (`node::restore`, `--restore-from`): the
 /// founders are the replica nodes now and every other replica node of the
@@ -1086,10 +1097,17 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
 /// from them, and every app waits for its own backup
 /// ([`crate::types::PendingRestore::AWAITING_BACKUP`]): its group is hosted
 /// nowhere until the operator restores it. `founding_id`, newly drawn, tells its logs from those of
-/// the cluster backed up. Accounts, organizations, teams,
+/// the cluster backed up, and `founded` says when this is. Accounts, organizations, teams,
 /// packages, governance and the operator key are kept as they were.
-pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize, founding_id: String) {
+pub fn refound(
+    s: &mut SystemState,
+    founders: &[NodeRecord],
+    replicas: usize,
+    founding_id: String,
+    founded: FoundedAgain,
+) {
     *s.founding_id = Some(founding_id);
+    *s.founded_again = Some(founded);
     let new: BTreeSet<u64> = founders.iter().map(|n| n.id).collect();
     let gone: Vec<u64> = s
         .replica_nodes()
@@ -1298,6 +1316,10 @@ pub struct SystemState {
     /// from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::none")]
     pub founding_id: Tracked<Option<String>>,
+    /// The last time the cluster was founded again ([`refound`]); `None` in one never founded again,
+    /// or by a release that did not note it. Left out when `None`, as [`Self::founding_id`].
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub founded_again: Tracked<Option<FoundedAgain>>,
     /// The deployments area's tables ([`DeploymentTables`]): deployers, the cluster owner, deployments, their secrets and the operator's secrets. Flattened: the state reads and writes
     /// as it did when they were its own.
     #[serde(flatten)]
@@ -1446,7 +1468,8 @@ macro_rules! small_fields {
             governance,
             proofs_forgotten_through,
             cluster_version,
-            founding_id
+            founding_id,
+            founded_again
         )
     };
 }

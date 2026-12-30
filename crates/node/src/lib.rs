@@ -267,7 +267,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
     let server = tokio::spawn(connections::serve(
         listener,
         app,
-        connections::live_shares(&node, shutdown.clone()),
+        connections::live_shares(&node),
         connections::Waits::default(),
         shutdown.clone(),
     ));

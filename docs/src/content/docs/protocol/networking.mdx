@@ -164,7 +164,7 @@ envelope and are refused inside it.
 ## What is served in the clear
 
 Only `GET /attestation` and `GET /health` (`{ ok, node, systemLeader,
-release, clusterVersion, rollbackEpoch }`) answer outside the envelope; with `sealed_required` (every non-`--dev` node)
+release, clusterVersion, rollbackEpoch, foundedAgain? }`) answer outside the envelope; with `sealed_required` (every non-`--dev` node)
 any other unsealed request is refused. Two outer layers sit in front of the
 envelope:
 

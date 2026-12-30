@@ -1399,3 +1399,7 @@ not_covered("Operations", "Apps' records read from disk (`merod run --records-on
             "carries no store of its shape; the first release that has it can be rolled from with it on. The suite's "
             "`records-on-disk` restarts nodes with it on and off in one cluster, and `any_other_store_is_refused_and_left_as_it_was` "
             "(`crates/log/src/format.rs`) covers the store's format")
+not_covered("Ops", "When the cluster was last founded again (`foundedAgain` in `GET /health` and `GET /ops/status`)",
+            "a roll founds no cluster again, and one never founded again writes nothing for it. "
+            "`a_cluster_founded_again_says_so_and_leaves_a_hidden_folder_of_its_backups_alone` (`tests/it/restore.rs`) "
+            "covers it on one build, `what_a_founding_noted_reads_back` (`system/rows_tests.rs`) a state without it")

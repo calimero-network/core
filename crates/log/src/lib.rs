@@ -2808,7 +2808,10 @@ impl<M: Machine> Group<M> {
         keep: impl FnMut(&[u8], Vec<u8>) -> eyre::Result<Option<Vec<u8>>>,
     ) -> eyre::Result<u64> {
         self.sole_leader()?;
-        machine::replace_state(&self.state, &self.shared, from, snapshot_id, path, keep)
+        let rows =
+            machine::replace_state(&self.state, &self.shared, from, snapshot_id, path, keep)?;
+        self.tell_replaced();
+        Ok(rows)
     }
 
     /// [`Self::replace_state`] from portable rows (a recovery backup's,
@@ -2821,7 +2824,14 @@ impl<M: Machine> Group<M> {
         rows: impl FnOnce(&mut dyn FnMut(PortableRow) -> eyre::Result<()>) -> eyre::Result<()>,
     ) -> eyre::Result<u64> {
         self.sole_leader()?;
-        machine::replace_state_rows(&self.state, &self.shared, rows)
+        let rows = machine::replace_state_rows(&self.state, &self.shared, rows)?;
+        self.tell_replaced();
+        Ok(rows)
+    }
+
+    /// Wake who follows the state ([`Self::subscribe_applied`]): it is another at the same index.
+    fn tell_replaced(&self) {
+        self.reopen.applied_tx.send_modify(|_| {});
     }
 
     fn sole_leader(&self) -> eyre::Result<()> {

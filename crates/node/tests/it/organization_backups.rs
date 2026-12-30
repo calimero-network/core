@@ -56,8 +56,9 @@ async fn joins(
 /// Every record of the system group and of `org`'s group, but those that tell one founding, or
 /// one run of its groups, from another.
 fn records(node: &Node, org: &str) -> BTreeMap<(bool, Vec<u8>), Vec<u8>> {
-    const OF_ONE_FOUNDING: [&str; 7] = [
+    const OF_ONE_FOUNDING: [&str; 8] = [
         "formed_groups",
+        "founded_again",
         "founding",
         "founding_id",
         "group_voters",

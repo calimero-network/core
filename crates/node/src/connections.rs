@@ -125,11 +125,10 @@ impl Shares {
     }
 }
 
-/// The shares `node`'s quotas give it now, kept current until `stop`. An apply holds the lock its
-/// quotas are read under, so whoever takes connections only looks here.
-pub(crate) fn live_shares(node: &Arc<Node>, stop: CancellationToken) -> watch::Receiver<Shares> {
+/// The shares `node`'s quotas give it now, kept current ([`Node::live`]).
+pub(crate) fn live_shares(node: &Arc<Node>) -> watch::Receiver<Shares> {
     let files = open_files();
-    let read = move |node: &Node| {
+    node.live(move |node| {
         // A test may give this node smaller ones (`testing::connection_shares`).
         #[cfg(feature = "testing")]
         if let Some(shares) = crate::testing::CONNECTION_SHARES.get(&node.config.data_dir) {
@@ -137,21 +136,7 @@ pub(crate) fn live_shares(node: &Arc<Node>, stop: CancellationToken) -> watch::R
         }
         // The defaults until this node has the cluster's quotas.
         node.sys(|s| Shares::of(files, &s.fleet.quotas))
-    };
-    let mut applied = node.system.subscribe_applied();
-    let (now, shares) = watch::channel(read(node));
-    let weak = Arc::downgrade(node);
-    drop(tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                () = stop.cancelled() => return,
-                changed = applied.changed() => if changed.is_err() { return },
-            }
-            let Some(node) = weak.upgrade() else { return };
-            let _previous = now.send_replace(read(&node));
-        }
-    }));
-    shares
+    })
 }
 
 /// How long a connection may go without what is expected of it.
