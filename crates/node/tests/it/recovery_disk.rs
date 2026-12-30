@@ -315,6 +315,10 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         || founder.node.founding_id().is_some_and(|id| id != first),
     )
     .await;
+    let again = founder.node.sys(|s| *s.founded_again).unwrap();
+    let written_at = system.split('.').nth(2).unwrap().parse().unwrap();
+    assert_eq!(again.backup_at, Some(written_at), "as {system} says");
+    assert!(again.at >= written_at, "{again:?}");
     let full = founder.node.backup_everything().await.unwrap();
     assert!(full.written > 0, "{full:?}");
     let founded = calimero_node::backup::find_newest(

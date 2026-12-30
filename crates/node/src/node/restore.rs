@@ -71,7 +71,7 @@ use crate::backup::{Found, SegmentHash};
 use crate::cluster_key::{is_being_founded, Founding};
 use crate::component::ComponentCmd;
 use crate::error::ApiError;
-use crate::system::{normalize_addr, SystemCmd, SystemMachine, SystemState};
+use crate::system::{normalize_addr, FoundedAgain, SystemCmd, SystemMachine, SystemState};
 use crate::types::{AppRecord, Invite, NodeRecord, NodeRole, RestoreSource};
 
 /// How long the seed waits for its new group to elect it, for a snapshot and
@@ -480,7 +480,7 @@ impl Node {
     /// share one K_c.
     async fn refound(&self, dir: &Path) -> eyre::Result<()> {
         let key = self.cluster_key;
-        let (mut state, _) =
+        let (mut state, written_at) =
             super::off_workers(|| founding_state(dir, &key, crate::backup::SYSTEM, SYSTEM_GROUP))?
                 .ok_or_else(|| eyre::eyre!("{} holds no system backup", dir.display()))?;
         refuse_unsharded(&state)?;
@@ -514,7 +514,9 @@ impl Node {
         for (hash, bytes) in code {
             self.disk().put_blob(&hash, &bytes)?;
         }
-        let (apps, accounts) = self.seed_system(state, &restores).await?;
+        // 0: a backup without a manifest does not say when it was written.
+        let backup_at = Some(written_at).filter(|at| *at > 0);
+        let (apps, accounts) = self.seed_system(state, &restores, backup_at).await?;
         info!(
             apps,
             accounts,
@@ -653,11 +655,13 @@ impl Node {
     /// `state` made the state of this fleet (`system::refound`), and make
     /// that the only way the other nodes catch up. Answers how many apps and
     /// accounts it holds. This node founds the tenant groups `restores` alone:
-    /// it holds what they take first ([`Self::keep_tenant_restores`]).
+    /// it holds what they take first ([`Self::keep_tenant_restores`]). `backup_at`: when `state`
+    /// was backed up.
     async fn seed_system(
         &self,
         mut state: SystemState,
         restores: &[GroupId],
+        backup_at: Option<u64>,
     ) -> eyre::Result<(usize, usize)> {
         let founders: Vec<NodeRecord> = self
             .config
@@ -673,7 +677,12 @@ impl Node {
             })
             .collect();
         let founding_id = hex::encode(calimero_identity::random::<16>());
-        crate::system::refound(&mut state, &founders, self.config.replicas, founding_id);
+        let founded = FoundedAgain {
+            at: crate::types::now_secs(),
+            backup_at,
+        };
+        let replicas = self.config.replicas;
+        crate::system::refound(&mut state, &founders, replicas, founding_id, founded);
         for group in restores {
             let _placed = state.founding.insert(*group, vec![self.config.node_id]);
         }
@@ -762,7 +771,7 @@ impl Node {
                 h.cluster
             )));
         }
-        let index = h.index;
+        let (index, written_at) = (h.index, h.written_at);
         let body = super::off_workers(|| opened.whole(key)).map_err(refused)?;
         let state: SystemState = serde_json::from_slice(&body)
             .map_err(|e| refused(eyre::eyre!("{name} holds no system state: {e}")))?;
@@ -795,7 +804,7 @@ impl Node {
                 .map_err(|e| ApiError::internal(&e.to_string()))?;
         }
         let (apps, accounts) = self
-            .seed_system(state, &[])
+            .seed_system(state, &[], Some(written_at))
             .await
             .map_err(|e| ApiError::unavailable(&format!("{e:#}")))?;
         info!(file = %name, index, apps, accounts, "founded the cluster again from its recovery disk; restore each app from its own file");

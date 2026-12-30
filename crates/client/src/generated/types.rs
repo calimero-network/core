@@ -1688,7 +1688,17 @@ pub struct OpsStatusOutbound {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpsStatusFoundedAgain {
+    pub at: u64,
+    #[serde(rename = "backupAt")]
+    pub backup_at: Option<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. `foundedAgain` is as in `GET /health`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpsStatus {
     pub node: u64,
@@ -1704,6 +1714,9 @@ pub struct OpsStatus {
     pub outbound: Option<OpsStatusOutbound>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backups: Option<BackupsStatus>,
+    #[serde(rename = "foundedAgain")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub founded_again: Option<OpsStatusFoundedAgain>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3010,7 +3023,17 @@ pub struct ConsentResult {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HealthFoundedAgain {
+    pub at: u64,
+    #[serde(rename = "backupAt")]
+    pub backup_at: Option<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`, `null`: the backup does not say), both in Unix seconds.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Health {
     pub ok: bool,
@@ -3022,6 +3045,9 @@ pub struct Health {
     pub cluster_version: String,
     #[serde(rename = "rollbackEpoch")]
     pub rollback_epoch: Option<u64>,
+    #[serde(rename = "foundedAgain")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub founded_again: Option<HealthFoundedAgain>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

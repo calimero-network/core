@@ -1,6 +1,12 @@
 //! Nodes, drains, genesis and a cluster founded again: the [`super::super::fleet`] area.
 
 use super::*;
+use crate::system::FoundedAgain;
+
+const AGAIN: FoundedAgain = FoundedAgain {
+    at: 9000,
+    backup_at: Some(8000),
+};
 
 #[test]
 fn job_nodes_are_listed_apart_from_replicas() {
@@ -333,8 +339,9 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     s.formed_groups.insert(902);
     s.founding.insert(901, vec![2, 4]);
     s.group_voters.insert(902, vec![1, 2, 4]);
-    super::refound(&mut s, &[node(1), node(5)], 3, "second".into());
+    super::refound(&mut s, &[node(1), node(5)], 3, "second".into(), AGAIN);
     assert_eq!(s.founding_id.as_deref(), Some("second"));
+    assert_eq!(*s.founded_again, Some(AGAIN));
     assert!(
         s.fleet.draining_nodes.is_empty(),
         "a founder is a new node, not one on its way out"
@@ -367,7 +374,7 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     assert_eq!(s.apps.next_group, before.apps.next_group);
 
     let mut s = before;
-    super::refound(&mut s, &[1, 2, 3, 4].map(node), 3, "third".into());
+    super::refound(&mut s, &[1, 2, 3, 4].map(node), 3, "third".into(), AGAIN);
     let app = &s.apps.records["app"];
     assert_eq!((&app.replicas[..], &app.moving), (&[1, 2, 3, 4][..], &None));
 }
@@ -389,7 +396,7 @@ fn a_cluster_founded_again_takes_no_stand_in_for_metadata() {
     ] {
         let mut s = m.state.clone();
         s.orgs.records.get_mut(&org).unwrap().metadata = held;
-        super::refound(&mut s, &[], 3, "second".into());
+        super::refound(&mut s, &[], 3, "second".into(), AGAIN);
         assert_eq!(s.orgs.records[&org].metadata, want);
     }
 }

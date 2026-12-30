@@ -111,11 +111,12 @@ async fn ops_status(
         })
         .collect();
     let (groups, next) = report::page_of(groups, after.as_deref(), limit, |g| g.app.clone());
-    let (nodes, apps, accounts) = node.sys(|s| {
+    let (nodes, apps, accounts, founded_again) = node.sys(|s| {
         (
             s.fleet.nodes.values().cloned().collect::<Vec<_>>(),
             s.apps.records.len(),
             s.accounts.records.len(),
+            *s.founded_again,
         )
     });
     // Counts and ids only: the Ops API never returns app state, names or
@@ -146,6 +147,7 @@ async fn ops_status(
             pieces_fault: node.pieces_fault().map(str::to_owned),
             ..checked.map_or_else(BackupsStatus::default, |c| BackupsStatus::of(&c))
         }),
+        founded_again,
     }))
 }
 
@@ -2199,8 +2201,8 @@ pub(super) enum JobNodeVerdict {
 
 /// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app
 /// groups it hosts (a page, by app id), the registered nodes, counts, its rollback counter (`null`: unprotected)
-/// and its outbound service (absent on a node of an earlier release), and its backups (absent
-/// without `--backup-dir` too).
+/// and its outbound service (absent on a node of an earlier release), its backups (absent
+/// without `--backup-dir` too), and when the cluster was last founded again (absent: never).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OpsStatus {
     node: u64,
@@ -2217,6 +2219,12 @@ pub(super) struct OpsStatus {
     outbound: Option<OutboundStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backups: Option<BackupsStatus>,
+    #[serde(
+        rename = "foundedAgain",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    founded_again: Option<crate::system::FoundedAgain>,
 }
 
 /// This node's `--backup-dir` as its last backup pass found it (`null` before the first).

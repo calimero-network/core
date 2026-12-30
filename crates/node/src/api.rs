@@ -1808,12 +1808,13 @@ async fn health(State(node): State<Arc<Node>>) -> Json<Health> {
             .as_ref()
             .and_then(|c| c.status())
             .map(|s| s.epoch),
+        founded_again: node.sys(|s| *s.founded_again),
     })
 }
 
 /// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its
-/// release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a
-/// node without a rollback counter).
+/// release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a
+/// node without a rollback counter) and when the cluster was last founded again (absent: never).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Health {
@@ -1823,6 +1824,8 @@ pub(super) struct Health {
     release: String,
     cluster_version: String,
     rollback_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    founded_again: Option<crate::system::FoundedAgain>,
 }
 
 #[derive(Deserialize)]

@@ -9859,7 +9859,7 @@ public enum Components {
                 case outcome
             }
         }
-        /// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter).
+        /// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`, `null`: the backup does not say), both in Unix seconds.
         ///
         /// - Remark: Generated from `#/components/schemas/Health`.
         public struct Health: Codable, Hashable, Sendable {
@@ -9875,6 +9875,31 @@ public enum Components {
             public var clusterVersion: Swift.String
             /// - Remark: Generated from `#/components/schemas/Health/rollbackEpoch`.
             public var rollbackEpoch: Swift.Int64?
+            /// - Remark: Generated from `#/components/schemas/Health/foundedAgain`.
+            public struct FoundedAgainPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/Health/foundedAgain/at`.
+                public var at: Swift.Int64
+                /// - Remark: Generated from `#/components/schemas/Health/foundedAgain/backupAt`.
+                public var backupAt: Swift.Int64?
+                /// Creates a new `FoundedAgainPayload`.
+                ///
+                /// - Parameters:
+                ///   - at:
+                ///   - backupAt:
+                public init(
+                    at: Swift.Int64,
+                    backupAt: Swift.Int64? = nil
+                ) {
+                    self.at = at
+                    self.backupAt = backupAt
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case at
+                    case backupAt
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/Health/foundedAgain`.
+            public var foundedAgain: Components.Schemas.Health.FoundedAgainPayload?
             /// Creates a new `Health`.
             ///
             /// - Parameters:
@@ -9884,13 +9909,15 @@ public enum Components {
             ///   - release:
             ///   - clusterVersion:
             ///   - rollbackEpoch:
+            ///   - foundedAgain:
             public init(
                 ok: Swift.Bool,
                 node: Swift.Int64,
                 systemLeader: Swift.Int64? = nil,
                 release: Swift.String,
                 clusterVersion: Swift.String,
-                rollbackEpoch: Swift.Int64? = nil
+                rollbackEpoch: Swift.Int64? = nil,
+                foundedAgain: Components.Schemas.Health.FoundedAgainPayload? = nil
             ) {
                 self.ok = ok
                 self.node = node
@@ -9898,6 +9925,7 @@ public enum Components {
                 self.release = release
                 self.clusterVersion = clusterVersion
                 self.rollbackEpoch = rollbackEpoch
+                self.foundedAgain = foundedAgain
             }
             public enum CodingKeys: String, CodingKey {
                 case ok
@@ -9906,6 +9934,7 @@ public enum Components {
                 case release
                 case clusterVersion
                 case rollbackEpoch
+                case foundedAgain
             }
         }
         /// What redeeming an invite answers: the organization joined; for an instance invite, the instance and whether the account is a member of its organization (else a guest).
