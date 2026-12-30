@@ -213,6 +213,68 @@ async fn a_leader_is_removed_though_the_answers_to_it_are_lost_once() {
     }
 }
 
+/// Elections that come long after the test, so one that begins was asked for by the leader before.
+fn elects_late(cfg: &mut calimero_node::Config) {
+    cfg.raft.election_min_ms = 20_000;
+    cfg.raft.election_max_ms = 21_000;
+}
+
+/// A leader that is removed has another ask for the lead at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_leader_hands_the_lead_on() {
+    let (c, gone) = three_voters_and_a_learner_with(elects_late).await;
+    remove(&c, gone, gone).await.unwrap();
+    // It may lose this vote to the old leader's lease, and then asks again an election later.
+    until(Duration::from_secs(10), "another node asks", || {
+        let leader = |n: &Arc<Node>| n.system.status().leader;
+        others(&c, gone).iter().any(|n| leader(n) != Some(gone))
+    })
+    .await;
+}
+
+/// The nodes that follow a removed leader until the next one refuse all else that it sends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_leader_is_refused_all_but_the_lead_it_hands_on() {
+    let (c, gone) = three_voters_and_a_learner_with(elects_late).await;
+    let left = others(&c, gone);
+    remove_then_follow(&c, gone).await;
+    let removed = at(&c, gone);
+    let wake = calimero_log::quiet::WakeNotice { leader: gone };
+    let wake = to_value(calimero_log::RpcRequest::Wake(wake)).unwrap();
+    let batch = |n: &Node| {
+        json!({
+            "target": n.config.node_id,
+            "items": [{ "group": SYSTEM_GROUP, "rpc": wake }],
+        })
+    };
+    for n in &left {
+        let alone = sends_raft(&removed, n, SYSTEM_GROUP).await.unwrap_err();
+        assert_eq!(alone.code, "NODE_REMOVED", "{alone}");
+        let sent = removed
+            .peer_post(&n.config.public_url, "internal/raft-batch", &batch(n))
+            .await;
+        let batched: ApiError = sent.unwrap_err().downcast().unwrap();
+        assert_eq!(batched.code, "NODE_REMOVED", "{batched}");
+    }
+    let follows = |n: &Arc<Node>| n.system.status().leader == Some(gone);
+    assert!(left.iter().any(follows), "none follows it any more");
+}
+
+/// Remove leader `gone` while the others hear only it, so they know that it left and of no other
+/// leader.
+async fn remove_then_follow(c: &Cluster, gone: u64) {
+    drain(c, gone, gone).await;
+    let left = others(c, gone);
+    for n in &left {
+        hears_only(c, n, gone, true);
+    }
+    remove(c, gone, gone).await.unwrap();
+    until(EVENTUALLY, "the others know that it left", || {
+        left.iter().all(|n| !n.is_raft_sender(gone))
+    })
+    .await;
+}
+
 /// A cluster whose leader's removal is written and not committed, its id, and the nodes that wrote
 /// it.
 async fn a_leader_on_its_way_out(version: Option<&str>) -> (Cluster, u64, Vec<Arc<Node>>) {

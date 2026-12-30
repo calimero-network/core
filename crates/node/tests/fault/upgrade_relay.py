@@ -48,7 +48,7 @@ def _refused(e) -> bool:
     return isinstance(e, HttpError) and 400 <= e.status < 500
 
 
-def _pages(fleet, path, node, key):
+def pages(fleet, path, node, key):
     """Every item of an ops report paged by `after` (`GET /ops/apps`, `/ops/groups`)."""
     out, more = [], None
     while True:
@@ -79,7 +79,7 @@ class Holders:
             up = [i for i in self.fleet.members if i in self.fleet.running() and i not in self.fleet.paused]
             for n in up:
                 try:
-                    groups = _pages(self.fleet, "ops/groups", n, "groups")
+                    groups = pages(self.fleet, "ops/groups", n, "groups")
                 except Exception as e:
                     if _refused(e):
                         raise
@@ -89,7 +89,7 @@ class Holders:
                         orgs.setdefault(g["key"], set()).add(n)
             apps = dict(self._apps)
             try:
-                for a in _pages(self.fleet, "ops/apps", None, "apps"):
+                for a in pages(self.fleet, "ops/apps", None, "apps"):
                     org = (a.get("scope") or {}).get("org")
                     if org:
                         apps[a["app"]] = org
@@ -188,7 +188,7 @@ def tenant_of(fleet, org: str) -> dict[int, dict]:
     for n in fleet.members:
         if n not in fleet.running():
             continue
-        for g in _pages(fleet, "ops/groups", n, "groups"):
+        for g in pages(fleet, "ops/groups", n, "groups"):
             if g.get("family") == "tenant" and g.get("key") == org and g.get("role") != "none":
                 out[n] = g
     return out

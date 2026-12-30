@@ -85,7 +85,7 @@ pub(crate) async fn peer(
 }
 
 /// [`peer`] for the Raft routes, which also take a node on its way out of the system group
-/// (`Node::is_raft_sender`); [`admit_raft`] holds it to that group.
+/// (`Node::is_raft_sender`) and the leader that has left it; [`admit_raft`] holds both to that group.
 async fn raft_sender(
     node: &Node,
     headers: &HeaderMap,
@@ -430,6 +430,7 @@ async fn internal_raft(
             "a test holds this group's Raft messages",
         ));
     }
+    still_sends(&node, &caller, Some(&body.rpc))?;
     if let calimero_log::RpcRequest::Alive(alive) = &body.rpc {
         // A node's alive notice names no group (calimero_log's `quiet` module): only who
         // sends it is checked, as every Raft message's sender is.
@@ -465,6 +466,20 @@ fn not_addressee(node: &Node, target: calimero_log::NodeId) -> ApiError {
             node.config.node_id
         ),
     )
+}
+
+/// Refused once the caller has left the system group, but for the lead it hands on
+/// ([Removing nodes](https://calimero-network.github.io/core/protocol/replication/#removing-nodes)).
+fn still_sends(
+    node: &Node,
+    caller: &PeerCaller,
+    rpc: Option<&calimero_log::RpcRequest>,
+) -> Result<(), ApiError> {
+    let hands_on = matches!(rpc, Some(calimero_log::RpcRequest::TransferLeader(_)));
+    if hands_on || node.is_raft_sender(caller.node) {
+        return Ok(());
+    }
+    Err(refuse_caller(node, caller.node, NOT_A_NODE))
 }
 
 /// Whether `caller` may hand this node `rpc` for `group`: the checks every
@@ -590,6 +605,7 @@ async fn internal_raft_batch(
     if body.target != node.config.node_id {
         return Err(not_addressee(&node, body.target));
     }
+    still_sends(&node, &caller, None)?;
     if body.items.len() > calimero_log::MAX_HEARTBEATS_PER_BATCH {
         return Err(ApiError::new(
             413,

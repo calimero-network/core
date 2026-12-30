@@ -458,7 +458,13 @@ async fn app_create(
                 .await
         }
     };
-    if let Some(org) = named.filter(|_| chosen.is_none()) {
+    // Caught up first: the relaying node may have made the organization it chose a moment ago.
+    if chosen.is_some() {
+        if let Err(behind) = node.require_fresh(None).await {
+            return behind.into_response();
+        }
+    }
+    if let Some(org) = chosen.clone().or(named) {
         if let Some(relayed) = relay(org, false).await {
             return relayed;
         }

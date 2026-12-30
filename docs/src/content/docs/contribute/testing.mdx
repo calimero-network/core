@@ -513,10 +513,13 @@ the latest published one, against this tree:
    while the system group has a leader and its voters (`DELETE /ops/nodes/{id}`).
    Every decision is signed with the operator key. Once the first app has moved,
    apps sit on both releases and everything is read back (**mixed**).
-   Four people read and write two apps throughout (`users.py`): no write acknowledged to them is lost, and
-   this tree's nodes refuse none of them more than once.
-   They are sent to the old nodes while there are any; what those refuse is printed, not failed, since the
-   release rolled from is published.
+   A removed node is stopped as the [runbook](/operate/runbooks/) says: SIGTERM, then 20 seconds.
+   Four people read and write eight apps throughout (`users.py`): no write acknowledged to them is lost, and
+   this tree's nodes fail none of them more than once, by a refusal or a connection cut.
+   Two of them are sent to the new nodes, each node once it has answered one read, and two to the old nodes while there are any.
+   What the old nodes fail is printed, not failed, since the release rolled from is published.
+   The three slowest requests are printed with who asked, which node, when and for what.
+   On more than three nodes, a new node is also asked for an app while it moves off every node that held it and the replica it asks first is stopped: each of those calls is answered (`calls_follow_a_moved_app`).
 4. **Verify, extend, restart.** With this tree's `meroctl`, every value is read
    back on the new nodes, the saved sessions included (issued by a node that is
    gone, refreshed by the client); then new data is written: an account, a key,

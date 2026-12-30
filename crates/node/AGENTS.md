@@ -97,6 +97,7 @@ that implements it. A module's own detail is in its `//!` doc. Read
   that node's registered address itself and takes the claim only if the quote names the key.
   The Raft routes also take a node the system group's committed membership still names
   (`identify_raft_sender`), for that group's messages only: a leader voting itself out.
+  From the leader that has left it, they take only the lead it hands on (`still_sends`).
   A node that follows it no more answers an append by a lesser vote than its own with its own,
   and refuses the rest (`admit_raft`).
 - **The inbound gate.** `api::internal::request_peer` identifies who asks on a peer route, and an

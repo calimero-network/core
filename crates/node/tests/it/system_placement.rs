@@ -1078,7 +1078,11 @@ async fn a_request_is_passed_on_once_when_every_holder_takes_another_for_one() {
             .await
             .map(drop),
         there.apps().create(harness::typed(body)).await.map(drop),
-        there.apps().create(harness::typed(chosen)).await.map(drop),
+        there
+            .apps()
+            .create(harness::typed(chosen.clone()))
+            .await
+            .map(drop),
     ];
     for answer in answers {
         assert!(
@@ -1086,9 +1090,17 @@ async fn a_request_is_passed_on_once_when_every_holder_takes_another_for_one() {
             "{answer:?}"
         );
     }
-    // Three went to both of the others, by whichever node each was sent to. The last, whose
-    // organization the node chose, is refused only once its handler began, so it went to one.
-    assert_eq!(passed_on(), before + 3 * 2 + 1);
+    // Each went to both of the others, by whichever node it was sent to.
+    assert_eq!(passed_on(), before + 4 * 2);
+    // One marked as relayed that is refused only once its handler began does not say nothing ran.
+    let late = calimero_client::Request::new(reqwest::Method::POST, "apps")
+        .header(
+            reqwest::header::HeaderName::from_static("x-calimero-relayed"),
+            reqwest::header::HeaderValue::from_static("1"),
+        )
+        .json(chosen);
+    let late = there.transport().json(late).await.unwrap_err();
+    assert!(late.to_string().contains("held on other nodes"), "{late}");
 }
 
 /// `POST /apps` names no organization in its path. Through a node that holds no copy of the
@@ -1755,6 +1767,103 @@ async fn an_app_is_read_where_its_organization_was() {
     node.hold_confirmed(false);
     assert_eq!(read.await.unwrap(), Ok((org, None)));
     assert_eq!(node.remote_org_reads(), asked + 2, "both from the leader");
+}
+
+/// A request waiting for an organization's group on a node that this group leaves is answered
+/// then, not after `read_wait`: the entries it waits for are sent there no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_wait_for_an_organization_ends_once_it_leaves_the_node() {
+    let c = Cluster::start_dense_with(5, |cfg| cfg.read_wait = 2 * FOUNDED).await;
+    let (alice, _alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = alice.orgs().create("Acme", None, None).await;
+    let org = org.unwrap().org_id;
+    let voters = voters_of(&c, &org, 3).await;
+    recorded_on_root(&c, &org, &voters, 0).await;
+    let id = (1..=5).find(|id| !voters.contains(id)).unwrap();
+    let node = Arc::clone(&c.nodes[id as usize - 1].as_ref().unwrap().node);
+    let bundle = alice.packages().bundle_put(harness::kv_wasm()).await;
+    let body = json!({ "name": "kv", "bundle": bundle.unwrap().hash, "org": &org });
+    let app = alice.apps().create(harness::typed(body)).await;
+    let app = app.unwrap().app_id;
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let on = vec![voters[0], voters[1], id];
+    let sign = Some(&crate::common::operator_sign as &calimero_client::OperatorSigner<'_>);
+    let _moved = ops.ops().set_replicas(&app, on, sign).await.unwrap();
+    assert!(node.judges_org_fresh(&org).await, "it holds a copy");
+
+    let copy = node.tenant_replica(&org).unwrap();
+    let dir = &node.config.data_dir;
+    calimero_log::testing::hold_apply(dir, copy.id());
+    let ahead = copy.applied() + 1;
+    let there = c.client(voters[0] as usize - 1);
+    there.use_session(alice.session().await.unwrap()).await;
+    let team = there
+        .orgs()
+        .team_create(
+            &org,
+            "Later",
+            calimero_client::types::TeamJoin::Invite,
+            None,
+        )
+        .await;
+    let _team = team.unwrap();
+    let waits = tokio::spawn({
+        let (node, org, app) = (Arc::clone(&node), org.clone(), app.clone());
+        async move {
+            let from_a_peer = node.judges_app_at(&app, &org, ahead);
+            tokio::join!(node.judges_org_fresh(&org), from_a_peer)
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!waits.is_finished(), "both wait for the entry");
+    let _gone = there.apps().delete(&app).await.unwrap();
+    let ended = tokio::time::timeout(harness::poll::EVENTUALLY, waits).await;
+    calimero_log::testing::release_apply(dir, copy.id());
+    let ended = ended.expect("they end before `read_wait`").unwrap();
+    assert_eq!(ended, (false, false), "neither reads the copy left behind");
+}
+
+/// ... also on a node that voted in the group, whose copy is never told that it was voted out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_wait_for_an_organization_ends_once_its_vote_leaves_the_node() {
+    let c = Cluster::start_dense_with(5, |cfg| cfg.read_wait = 2 * FOUNDED).await;
+    let (alice, _alice_pk) = signed_up(&c, 0, "alice").await;
+    let org = alice.orgs().create("Acme", None, None).await;
+    let org = org.unwrap().org_id;
+    let voters = voters_of(&c, &org, 3).await;
+    recorded_on_root(&c, &org, &voters, 0).await;
+    let running = |id: u64| Arc::clone(&c.nodes[id as usize - 1].as_ref().unwrap().node);
+    let follows = |id: &u64| {
+        let node = running(*id);
+        !node.leads_org(&org) && !node.system.status().is_leader
+    };
+    let id = voters.iter().copied().find(follows).unwrap();
+    let node = running(id);
+    let copy = node.tenant_replica(&org).unwrap();
+    testing::silence_raft(&node.config.public_url, copy.id(), true);
+    let there = c.client(voters.iter().find(|v| **v != id).unwrap().to_owned() as usize - 1);
+    there.use_session(alice.session().await.unwrap()).await;
+    let invite = calimero_client::types::TeamJoin::Invite;
+    let team = there.orgs().team_create(&org, "Later", invite, None).await;
+    let _team = team.unwrap();
+    let waits = tokio::spawn({
+        let (node, org) = (Arc::clone(&node), org.clone());
+        async move { node.judges_org_fresh(&org).await }
+    });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!waits.is_finished(), "it waits for the entry");
+
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let sign = Some(&harness::operator_sign as &calimero_client::OperatorSigner<'_>);
+    let said = ops.ops().remove_node(&id.to_string(), sign).await;
+    let said = said.unwrap_err().to_string();
+    assert!(said.contains("draining"), "{said}");
+    let ended = tokio::time::timeout(FOUNDED, waits).await;
+    assert!(copy.status().voters.contains(&id), "its copy was told");
+    let ended = ended.expect("it ends before `read_wait`").unwrap();
+    assert!(!ended, "it does not read the copy left behind");
 }
 
 /// What happens to a node made a voter as it drops its copy.
