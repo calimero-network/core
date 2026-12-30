@@ -29,6 +29,7 @@ not one app's own data:
 | `earlier_groups` | By app: the latest 16 groups it ran on before a restore or an undo, noted from cluster version 1.0.16 on, for a report of a difference in one |
 | `differences` | By app group: where the states of an app's replicas differed, until the operator decides which was right, and the nodes decisions named wrong ([State digests](/protocol/replication/#state-digests)) |
 | `founding_id` | What tells this founding of the cluster from its others, drawn as it is founded again; absent in a cluster never founded again ([The founding id](/protocol/storage/#the-founding-id)) |
+| `founded_again` | When the cluster was last [founded again](/operate/security/#a-cluster-founded-again) and when the system backup it came from was written; absent in a cluster never founded again |
 | `governance` | Who holds which decision, fixed at genesis ([Deployment governance](/protocol/governance/)) |
 | `operator_releases`, `operator_outbound` | The operator's approvals, where governance gives it those decisions |
 | `release_deadlines` | The operator's end-of-new-work deadline per mero-tee release ([Release deadlines](/protocol/governance/#release-deadlines)) |

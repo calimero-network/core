@@ -2203,6 +2203,29 @@ impl Node {
             .read_local(|m, _| f(&m.state))
     }
 
+    /// What `read` finds in the system state, kept current until the node stops. An apply holds the
+    /// lock [`Node::sys`] waits for, so what must answer at any time only looks here.
+    pub(crate) fn live<T: Send + Sync + 'static>(
+        self: &Arc<Self>,
+        read: impl Fn(&Self) -> T + Send + 'static,
+    ) -> tokio::sync::watch::Receiver<T> {
+        let stop = self.stopping.clone();
+        let mut applied = self.system.subscribe_applied();
+        let (now, value) = tokio::sync::watch::channel(read(self));
+        let weak = Arc::downgrade(self);
+        drop(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    changed = applied.changed() => if changed.is_err() { return },
+                }
+                let Some(node) = weak.upgrade() else { return };
+                let _previous = now.send_replace(read(&node));
+            }
+        }));
+        value
+    }
+
     /// [`Node::sys`] with the machine, for what it derives from the state
     /// (`SystemMachine::app_of_group`, `apps_on`, `group_may_hold`).
     pub fn sys_machine<R>(&self, f: impl FnOnce(&SystemMachine) -> R) -> R {

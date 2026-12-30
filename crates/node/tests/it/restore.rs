@@ -1202,16 +1202,53 @@ fn files_under(dir: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec
     files
 }
 
-/// What `GET /health` tells anyone and `GET /ops/status` the operator of the last founding from
-/// backups: the same.
+/// What `GET /health` of node `i` tells anyone.
+async fn health_of(c: &Cluster, i: usize) -> Value {
+    c.client(i).public().health().await.map(wire).unwrap()
+}
+
+/// What `GET /ops/status` tells the operator of the last founding from backups, once `GET /health`
+/// tells anyone the same: it follows the state, a moment later.
 async fn founded_again_as_told(c: &Cluster) -> Value {
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
     let status = ops.ops().status(None, None).await.map(wire).unwrap();
-    let anyone = c.client(0);
-    let health = anyone.public().health().await.map(wire).unwrap();
-    assert_eq!(health["foundedAgain"], status["foundedAgain"], "{health}");
-    health["foundedAgain"].clone()
+    let told = status["foundedAgain"].clone();
+    health_tells(c, 0, &told).await;
+    told
+}
+
+/// Waits until `GET /health` of node `i` tells `told` of the last founding.
+async fn health_tells(c: &Cluster, i: usize, told: &Value) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let health = health_of(c, i).await;
+        if health["foundedAgain"] == *told {
+            return;
+        }
+        let in_time = tokio::time::Instant::now() < deadline;
+        assert!(in_time, "node {i} tells {health}, not {told}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A node that took the state of a cluster founded again by snapshot tells of the founding too, and
+/// does so from its disk when it starts again with no other node to hear from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_joined_a_cluster_founded_again_says_so_also_after_a_restart() {
+    let (mut lost, _id) = first_founded(|_| {}).await;
+    let (name, store) = backed_up_and_stopped(&mut lost).await;
+    let mut new = Cluster::start_with(3, |config| restored(config, &name, store.path())).await;
+    let told = founded_again_as_told(&new).await;
+    assert!(told["at"].is_u64(), "{told}");
+    health_tells(&new, 2, &told).await;
+
+    for i in 0..3 {
+        new.stop(i).await;
+    }
+    new.restart(2).await;
+    let health = health_of(&new, 2).await;
+    assert_eq!(health["foundedAgain"], told, "{health}");
 }
 
 /// Anyone can read that a cluster was founded again, when, and from a backup of when;
@@ -1931,6 +1968,33 @@ const FAIL_SWITCHED_IN: Hold = |dir, _| testing::cut_founding(dir, Some(("switch
 const END_CUT: Hold = |dir, _| testing::cut_founding(dir, None);
 /// The snapshot of the state is written, and not served yet.
 const HOLD_SNAPSHOT: Hold = |dir, group| hold_build(dir, group, BuildPoint::Record);
+
+/// Not only once the next entry is applied, which waits until the state is handed on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_founder_says_that_it_founded_again_once_the_state_is_switched_in() {
+    let (mut lost, _id) = first_founded(|_| {}).await;
+    let (name, store) = backed_up_and_stopped(&mut lost).await;
+    let data = tempfile::tempdir().unwrap();
+    let config = founder_config(&name, store.path(), data.path());
+    let _let_go = LetGo(data.path().to_owned(), END_CUT);
+    HOLD_SWITCHED_IN(data.path(), SYSTEM_GROUP);
+    let policy = calimero_client::Policy {
+        allow_mock: true,
+        ..calimero_client::Policy::default()
+    };
+    let anyone = Client::connect(&config.public_url, policy).unwrap();
+    let founder = calimero_node::run(config).await.unwrap();
+    harness::poll::until(EVENTUALLY, "the state is switched in", || {
+        founder.node.sys(|s| s.founded_again.is_some())
+    })
+    .await;
+    // Longer than a pass (500 ms) takes.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let health = anyone.public().health().await.map(wire).unwrap();
+    assert!(health["foundedAgain"]["at"].is_u64(), "{health}");
+    END_CUT(data.path(), SYSTEM_GROUP);
+    founder.stop().await;
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restored_state_reaches_every_node_after_a_stop_once_switched_in() {

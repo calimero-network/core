@@ -1791,7 +1791,13 @@ fn session_answer(
 
 // ---------------------------------------------------------------- public
 
-async fn health(State(node): State<Arc<Node>>) -> Json<Health> {
+/// As [`Node::live`] keeps it, so a health check never waits for the state.
+type LiveFoundedAgain = tokio::sync::watch::Receiver<Option<crate::system::FoundedAgain>>;
+
+async fn health(
+    State(node): State<Arc<Node>>,
+    Extension(founded_again): Extension<LiveFoundedAgain>,
+) -> Json<Health> {
     let s = node.system_status();
     Json(Health {
         ok: true,
@@ -1808,7 +1814,7 @@ async fn health(State(node): State<Arc<Node>>) -> Json<Health> {
             .as_ref()
             .and_then(|c| c.status())
             .map(|s| s.epoch),
-        founded_again: node.sys(|s| *s.founded_again),
+        founded_again: *founded_again.borrow(),
     })
 }
 
@@ -3819,8 +3825,9 @@ fn check_secret(name: &str, value: &crate::component::SecretValue) -> Result<(),
 
 /// The node's router: every route the sealed envelope may reach.
 pub fn router(node: Arc<Node>) -> Router {
+    let founded_again = node.live(|node| node.sys(|s| *s.founded_again));
     Router::new()
-        .route("/health", get(health))
+        .route("/health", get(health).layer(Extension(founded_again)))
         .route("/attestation", get(attestation))
         .route("/auth/account-proof", post(account_proof::prove))
         .route(

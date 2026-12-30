@@ -531,6 +531,7 @@ fn every_table_says_where_a_founding_takes_it_from() {
         founding: _,
         group_voters: _,
         founding_id: _,
+        founded_again: _,
         proofs_forgotten_through: _,
         own_org: _,
         store: _,
