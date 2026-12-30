@@ -87,6 +87,8 @@ pub(crate) struct BackupHolds {
     filling: Arc<tokio::sync::Notify>,
     #[cfg(feature = "testing")]
     group_most: std::sync::OnceLock<u64>,
+    #[cfg(feature = "testing")]
+    all_most: std::sync::OnceLock<u64>,
 }
 
 impl BackupHolds {
@@ -115,6 +117,11 @@ impl BackupHolds {
     #[cfg(feature = "testing")]
     pub(crate) fn keep_at_most(&self, bytes: u64) {
         let _first = self.group_most.set(bytes);
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn keep_all_at_most(&self, bytes: u64) {
+        let _first = self.all_most.set(bytes);
     }
 
     /// `bytes` of `group`'s log lie after `hold`: past half of what it may keep, the reader is told.
@@ -151,6 +158,15 @@ impl BackupHolds {
 
     pub(crate) fn is_broken(&self, group: GroupId) -> bool {
         self.groups().get(&group).is_some_and(|held| held.broken)
+    }
+
+    /// [`Self::set`], also of one that was let go or broken, with no moment between without it.
+    pub(crate) fn set_anew(&self, group: GroupId, after: u64) {
+        let held = Held {
+            after,
+            ..Held::default()
+        };
+        let _before = self.groups().insert(group, held);
     }
 
     pub(crate) fn release(&self, group: GroupId) {
@@ -239,6 +255,8 @@ impl BackupHolds {
     /// Let go of the largest until all groups together keep under three quarters of `most`, once
     /// they keep more than it.
     pub(crate) fn limit(&self, most: u64) {
+        #[cfg(feature = "testing")]
+        let most = self.all_most.get().copied().unwrap_or(most);
         let mut groups = self.groups();
         let mut sum = groups.values().map(|h| h.bytes).sum::<u64>();
         if sum <= most {
@@ -298,9 +316,8 @@ mod tests {
         assert_eq!([1, 2, 3].map(|g| most(&holds, g) > 0), [true, false, true]);
         holds.set(2, 9);
         assert_eq!(most(&holds, 2), 0, "moved, it is still let go");
-        holds.release(2);
-        holds.set(2, 9);
-        assert!(most(&holds, 2) > 0, "released and set again");
+        holds.set_anew(2, 9);
+        assert!(most(&holds, 2) > 0, "kept again");
         holds.set(2, 3);
         assert_eq!(holds.of(2, 0).unwrap().after, 3, "moved backwards");
         // Exactly three quarters are too many still.

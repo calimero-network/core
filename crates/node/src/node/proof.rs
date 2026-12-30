@@ -229,6 +229,7 @@ async fn ask_all<F: Future<Output = Option<DigestsAnswer>>>(
         let ask = DigestsAsk {
             groups: next.iter().map(|(g, _)| *g).collect(),
             after: after.clone(),
+            ..DigestsAsk::default()
         };
         let Ok(Some(answer)) = tokio::time::timeout_at(until, post(ask)).await else {
             break;

@@ -93,7 +93,7 @@ fn the_time_of_an_entry_is_that_of_the_pack_or_copy_that_ends_at_it() {
         (b.clone(), None, 7, true),
     ];
     pack(dir.path(), "9.1.00000000000000aa.pack", &rows);
-    let chains = read_chains(&place(dir.path(), 1)).unwrap();
+    let chains = read_chains(&place(dir.path(), 1)).unwrap().0;
     // [`pack`] says of every time that it is guessed: after a start it still is.
     let guess = Some(Applied {
         at: 1,
@@ -166,7 +166,7 @@ fn a_mark_is_the_last_entry_the_nodes_own_packs_hold() {
         "12.2.00000000000000aa.pack",
         &[(a.clone(), Some((1, 40)), 40, true)],
     );
-    let chains = read_chains(&place(at, 1)).unwrap();
+    let chains = read_chains(&place(at, 1)).unwrap().0;
     let of = |h: &History| chains.get(h).map(|c| (c.mark, c.digest, c.told));
     let known = |i| (Some(id(i)), Some(digest(i)));
     let ((mark, d), told) = (known(9), Some((id(12), false)));
@@ -175,7 +175,10 @@ fn a_mark_is_the_last_entry_the_nodes_own_packs_hold() {
     assert_eq!(of(&b), Some((mark, d, Some((id(3), true)))));
     assert_eq!(of(&refounded).unwrap().0, Some(id(50)));
     assert_eq!(of(&moved), None);
-    assert!(read_chains(&place(&at.join("none"), 1)).unwrap().is_empty());
+    assert!(read_chains(&place(&at.join("none"), 1))
+        .unwrap()
+        .0
+        .is_empty());
 }
 
 #[test]
@@ -198,7 +201,7 @@ fn a_pack_that_does_not_read_back_moves_no_mark() {
     bytes[60] ^= 1;
     std::fs::write(&file, bytes).unwrap();
     assert!(open(&place(at, 1), "10.1.00000000000000aa.pack").is_ok());
-    let chains = read_chains(&place(at, 1)).unwrap();
+    let chains = read_chains(&place(at, 1)).unwrap().0;
     assert_eq!(chains[&a].mark, Some(id(4)));
     assert!(file.exists(), "another release may read it");
 }
@@ -214,7 +217,7 @@ fn what_the_node_left_unfinished_goes() {
     ] {
         std::fs::write(left(name), b"half").unwrap();
     }
-    assert!(read_chains(&place(dir.path(), 1)).unwrap().is_empty());
+    assert!(read_chains(&place(dir.path(), 1)).unwrap().0.is_empty());
     assert!(!left(".9.1.00000000000000aa.pack.tmp").exists());
     assert!(left(".9.2.00000000000000aa.pack.tmp").exists() && left(".x.tmp").exists());
 }
@@ -399,7 +402,7 @@ fn packs_of_one_minute_are_read_as_their_entries_go_on() {
             &[(a.clone(), piece, committed, complete)],
         );
     }
-    let chain = read_chains(&place(dir.path(), 1)).unwrap()[&a].clone();
+    let chain = read_chains(&place(dir.path(), 1)).unwrap().0[&a].clone();
     assert_eq!((chain.mark, chain.gap), (Some(id(9)), None));
     assert_eq!(chain.told, Some((id(9), true)));
 }
@@ -443,7 +446,7 @@ fn the_directory_says_what_a_full_copy_waits_for() {
     pack(at, "9.1.00000000000000aa.pack", &of_both(1, 1, 4));
     // Entries 5 and 6 of `b` were cut from its log.
     pack(at, "10.1.00000000000000aa.pack", &of_both(5, 7, 9));
-    let chains = read_chains(&place(at, 1)).unwrap();
+    let chains = read_chains(&place(at, 1)).unwrap().0;
     let (a, b) = (&chains[&a], &chains[&b]);
     assert_eq!(
         (a.gap, b.gap),
@@ -482,7 +485,7 @@ fn an_unknown_end_of_the_log_counts_from_the_first_row_that_says_so() {
     said("9.1.00000000000000aa.pack", true);
     said("10.1.00000000000000aa.pack", false);
     said("11.1.00000000000000aa.pack", false);
-    let chains = read_chains(&place(dir.path(), 1)).unwrap();
+    let chains = read_chains(&place(dir.path(), 1)).unwrap().0;
     assert_eq!(chains[&of].open_since, Some(600), "after a start");
 }
 
@@ -500,7 +503,7 @@ fn a_state_is_unproven_from_its_piece_to_its_proof() {
         "11.1.00000000000000aa.pack",
         &[(a.clone(), Some((5, 9)), 9, true)],
     );
-    let mut chain = read_chains(&place(dir.path(), 1)).unwrap()[&a].clone();
+    let mut chain = read_chains(&place(dir.path(), 1)).unwrap().0[&a].clone();
     assert_eq!(
         (chain.unproven_since, chain.at),
         (Some(9 * 60), Some(11 * 60))
@@ -675,4 +678,50 @@ fn a_log_is_read_in_steps_until_its_end_or_the_deadline() {
     assert_eq!(work.get(), 5 * ENTRY_WORK);
     let late = entries(Some(Instant::now())).next().unwrap().unwrap_err();
     assert!(late.to_string().contains("in time"), "{late}");
+}
+
+#[test]
+fn packs_reach_to_the_mark_or_to_the_first_that_is_not_uploaded() {
+    let of = History {
+        app: "app".to_owned(),
+        group: 5,
+        founding: "founding".to_owned(),
+    };
+    let mut state = State::default();
+    let _none = state.chains.insert(of.clone(), since(1, 1));
+    let safe = |state: &State| state.safe_to().next().map(|(_, last)| last);
+    assert_eq!(safe(&state), Some(id(20)));
+    let rows = [("b", 5, 15), ("a", 5, 12), ("c", 5, 18), ("a", 6, 3)];
+    for (name, group, before) in rows {
+        let of = state.not_uploaded.entry(name.to_owned()).or_default();
+        of.push(Reach {
+            group,
+            before: Some(id(before)),
+            last: id(before + 1),
+        });
+    }
+    assert_eq!(safe(&state), Some(id(12)));
+    // Before a full copy they go on from, they bring no minute back.
+    state.chains.get_mut(&of).unwrap().gap = Some(id(15));
+    assert_eq!(safe(&state), None);
+}
+
+#[test]
+fn a_full_copy_that_ends_within_a_pack_does_not_stand_for_it() {
+    let of = History {
+        app: "app".to_owned(),
+        group: 5,
+        founding: "founding".to_owned(),
+    };
+    let mut state = State::default();
+    // The copy ends at 10.
+    let _none = state.chains.insert(of, since(1, 1));
+    let copied = |last| {
+        state.is_copied(&Reach {
+            group: 5,
+            before: Some(id(8)),
+            last: id(last),
+        })
+    };
+    assert_eq!([9, 10, 11].map(copied), [true, true, false]);
 }

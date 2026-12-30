@@ -27,6 +27,7 @@ use tracing::{error, warn};
 
 use super::backup_files::{disk_is_low, NoRoom};
 use super::difference::Found;
+use super::digests::Packed;
 use super::proof::{Outcome, Proof};
 use super::{off_workers, Listed, Node};
 use crate::app::AppMachine;
@@ -35,7 +36,7 @@ use crate::backup::copy::{self, Copy, CopyManifest};
 use crate::backup::pack::{
     self, Doubt, End, History, Pack, PackWriter, PartHash, PieceOf, Proving, RowOf,
 };
-use crate::backup::uploads::{uploader, Uploader};
+use crate::backup::uploads::{uploader, Uploader, Uploads};
 use crate::backup::{
     reason, CheckedGroup, GroupBackup, PiecesBackup, SegmentHash, MANIFEST_SUFFIX,
 };
@@ -74,6 +75,9 @@ const PROVEN_WITHIN: u64 = 10 * 60;
 /// How long a group that goes waits for its last piece.
 pub(super) const LAST_PIECE_WITHIN: Duration = Duration::from_secs(30);
 
+/// How long a log is kept that its leader told of once: some of its minutes may not get here.
+const TOLD_FOR: u64 = 10 * 60;
+
 type AppGroup = Group<AppMachine>;
 
 /// What this node knows of the packs it wrote.
@@ -82,10 +86,24 @@ pub(crate) struct Pieces {
     state: Mutex<State>,
     /// The groups whose log is kept, each from the entry after this index on.
     held: Mutex<BTreeMap<GroupId, u64>>,
+    /// The groups led elsewhere whose log is kept: from the entry after which index on, and when
+    /// that was last said, Unix seconds.
+    told: Mutex<BTreeMap<GroupId, (u64, u64)>>,
     /// Told after each pass: a full copy may be due.
     copies_due: Arc<tokio::sync::Notify>,
     /// Held while the node writes full copies.
     copying: tokio::sync::Mutex<()>,
+}
+
+/// The packs that may not be uploaded yet, by name, with what each holds.
+type NotUploaded = BTreeMap<String, Vec<Reach>>;
+
+/// The entries of one group in a pack: those after `before`, up to `last`.
+#[derive(Clone, Copy, Debug)]
+struct Reach {
+    group: GroupId,
+    before: Option<LogId>,
+    last: LogId,
 }
 
 #[derive(Default)]
@@ -95,6 +113,7 @@ struct State {
     /// Whether the marks were read from the directory since the start.
     read: bool,
     chains: BTreeMap<History, Chain>,
+    not_uploaded: NotUploaded,
     /// The minute of the last pack with a row of every app.
     all_named: u64,
     failed_in_a_row: u32,
@@ -468,10 +487,11 @@ fn drop_unfinished(place: &Place<'_>) {
 }
 
 /// What the packs `place`'s node wrote say of each app's mark. What it left unfinished is removed.
-fn read_chains(place: &Place<'_>) -> eyre::Result<BTreeMap<History, Chain>> {
+fn read_chains(place: &Place<'_>) -> eyre::Result<(BTreeMap<History, Chain>, NotUploaded)> {
     let mut chains = BTreeMap::<History, Chain>::new();
+    let mut not_uploaded = NotUploaded::new();
     let files = match std::fs::read_dir(&place.dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(chains),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((chains, not_uploaded)),
         files => files?,
     };
     let mut own = Vec::new();
@@ -502,19 +522,28 @@ fn read_chains(place: &Place<'_>) -> eyre::Result<BTreeMap<History, Chain>> {
                 }
             };
             let all = 0..pack.apps();
-            rows.extend(all.filter_map(|n| Some((pack.row(n).ok()?.clone(), pack.piece_bytes(n)))));
+            let row = |n| Some((pack.row(n).ok()?.clone(), pack.piece_bytes(n), name));
+            rows.extend(all.filter_map(row));
         }
         // Their names do not tell which of one minute was written first.
-        rows.sort_by_key(|(row, _)| reach(row));
-        for (row, bytes) in rows {
+        rows.sort_by_key(|(row, ..)| reach(row));
+        for (row, bytes, name) in rows {
             let chain = chains.entry(row.of.clone()).or_insert_with(|| Chain {
                 copy: own_copy(place, &row.of),
                 ..Chain::default()
             });
             chain.add(&row, of_minute[0].0 * 60, bytes);
+            if let (Some(first), Some(last)) = (row.pieces.first(), row.pieces.last()) {
+                let of = not_uploaded.entry(name.clone()).or_default();
+                of.push(Reach {
+                    group: row.of.group,
+                    before: first.before,
+                    last: last.last,
+                });
+            }
         }
     }
-    Ok(chains)
+    Ok((chains, not_uploaded))
 }
 
 /// How far the log had come when its node wrote `row`: of two rows the later one has the greater.
@@ -896,9 +925,61 @@ impl Iterator for Entries<'_> {
     }
 }
 
+/// Whether a pack is away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Safe {
+    Yes,
+    NotYet,
+    /// It is gone from the directory, and the uploader does not say that it had it.
+    Lost,
+}
+
+impl Safe {
+    fn of(root: &Path, path: &str, uploads: &Uploads) -> Self {
+        match uploads.uploaded_at(root, path) {
+            Ok(Some(_)) => Self::Yes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if uploads.names(path) {
+                    Self::Yes
+                } else {
+                    Self::Lost
+                }
+            }
+            _ => Self::NotYet,
+        }
+    }
+}
+
+impl State {
+    /// The entry up to which the packs of each chain need no log any more: of none before a full
+    /// copy it goes on from.
+    fn safe_to(&self) -> impl Iterator<Item = (&History, LogId)> {
+        let mut first = BTreeMap::<GroupId, Option<LogId>>::new();
+        for row in self.not_uploaded.values().flatten() {
+            let before = first.entry(row.group).or_insert(row.before);
+            *before = row.before.min(*before);
+        }
+        let chains = self.chains.iter().filter(|(_, c)| !c.lacks_copy());
+        chains.filter_map(move |(of, chain)| {
+            let last = first.get(&of.group).copied().unwrap_or(chain.mark)?;
+            Some((of, last))
+        })
+    }
+
+    /// Whether a full copy holds all that `row` does.
+    fn is_copied(&self, row: &Reach) -> bool {
+        let mut chains = self.chains.iter().filter(|(of, _)| of.group == row.group);
+        chains.any(|(_, c)| c.copy.as_ref().is_some_and(|c| c.last >= row.last))
+    }
+}
+
 impl Pieces {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn told(&self) -> MutexGuard<'_, BTreeMap<GroupId, (u64, u64)>> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn held(&self) -> MutexGuard<'_, BTreeMap<GroupId, u64>> {
@@ -919,8 +1000,7 @@ impl Holds<'_> {
         let held = self.node.pieces.held().clone();
         for (group, after) in held {
             self.node.note_limit(group);
-            self.node.engine.release_log(group);
-            self.node.engine.hold_log(group, after);
+            self.node.engine.hold_log_anew(group, after);
         }
     }
 }
@@ -943,6 +1023,12 @@ impl Node {
     fn hold_log(&self, group: GroupId, after: u64) {
         let _before = self.pieces.held().insert(group, after);
         self.engine.hold_log(group, after);
+    }
+
+    /// [`Self::hold_log`], also of a log the engine let go of.
+    fn hold_log_anew(&self, group: GroupId, after: u64) {
+        let _before = self.pieces.held().insert(group, after);
+        self.engine.hold_log_anew(group, after);
     }
 
     fn release_log(&self, group: GroupId) {
@@ -1070,6 +1156,7 @@ impl Node {
         dir: &Path,
         listed: &[Listed],
     ) -> Vec<(String, eyre::Report)> {
+        self.forget_silent_leaders();
         let mode = self.begin_mode(dir);
         let place = self.packs_in(dir);
         // In every mode: the system group's full copies are not of the pieces.
@@ -1291,10 +1378,20 @@ impl Node {
                 && self.pieces.state().mode == Some(Mode::Pieces)
         };
         for group in held.difference(&ours).filter(|g| !waits(**g)) {
-            self.release_log(*group);
+            // Where it only lost the lead, it keeps the log until the next leader says from where on.
+            let after = self.pieces.held().remove(group);
+            match after.filter(|_| self.app_group(*group).is_some()) {
+                Some(after) => {
+                    let told = (after, self.backup_clock());
+                    let _none = self.pieces.told().insert(*group, told);
+                }
+                None => self.engine.release_log(*group),
+            }
         }
-        for group in ours.difference(&held) {
-            self.hold_log(*group, 0);
+        for (_, g) in apps.iter().filter(|(_, g)| !held.contains(&g.id())) {
+            // Never before the log's start: such a hold keeps nothing.
+            let told = self.pieces.told().remove(&g.id()).map(|(after, _)| after);
+            self.hold_log(g.id(), told.max(g.purged()).unwrap_or(0));
         }
         let mut state = self.pieces.state();
         // After a pause or a start it may have written for the app before, or led it all along.
@@ -1311,16 +1408,107 @@ impl Node {
         state.kept_all = true;
     }
 
+    /// How far the packs of each app this node writes for reach, by group: from there on another
+    /// replica has to keep the log ([`Node::keep_log_unpacked_by`]).
+    pub(super) fn packed(&self) -> BTreeMap<GroupId, Packed> {
+        let Some(root) = &self.config.backup_dir else {
+            return BTreeMap::new();
+        };
+        let uploads = self.config.backup_upload_state.as_deref();
+        off_workers(|| self.note_uploaded(root, uploads.map(Uploads::read).as_ref()));
+        let now = self.founding_id();
+        let held = self.pieces.held().clone();
+        let state = self.pieces.state();
+        let ours =
+            |of: &History| held.contains_key(&of.group) && now.as_ref() == Some(&of.founding);
+        let reach = state.safe_to().filter(|(of, _)| ours(of));
+        let packed = reach.map(|(of, last)| {
+            let founding = of.founding.clone();
+            (of.group, Packed { last, founding })
+        });
+        packed.collect()
+    }
+
+    /// Drops from the packs that may not be uploaded those `uploads` has: all where no uploader is
+    /// set.
+    fn note_uploaded(&self, root: &Path, uploads: Option<&Uploads>) {
+        let names: Vec<String> = (self.pieces.state().not_uploaded.keys().cloned()).collect();
+        // The disk is asked without the lock, which status and metrics take too.
+        let safe = names.into_iter().map(|name| {
+            let path = format!("{PIECES}/{name}");
+            (
+                name,
+                uploads.map_or(Safe::Yes, |u| Safe::of(root, &path, u)),
+            )
+        });
+        let safe: Vec<_> = safe.filter(|(_, safe)| *safe != Safe::NotYet).collect();
+        let mut state = self.pieces.state();
+        for (name, safe) in safe {
+            let Some(mut rows) = state.not_uploaded.remove(&name) else {
+                continue;
+            };
+            if safe == Safe::Lost {
+                rows.retain(|row| !state.is_copied(row));
+                if !rows.is_empty() {
+                    let _again = state.not_uploaded.insert(name, rows);
+                }
+            }
+        }
+    }
+
+    /// Keeps the logs after what the packs of `leader` hold, for this node's own first packs if it
+    /// leads next. Only from an entry this log has too: an untrue word keeps no more than a leader
+    /// may keep, and lets go of no more than none would.
+    pub(super) fn keep_log_unpacked_by(&self, leader: NodeId, packed: &BTreeMap<GroupId, Packed>) {
+        if self.config.backup_dir.is_none() || packed.is_empty() {
+            return;
+        }
+        let founding = self.founding_id();
+        for (group, to) in packed {
+            let led = |g: &Arc<AppGroup>| g.status().leader == Some(leader);
+            let Some(g) = self.app_group(*group).filter(led) else {
+                continue;
+            };
+            let same = founding.as_ref() == Some(&to.founding);
+            if !same || self.id_at(&g, to.last.index) != Some(to.last) {
+                continue;
+            }
+            self.engine.hold_log_anew(*group, to.last.index);
+            let told = (to.last.index, self.backup_clock());
+            let _before = self.pieces.told().insert(*group, told);
+        }
+    }
+
+    /// Lets go of the logs whose leader has said nothing for [`TOLD_FOR`]. While there is none, this
+    /// node may be the next.
+    fn forget_silent_leaders(&self) {
+        let now = self.backup_clock();
+        let own = self.config.node_id;
+        self.pieces.told().retain(|group, (_, at)| {
+            let g = self.app_group(*group);
+            let leader = g.as_ref().and_then(|g| g.status().leader);
+            if g.is_some() && leader.is_none_or(|l| l == own) {
+                *at = now;
+            }
+            let keeps = g.is_some() && !is_old(*at, TOLD_FOR, now);
+            if !keeps {
+                self.engine.release_log(*group);
+            }
+            keeps
+        });
+    }
+
     /// Reads the marks from the directory, once since the start.
     fn know_marks(&self, place: &Place<'_>, apps: &[(History, Arc<AppGroup>)]) -> eyre::Result<()> {
         if !self.pieces.state().read {
-            let chains = off_workers(|| read_chains(place))?;
+            let (chains, not_uploaded) = off_workers(|| read_chains(place))?;
             let mut state = self.pieces.state();
-            (state.chains, state.read) = (chains, true);
+            (state.chains, state.not_uploaded, state.read) = (chains, not_uploaded, true);
         }
         for (of, g) in apps {
             let mark = self.pieces.state().chains.get(of).and_then(|c| c.mark);
-            if let Some(mark) = mark {
+            // A mark the log does not reach back to keeps nothing: what there is stays held.
+            if let Some(mark) = mark.filter(|m| g.purged() <= Some(m.index)) {
                 self.hold_log(g.id(), mark.index);
             }
         }
@@ -1527,18 +1715,16 @@ impl Node {
             let _before = self.pieces.state().gap_causes.insert(g.id(), cause);
             gap_cause = Some(cause);
             warn!(app = %of.app, reason = cause.code(), "the log does not reach back to the last pack");
-            // Anew: the engine may have let go of this one.
-            self.release_log(g.id());
             // At a limit the next cut takes what is left.
             before = g.metrics().purged.filter(|_| !limit);
             if let Some(before) = before {
-                self.hold_log(g.id(), before.index);
+                self.hold_log_anew(g.id(), before.index);
             }
             gap = before;
             if before.is_none() || !some(&read(before)?) {
                 let at = g.metrics().last_applied;
                 let at = at.ok_or_else(|| eyre::eyre!("an app without an entry"))?;
-                self.hold_log(g.id(), at.index);
+                self.hold_log_anew(g.id(), at.index);
                 return Ok(Next::Base(at, cause));
             }
         } else {
@@ -1604,13 +1790,21 @@ impl Node {
             order.sort_by_key(|(at, _)| *at);
             ready.extend(order.into_iter().map(|(_, r)| r));
             match self.write_pack(place, &ready) {
-                Ok(bytes) => {
+                Ok((name, bytes)) => {
                     for (r, bytes) in ready.drain(..bytes.len()).zip(bytes) {
                         let mut state = self.pieces.state();
                         let group = r.group.id();
                         let _cause = state.gap_causes.remove(&group);
                         if let Some(cause) = r.gap {
                             state.gaps[cause as usize] += 1;
+                        }
+                        if let Some(new) = &r.new {
+                            let of = state.not_uploaded.entry(name.clone()).or_default();
+                            of.push(Reach {
+                                group,
+                                before: new.before,
+                                last: new.last,
+                            });
                         }
                         let chain = state.chains.entry(r.of.clone()).or_default();
                         chain.wrote(r, place.minute * 60, bytes);
@@ -1627,9 +1821,9 @@ impl Node {
         Ok(wrote)
     }
 
-    /// Writes one pack and reads it back. It holds the first of `ready`: the bytes of each are the
-    /// answer.
-    fn write_pack(&self, place: &Place<'_>, ready: &[Ready]) -> Result<Vec<u64>, Void> {
+    /// Writes one pack and reads it back. It holds the first of `ready`: its name and the bytes of
+    /// each are the answer.
+    fn write_pack(&self, place: &Place<'_>, ready: &[Ready]) -> Result<(String, Vec<u64>), Void> {
         let name = pack::new_name(place.minute, place.node)?;
         let tmp = place.dir.join(format!(".{name}.tmp"));
         std::fs::create_dir_all(&place.dir)?;
@@ -1646,7 +1840,7 @@ impl Node {
                 let _gone = std::fs::remove_file(place.dir.join(&name));
             }
         }
-        done
+        done.map(|bytes| (name, bytes))
     }
 
     fn fill(&self, place: &Place<'_>, name: &str, tmp: &Path, ready: &[Ready]) -> Result<(), Void> {

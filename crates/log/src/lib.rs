@@ -3552,6 +3552,11 @@ impl Engine {
         self.backup_holds.set(group, after);
     }
 
+    /// [`Engine::hold_log`], also of a log that was let go: it is kept again.
+    pub fn hold_log_anew(&self, group: GroupId, after: u64) {
+        self.backup_holds.set_anew(group, after);
+    }
+
     /// Told when a log kept by [`Engine::hold_log`] takes over half of what it may: once for each
     /// place of the hold, and [`Engine::take_filling`] names it.
     #[must_use]
@@ -3575,6 +3580,20 @@ impl Engine {
     #[cfg(feature = "testing")]
     pub fn keep_for_backup_at_most(&self, bytes: u64) {
         self.backup_holds.keep_at_most(bytes);
+    }
+
+    /// From which entry on `group`'s log is kept for a backup. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn log_held_after(&self, group: GroupId) -> Option<u64> {
+        let hold = self.backup_holds.of(group, 0);
+        hold.filter(|hold| hold.most > 0).map(|hold| hold.after)
+    }
+
+    /// Keep at most `bytes` of all groups' logs together for backups. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn keep_all_for_backup_at_most(&self, bytes: u64) {
+        self.backup_holds.keep_all_at_most(bytes);
     }
 
     /// End [`Engine::hold_log`].

@@ -539,6 +539,22 @@ leader cut off from them goes on writing, but what it wrote since counts for not
 A minute that ends within 120 seconds of the last confirmation can still be built, up to the entry confirmed then and only with `unproven`.
 Later ones are refused.
 
+**The other replicas keep the log too**, for the first packs of whoever leads next.
+With its comparison of digests each minute the leader tells them, for each app, the last entry up to which its packs are safe (`Node::packed`).
+Where an uploader is set (`--backup-upload-state`), only packs its state file names as uploaded count, and none after one that is not.
+One that is gone from the directory without having been uploaded counts again once a full copy holds all it held.
+Where none is set, a pack counts once it is written and read back.
+Nothing is told while no full copy is one the packs go on from, or by an earlier release.
+A replica with a `--backup-dir` then keeps its log after that entry (`Node::keep_log_unpacked_by`).
+It takes this only from the leader it knows, for the same founding, and where its own applied log holds the very same entry, of the same term.
+Anything else changes nothing.
+It lets the log go when another node leads and has said nothing for 10 minutes, and at the same limits as a leader's ([State, restarts and snapshots](/protocol/replication/#state-restarts-and-snapshots)).
+A node that loses the lead keeps its own log in the same way, until the next leader says how far its packs reach.
+So a lead change loses no minute, also when the leader crashes, as long as the packs of the leader before can be had and the new one kept its log.
+It did not if a limit let the log go, if it started again or got a snapshot since it was last told, or before the leader had a full copy and its first packs uploaded.
+Where uploads stop for long, the log reaches its limit and is let go, and what the leader says is of use again only once they caught up.
+The new leader's own packs still begin with a gap, and it writes a full copy.
+
 When the log no longer reaches back to the mark, the app has a gap: the next piece begins at the
 oldest entry there is, or after the last applied one when the state did not come from the log or the log outgrew what is
 kept of it.
