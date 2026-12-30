@@ -2198,6 +2198,27 @@ pub(crate) fn write_refused(
     Some(answer)
 }
 
+/// How many writes a node made for another and answered as if it had not, by its public URL.
+static LOST_WRITTEN: PerNode<u32> = PerNode::new();
+
+/// Make the node at `public_url` answer `503` to each write it makes for a node that passed it on.
+pub fn lose_written_answers(public_url: &str) {
+    LOST_WRITTEN.set(public_url, 0);
+}
+
+/// How many answers [`lose_written_answers`] lost.
+#[must_use]
+pub fn written_answers_lost(public_url: &str) -> u32 {
+    LOST_WRITTEN.get(public_url).unwrap_or_default()
+}
+
+pub(crate) fn written_answer_lost(public_url: &str) -> Option<crate::error::ApiError> {
+    LOST_WRITTEN.set(public_url, LOST_WRITTEN.get(public_url)? + 1);
+    Some(crate::error::ApiError::unavailable(
+        "a test lost this answer",
+    ))
+}
+
 /// Nodes whose channels to a peer take a time to open, by their public URL.
 static SLOW_CHANNELS: PerNode<Duration> = PerNode::new();
 

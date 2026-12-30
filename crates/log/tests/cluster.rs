@@ -4488,22 +4488,55 @@ async fn a_leader_voted_down_holds_no_proposals_for_an_undecided_voter_change() 
     let e = written(within(300)).await.unwrap_err();
     assert!(e.to_string().contains(locked), "{e}");
 
+    vote_down(&c, lid, others.clone().next().unwrap()).await;
+    let e = written(within(1_000)).await.unwrap_err();
+    assert!(!e.to_string().contains(locked), "{e}");
+}
+
+/// Leader `lid` hears another voter's later vote.
+async fn vote_down(c: &Cluster, lid: NodeId, by: NodeId) {
+    let g = &c.groups[&lid];
     let raft = g.raft();
     let last = raft.with_raft_state(|st| st.log_ids.last().cloned());
     let last = last.await.unwrap();
-    let candidate = openraft::Vote::new(1_000, others.clone().next().unwrap());
+    let candidate = openraft::Vote::new(1_000, by);
     let engine = c.net.engines.read().unwrap()[&lid].clone();
     for _ in 0..50 {
         let vote = openraft::raft::VoteRequest::new(candidate, last);
         let _answer = engine.handle_rpc(1, RpcRequest::Vote(vote)).await;
         if !g.status().is_leader {
-            break;
+            return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(!g.status().is_leader, "it still leads");
-    let e = written(within(1_000)).await.unwrap_err();
-    assert!(!e.to_string().contains(locked), "{e}");
+    panic!("it still leads");
+}
+
+/// A voter change whose leader is voted down is answered then, as one that may still commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_change_is_answered_once_its_leader_is_voted_down() {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lid]);
+    let others: Vec<NodeId> = c.groups.keys().copied().filter(|id| *id != lid).collect();
+    c.net.down.lock().unwrap().extend(&others);
+    let last = g.status().last_log;
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    let changing = Arc::clone(&g);
+    let change = tokio::spawn(async move { changing.change_voters([lid].into(), until).await });
+    while g.status().last_log == last {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    vote_down(&c, lid, others[0]).await;
+    let deposed = tokio::time::Instant::now();
+    let changed = change.await.unwrap();
+    let took = deposed.elapsed();
+    assert!(
+        matches!(changed, Err(WriteError::Unavailable(_))),
+        "{changed:?} after {took:?}"
+    );
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }
 
 /// A follower whose install of a snapshot takes longer than its leader waits for one answer.

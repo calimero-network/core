@@ -94,6 +94,7 @@ const OLD_SEARCH_DIR: &str = "search";
 pub use component::{AttemptLimits, ComputeLimits};
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
+pub(crate) use peers::ToldMembers;
 pub use peers::{
     takes_unbound_receipt_key, Issuer, PeerIdentity, Unidentified, APPLIED_GROUP_HEADER,
     APPLIED_INDEX_HEADER, CALLER_ATTEST_WAIT, ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS,
@@ -4022,13 +4023,49 @@ impl Node {
         // An organization's command, on a node that holds no copy of it, is written by a node
         // that does: judging it and bringing the tenant's replica of root in step need the
         // tenant's records (`internal/system/write`).
-        if let crate::system::shard::ShardId::Tenant(org) = self.shard_of(cmd) {
-            self.await_org_placed(&org).await;
-            if self.reads_org_remotely(&org) {
-                return self.sys_write_on_holder(&org, cmd).await;
+        let shard = self.shard_of(cmd);
+        if let crate::system::shard::ShardId::Tenant(org) = &shard {
+            self.await_org_placed(org).await;
+            if self.reads_org_remotely(org) {
+                return self.sys_write_on_holder(org, cmd).await;
+            }
+        }
+        let group = self.writes_to(&shard);
+        if let Some(group) = group.filter(|g| g.status().leader.is_none()) {
+            if let Some((id, addr)) = self.leader_elsewhere(&group, &shard).await {
+                return self.sys_write_at_leader(id, &addr, cmd).await;
             }
         }
         self.sys_write_here(cmd).await
+    }
+
+    /// [`Node::sys_write`] by the leader `id` at `addr` of a group whose replica here hears of no
+    /// leader, which could neither judge `cmd` nor take it. Sent once: one that is not answered may
+    /// have applied.
+    async fn sys_write_at_leader(
+        &self,
+        id: NodeId,
+        addr: &str,
+        cmd: &SystemCmd,
+    ) -> Result<Value, ApiError> {
+        let body = serde_json::to_value(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let write = self.peer_post(addr, "internal/system/write", &body);
+        let v = match tokio::time::timeout_at(system_write_deadline(), write).await {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => {
+                return Err(e.downcast::<ApiError>().unwrap_or_else(|e| {
+                    debug!(leader = id, error = %e, "the leader did not answer a write");
+                    ApiError::unavailable("the leader did not answer; the write may still apply")
+                }))
+            }
+            Err(_) => {
+                return Err(ApiError::unavailable(
+                    "the leader did not answer in time; the write may still apply",
+                ))
+            }
+        };
+        let _caught_up = self.sys_fresh().await;
+        Ok(v)
     }
 
     /// [`Node::sys_write`] on this node, whether or not it holds the organization the command
@@ -5946,6 +5983,7 @@ impl Node {
         self.ask_whether_removed();
         // A leader voted out of a group hands it on.
         self.engine.set_transfer_leader(true);
+        self.learn_members().await;
         if !self.found().await {
             return;
         }

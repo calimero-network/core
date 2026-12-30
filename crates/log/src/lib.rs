@@ -2432,15 +2432,16 @@ impl<M: Machine> Group<M> {
     /// not: openraft takes its second step from the caller's future, so a drop between the two
     /// would leave the group joint. That task ends when the change commits, a newer leader
     /// truncates it or the group stops; past the deadline the caller gets
-    /// [`WriteError::TimedOut`] and the change may still commit. A change tried again while
+    /// [`WriteError::TimedOut`], once this node leads no more [`WriteError::Unavailable`], and the
+    /// change may still commit. A change tried again while
     /// this one is pending is refused at once (openraft's "in progress").
     pub async fn change_voters(
         &self,
         voters: BTreeSet<NodeId>,
         deadline: Deadline,
     ) -> Result<(), WriteError> {
-        let change = ChangeMembers::ReplaceAllVoters(voters);
-        self.change_members(None, change, false, deadline)
+        let change = ChangeMembers::ReplaceAllVoters(voters.clone());
+        self.change_members(None, &voters, change, false, deadline)
             .await
             .map(drop)
     }
@@ -2461,16 +2462,17 @@ impl<M: Machine> Group<M> {
         let me = BTreeSet::from([self.node]);
         let leaves = me.difference(&voters).copied().collect();
         let change = ChangeMembers::Batch(vec![
-            ChangeMembers::ReplaceAllVoters(voters),
+            ChangeMembers::ReplaceAllVoters(voters.clone()),
             ChangeMembers::RemoveNodes(leaves),
         ]);
-        self.change_members(Some(held), change, true, deadline)
+        self.change_members(Some(held), &voters, change, true, deadline)
             .await
     }
 
     async fn change_members(
         &self,
         mut held: Option<HeldProposals>,
+        voters: &BTreeSet<NodeId>,
         members: ChangeMembers<NodeId, BasicNode>,
         retain: bool,
         deadline: Deadline,
@@ -2478,11 +2480,12 @@ impl<M: Machine> Group<M> {
         by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
         let raft = self.raft();
         let led = held.as_ref().map(|h| h.leader);
-        let term = led.map_or_else(|| raft.metrics().borrow_watched().current_term, |l| l.term);
+        let before = self.metrics();
+        let term = led.map_or(before.current_term, |l| l.term);
         let still_led = led.map(|committed_leader_id| Precondition::CommittedLeaderId {
             committed_leader_id,
         });
-        let change = tokio::spawn(async move {
+        let mut change = tokio::spawn(async move {
             #[expect(
                 clippy::disallowed_methods,
                 reason = "in its own task so the two steps finish together; the caller's wait for \
@@ -2506,8 +2509,32 @@ impl<M: Machine> Group<M> {
             };
             (changed, held)
         });
-        let (changed, held) = by(deadline, MEMBERSHIP, change)
-            .await?
+        // Any other node is refused by the core at once, naming the leader.
+        let led_here = before.state == ServerState::Leader && before.current_term == term;
+        let watched = self.raft().wait(None);
+        let deposed = async {
+            let lost = |m: &types::Metrics| {
+                let committed = m
+                    .committed_membership_config
+                    .membership()
+                    .get_joint_config();
+                // A leader that voted itself out stops leading too: its change came.
+                let came = committed.len() == 1 && committed.first() == Some(voters);
+                led_here && !came && (m.state != ServerState::Leader || m.current_term != term)
+            };
+            watched.metrics(lost, "it leads this term no more").await
+        };
+        let answer = async {
+            tokio::select! {
+                biased;
+                changed = &mut change => Ok(changed),
+                Ok(_) = deposed => Err(WriteError::Unavailable(
+                    "this node leads no more; its voter change may still commit".into(),
+                )),
+            }
+        };
+        let (changed, held) = by(deadline, MEMBERSHIP, answer)
+            .await??
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
         match changed? {
             Ok(_) => Ok(held),

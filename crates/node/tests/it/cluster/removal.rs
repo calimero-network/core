@@ -2842,3 +2842,38 @@ async fn a_node_whose_vote_moved_while_it_was_down_refuses_who_left_the_organiza
     let here = refused(there.orgs().metadata(&org, told).await.map(drop));
     assert_eq!(here, write);
 }
+
+/// A struck leader hands the system group to a voter that takes it, though the one it asks first
+/// has just stopped answering: else the group has no leader until an election.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_struck_leader_hands_on_to_a_voter_that_answers() {
+    // Its election, and the time a voter counts as answering, are longer than the hand-over.
+    let (c, gone) = three_voters_and_a_learner_with(|cfg| {
+        cfg.raft.election_min_ms = 4_000;
+        cfg.raft.election_max_ms = 5_000;
+    })
+    .await;
+    hold_removals(&c, true);
+    let _struck = strike(&c, gone, gone).await;
+    let old = at(&c, gone);
+    until(EVENTUALLY, "every voter has the log", || {
+        let m = old.system.metrics();
+        let held = m.replication.unwrap_or_default();
+        held.values()
+            .all(|l| l.as_ref().map(|l| l.index) == m.last_log_index)
+    })
+    .await;
+    let first = old.system.status().voters.into_iter().find(|v| *v != gone);
+    let url = &c.urls[first.unwrap() as usize - 1];
+    testing::silence_raft(url, SYSTEM_GROUP, true);
+    hold_removals(&c, false);
+    let asked = std::time::Instant::now();
+    until(EVENTUALLY, "another voter leads", || {
+        others(&c, gone).iter().any(|n| n.system.status().is_leader)
+    })
+    .await;
+    let took = asked.elapsed();
+    testing::silence_raft(url, SYSTEM_GROUP, false);
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    goes_on_without(&c, gone).await;
+}

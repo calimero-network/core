@@ -134,7 +134,9 @@ that implements it. A module's own detail is in its `//!` doc. Read
   peer); an `/ops/` route that acts on the node reached is in `relay::OPS_ANSWERED_HERE`.
   `Node::org_fresh` on such a node fails at once and counts (`Node::fresh_without_copy`), so
   a route that should relay never judges on root's mirror. A system write about such an
-  organization is written by a holder (`internal/system/write`, `Node::sys_write_on_holder`).
+  organization is written by a holder (`internal/system/write`, `Node::sys_write_on_holder`),
+  and one at a node whose copy hears of no leader by the leader the other voters name
+  (`Node::sys_write_at_leader`), sent once.
   The cluster tests run again sparse
   (`CALIMERO_TEST_SPARSE`, `tests/harness/cluster.rs`): three more nodes hold every organization,
   the tests' clients reach only nodes without a copy, and each cluster asserts no node counted

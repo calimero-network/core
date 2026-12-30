@@ -838,3 +838,37 @@ async fn the_cluster_key_goes_only_to_registered_nodes_after_genesis() {
         .unwrap_err();
     assert!(e.to_string().contains("not a node of this cluster"), "{e}");
 }
+
+/// A new node whose `--peers` names neither the leader nor every voter learns the members from the
+/// one it can reach, and catches up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_node_with_outdated_peers_learns_the_members_and_catches_up() {
+    let mut c = Cluster::start_dense(3).await;
+    let leader = (1..=3)
+        .find(|id| {
+            c.nodes[*id as usize - 1]
+                .as_ref()
+                .unwrap()
+                .node
+                .system
+                .status()
+                .is_leader
+        })
+        .unwrap();
+    let known = leader % 3 + 1;
+    let nowhere = format!("http://127.0.0.1:{}/", free_port());
+    let new = c
+        .join_with(|cfg| {
+            let me = cfg.node_id;
+            cfg.peers.retain(|id, _| [me, known, leader].contains(id));
+            let _old = cfg.peers.insert(leader, nowhere.clone());
+        })
+        .await;
+    let joined = &c.nodes[new].as_ref().unwrap().node;
+    harness::poll::until(
+        Duration::from_secs(10),
+        "the new node has the directory",
+        || joined.sys(|s| s.fleet.nodes.len() == 4),
+    )
+    .await;
+}

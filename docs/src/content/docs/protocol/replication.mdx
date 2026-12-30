@@ -638,6 +638,7 @@ their share of the time.
 A group with no majority that answers is left alone, so a cluster of one node stops at once.
 A voter that was asked is given a second to take over; the node does not need to hear of it, since
 the proxy in front of it may have stopped first, and asks no second voter.
+The system group's leader hands it on in the same way once it is removed from the cluster itself.
 Left to an election, as after a crash, are a group whose members are changing, one of which no voter
 holds the leader's log in time, one whose voter does not take the lead it was asked to take, and one
 whose turn did not come within the time for all of them.

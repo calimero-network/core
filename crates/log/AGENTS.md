@@ -22,7 +22,9 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   and, where the leader leaves, waits for `Group::wait_stepped_down`: a removed leader goes on
   committing for a moment. Regressions: `a_learner_is_waited_for_while_it_gets_further`,
   `held_proposals_wait_and_the_ones_before_are_applied`,
-  `proposals_stay_held_until_a_voter_change_given_up_on_ends`.
+  `proposals_stay_held_until_a_voter_change_given_up_on_ends`. A change whose leader is deposed
+  is answered at once, as one that may still commit
+  (`a_voter_change_is_answered_once_its_leader_is_voted_down`).
 - Read leases (`Group::set_read_lease`, off by default): after a majority round that confirmed it
   leads, a leader serves `read_strong` at its commit index without a round until the round's start
   plus `lease_len` (the shortest election timeout less a tenth, at least 50 ms), while it still

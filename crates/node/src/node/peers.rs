@@ -12,7 +12,7 @@
 //! identification of callers (`identify_peer`) and the session issuers
 //! (`session_issuer`, `warm_issuers`).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,8 +20,8 @@ use calimero_log::{GroupId, NodeId};
 use calimero_sealed::client::SealedTransport;
 use eyre::WrapErr as _;
 use futures_util::StreamExt;
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use tracing::{debug, warn};
 use url::Url;
 
@@ -125,9 +125,24 @@ where
     Some(w)
 }
 
+/// How long a new node waits for its peers to say who the members are, each pass.
+const MEMBERS_WITHIN: Duration = Duration::from_millis(500);
+/// The longest such answer read.
+const MAX_MEMBERS_BYTES: usize = 1024 * 1024;
+
+/// A cluster's replica nodes and their addresses, as a node that applied the system log up to
+/// `applied` has them (`internal/members`).
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct ToldMembers {
+    pub(crate) applied: u64,
+    pub(crate) members: BTreeMap<NodeId, String>,
+}
+
 /// This node's memory of its peers.
 #[derive(Default)]
 pub(crate) struct Peers {
+    /// The members a peer named while this node had no system log ([`super::Node::learn_members`]).
+    told: Mutex<ToldMembers>,
     /// The sealed channel to each peer, by address, opened or not.
     channels: Mutex<HashMap<String, Arc<SealedTransport>>>,
     /// The release each peer's verified attestation named, by address.
@@ -433,7 +448,8 @@ impl Node {
     }
 
     /// The address node `id` is reached at, if it is a replica node: the
-    /// directory's, else `--peers`', else the system group's membership's. A job node has
+    /// directory's, else the one a peer named (`Node::learn_members`), else `--peers`', else the
+    /// system group's membership's. A job node has
     /// none. A node struck from the fleet has the membership's alone, until it has left.
     #[must_use]
     pub fn replica_addr(&self, id: NodeId) -> Option<String> {
@@ -451,9 +467,41 @@ impl Node {
             )
         });
         registered.unwrap_or_else(|| {
-            let given = self.config.peers.get(&id).filter(|_| !struck).cloned();
-            given.or_else(|| self.system.member_addr(id))
+            let told = (self.peers.told.lock())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .members
+                .get(&id)
+                .cloned();
+            let given = told.or_else(|| self.config.peers.get(&id).cloned());
+            (given.filter(|_| !struck)).or_else(|| self.system.member_addr(id))
         })
+    }
+
+    /// While this node has no system log, ask its `--peers` who the members are: the list may be
+    /// older than the leader, whose log this node would refuse.
+    pub(super) async fn learn_members(&self) {
+        if self.system.status().last_log.is_some() {
+            return;
+        }
+        let me = self.config.node_id;
+        let peers = self.config.peers.iter().filter(|(id, _)| **id != me);
+        let nothing = &json!({});
+        let asked = peers.map(|(_, addr)| async move {
+            let answer =
+                self.peer_post_at_most(addr, "internal/members", nothing, MAX_MEMBERS_BYTES);
+            let answer = tokio::time::timeout(MEMBERS_WITHIN, answer).await;
+            let Some(said) = (answer.ok().and_then(Result::ok))
+                .and_then(|v| serde_json::from_value::<ToldMembers>(v).ok())
+            else {
+                return;
+            };
+            let told = self.peers.told.lock();
+            let mut told = told.unwrap_or_else(std::sync::PoisonError::into_inner);
+            if said.applied >= told.applied {
+                *told = said;
+            }
+        });
+        let _asked = futures_util::future::join_all(asked).await;
     }
 
     /// Where K_c may be delivered for node `id` (`cluster_key::recipient_addr`):
