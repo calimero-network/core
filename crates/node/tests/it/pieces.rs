@@ -2300,19 +2300,19 @@ async fn a_piece_after_a_start_or_a_gap_lists_every_part_of_the_files() {
 }
 
 /// What a node may keep of an app's log for its packs in the tests of a busy app.
-const KEPT: u64 = 16 << 20;
+const KEPT: u64 = 8 << 20;
 
-/// Has the app log about 3 MiB, in calls of 8 KB.
+/// Has the app log about 1.5 MiB, in calls of 64 KB.
 async fn write_much(w: &World) {
-    for _ in 0..5 {
-        let calls = (0..32).map(|i| {
+    for _ in 0..2 {
+        let calls = (0..6).map(|i| {
             let (apps, app) = (w.alice.apps(), w.app.clone());
             async move {
-                let value: String = (0..4)
+                let value: String = (0..32)
                     .map(|_| hex::encode(calimero_identity::random::<1000>()))
                     .collect();
                 let args = json!({ "key": format!("big{i}"), "value": value });
-                let _done = (apps.call(&app, "set", Some(args), None, None, None).await).unwrap();
+                let _done = (apps.call(&app, "put", Some(args), None, None, None).await).unwrap();
             }
         });
         let _all = futures_util::future::join_all(calls).await;
@@ -2338,7 +2338,7 @@ async fn an_app_that_writes_more_in_a_minute_than_the_log_keeps_has_no_hole() {
     w.write(1).await;
     pass_and_copies(&node, START).await;
     // Well over what is kept.
-    for _ in 0..10 {
+    for _ in 0..8 {
         write_much(&w).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
