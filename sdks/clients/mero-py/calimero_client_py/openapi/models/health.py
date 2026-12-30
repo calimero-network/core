@@ -22,7 +22,7 @@ class Health:
     """`GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest
     cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a
     cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it
-    was founded from was backed up (`backupAt`, `null`: the backup does not say), both in Unix seconds.
+    was founded from was backed up (`backupAt`), both in Unix seconds.
 
         Attributes:
             ok (bool):

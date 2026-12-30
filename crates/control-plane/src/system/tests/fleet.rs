@@ -5,7 +5,7 @@ use crate::system::FoundedAgain;
 
 const AGAIN: FoundedAgain = FoundedAgain {
     at: 9000,
-    backup_at: Some(8000),
+    backup_at: 8000,
 };
 
 #[test]

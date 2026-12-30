@@ -42,7 +42,7 @@ data class OpsStatusFoundedAgain (
     val at: kotlin.Long,
 
     @SerialName(value = "backupAt")
-    val backupAt: kotlin.Long?
+    val backupAt: kotlin.Long
 
 ) {
 

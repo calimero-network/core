@@ -5648,7 +5648,7 @@ export interface components {
                 /** Format: int64 */
                 at: number;
                 /** Format: int64 */
-                backupAt: number | null;
+                backupAt: number;
             };
         };
         /** @description A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. 0 groups: nothing was checked (the node leads no group). `null` and 0 before the first pass. `pieces`: apps are backed up in pieces, not as whole states. `piecesFault` says why not, or why the pieces are not known to be taken away, and is `null` when all is well: `clusterVersion` (the cluster version does not bring pieces yet), `noUploader` (`--backup-upload-state` or `--backup-upload-url` is not set), `otherUrl` (the state file names another address than `--backup-upload-url`) or `uploaderSilent` (the state file does not read, or says no answer of the bucket in the last 7 days). */
@@ -6133,7 +6133,7 @@ export interface components {
                 }[];
             };
         };
-        /** @description `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`, `null`: the backup does not say), both in Unix seconds. */
+        /** @description `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`), both in Unix seconds. */
         Health: {
             ok: boolean;
             /** Format: int64 */
@@ -6148,7 +6148,7 @@ export interface components {
                 /** Format: int64 */
                 at: number;
                 /** Format: int64 */
-                backupAt: number | null;
+                backupAt: number;
             };
         };
         /** @description What redeeming an invite answers: the organization joined; for an instance invite, the instance and whether the account is a member of its organization (else a guest). */

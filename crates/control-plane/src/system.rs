@@ -1078,15 +1078,15 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// When a cluster was founded again and from how old a state, as anyone may read it in `/health`
+/// When a cluster was founded again, and from a backup of when, as anyone may read it in `/health`
 /// ([A cluster founded again](https://calimero-network.github.io/core/operate/security/#a-cluster-founded-again)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FoundedAgain {
     /// Unix seconds, by the founder's clock.
     pub at: u64,
-    /// When the system backup or recovery file was written, Unix seconds; `None`: it does not say.
-    pub backup_at: Option<u64>,
+    /// When the system backup or recovery file was written, Unix seconds; its state may be older.
+    pub backup_at: u64,
 }
 
 /// Make `s`, a system state restored from a backup, that of the cluster

@@ -257,7 +257,7 @@ fn ops_answers_answer_as_before() {
             "pieces": true,
             "piecesFault": "noUploader",
         },
-        "foundedAgain": { "at": 9, "backupAt": null },
+        "foundedAgain": { "at": 9, "backupAt": 8 },
     }));
     // A node of an earlier release sends no `outbound` and no `backups`, a cluster never founded again no `foundedAgain`.
     writes_as_before::<super::ops::OpsStatus>(&json!({

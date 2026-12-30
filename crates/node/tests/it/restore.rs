@@ -1214,7 +1214,7 @@ async fn founded_again_as_told(c: &Cluster) -> Value {
     health["foundedAgain"].clone()
 }
 
-/// Anyone can read that a cluster was founded again, when, and how old the state it came from was;
+/// Anyone can read that a cluster was founded again, when, and from a backup of when;
 /// each founding replaces both times. The backups it is founded from may lie in a hidden folder of
 /// the new cluster's own backup directory, which its backups leave as it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

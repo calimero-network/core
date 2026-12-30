@@ -866,17 +866,15 @@ fn what_a_founding_noted_reads_back() {
         |s| s.founding_id.clone(),
         &Some("00ff".to_owned()),
     );
-    for backup_at in [Some(8000), None] {
-        let again = super::FoundedAgain {
-            at: 9000,
-            backup_at,
-        };
-        round_trip(
-            |s| *s.founded_again = Some(again),
-            |s| *s.founded_again,
-            &Some(again),
-        );
-    }
+    let again = super::FoundedAgain {
+        at: 9000,
+        backup_at: 8000,
+    };
+    round_trip(
+        |s| *s.founded_again = Some(again),
+        |s| *s.founded_again,
+        &Some(again),
+    );
     let plain = serde_json::to_value(SystemState::default()).unwrap();
     assert!(plain.get("foundingId").is_none(), "{plain}");
     assert!(plain.get("foundedAgain").is_none(), "{plain}");

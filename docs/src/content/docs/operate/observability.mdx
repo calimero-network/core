@@ -413,7 +413,7 @@ prints the text, or mdma's `OpsClient` (`mdma_common.cloud_v2`).
 | `calimero_apps_differing` | `0` | above `0`: a difference between an app's replicas waits for the operator's decision ([runbook](/operate/runbooks/#a-replicas-state-differs)) |
 | `calimero_apps_not_compared` | `0` | above `0`: a voter of an app is missing, and nobody can say that its replicas do not differ ([runbook](/operate/runbooks/#an-app-is-not-compared)) |
 | `rollbackEpoch` in `/health` | unchanged | a rise: some node was started with `--accept-rollback` ([Rollback](/operate/security/#rollback)) |
-| `foundedAgain` in `/health` | absent, or unchanged | new or changed: the cluster was founded again from its backups as of `backupAt` ([A cluster founded again](/operate/security/#a-cluster-founded-again)) |
+| `foundedAgain` in `/health` | absent, or unchanged | new or changed on a node that has been running: the cluster was founded again, from a system backup written at `backupAt` ([A cluster founded again](/operate/security/#a-cluster-founded-again)) |
 | the `recovery disk` warnings below | absent | apps not covered by a backup key, or a disk that cannot be written |
 
 `ops status` gives the same Raft facts with leaders and member ids per group,

@@ -313,7 +313,7 @@ another cluster, or altered ones, do not open. An older backup of the same
 cluster does, and nothing shows that a later one was held back.
 
 So a founding is visible, not silent: from then on `GET /health` answers anyone,
-on every node, and `/ops/status` the operator:
+on every replica node that holds the system state, and `/ops/status` the operator:
 
 ```json
 "foundedAgain": { "at": 1767110400, "backupAt": 1767110355 }
@@ -321,12 +321,13 @@ on every node, and `/ops/status` the operator:
 
 - `at`: when the cluster was last founded again, by the founder's clock.
 - `backupAt`: when the backup of the system state it was founded from was
-  written, or `null` when that does not say. Each app comes back from a backup
-  of its own.
+  written, by the clock of the node that wrote it. The state is older if that
+  node was behind its leader then. Each app comes back from a backup of its own.
 
 Both are Unix seconds, and the next founding replaces both. A cluster never
-founded again leaves the field out; so does one last founded again by a release
-that did not note it. Like all of `/health` it travels in the clear and is in no
+founded again leaves the field out. So do one last founded again by a release
+that did not note it, a job node, and a node that waits for the cluster key or
+for the system state. Like all of `/health` it travels in the clear and is in no
 quote, so whoever controls the network can hide it from a client.
 
 ## Known gaps

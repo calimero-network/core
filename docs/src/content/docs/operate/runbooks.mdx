@@ -660,8 +660,8 @@ cluster (the cluster identity and every app's keys derive from K_c).
    sums up the organizations: how many there are, how many have no backup
    (`without_backup`) and the age of the oldest one's (`oldest_backup_secs`). The
    founder logs the `index` and `written_at` of every backup it used: check them.
-   Once the state is in place, `/health` tells anyone when that was and how old the system
-   backup is ([`foundedAgain`](/operate/security/#a-cluster-founded-again)).
+   Once the state is in place, `/health` tells anyone when that was and when the system
+   backup was written ([`foundedAgain`](/operate/security/#a-cluster-founded-again)).
    The fleet becomes `--peers`; replica nodes of the old fleet
    that are not in it are removed, job nodes stay. Start the other `--peers`
    as in [Add a node](#add-a-node), without `--bootstrap`, each on an empty data

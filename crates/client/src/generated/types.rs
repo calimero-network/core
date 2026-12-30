@@ -1692,7 +1692,7 @@ pub struct OpsStatusOutbound {
 pub struct OpsStatusFoundedAgain {
     pub at: u64,
     #[serde(rename = "backupAt")]
-    pub backup_at: Option<u64>,
+    pub backup_at: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3027,13 +3027,13 @@ pub struct ConsentResult {
 pub struct HealthFoundedAgain {
     pub at: u64,
     #[serde(rename = "backupAt")]
-    pub backup_at: Option<u64>,
+    pub backup_at: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
-/// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`, `null`: the backup does not say), both in Unix seconds.
+/// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`), both in Unix seconds.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Health {
     pub ok: bool,

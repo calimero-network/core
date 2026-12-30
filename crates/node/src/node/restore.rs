@@ -514,9 +514,7 @@ impl Node {
         for (hash, bytes) in code {
             self.disk().put_blob(&hash, &bytes)?;
         }
-        // 0: a backup without a manifest does not say when it was written.
-        let backup_at = Some(written_at).filter(|at| *at > 0);
-        let (apps, accounts) = self.seed_system(state, &restores, backup_at).await?;
+        let (apps, accounts) = self.seed_system(state, &restores, written_at).await?;
         info!(
             apps,
             accounts,
@@ -661,7 +659,7 @@ impl Node {
         &self,
         mut state: SystemState,
         restores: &[GroupId],
-        backup_at: Option<u64>,
+        backup_at: u64,
     ) -> eyre::Result<(usize, usize)> {
         let founders: Vec<NodeRecord> = self
             .config
@@ -804,7 +802,7 @@ impl Node {
                 .map_err(|e| ApiError::internal(&e.to_string()))?;
         }
         let (apps, accounts) = self
-            .seed_system(state, &[], Some(written_at))
+            .seed_system(state, &[], written_at)
             .await
             .map_err(|e| ApiError::unavailable(&format!("{e:#}")))?;
         info!(file = %name, index, apps, accounts, "founded the cluster again from its recovery disk; restore each app from its own file");

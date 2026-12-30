@@ -6,8 +6,6 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from typing import cast, Union
-
 T = TypeVar("T", bound="HealthFoundedAgain")
 
 
@@ -16,17 +14,16 @@ class HealthFoundedAgain:
     """
     Attributes:
         at (int):
-        backup_at (Union[None, int]):
+        backup_at (int):
     """
 
     at: int
-    backup_at: Union[None, int]
+    backup_at: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         at = self.at
 
-        backup_at: Union[None, int]
         backup_at = self.backup_at
 
         field_dict: dict[str, Any] = {}
@@ -45,12 +42,7 @@ class HealthFoundedAgain:
         d = dict(src_dict)
         at = d.pop("at")
 
-        def _parse_backup_at(data: object) -> Union[None, int]:
-            if data is None:
-                return data
-            return cast(Union[None, int], data)
-
-        backup_at = _parse_backup_at(d.pop("backupAt"))
+        backup_at = d.pop("backupAt")
 
         health_founded_again = cls(
             at=at,

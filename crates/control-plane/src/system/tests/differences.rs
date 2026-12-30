@@ -377,7 +377,7 @@ fn a_record_stays_until_it_is_decided_or_its_app_is_deleted() {
             "second".into(),
             FoundedAgain {
                 at: 9000,
-                backup_at: None,
+                backup_at: 8000,
             },
         );
     };

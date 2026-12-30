@@ -9859,7 +9859,7 @@ public enum Components {
                 case outcome
             }
         }
-        /// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`, `null`: the backup does not say), both in Unix seconds.
+        /// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports, the cluster's rollback epoch (`null`: a node without a rollback counter) and, in a cluster founded again from its backups or a recovery disk, when that last was (`at`) and when the system state it was founded from was backed up (`backupAt`), both in Unix seconds.
         ///
         /// - Remark: Generated from `#/components/schemas/Health`.
         public struct Health: Codable, Hashable, Sendable {
@@ -9880,7 +9880,7 @@ public enum Components {
                 /// - Remark: Generated from `#/components/schemas/Health/foundedAgain/at`.
                 public var at: Swift.Int64
                 /// - Remark: Generated from `#/components/schemas/Health/foundedAgain/backupAt`.
-                public var backupAt: Swift.Int64?
+                public var backupAt: Swift.Int64
                 /// Creates a new `FoundedAgainPayload`.
                 ///
                 /// - Parameters:
@@ -9888,7 +9888,7 @@ public enum Components {
                 ///   - backupAt:
                 public init(
                     at: Swift.Int64,
-                    backupAt: Swift.Int64? = nil
+                    backupAt: Swift.Int64
                 ) {
                     self.at = at
                     self.backupAt = backupAt
