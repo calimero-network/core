@@ -499,7 +499,7 @@ impl Node {
         self.check_same_deployment(&state)?;
         self.refuse_while_old_nodes_answer(&state).await?;
         // Before the code is written: one organization's backup that is not good stops the pass.
-        let restores = self.keep_tenant_restores(dir, &state)?;
+        let restores = self.keep_tenant_restores(dir, &mut state)?;
         let code = super::off_workers(|| crate::backup::code(dir, &key))?;
         for (hash, bytes) in code {
             self.disk().put_blob(&hash, &bytes)?;
@@ -513,9 +513,14 @@ impl Node {
         Ok(())
     }
 
-    /// Keep in this node's store what of `state`'s tenant groups only their own backups in `dir`
-    /// hold, until each is written back ([`Self::restore_tenant`]). Answers their groups.
-    fn keep_tenant_restores(&self, dir: &Path, state: &SystemState) -> eyre::Result<Vec<GroupId>> {
+    /// Put into `state` each organization's metadata, which only its own backup in `dir` holds, and
+    /// keep in this node's store what else only that one does, until it is written back
+    /// ([`Self::restore_tenant`]). Answers the groups of those kept.
+    fn keep_tenant_restores(
+        &self,
+        dir: &Path,
+        state: &mut SystemState,
+    ) -> eyre::Result<Vec<GroupId>> {
         let (mut groups, mut written) = (Vec::new(), Vec::new());
         for (org, group) in state.tenant_groups.iter() {
             // An earlier try's, maybe of another backup.
@@ -524,9 +529,15 @@ impl Node {
             let found =
                 super::off_workers(|| founding_state(dir, &self.cluster_key, &subject, *group))?;
             written.push(found.as_ref().map(|(_, at)| *at));
-            let Some((tenant, _)) = found else {
+            let Some((mut tenant, _)) = found else {
                 continue;
             };
+            if let (Some(own), Some(org)) = (
+                tenant.orgs.records.get_mut(org),
+                state.orgs.records.get_mut(org),
+            ) {
+                org.metadata = std::mem::take(&mut own.metadata);
+            }
             let restore = TenantRestore::of(org, tenant);
             if restore.invites.is_empty() && restore.used_proofs.is_empty() {
                 continue;

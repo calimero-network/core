@@ -605,8 +605,8 @@ cluster (the cluster identity and every app's keys derive from K_c).
    one name are the same): the bytes of files follow the backup that lists them, so the
    newest one may not be complete, least of all in a copy made while the nodes ran. Do not found from one
    node's directory: it holds only the groups that node backed up, and an organization's file
-   there may be old or missing, which nothing refuses. That organization's pending invites and
-   used proofs are then as of that file; its members, teams and roles are in the system backup.
+   there may be old or missing, which nothing refuses. That organization's metadata, pending
+   invites and used proofs are then as of that file; its members, teams and roles are in the system backup.
 
 2. Stop every node of the cluster backed up. A founder refuses to start while
    one still answers, as a node of this cluster, at an address the new
@@ -712,8 +712,8 @@ cluster (the cluster identity and every app's keys derive from K_c).
 
 What the system backup does not hold of an organization is in the organization's own backup
 (`tenant-<org>/`), and comes back as of that one.
-An organization without one comes back with its members, teams and apps: make its invites
-again, and review its approvals.
+An organization without one comes back with its members, teams and apps: set its metadata
+(a logo, settings) and make its invites again, and review its approvals.
 
 If the founder is lost before the last organization is back (its members' changes
 wait until then), found the cluster again from the same backups, every node on an
@@ -859,7 +859,7 @@ are kept.
    People, organizations and packages are back; every app waits for its own
    file (`409 APP_RESTORING`). Start the other `--peers` without
    `--bootstrap`, each on an empty data directory too; they join as on any founding. A recovery disk does not hold all that an
-   organization's own backup does: make the invites again, and review each organization's approvals.
+   organization's own backup does: set each organization's metadata and make the invites again, and review each organization's approvals.
    Do not stop the founder before `system.voters` in `meroctl ops status` shows
    `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
    `voters` for every organization and session group, which get theirs later.

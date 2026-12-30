@@ -1111,6 +1111,12 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize, fo
     s.formed_groups.clear();
     s.founding.clear();
     s.group_voters.clear();
+    // Each tenant is seeded with this record: a stand-in would become the metadata itself.
+    for org in s.orgs.records.values_mut() {
+        if tenant_sync::is_stand_in(&org.metadata) {
+            org.metadata = Value::Null;
+        }
+    }
     let fleet: Vec<u64> = s.replica_nodes().map(|n| n.id).collect();
     let want = replicas.min(fleet.len()).max(1);
     for app in s.apps.records.values_mut() {

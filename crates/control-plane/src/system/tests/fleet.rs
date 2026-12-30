@@ -372,6 +372,28 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     assert_eq!((&app.replicas[..], &app.moving), (&[1, 2, 3, 4][..], &None));
 }
 
+/// An organization's stand-in for its metadata, where no backup brought the metadata itself, does
+/// not become it; what a backup brought stays.
+#[test]
+fn a_cluster_founded_again_takes_no_stand_in_for_metadata() {
+    let (m, ..) = proven_cluster();
+    let real = json!({ "logo": "acme.svg" });
+    let org = m.state.orgs.records.keys().next().unwrap().clone();
+    let mut mirrored = m.state.orgs.records[&org].clone();
+    mirrored.metadata = real.clone();
+    let stand_in = tenant_sync::root_view(&mirrored, &m.state).metadata;
+    for (held, want) in [
+        (stand_in, serde_json::Value::Null),
+        (real.clone(), real),
+        (json!("Acme"), json!("Acme")),
+    ] {
+        let mut s = m.state.clone();
+        s.orgs.records.get_mut(&org).unwrap().metadata = held;
+        super::refound(&mut s, &[], 3, "second".into());
+        assert_eq!(s.orgs.records[&org].metadata, want);
+    }
+}
+
 /// Removing a removed node again takes a signature of its own and changes nothing, from the
 /// cluster version that brings it; the signature is spent, so it does not remove the node once
 /// it is registered again.
