@@ -550,8 +550,9 @@ It takes this only from the leader it knows, for the same founding, and where it
 Anything else changes nothing.
 It lets the log go when another node leads and has said nothing for 10 minutes, and at the same limits as a leader's ([State, restarts and snapshots](/protocol/replication/#state-restarts-and-snapshots)).
 A node that loses the lead keeps its own log in the same way, until the next leader says how far its packs reach.
+So does one that starts again, with all of the log it has, since it no longer knows what is in a pack.
 So a lead change loses no minute, also when the leader crashes, as long as the packs of the leader before can be had and the new one kept its log.
-It did not if a limit let the log go, if it started again or got a snapshot since it was last told, or before the leader had a full copy and its first packs uploaded.
+It did not if a limit let the log go, if it got a snapshot since it was last told, or before the leader had a full copy and its first packs uploaded.
 Where uploads stop for long, the log reaches its limit and is let go, and what the leader says is of use again only once they caught up.
 The new leader's own packs still begin with a gap, and it writes a full copy.
 

@@ -3547,7 +3547,8 @@ impl Engine {
     /// its next cut check on: set again, the hold moves; [`Engine::release_log`] and
     /// [`Engine::remove_group`] end it, and so does a restart. Not kept at any price: past 256 MiB
     /// of log, too much in all groups or a low disk they go, and the read answers
-    /// [`LogRead::Cut`]. One let go for the others' sake is kept again only once it was released.
+    /// [`LogRead::Cut`]. One let go for the others' sake is kept again only once it was released, or by
+    /// [`Engine::hold_log_anew`].
     pub fn hold_log(&self, group: GroupId, after: u64) {
         self.backup_holds.set(group, after);
     }
@@ -3555,6 +3556,18 @@ impl Engine {
     /// [`Engine::hold_log`], also of a log that was let go: it is kept again.
     pub fn hold_log_anew(&self, group: GroupId, after: u64) {
         self.backup_holds.set_anew(group, after);
+    }
+
+    /// [`Engine::hold_log_anew`] for all of the log there is, also of a group that does not run yet.
+    /// Answers after which entry that is; `None` of a group that applied none here. Blocks on the disk.
+    pub fn hold_whole_log(&self, group: GroupId) -> eyre::Result<Option<u64>> {
+        if machine::last_applied(&self.db, group)?.is_none() {
+            return Ok(None);
+        }
+        let purged = self.db.get_meta::<types::LogId>(group, "purged")?;
+        let after = purged.map_or(0, |last| last.index);
+        self.hold_log_anew(group, after);
+        Ok(Some(after))
     }
 
     /// Told when a log kept by [`Engine::hold_log`] takes over half of what it may: once for each

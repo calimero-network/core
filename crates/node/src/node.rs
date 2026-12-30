@@ -5113,6 +5113,7 @@ impl Node {
         }
         let mut machine = AppMachine::new(app.app_id.clone());
         machine.newly_listed = Some(Arc::clone(&self.newly_listed));
+        let kept = self.keep_log_over_start(app.group)?;
         let g = self.engine.start_group(app.group, machine).await?;
         g.set_read_lease(self.app_read_lease_now());
         let _prev = self
@@ -5120,6 +5121,7 @@ impl Node {
             .write()
             .map_err(|e| eyre::eyre!("{e}"))?
             .insert(app.group, Arc::clone(&g));
+        self.await_word_of_packs(app.group, kept);
         // Only `replicas[0]` initializes: at creation the node that forms the
         // group, later one that holds it already (openraft refuses to
         // initialize a node with a vote or a log, which `initialize` treats as

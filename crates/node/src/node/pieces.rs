@@ -1156,7 +1156,6 @@ impl Node {
         dir: &Path,
         listed: &[Listed],
     ) -> Vec<(String, eyre::Report)> {
-        self.forget_silent_leaders();
         let mode = self.begin_mode(dir);
         let place = self.packs_in(dir);
         // In every mode: the system group's full copies are not of the pieces.
@@ -1391,7 +1390,7 @@ impl Node {
         for (_, g) in apps.iter().filter(|(_, g)| !held.contains(&g.id())) {
             // Never before the log's start: such a hold keeps nothing.
             let told = self.pieces.told().remove(&g.id()).map(|(after, _)| after);
-            self.hold_log(g.id(), told.max(g.purged()).unwrap_or(0));
+            self.hold_log_anew(g.id(), told.max(g.purged()).unwrap_or(0));
         }
         let mut state = self.pieces.state();
         // After a pause or a start it may have written for the app before, or led it all along.
@@ -1479,15 +1478,30 @@ impl Node {
         }
     }
 
+    /// Keeps what there is of the log of `group`, which is about to start here: which of it is in no
+    /// pack yet is not known again. Answers from after which entry on.
+    pub(super) fn keep_log_over_start(&self, group: GroupId) -> eyre::Result<Option<u64>> {
+        if self.config.backup_dir.is_none() {
+            return Ok(None);
+        }
+        off_workers(|| self.engine.hold_whole_log(group))
+    }
+
+    /// `group`, whose log is `kept` since its start, runs: from now on its leader is to say more.
+    pub(super) fn await_word_of_packs(&self, group: GroupId, kept: Option<u64>) {
+        if let Some(after) = kept {
+            let now = self.backup_clock();
+            let _told = self.pieces.told().entry(group).or_insert((after, now));
+        }
+    }
+
     /// Lets go of the logs whose leader has said nothing for [`TOLD_FOR`]. While there is none, this
     /// node may be the next.
-    fn forget_silent_leaders(&self) {
+    pub(super) fn forget_silent_leaders(&self) {
         let now = self.backup_clock();
-        let own = self.config.node_id;
         self.pieces.told().retain(|group, (_, at)| {
             let g = self.app_group(*group);
-            let leader = g.as_ref().and_then(|g| g.status().leader);
-            if g.is_some() && leader.is_none_or(|l| l == own) {
+            if g.as_ref().is_some_and(|g| g.status().leader.is_none()) {
                 *at = now;
             }
             let keeps = g.is_some() && !is_old(*at, TOLD_FOR, now);

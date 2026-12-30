@@ -2893,6 +2893,81 @@ async fn followers_keep_the_log_after_what_the_leader_has_uploaded() {
     assert_eq!(keeps_after(&w, &leader), Some(last));
 }
 
+/// As in a rolling upgrade, which moves leads to nodes that have just started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_starts_again_keeps_its_log_for_its_first_pack() {
+    let mut w = World::new().await;
+    let leader = w.leader().await;
+    let follower = followers(&w, &leader).remove(0);
+    w.write(1).await;
+    pass_and_copies(&leader, START).await;
+    applied_everywhere(&w).await;
+    uploaded(&leader, &files(&leader));
+    let _compared = leader.compare_digests().await;
+    let packed = pieces(&leader, &w.app).last().unwrap().2;
+    for _ in 0..4 {
+        write_much(&w).await;
+    }
+    applied_everywhere(&w).await;
+    let g = follower.hosted(&w.app).unwrap();
+    g.snapshot_through(g.applied(), EVENTUALLY).await.unwrap();
+    until(EVENTUALLY, "its log is cut to the last pack", || {
+        g.purged() == Some(packed)
+    })
+    .await;
+    let i = usize::try_from(follower.config.node_id).unwrap() - 1;
+    let config = Config::clone(&follower.config);
+    drop((g, follower));
+    w.c.stop(i).await;
+    w.c.start_again_as(i, config).await;
+    let follower = Arc::clone(&w.c.nodes[i].as_ref().unwrap().node);
+    until(EVENTUALLY, "it hosts the app", || {
+        follower
+            .hosted(&w.app)
+            .is_some_and(|g| g.purged() >= Some(packed))
+    })
+    .await;
+    // Two looks at whether to cut.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    // It takes no lead before its leader sent it something.
+    w.write(2).await;
+    applied_everywhere(&w).await;
+    hand_lead(&w, &leader, &follower).await;
+    pass(&follower, START + 1).await.unwrap();
+    let first = pieces(&follower, &w.app)[0].1;
+    assert!(first <= packed + 1, "{first} after {packed}");
+}
+
+/// Nothing reads what a node keeps that writes no packs, also of an app it leads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_without_packs_keeps_its_log_for_ten_minutes_after_a_start() {
+    let mut w = World::new().await;
+    let follower = followers(&w, &w.leader().await).remove(0);
+    w.write(1).await;
+    applied_everywhere(&w).await;
+    let mut config = Config::clone(&follower.config);
+    config.backup_upload_state = None;
+    config.backup_upload_url = None;
+    let i = usize::try_from(config.node_id).unwrap() - 1;
+    drop(follower);
+    w.c.stop(i).await;
+    testing::backup_clock(&config.data_dir, START * 60);
+    w.c.start_again_as(i, config).await;
+    let node = Arc::clone(&w.c.nodes[i].as_ref().unwrap().node);
+    until(EVENTUALLY, "it hosts the app", || {
+        node.hosted(&w.app).is_some_and(|g| g.applied() > 0)
+    })
+    .await;
+    // It takes no lead before its leader sent it something.
+    w.write(2).await;
+    applied_everywhere(&w).await;
+    hand_lead(&w, &*w.leader().await, &node).await;
+    pass(&node, START + 1).await.unwrap();
+    assert!(keeps_after(&w, &node).is_some());
+    pass(&node, START + 11).await.unwrap();
+    assert_eq!(keeps_after(&w, &node), None);
+}
+
 /// The next leader said nothing yet when the lead comes back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_leader_that_lost_the_lead_keeps_its_log_until_another_has_packs() {
@@ -3035,7 +3110,7 @@ async fn a_follower_over_its_limit_lets_the_log_go_and_serves_on() {
     let w = World::new().await;
     let leader = w.leader().await;
     let follower = followers(&w, &leader).remove(0);
-    follower.engine.keep_all_for_backup_at_most(4 << 20);
+    follower.engine.keep_all_for_backup_at_most(2 << 20);
     w.write(1).await;
     pass_and_copies(&leader, START).await;
     applied_everywhere(&w).await;
