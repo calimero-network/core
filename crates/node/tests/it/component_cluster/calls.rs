@@ -691,36 +691,19 @@ async fn timeouts_are_not_logged() {
         .await
         .map(|a| a.app_id)
         .unwrap();
-    let leader = c.app_leader(&app).unwrap();
-    let applied = || {
-        c.nodes[leader]
-            .as_ref()
-            .unwrap()
-            .node
-            .hosted(&app)
-            .unwrap()
-            .applied()
+    let set = |key: &'static str| {
+        let args = Some(json!({ "key": "a", "value": "1" }));
+        let apps = alice.apps();
+        let app = &app;
+        async move { apps.call(app, "set", args, Some(key), None, None).await }
     };
-    let before = applied();
+    let before = set("k-0").await.unwrap().index;
     let e = call_once(&alice, &app, "spin", "k-1").await.unwrap_err();
     assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
     assert!(e.details().unwrap()["retryAfter"].is_u64(), "{e}");
-    assert_eq!(applied(), before + 1, "only its usage is logged");
-    let before = applied();
     // The key was not spent: the same key on a fast method runs it.
-    let r = alice
-        .apps()
-        .call(
-            &app,
-            "set",
-            Some(json!({ "key": "a", "value": "1" })),
-            Some("k-1"),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(r.index, before + 1);
+    let r = set("k-1").await.unwrap();
+    assert_eq!(r.index, before + 2, "only its usage is logged between them");
     let v = alice
         .apps()
         .view(

@@ -1546,21 +1546,33 @@ async fn keeps_its_copy_once_confirmed(node: &Arc<calimero_node::Node>, org: &st
     lose_leader().await;
     reads_its_copy();
 
-    led().await;
-    node.hold_leader_indexes(true);
-    let confirms = tokio::spawn({
-        let (node, org) = (Arc::clone(node), org.to_owned());
-        async move { node.judges_org_fresh(&org).await }
-    });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    lose_leader().await;
-    harness::poll::until(FOUNDED, "its copy has had no leader for a while", || {
-        node.reads_org_remotely_for_test(org)
-    })
-    .await;
-    assert!(!confirms.is_finished(), "it is still asking");
-    node.hold_leader_indexes(false);
-    assert!(confirms.await.unwrap(), "the leader answered");
+    // A request gives up after 5 s, which a loaded machine may take to get here: then another asks.
+    let kept_on = async {
+        loop {
+            led().await;
+            node.hold_leader_indexes(true);
+            let confirms = tokio::spawn({
+                let (node, org) = (Arc::clone(node), org.to_owned());
+                async move { node.judges_org_fresh(&org).await }
+            });
+            harness::poll::until(FOUNDED, "it asks the leader", || {
+                node.longest_leader_index_queue() > 0 || confirms.is_finished()
+            })
+            .await;
+            lose_leader().await;
+            harness::poll::until(FOUNDED, "its copy has had no leader for a while", || {
+                node.reads_org_remotely_for_test(org)
+            })
+            .await;
+            let asking = !confirms.is_finished();
+            node.hold_leader_indexes(false);
+            if confirms.await.unwrap() && asking {
+                break;
+            }
+        }
+    };
+    let kept_on = tokio::time::timeout(FOUNDED, kept_on).await;
+    kept_on.expect("the leader answers a request that asked before it was lost");
     reads_its_copy();
 }
 

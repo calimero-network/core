@@ -1645,24 +1645,24 @@ async fn a_copy_of_a_busy_app_is_proven_at_its_own_entry() {
     let w = World::new().await;
     let node = w.leader().await;
     w.write(0).await;
-    pass(&node, START).await.unwrap();
-    let done = CancellationToken::new();
+    // On its own clock: with a test's, an app counts as quiet after 100 ms without an entry.
+    answered(&node, calimero_node::types::now_ms() / 1000);
+    node.backup().await.unwrap();
+    let g = node.hosted(&w.app).unwrap();
+    let at_digest = || {
+        let at = g.read_local(|_, applied| applied);
+        at.is_multiple_of(calimero_log::digest::DIGEST_EVERY)
+    };
+    while at_digest() {
+        w.write(0).await;
+    }
+    // The copy looks first, then the app is written to until it stands at such an entry.
     let writes = async {
-        let mut value = 1;
-        while !done.is_cancelled() {
-            w.write(value).await;
-            value += 1;
+        while !at_digest() {
+            w.write(1).await;
         }
     };
-    let g = node.hosted(&w.app).unwrap();
-    let before = g.applied();
-    let copy = async {
-        until(EVENTUALLY, "it is written to", || g.applied() > before).await;
-        let failed = node.write_due_copies().await;
-        done.cancel();
-        failed
-    };
-    let ((), failed) = tokio::join!(writes, copy);
+    let (failed, ()) = tokio::join!(biased; node.write_due_copies(), writes);
     assert!(failed.is_empty(), "{failed:?}");
     let made = copies(&node, &w.app).remove(0);
     assert_eq!(made.last.index % calimero_log::digest::DIGEST_EVERY, 0);
