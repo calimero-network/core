@@ -339,7 +339,18 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     s.formed_groups.insert(902);
     s.founding.insert(901, vec![2, 4]);
     s.group_voters.insert(902, vec![1, 2, 4]);
+    let session = |hash: &str| -> (String, crate::types::RefreshRecord) {
+        let record = json!({ "account": "alice", "session": "s1", "expiresAt": u64::MAX });
+        (hash.into(), serde_json::from_value(record).unwrap())
+    };
+    let ((live, record), (exchanged, old)) = (session("live"), session("exchanged"));
+    s.sessions.insert(live, record);
+    s.note_rotated(exchanged, old);
+    let _new = s.sessions.revoked_sessions.insert("s2".into());
     super::refound(&mut s, &[node(1), node(5)], 3, "second".into(), AGAIN);
+    let sessions = &s.sessions;
+    assert!(sessions.refresh.is_empty() && sessions.rotated_refresh.is_empty());
+    assert!(sessions.revoked_sessions.is_empty());
     assert_eq!(s.founding_id.as_deref(), Some("second"));
     assert_eq!(*s.founded_again, Some(AGAIN));
     assert!(
@@ -514,7 +525,7 @@ fn every_table_says_where_a_founding_takes_it_from() {
                 app_file_bytes: _,
                 payer_file_bytes: _,
             },
-        // From the session groups' backups.
+        // A founding begins without them.
         sessions:
             crate::system::sessions::Sessions {
                 refresh: _,

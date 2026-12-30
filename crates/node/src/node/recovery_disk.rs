@@ -115,6 +115,12 @@ pub struct RecoveryPass {
 }
 
 impl Node {
+    /// Test hook: what this node signs its recovery files with.
+    #[cfg(feature = "testing")]
+    pub async fn recovery_signer(&self) -> EyreResult<(ed25519_dalek::SigningKey, Value)> {
+        Ok((self.receipt_key.clone(), self.recovery_attestation().await?))
+    }
+
     /// The attestation of this node's receipt key that its recovery files
     /// carry (`purpose=receipts` over [`disk::attestation_nonce`]).
     async fn recovery_attestation(&self) -> EyreResult<Value> {
@@ -378,7 +384,10 @@ impl Node {
                 if self.sys(|s| s.governance().app_upgrades) != crate::system::Authority::Operator {
                     continue;
                 }
-                (Kind::System, serde_json::to_vec(&self.sys_with_sessions())?)
+                (
+                    Kind::System,
+                    serde_json::to_vec(&self.sys_without_sessions())?,
+                )
             } else {
                 let slice = self.sys(|s| s.holder_slice(&key.holder));
                 if slice.apps.is_empty() && slice.org.is_none() {

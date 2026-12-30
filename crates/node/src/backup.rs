@@ -22,7 +22,9 @@ use std::time::SystemTime;
 use calimero_log::store::Sealer;
 use calimero_log::SteadyFile;
 use ring::hmac;
-use tracing::warn;
+use tracing::{info, warn};
+
+use crate::system::shard::{session_group, SESSION_SHARDS};
 
 pub mod build;
 pub mod chain;
@@ -124,10 +126,64 @@ pub fn tenant_subject(org: &str) -> String {
     format!("tenant-{org}")
 }
 
-/// The subject of session group `k`'s backup, beside the system backup.
+/// The subject under which releases before 1.0.0-rc.50 backed session group `k` up.
 #[must_use]
 pub fn session_subject(k: u32) -> String {
     format!("session-{k}")
+}
+
+/// Deletes the backups of the session groups an earlier release left in `dir`, this cluster's. What
+/// does not go is tried again at the next call; no session backup is read, so none does harm.
+pub(crate) fn drop_session_backups(dir: &Path, cluster_key: &[u8; 32]) {
+    let mut gone = 0;
+    for k in 0..SESSION_SHARDS {
+        let subject = session_subject(k);
+        if let Err(e) = drop_backups_of(dir, &subject, session_group(k), cluster_key, &mut gone) {
+            let error_kind = e.kind().to_string();
+            warn!(subject, %error_kind, "an old backup of a session group does not go; it is tried again");
+        }
+    }
+    if gone > 0 {
+        info!(backups = gone, "deleted old backups of session groups");
+    }
+}
+
+/// Deletes the backups of `subject` in `dir` that are of `group` and whose manifest `cluster_key`
+/// opens, counting them in `gone`, then its directory once that is empty. Nothing goes unless the
+/// whole directory lists.
+fn drop_backups_of(
+    dir: &Path,
+    subject: &str,
+    group: u64,
+    cluster_key: &[u8; 32],
+    gone: &mut usize,
+) -> std::io::Result<()> {
+    let at = dir.join(subject);
+    match at.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        // A link may lead out of the backup directory.
+        Ok(found) if !found.is_dir() => return Ok(()),
+        Ok(_) => {}
+    }
+    for sealed in names(&at)? {
+        let Some(name) = sealed.strip_suffix(MANIFEST_SUFFIX) else {
+            continue;
+        };
+        let of_group = parse_name(name).is_some_and(|(_, of, _)| of == group);
+        if !of_group || !matches!(read_manifest(&at, cluster_key, subject, name), Ok(Some(_))) {
+            continue;
+        }
+        // The manifest last: it says whose the file is if this stops here.
+        uploads::remove(&at.join(name))?;
+        uploads::remove(&aside(&at, name))?;
+        uploads::remove(&at.join(&sealed))?;
+        *gone += 1;
+    }
+    match std::fs::remove_dir(&at) {
+        Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        done => done,
+    }
 }
 
 /// Where the cluster key K_c is kept in a backup directory: one file per

@@ -1362,8 +1362,8 @@ async fn credential_once(node: &Node, headers: &HeaderMap) -> Result<Option<Prin
         return Err(auth::behind());
     }
     let issuer_release = session_issuer_serves(node, &claims, issuer)?;
-    // Root's too: a cluster founded again from its backups holds the sessions
-    // revoked before it on root (`system::fold_sessions`).
+    // Root's too: a cluster an earlier release founded again holds the sessions revoked before
+    // that on root (`Sessions`).
     let revoked = |s: &SystemState| s.sessions.is_revoked(&claims.session);
     if node.session_sys(&claims.session, revoked) || node.sys(revoked) {
         return Err(ApiError::unauthenticated("session revoked"));

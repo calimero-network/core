@@ -346,6 +346,48 @@ class BackupFiles(BackupStatus):
 
 
 @case
+class SessionBackups(DeepCase):
+    name = "ops-session-backups"
+    area = "Ops"
+    since = "1.0.0-rc.42"
+    until = "1.0.0-rc.50"
+    seeds = "a backup of every group on each node, the session groups' (`session-0` to `session-3`) among them"
+    verifies = ("a node of the new release backs no session group up, and deletes such backups from its directory "
+                "in its next backup while the others stay")
+
+    def _held(self, w, node):
+        return sorted(w.fleet.backup_dir(node).glob("session-*"))
+
+    def populate(self, w):
+        for node in w.members():
+            _backup_answer(w, node, every=True)
+        held = [d for node in w.members() for d in self._held(w, node)]
+        check(held, "no node of the old release backed a session group up")
+        # Kept aside for `exercise`: the nodes delete theirs.
+        aside = w.fleet.workdir / "old-session-backups"
+        for old in held:
+            shutil.copytree(old, aside / old.name, dirs_exist_ok=True)
+        return {"aside": str(aside)}
+
+    def check(self, w, s):
+        for node in w.members():
+            if rolled_from(w, node):
+                continue
+            backed = _backup_answer(w, node, every=True).get("backedUp", [])
+            check(not [b for b in backed if b.startswith("session-")], f"node {node} backed up {backed}")
+            check(not self._held(w, node), f"node {node} holds {self._held(w, node)}")
+
+    def exercise(self, w, s):
+        node = w.members()[0]
+        at = w.fleet.backup_dir(node)
+        shutil.copytree(s["aside"], at, dirs_exist_ok=True)
+        check(self._held(w, node), "the old backups are not beside the node's own")
+        others = {d.name for d in at.iterdir()} - {d.name for d in self._held(w, node)}
+        self.check(w, s)
+        check(others <= {d.name for d in at.iterdir()}, f"node {node} deleted more than the session groups' backups")
+
+
+@case
 class UploadedBackups(DeepCase):
     name = "ops-uploaded-backups"
     # `ops-backup-pieces` writes the one state file of the uploader too.

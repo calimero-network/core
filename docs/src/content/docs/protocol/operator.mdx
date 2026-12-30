@@ -297,7 +297,7 @@ A used proof of a signed decision is kept for good, so this file grows by about 
 A backup lists the groups it takes, then backs each up in turn, and answers
 what it did with each (`backup::BackupReport`): `backedUp`, the groups whose
 backup the directory now holds; `skipped`, the groups the node stopped holding
-or leading while the backup ran, the organization and session groups it holds
+or leading while the backup ran, the organization groups it holds
 nothing of yet and does not lead, and the organizations' groups it left to their leader,
 which answered while this node's copy was behind; `behind`, the control-plane groups
 no leader confirmed as current, and an app whose first copy is still on its way to the
@@ -463,12 +463,30 @@ founding, it takes of each group's newest the one written last, on a tie the hig
 group's. A backup of the group a restore is filling
 is not a source, named or not.
 
+### Sessions are in no backup
+
+The session groups are not backed up, and a recovery file holds the system state without its sessions (`Node::sys_without_sessions`).
+Founding a cluster again starts with no session (`system::refound`): every session and refresh token of before answers `401`, and everyone signs in again with a passkey they have.
+What a person approved for one session, such as opening other apps without the passkey, is asked again.
+Passkeys, API keys, recovery codes, roles and settings are in the system group's backup and come back with it.
+
+Three things are left of sessions outside the running cluster, and a founding uses none of them:
+
+- A cluster that a release before 1.0.0-rc.50 founded again got its sessions back in the system group, which keeps them until they expire or later, so the system group's backup of such a cluster still holds them.
+  A sign-in since then is not among them.
+- Those releases wrote the session groups' backups (`session-0/` to `session-3/`).
+  A node deletes them from its own `--backup-dir` in its next backup, once it knows that the directory is its cluster's.
+  It deletes only backups whose manifest opens with this cluster's key, and leaves any other file there.
+  Copies already uploaded to a bucket stay until the bucket's own rule deletes them, on Calimero Cloud after 45 days.
+- Those releases wrote the sessions into the operator's recovery file.
+  Such a file goes once three newer ones are written.
+
 ### Pieces
 
 Where a separate program copies the backup directory to a bucket, the node that backs an app up
 writes the entries of the app's log instead of its state: once a minute those since its last pack, of
 all its apps in one file, and about once a week a full copy of each app. A build replays them to the end of
-a minute (`backup::build`). The system, session and organization groups keep the backups above, and
+a minute (`backup::build`). The system and organization groups keep the backups above, and
 so does `POST /ops/backup?all=true` for every group.
 
 **When.** The node learns of the program from `--backup-upload-state` and `--backup-upload-url`. It

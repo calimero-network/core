@@ -18,10 +18,13 @@ async fn status(ops: &Client) -> Value {
     ops.ops().status(None, None).await.map(wire).unwrap()
 }
 
-/// The newest backup of each control-plane group, by group id.
+/// The newest backup of each control-plane group that is backed up, by group id: of all but the
+/// session groups.
 async fn control_groups(ops: &Client) -> Vec<Value> {
     let page = ops.ops().groups(None, None).await.map(wire).unwrap();
-    page["items"].as_array().unwrap().clone()
+    let mut groups = page["items"].as_array().unwrap().clone();
+    groups.retain(|g| g["family"] != "session" || !g["backup"].is_null());
+    groups
 }
 
 /// The backup file at the highest log index in `subject`.
@@ -247,20 +250,32 @@ async fn a_survivor_s_backup_that_does_not_open_is_written_again() {
     let subject = node.config.backup_dir.clone().unwrap().join("system");
     let ops = c.client(2);
     ops.use_api_key("ops-secret").await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let tenant = backup::tenant_subject(&home_org(&alice).await);
+    harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "it backs up the organization",
+        || async {
+            let report = node.backup_everything().await.unwrap();
+            (report.backed_up.contains(&tenant))
+                .then_some(())
+                .ok_or(report)
+        },
+    )
+    .await;
     back_up_until_idle(&node).await;
     c.crash(0).await;
     c.crash(1).await;
     back_up_until_idle(&node).await;
 
-    let session = backup::session_subject(0);
-    for subject in [subject.clone(), subject.with_file_name(&session)] {
+    for subject in [subject.clone(), subject.with_file_name(&tenant)] {
         let file = newest_file(&subject);
         damage(&file);
         let _above = without_manifest_above(&file);
     }
     let failed = ops.ops().backup(Some(true)).await.unwrap_err().to_string();
     assert!(
-        failed.contains(&format!("system, {session}")),
+        failed.contains(&format!("system, {tenant}")),
         "{failed}, though neither group moved"
     );
     assert_eq!(system_backup(&ops).await["reason"], "behind");
@@ -507,12 +522,12 @@ async fn a_backup_of_a_group_no_leader_confirms_is_not_good() {
     for _ in 0..50 {
         let _report = node.backup_everything().await.unwrap();
         groups = control_groups(&ops).await;
-        if groups.len() > 5 && groups.iter().all(|g| g["backup"]["good"] == true) {
+        if groups.len() > 1 && groups.iter().all(|g| g["backup"]["good"] == true) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert!(groups.len() > 5, "{groups:?}");
+    assert!(groups.len() > 1, "{groups:?}");
     for g in &groups {
         assert_eq!(g["backup"]["good"], true, "{g}");
     }
@@ -556,7 +571,7 @@ async fn a_survivor_waits_once_for_every_silent_leader() {
     let started = Instant::now();
     let report = node.backup_everything().await.unwrap();
     let took = started.elapsed();
-    assert!(report.behind.len() > 7, "{report:?}");
+    assert!(report.behind.len() > 3, "{report:?}");
     assert!(took >= wait, "it waited for a leader: {took:?}");
     assert!(took < wait * 3, "one after another: {took:?}");
 }

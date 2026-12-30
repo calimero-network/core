@@ -858,6 +858,7 @@ impl Sessions {
 
     /// Fold a session group's sessions into these, root's ([`fold_sessions`]): a session the
     /// group holds replaces root's copy, and one it revoked stays revoked.
+    #[cfg(any(test, feature = "testing"))]
     pub(super) fn fold(&mut self, group: &Self) {
         let held: BTreeSet<String> = group
             .refresh

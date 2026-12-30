@@ -146,6 +146,8 @@ impl Node {
         let _one = self.backing_up.lock().await;
         let release = self.own_release();
         self.check_backup_dir(&dir, &release).await?;
+        // Only now: until then the directory may be another cluster's.
+        off_workers(|| crate::backup::drop_session_backups(&dir, &self.cluster_key));
         let (kept, written_at) = off_workers(|| {
             let kept = crate::backup::keep_cluster_key(
                 &dir,
@@ -178,7 +180,6 @@ impl Node {
         let fresh = futures_util::future::join_all(listed.iter().map(|item| async move {
             match item {
                 Listed::Root => Some(self.sys_fresh().await),
-                Listed::Session(k, _) => Some(self.session_group_fresh(*k).await),
                 Listed::Tenant(org, _) => self.tenant_fresh_with(org, Duration::ZERO).await,
                 Listed::App(..) => Some(true),
             }
@@ -251,14 +252,6 @@ impl Node {
                         }
                     }
                     done
-                }
-                // Each session group from this node's replica brought up to its
-                // group's leader (whoever leads it: the session groups' leadership
-                // moves as it spreads over the voters, and a group backed up only by
-                // its leader could be backed up by no one). A cluster founded again
-                // folds their sessions into root's state (`Node::refound`).
-                Listed::Session(_, g) => {
-                    self.back_up_group(&dir, &subject, g, ours, || Ok(())).await
                 }
                 Listed::Tenant(_, g) => {
                     let found = last.as_ref().and_then(|l| l.group(&subject));
@@ -352,7 +345,7 @@ impl Node {
                             index: Some(index),
                             applied: match item {
                                 Listed::Root => applied_here(&self.system),
-                                Listed::Session(_, g) | Listed::Tenant(_, g) => applied_here(g),
+                                Listed::Tenant(_, g) => applied_here(g),
                                 Listed::App(_, g) => applied_here(g),
                             },
                         });
@@ -449,14 +442,14 @@ impl Node {
     fn is_stopped(&self, item: &Listed) -> bool {
         match item {
             Listed::Root => self.system.stopped(),
-            Listed::Session(_, g) | Listed::Tenant(_, g) => g.stopped(),
+            Listed::Tenant(_, g) => g.stopped(),
             Listed::App(_, g) => g.stopped(),
         }
         .is_some()
     }
 
     /// The groups a backup takes, in the order it takes them: with `everything`
-    /// every one, else those [`Self::backs_up`] says: the system group, each session group, each
+    /// every one, else those [`Self::backs_up`] says: the system group, each
     /// tenant group (its metadata, pending invites and used proofs are in no other backup: root
     /// mirrors its other records), then the app groups, each only while it is the group its
     /// app is in here ([`Self::serves_app`]). A group a restore or an undo moved its
@@ -464,11 +457,6 @@ impl Node {
     /// group: its snapshot is not the app's state, and is not backed up under the app.
     pub(super) fn backup_groups(&self, everything: bool) -> Vec<Listed> {
         let mut listed = vec![Listed::Root];
-        listed.extend(
-            self.hosted_sessions_by_shard()
-                .into_iter()
-                .map(|(k, g)| Listed::Session(k, g)),
-        );
         // Judged below with the lock released: `backs_up` takes it again.
         let tenants = self
             .tenants
@@ -496,7 +484,7 @@ impl Node {
     }
 
     /// Whether this node backs `item` up while its cluster has its leaders: an app group's and a
-    /// tenant group's own leader, the system group's for that group and the session groups. The
+    /// tenant group's own leader, the system group's for that group. The
     /// system group's leader also stands in for a tenant group it is meant to hold, unless
     /// another leader answers ([`Self::led_elsewhere`]); below
     /// [`Self::tenant_leaders_back_up`] it alone backs up tenant groups, every one it holds. A node
@@ -507,7 +495,7 @@ impl Node {
         }
         let leads_system = self.system_status().is_leader;
         match item {
-            Listed::Root | Listed::Session(..) => leads_system,
+            Listed::Root => leads_system,
             Listed::Tenant(..) if !self.tenant_leaders_back_up() => leads_system,
             Listed::Tenant(org, g) => {
                 g.status().is_leader || (leads_system && self.meant_to_hold(org))
@@ -528,13 +516,11 @@ impl Node {
             && self.tenant_leaders_back_up()
     }
 
-    /// Whether `item` is a tenant or session group this node has applied nothing of and does not
+    /// Whether `item` is a tenant group this node has applied nothing of and does not
     /// lead: its empty state, written last, would leave unclear which backup is the newest.
     fn holds_nothing_of(&self, item: &Listed) -> bool {
         match item {
-            Listed::Session(_, g) | Listed::Tenant(_, g) => {
-                g.applied() == 0 && !g.status().is_leader
-            }
+            Listed::Tenant(_, g) => g.applied() == 0 && !g.status().is_leader,
             Listed::Root | Listed::App(..) => false,
         }
     }
@@ -613,12 +599,6 @@ impl Node {
     fn still_holds(&self, item: &Listed) -> bool {
         match item {
             Listed::Root => true,
-            Listed::Session(k, g) => self
-                .sessions
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(k)
-                .is_some_and(|h| Arc::ptr_eq(h, g)),
             Listed::Tenant(org, g) => self
                 .tenants
                 .read()
@@ -696,6 +676,19 @@ impl Node {
                 .note(at, (g.id(), g.status().term), index, files);
             Ok(Some((index, wrote)))
         })
+    }
+
+    /// Test hook: backs the session groups up, as releases before 1.0.0-rc.50 did.
+    #[cfg(feature = "testing")]
+    pub async fn back_up_sessions(&self) -> eyre::Result<()> {
+        let dir = self.config.backup_dir.as_deref();
+        let dir = dir.ok_or_else(|| eyre::eyre!("no backup directory"))?;
+        for (k, g) in self.hosted_sessions_by_shard() {
+            let subject = crate::backup::session_subject(k);
+            let wrote = self.back_up_group(dir, &subject, &g, || true, || Ok(()));
+            let _wrote = wrote.await?;
+        }
+        Ok(())
     }
 
     /// Keeps the sealed file of `g`'s state as of `last` in `dir` as a compressed full copy.
@@ -833,8 +826,6 @@ impl Node {
 pub(super) enum Listed {
     /// The system group (root), which a node never stops holding.
     Root,
-    /// The session group of shard `k`.
-    Session(u32, Arc<Group<SystemMachine>>),
     /// An organization's tenant group.
     Tenant(crate::types::OrgId, Arc<Group<SystemMachine>>),
     /// An app's group, under the app's id.
@@ -846,7 +837,6 @@ impl Listed {
     fn subject(&self) -> String {
         match self {
             Self::Root => crate::backup::SYSTEM.to_owned(),
-            Self::Session(k, _) => crate::backup::session_subject(*k),
             Self::Tenant(org, _) => crate::backup::tenant_subject(org),
             Self::App(app, _) => app.clone(),
         }
@@ -856,7 +846,7 @@ impl Listed {
     fn group(&self) -> Option<GroupId> {
         match self {
             Self::Root => None,
-            Self::Session(_, g) | Self::Tenant(_, g) => Some(g.id()),
+            Self::Tenant(_, g) => Some(g.id()),
             Self::App(_, g) => Some(g.id()),
         }
     }

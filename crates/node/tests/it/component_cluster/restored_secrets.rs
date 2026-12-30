@@ -464,11 +464,9 @@ async fn a_founded_clusters_app_takes_its_backups_secrets() {
         }
     })
     .await;
-    let session = w.alice.session().await.unwrap();
     let old = std::mem::replace(&mut w.c, c);
     w.alice = w.c.client(0);
-    w.alice.use_session(session).await;
-    let _fresh = w.alice.refresh().await.unwrap();
+    let _s = w.alice.sign_in(&mut w.pk).await.unwrap();
     w.at = 0;
     w.silence(true);
     let _restored = w.restore(json!({})).await.unwrap();
