@@ -732,9 +732,20 @@ pub fn segment_wait(data_dir: &std::path::Path, wait: Duration) {
 /// Nodes that keep no segment they fetch.
 pub(crate) static SEGMENTS_NOT_KEPT: PerNode<bool> = PerNode::new();
 
+/// Held to read while a node stores a segment it was given.
+static KEEPING_SEGMENT: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+pub(crate) fn keeping_segment() -> std::sync::RwLockReadGuard<'static, ()> {
+    KEEPING_SEGMENT
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Make the node whose data directory is `data_dir` fail to store a segment, as on a full disk.
+/// A store under way has ended once this returns.
 pub fn keep_no_segments(data_dir: &std::path::Path, on: bool) {
     SEGMENTS_NOT_KEPT.set(data_dir, on);
+    drop(KEEPING_SEGMENT.write());
 }
 
 /// How long what a check of a restore point's files found is known, by node.
@@ -863,6 +874,15 @@ pub(crate) static AUTO_UPDATE_TURN: PerNode<Duration> = PerNode::new();
 /// Make a pass on the node whose data directory is `data_dir` wait `turn` for each update.
 pub fn auto_update_turn(data_dir: &std::path::Path, turn: Duration) {
     AUTO_UPDATE_TURN.set(data_dir, turn);
+}
+
+/// How long an undo or a restore waits for the present secrets of its app, by node.
+pub(crate) static SECRETS_WAIT: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` wait `wait` for the present secrets of an app
+/// instead of `ASK_WAIT` in `node/present_secrets.rs`.
+pub fn secrets_wait(data_dir: &std::path::Path, wait: Duration) {
+    SECRETS_WAIT.set(data_dir, wait);
 }
 
 /// How long an upgrade waits for the record of the one that switched its app, by node.

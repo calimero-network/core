@@ -586,6 +586,18 @@ jobs:
           fi
           cargo nextest run --workspace ${PARTITION:+--partition "$PARTITION"} ${FILTER:+-E "$FILTER" --no-tests=pass} --no-fail-fast
 
+      # A test over 20 s is one slow runner away from the 30 s kill: named here, it is made
+      # faster before it fails somebody's merge.
+      - name: Tests over 20 s
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I - target/nextest/ci/junit.xml >>"${GITHUB_STEP_SUMMARY:-/dev/stdout}" <<'EOF'
+          import os, sys, xml.etree.ElementTree as ET
+          cases = ET.parse(sys.argv[1]).iter("testcase") if os.path.exists(sys.argv[1]) else []
+          slow = sorted(((float(c.get("time")), c.get("name")) for c in cases), reverse=True)
+          print(*(f"- {t:.1f} s `{name}`" for t, name in slow if t > 20), sep="\n")
+          EOF
+
       # The node's cluster tests again, sparse (CALIMERO_TEST_SPARSE, tests/harness/cluster.rs):
       # each cluster has three more nodes, which alone hold every organization and app, and
       # the test's clients talk only to the others. Three nodes hold everything, so a route that

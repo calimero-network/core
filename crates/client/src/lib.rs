@@ -95,6 +95,22 @@ fn why(code: &str, details: &Value) -> String {
     }
 }
 
+/// What only a test may ask of this client.
+#[cfg(feature = "testing")]
+pub mod testing {
+    use std::future::IntoFuture;
+
+    tokio::task_local! {
+        pub(crate) static ONCE: ();
+    }
+
+    /// Sends `request` once: a test of a refusal sees the node's first answer, where the client
+    /// would send a retry-safe route again for about 9 s.
+    pub async fn once<R: IntoFuture>(request: R) -> R::Output {
+        ONCE.scope((), request.into_future()).await
+    }
+}
+
 /// How often a retry-safe route (`client.apps().call(..)`) is sent again
 /// while the node is unavailable, and how long it waits first: 200 ms,
 /// doubling, at most 2 s (about 9 s in all, past a leader election).
@@ -130,6 +146,10 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
 {
+    #[cfg(feature = "testing")]
+    if testing::ONCE.try_with(|()| ()).is_ok() {
+        return attempt().await;
+    }
     let (mut wait, mut capped) = (CALL_RETRY_FIRST, 0);
     for _ in 0..CALL_RETRIES {
         match attempt().await {

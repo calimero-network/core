@@ -870,7 +870,8 @@ async fn a_delivery_commits_only_where_its_bytes_are() {
     let raw = <[u8; 32]>::try_from(hex::decode(&w.id).unwrap()).unwrap();
     let mark = w.record(0, &w.sender, &w.id).unwrap().mark(&raw).unwrap();
     let hash = &mark.segments[0];
-    let bytes = w.node(0).engine.get_segment(hash).unwrap().unwrap();
+    let held = (0..3).find_map(|i| w.node(i).engine.get_segment(hash).unwrap());
+    let bytes = held.expect("a node that holds the segment");
     let drop_everywhere = || w.c.forget_segments(std::slice::from_ref(hash));
     let deliver = || w.try_deliver(&w.id, vec![w.sender.clone()], 1);
     drop_everywhere();
@@ -882,6 +883,7 @@ async fn a_delivery_commits_only_where_its_bytes_are() {
     );
     assert!((0..3).all(|i| !w.holds(i, &w.peer, &w.id)));
 
+    w.c.keep_segments();
     let other = w.node((leader + 1) % 3);
     other.engine.put_segment(hash, &bytes).unwrap();
     let _ok = deliver().await.unwrap();

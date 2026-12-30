@@ -7922,6 +7922,8 @@ impl Node {
         B: AsRef<[u8]> + Send + 'static,
     {
         #[cfg(feature = "testing")]
+        let _keeping = crate::testing::keeping_segment();
+        #[cfg(feature = "testing")]
         if crate::testing::SEGMENTS_NOT_KEPT.get(&self.config.data_dir) == Some(true) {
             return Err(ApiError::internal("no space left"));
         }

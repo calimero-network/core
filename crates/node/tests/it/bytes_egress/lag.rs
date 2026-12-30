@@ -1,5 +1,7 @@
 //! Nodes behind on system or organization state do not decide egress for a run or a stream.
 
+use calimero_client::testing::once;
+
 use super::*;
 use crate::harness;
 
@@ -40,7 +42,7 @@ async fn a_node_behind_on_system_state_starts_no_stream_after_a_move() {
         .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
         .await
         .unwrap();
-    let got = stream(&w, &w.carol[behind]).await;
+    let got = once(stream(&w, &w.carol[behind])).await;
     calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
     let e = got.expect_err("a stream on a node behind the move");
     assert_eq!(e.code(), Some("UNAVAILABLE"), "refused at the gate: {e}");

@@ -243,12 +243,15 @@ impl Node {
         app: &AppRecord,
         left: bool,
     ) -> Result<Option<GroupSecrets>, ApiError> {
+        let wait = ASK_WAIT;
+        #[cfg(feature = "testing")]
+        let wait = (crate::testing::SECRETS_WAIT.get(&self.config.data_dir)).unwrap_or(wait);
         tokio::select! {
             biased;
             () = self.stopping.cancelled() => {
                 Err(ApiError::unavailable("the node is shutting down"))
             }
-            asked = tokio::time::timeout(ASK_WAIT, self.ask_secrets(app, left)) => {
+            asked = tokio::time::timeout(wait, self.ask_secrets(app, left)) => {
                 Ok(asked.ok().flatten())
             }
         }

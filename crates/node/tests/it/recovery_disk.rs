@@ -244,6 +244,7 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     for prefix in [app.clone(), format!("seg-{kv}.")] {
         assert!(move_files(&disk_at, other_disk.path(), &prefix) > 0);
     }
+    drop((survivor, g)); // a node's stop waits for whoever still holds its store
     for i in 0..3 {
         old.stop(i).await;
     }
@@ -735,6 +736,7 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
         &survivor.config.recovery_dir.clone().unwrap(),
         disk_copy.path(),
     );
+    drop(survivor); // a node's stop waits for whoever still holds its store
     for i in 0..3 {
         old.stop(i).await;
     }
@@ -863,6 +865,7 @@ async fn an_import_goes_on_past_an_app_that_fails_and_a_caller_that_left() {
     .await;
     assert!(survivor.write_recovery().await.unwrap().written >= 1);
     copy_dir(&recovery_dir, disk_copy.path());
+    drop(survivor); // a node's stop waits for whoever still holds its store
     for i in 0..3 {
         old.stop(i).await;
     }

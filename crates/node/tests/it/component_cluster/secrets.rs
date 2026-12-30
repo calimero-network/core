@@ -1871,6 +1871,9 @@ async fn an_operator_secrets_total_stops_every_grantee_once_they_reach_it_togeth
     }
     // The instances may run on different nodes: once every node logged what it sent, each
     // reads the same total.
+    for r in c.nodes.iter().flatten() {
+        r.node.flush_secret_use().await;
+    }
     let usage = crate::harness::poll::eventually(
         crate::harness::poll::EVENTUALLY,
         "the nodes logged the total",

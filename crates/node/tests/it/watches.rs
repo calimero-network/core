@@ -746,15 +746,20 @@ async fn over_the_run_budget_frames_come_later_and_none_is_lost() {
     for k in ["a", "b", "c", "d"] {
         let _i = set(&alice, &app, k, &format!("{k}1")).await;
     }
-    let got = frames_for(&mut stream, 12000).await;
-    for (sub, k) in &subs {
-        let last = got
-            .iter()
-            .rev()
-            .find(|(_, _, d)| d["sub"] == json!(sub))
-            .unwrap_or_else(|| panic!("no frame for {k}: {got:?}"));
-        assert_eq!(last.2["answer"], json!(format!("{k}1")));
-    }
+    let mut last = std::collections::BTreeMap::new();
+    let all = async {
+        while !(subs.iter()).all(|(sub, k)| last.get(sub) == Some(&json!(format!("{k}1")))) {
+            let (_, _, d) = stream.frames.next().await.expect("the stream goes on");
+            if let Some(sub) = d["sub"].as_str() {
+                let _before = last.insert(sub.to_owned(), d["answer"].clone());
+            }
+        }
+    };
+    let all = tokio::time::timeout(Duration::from_secs(12), all).await;
+    assert!(
+        all.is_ok(),
+        "a last answer never came: {last:?} of {subs:?}"
+    );
     assert!(
         runs(&c, |s| s
             .deferred

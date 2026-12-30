@@ -666,9 +666,8 @@ async fn a_switched_off_app_never_answers_too_many_reads() {
         identical(got, &missing, "declared, marked, switch off");
     }
     set(&mut w, true).await;
-    for _ in 0..APP_RATE - 20 {
-        assert_eq!(get(&w, 0, "publicEcho", &echo).await.status, 200);
-    }
+    let on = burst(&w, 0, APP_RATE - 20).await;
+    assert!(on.iter().all(|got| got.status == 200));
 }
 
 /// The node of `w`'s cluster that holds no replica of the world's app.

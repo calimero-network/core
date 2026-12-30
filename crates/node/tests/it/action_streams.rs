@@ -208,7 +208,7 @@ async fn only_the_starter_watches_and_a_revoked_credential_stops_watching() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_answer_cut_by_a_stop_does_not_look_finished() {
     let (mut c, alice, mut pk, _org, app) = streaming_app().await;
-    let id = start_stream(&alice, &app, "cut", 1, 10_000).await;
+    let id = start_stream(&alice, &app, &"cut ".repeat(50), 100, 4_000).await;
     let leader = c.app_leader(&app).expect("a leader");
     let other = (leader + 1) % 3;
     let on = c.client(other);
@@ -223,8 +223,10 @@ async fn an_answer_cut_by_a_stop_does_not_look_finished() {
     let passing_on = &c.nodes[other].as_ref().unwrap().node;
     passing_on.set_system_outage(true);
     tokio::time::sleep(Duration::from_millis(1_100)).await; // the next item would be judged
-    c.stop(leader).await;
-    let read = tokio::time::timeout(Duration::from_secs(2), crate::common::drain(stream));
+
+    // The stream is cut early in the stop, which then waits for the action's run.
+    let _stopping = tokio::spawn(c.nodes[leader].take().unwrap().stop());
+    let read = tokio::time::timeout(calimero_node::STOP_WAIT, crate::common::drain(stream));
     let (_, finished) = read.await.expect("still open");
     assert!(!finished, "ended as if finished");
 }

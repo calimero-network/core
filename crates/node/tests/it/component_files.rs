@@ -2104,9 +2104,7 @@ async fn a_segment_no_replica_can_supply_stays_missing_and_is_counted_without_st
     let f = start().await;
     let (id, _sha, index) = f.put(500_000, 7).await;
     f.read_on(1, &id, index).await.unwrap();
-    for i in 0..3 {
-        forget_segments(&f, i, &id);
-    }
+    f.c.forget_segments(&f.segments_of(&id));
     let n = f.segments_of(&id).len() as u64;
     for _ in 0..2 {
         let pass = f.node(1).repair_segments();
