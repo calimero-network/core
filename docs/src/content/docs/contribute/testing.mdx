@@ -356,8 +356,12 @@ crashed, a frozen and a restarted node (`kv-failover`); a frozen leader under a
 10 s write budget (`frozen-leader`); organizations, scoped API keys and passkey
 confirmations (`orgs-and-keys`); signed packages from a registry on loopback
 (`packages`); a rolling upgrade of every node under a keyed write load
-(`rolling-upgrade`); the kv-store soak (`kv-soak`); and, nightly,
-`rooms_fault.py`'s randomized nemesis (`rooms-fault`). Each test starts its own
+(`rolling-upgrade`); the kv-store soak (`kv-soak`); every node killed at once
+under writes (`all-killed`); and, nightly, `rooms_fault.py`'s randomized
+nemesis (`rooms-fault`), every node's disk losing what was not synced
+(`power-cut`), a node lost for good under load and replaced (`lost-server`),
+and many organizations made at once, whose number must not slow the others'
+changes down much (`filling-cluster`). Each test starts its own
 3-node `merod run --dev` cluster (`rv2.py`) on ports 7600-7699 (+
 `WORKFLOW_PORT_OFFSET`), drives it over plain HTTP with API keys and through
 `meroctl`, and stops it; a failed test keeps its directory under
@@ -365,8 +369,8 @@ confirmations (`orgs-and-keys`); signed packages from a registry on loopback
 
 | Set | What runs |
 | --- | --- |
-| default (PRs) | every test but `rooms-fault`, once, a 30 s soak |
-| `--smoke` | the release-image set: no `rolling-upgrade` (one image, one build) and no `rooms-fault`; with `--merod PATH`, against another binary |
+| default (PRs) | every test but the nightly ones, once, a 30 s soak |
+| `--smoke` | the release-image set: no `rolling-upgrade` (one image, one build), no `all-killed` and no nightly test; with `--merod PATH`, against another binary |
 | `--nightly` | every test three times, a 900 s soak, 50 `rooms-fault` iterations |
 
 `--only a,b` and `--iterations N` pick and repeat tests. Its
@@ -499,6 +503,8 @@ the latest published one, against this tree:
    while the system group has a leader and its voters (`DELETE /ops/nodes/{id}`).
    Every decision is signed with the operator key. Once the first app has moved,
    apps sit on both releases and everything is read back (**mixed**).
+   Four people read and write two apps throughout (`users.py`): no write acknowledged to them is lost, and
+   none of them has a request refused more than once.
 4. **Verify, extend, restart.** With this tree's `meroctl`, every value is read
    back on the new nodes, the saved sessions included (issued by a node that is
    gone, refreshed by the client); then new data is written: an account, a key,

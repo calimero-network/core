@@ -12,6 +12,8 @@ latest release image's `merod`) and in `release.yml`'s `E2E on the merod image`
 | --- | --- |
 | `suite.py` | The entry point: every test below, the PR / nightly / smoke sets |
 | `rv2.py` | The cluster: ports, flags, kill/pause/resume/restart, per-node binaries, a package registry on 127.0.0.1, meroctl per account home; the tests write `instance`/`--instance`, and `spelled_for` gives a meroctl from before 1.0.0-rc.26 (the upgrade path's old release) `context`/`--context` |
+| `users.py` | People who read and write while a test breaks or rolls the cluster: what failed for each, and the acknowledged writes to read back |
+| `power.py` | A node's volume whose power a test cuts: what the system had not handed to the device is lost (Linux, `sudo -n`) |
 | `soak.py` | Soak metrics and the report format (`{"version": 1, "runs": [...]}`), `soak.py report` renders it |
 | `rooms_fault.py`, `linearizable.py` | Rooms under a randomized nemesis, checked for linearizability and idempotency (A4) |
 | `upgrade_path.py`, `rollout.py`, `upgrade_cases/` | The upgrade path (ci-checks.yml's `Upgrade path`): a cluster on the release in `.github/upgrade-from`, rolled onto this tree's merod as mdma does (`rollout.py`'s `Fleet` and `roll_forward`, reusable), with the data its cases (`upgrade_cases/NN_*.py`: `seed`, `mixed`, `verify`, `extend`) write and read; run by `scripts/upgrade-path.sh` (docs: contribute/testing, "Upgrade path") |
@@ -33,10 +35,14 @@ latest release image's `merod`) and in `release.yml`'s `E2E on the merod image`
 | `rolling-upgrade` | pr | `rolling-upgrade.yml` | the target build differs from the running one; each node restarted on it in turn while a writer keeps sending keyed writes; the app answers through the mixed cluster, each node rejoins the app's group, writes keep landing; writes on the new build; `ops/status` counts one app; no acknowledged write lost |
 | `kv-soak` | pr, smoke | `workflows/fuzzy-tests/kv-store/scenarios/fuzzy-test.json` (merobox's `fuzzy_test`) | four org members, ten seeded keys, the workflow's weighted operations (`set_and_verify` 40, `write_burst` 25, `random_read` 15, `list_entries` 10, `cross_node_write_read` 3) for `--soak-seconds`; at least 99 % pass; the latency/throughput report |
 | `rooms-fault` | nightly | (core's own) `rooms_fault.py` | runs it for `--rooms-iterations` with the suite's seed and ports |
+| `all-killed` | pr | (core's own) | twelve people write; every node gets SIGKILL at once, three times over; every acknowledged write is read back after each |
+| `power-cut` | nightly | (core's own) `power.py` | the same, but every node's volume also loses what was not synced |
+| `lost-server` | nightly | (core's own) | node 3 is killed for good under load, node 4 takes its place: every app is back on three voters, node 3 is out of the cluster, no acknowledged write is lost, and nobody has more than one failed request |
+| `filling-cluster` | nightly | (core's own) | 288 organizations with an app each, made by 16 people at once, none refused; organization changes a second are then at least 40 % of what they were before |
 
 `--nightly` runs every test three times, a 900 s soak and 50 rooms-fault
 iterations. `--smoke` is the release-image set: no `rolling-upgrade` (one image,
-one build) and no `rooms-fault`.
+one build), no `all-killed` and no nightly test.
 
 ## Running
 
@@ -70,7 +76,8 @@ copy of merod with one byte appended, CI's `merod-next`), `--rooms-wasm`,
 `--keep` (keep passing tests' directories too; a failed test's is always kept,
 with `nodeN.log`).
 
-Ports: test `T` uses its base (`suite.py --list` order: rooms-fault 7610,
+Ports: test `T` uses its base (`suite.py --list` order: all-killed 7600,
+power-cut 7604, filling-cluster 7608, lost-server 7655, rooms-fault 7610,
 kv-failover 7620, frozen-leader 7625, orgs-and-keys 7630, packages 7635,
 rolling-upgrade 7640, kv-soak 7650; `compute_e2e.py` 7660; `upgrade_path.py` 7670, nodes 1-6 and job nodes 9 and 10) + node, plus `WORKFLOW_PORT_OFFSET`, so two
 checkouts can run at once. `scripts/soak-flamegraph.sh` finds kv-soak's node by
