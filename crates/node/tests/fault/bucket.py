@@ -21,6 +21,7 @@ import tarfile
 import threading
 import time
 import urllib.request
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -241,3 +242,16 @@ def unpack(bucket: Bucket, out: Path, without_node=None) -> Path:
                 old.unlink()
                 old.with_name(f"{old.name}.manifest").unlink(missing_ok=True)
     return merged
+
+
+def bytes_by_kind(bucket: Bucket) -> Counter:
+    """The bytes in the bucket by what they are: packs, full copies of apps, file bytes, the control groups' states."""
+    found = Counter()
+    for _, _, name, _ in bucket.objects:
+        with tarfile.open(bucket.root / name) as tar:
+            for m in tar:
+                top = m.name.split("/")[0]
+                control = top in ("system", "cluster-key", "code") or top.startswith(("session-", "tenant-"))
+                kind = "packs" if top == "pieces" else "control" if control else "files" if "/segments/" in m.name else "copies"
+                found[kind] += m.size
+    return found

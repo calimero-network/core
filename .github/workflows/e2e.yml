@@ -179,7 +179,7 @@ jobs:
   result:
     name: E2E result
     if: ${{ !cancelled() }}
-    needs: [plan, build-release, build-scenarios, scenarios, process-suite, slow-disk, rebuild, compute-e2e, clients, clients-swift, consent-page, release-image, release-fixtures, release-scenarios, release-process-suite, flamegraph, upgrade-range-plan, upgrade-range]
+    needs: [plan, build-release, build-scenarios, scenarios, process-suite, slow-disk, rebuild, footprint, compute-e2e, clients, clients-swift, consent-page, release-image, release-fixtures, release-scenarios, release-process-suite, flamegraph, upgrade-range-plan, upgrade-range]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -619,7 +619,7 @@ jobs:
     if: needs.plan.outputs.node == 'true' && (github.event_name == 'schedule' || inputs.nightly)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    steps:
+    steps: &nightly-fault-steps
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -653,6 +653,16 @@ jobs:
             target/${{ github.job }}/uploads
           if-no-files-found: ignore
           retention-days: 7
+
+  # Nightly: bytes on disk, in the bucket and in memory per live byte
+  # (crates/node/tests/fault/footprint.py).
+  footprint:
+    name: disk, bucket and memory per live byte
+    needs: [plan, build-release]
+    if: needs.plan.outputs.node == 'true' && (github.event_name == 'schedule' || inputs.nightly)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps: *nightly-fault-steps
 
   # Compute actions on real processes (three replicas, two job nodes), which merobox cannot start.
   compute-e2e:
