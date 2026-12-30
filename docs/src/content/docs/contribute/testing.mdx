@@ -921,6 +921,10 @@ The jobs:
   (`clients`): mero-js's `test:cluster` and calimero-client-py's cluster tests
   against `build-release`'s `merod`. Both clients are this tree's `sdks/clients/`,
   so a change that breaks a client carries the client's fix in the same PR.
+- job `leader on a slow disk` (`slow-disk`, nightly): `scripts/capped-volume.sh` mounts an encrypted volume
+  that takes 240 MiB/s and 3,600 writes/s, and `crates/log/tests/flooded_disk.rs` keeps one of three
+  replicas on it. That replica seals a 900 MiB state again and again for two minutes and must go on
+  leading a small group. The test fails if the volume turns out faster than its cap;
 - job `consent page in a browser` (`consent-page`): the suite above against
   `build-release`'s `merod`, `meroctl` and kv component. Unlike the jobs above it
   runs on every PR that reaches the pages it drives (`crates/node/src/consent_page.rs`,

@@ -328,6 +328,7 @@ impl Node {
                 // Taken again: kept from now on, as no record names it yet.
                 for name in [&name, &format!("{name}{}", crate::backup::MANIFEST_SUFFIX)] {
                     let path = dir.join(app_id).join(name);
+                    #[expect(clippy::disallowed_methods, reason = "only its time is set")]
                     let file = std::fs::File::options().write(true).open(path)?;
                     file.set_modified(std::time::SystemTime::now())?;
                 }

@@ -23,7 +23,12 @@ impl SteadyFile {
     /// # Errors
     /// It cannot be created.
     pub fn create(path: impl AsRef<Path>) -> std::io::Result<Self> {
-        Ok(Self::after(File::create(path)?, 0))
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the steady writes are this type's"
+        )]
+        let file = File::create(path)?;
+        Ok(Self::after(file, 0))
     }
 
     /// `file`, which `written` bytes are in already.

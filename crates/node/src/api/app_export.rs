@@ -3,6 +3,7 @@
 //! The whole app goes only to its owner or an admin with a passkey step-up, as one stream opened by a manifest; one file goes to any member, unless a joint account owns the organization: then either goes to the member its approvals name. No app code runs, the egress switch does not apply, and every export is a row of the export log.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write;
 use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use calimero_collections::encoding::key::{self, KeyPart};
-use calimero_log::{Group, PortableRow};
+use calimero_log::{Group, PortableRow, SteadyFile};
 use calimero_sealed::file::{
     ExportManifest, ExportRef, Segment, SegmentWriter, StreamPiece, StreamRecord,
 };
@@ -728,7 +729,8 @@ fn jobs_row(key: &[u8]) -> bool {
 /// Reads the snapshot once: its state rows go to segment files in `dir`, its files are listed,
 /// all within `limits`.
 fn collect(snapshot: &Snapshot<'_>, dir: &FsPath, limits: &BuildLimits) -> eyre::Result<Collected> {
-    let store = |s: &Segment| std::fs::write(dir.join(hex::encode(s.hash)), &s.bytes);
+    let store =
+        |s: &Segment| SteadyFile::create(dir.join(hex::encode(s.hash)))?.write_all(&s.bytes);
     let mut writer = SegmentWriter::new();
     let mut files = BTreeMap::new();
     let (started, mut written) = (Instant::now(), 0_u64);

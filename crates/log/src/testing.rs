@@ -244,6 +244,7 @@ pub fn heal_syncs(dir: &Path) {
 /// Cut the write-ahead log of the closed store at `dir` back to what its syncs covered, as a
 /// machine that loses power does: a write that returned but was not synced is gone. It keeps the
 /// log's older files whole, though a power loss could cut the last writes before a rotation too.
+#[expect(clippy::disallowed_methods, reason = "cuts a file short, writes none")]
 pub fn lose_unsynced_log(dir: &Path) -> std::io::Result<()> {
     let Some((newest, _)) = newest_wal(dir) else {
         return Ok(());

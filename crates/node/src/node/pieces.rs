@@ -1859,8 +1859,13 @@ impl Node {
 
     fn fill(&self, place: &Place<'_>, name: &str, tmp: &Path, ready: &[Ready]) -> Result<(), Void> {
         let failed = Rc::new(Cell::new(false));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "written through SteadyFile below"
+        )]
+        let file = std::fs::File::create_new(tmp)?;
         let out = Out {
-            file: BufWriter::new(SteadyFile::after(std::fs::File::create_new(tmp)?, 0)),
+            file: BufWriter::new(SteadyFile::after(file, 0)),
             failed: Rc::clone(&failed),
         };
         let (minute, node) = (place.minute, place.node);
