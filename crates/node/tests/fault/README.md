@@ -22,6 +22,7 @@ latest release image's `merod`) and in `release.yml`'s `E2E on the merod image`
 | `upgrade_deep.py`, `upgrade_cases/20_*.py`.. | The deep cases: one per user-visible functionality (`DeepCase`: `populate`, `check`, `during_mix`, `exercise`, `since`), their toolkit and the coverage matrix (`--matrix`; `--write-matrix`, which the docs build runs); what no case covers yet is a `not_covered(...)` call in its area's file; fixtures from `scripts/build-upgrade-deep-fixtures.sh` |
 | `upgrade_fixture.py` | Writes a release's replay fixture (`../fixtures/upgrade/<release>/`: a data directory and the answers it gave) for `../upgrade_replay.rs` |
 | `compute_e2e.py` | Compute actions end to end, apart from the suite: 3 replicas and 2 job nodes (`merod run --job-node`), the compute fixture and `apps/compute-redact` installed from signed packages, a job node killed mid-run, cancel, the caps and the quota; base port 7660 (7661-7665); `e2e.yml`'s `compute-e2e` (work dir `COMPUTE_E2E_DIR`, default `target/compute-e2e`) |
+| `rebuild.py`, `bucket.py` | A cluster lost whole and founded again only from what the released upload program put in a stand-in bucket (`bucket.py`, which fetches that program at a pinned release): rows, files, accounts, keys and memberships, with the lead moving while packs are written, a pack missing and one node's uploads missing; ports 7691-7693; `e2e.yml`'s nightly `rebuild` |
 | `ed25519_sign.py` | Ed25519 signing in the standard library, for test keys (an organization's recovery key, a publisher binding) |
 
 ## Tests
@@ -80,7 +81,7 @@ with `nodeN.log`).
 Ports: test `T` uses its base (`suite.py --list` order: all-killed 7600,
 power-cut 7604, filling-cluster 7608, lost-server 7655, rooms-fault 7610,
 kv-failover 7620, frozen-leader 7625, orgs-and-keys 7630, packages 7635,
-rolling-upgrade 7640, records-on-disk 7645, kv-soak 7650; `compute_e2e.py` 7660; `upgrade_path.py` 7670, nodes 1-6 and job nodes 9 and 10) + node, plus `WORKFLOW_PORT_OFFSET`, so two
+rolling-upgrade 7640, records-on-disk 7645, kv-soak 7650; `compute_e2e.py` 7660; `upgrade_path.py` 7670, nodes 1-6 and job nodes 9 and 10; `rebuild.py` 7690) + node, plus `WORKFLOW_PORT_OFFSET`, so two
 checkouts can run at once. `scripts/soak-flamegraph.sh` finds kv-soak's node by
 that port.
 

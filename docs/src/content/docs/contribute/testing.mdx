@@ -73,6 +73,7 @@ The real-process fault tests start `merod` processes on ports 7600-7699 and need
 ```bash
 python3 -I crates/node/tests/fault/rooms_fault.py --iterations 200 --seed 1   # Rooms under leader kills
 python3 -I crates/node/tests/fault/compute_e2e.py                              # compute actions: 3 replicas, 2 job nodes
+python3 -I crates/node/tests/fault/rebuild.py                                  # a cluster lost whole, back from its uploads
 ```
 
 [cargo-nextest](https://nexte.st/) runs the workspace faster
@@ -917,6 +918,11 @@ The jobs:
   soak's latency and throughput ([below](#soak-latency-and-throughput)) go in
   the job summary; the artifact `process-suite` holds the results, the soak
   report and failed tests' node logs;
+- nightly job `rebuild from the uploads (merod processes)` (`rebuild`): `rebuild.py` runs three nodes with the
+  released upload program and a stand-in bucket, moves leads as planned and by a crash while packs are written,
+  deletes every node's directory, and founds new clusters from the bucket alone: with everything in it, without
+  one pack and without each node's uploads. What was acknowledged by the time a restored state names must be in
+  it, and what is missing must be refused with a reason;
 - job `compute actions, real processes` (`compute-e2e`):
   `crates/node/tests/fault/compute_e2e.py` starts three replicas and two
   `merod run --job-node` processes of a release build, installs a signed `.mpk`
