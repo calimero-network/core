@@ -732,6 +732,7 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         .map(|d| d.trim_matches('.').to_ascii_lowercase());
     node_config::check_rp_id(&rp_id, &origins, apps_domain.as_deref())
         .map_err(|e| eyre::eyre!("--rp-id {rp_id:?} does not cover a passkey host: {e}"))?;
+    let records_on_disk = args.records_on_disk.unwrap_or(false);
     let config = Config {
         node_id,
         public_url,
@@ -761,10 +762,19 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         restore_from: args.restore_from.clone(),
         raft: calimero_log::Config {
             memory: node_config::memory_budget(
-                args.block_cache_mib,
+                (args.block_cache_mib).or_else(|| {
+                    records_on_disk
+                        .then(node_config::quarter_of_memory)
+                        .flatten()
+                }),
                 args.write_buffer_mib,
                 args.max_wal_mib,
             ),
+            ordered_tags: if records_on_disk {
+                calimero_node::component::records::ON_DISK
+            } else {
+                &[]
+            },
             ..node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes)
         },
         read_wait: std::time::Duration::from_secs(2),

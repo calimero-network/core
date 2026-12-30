@@ -68,7 +68,7 @@ uses nor how they sort; reading a hidden key needs K_c.
 ### Records on disk
 
 Hidden rows have no order on disk, so a range of keys cannot be read from them.
-A node can be told to keep the rows of a tag in the order of their keys instead (`calimero_log::Config::ordered_tags`, empty unless set).
+A node can be told to keep the rows of a tag in the order of their keys instead (`calimero_log::Config::ordered_tags`, empty unless set): `merod run --records-on-disk` does so for apps' records (`c`).
 Such a row lies at `0x01 ‖ tag ‖ key` in the `state` column, with the value alone as its value, and a run reads it from the disk through a view of one moment (`calimero_log::records`).
 The key is then in the clear within the disk the TD encrypts, as every value already is.
 
@@ -106,7 +106,7 @@ something about the app:
 An SDK 0.12 app's rows (`k`, `i`, `r`) are kept as they were and read by no
 run: that runtime is gone.
 
-Each replica also holds the app's storage (the `c` rows) whole in memory, every key and value,
+Unless it keeps [records on disk](#records-on-disk), each replica also holds the app's storage (the `c` rows) whole in memory, every key and value,
 in key order: hidden rows have no order on disk, and a run reads ranges.
 It is read from the rows when the group opens and after a snapshot is installed, and each applied entry changes both.
 A run reads one fixed version of it, which entries applied meanwhile do not change.
@@ -360,6 +360,7 @@ Code: `app.rs`, `component.rs`.
 `AppMachine` holds in memory its small `Head` (bundle, executor, the component's host records), the
 app's whole storage (`component::Kv`, a persistent map in key order, filled by
 `ComponentState::load`), the blob records and the tables' keys.
+With [records on disk](#records-on-disk) that map stays empty: `AppMachine::view` hands a run a view of the rows (`component/records.rs`), and an apply reads the value it replaces from them.
 On disk the app's keys are hidden rows of its group (`rows::CKV`), idempotency records too
 (`rows::CIDEM`), events a ring of `EVENT_RING` and `EVENT_RING_BYTES` (`rows::EVENT`, `RingBytes`).
 The system groups keep their state as tables too (`system/rows.rs`, [The system group's tables](#the-system-groups-tables)).

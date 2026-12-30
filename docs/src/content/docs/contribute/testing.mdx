@@ -98,6 +98,15 @@ what the client sees. Name it for the behaviour
 (`teams_work_like_v1_subgroups`,
 `a_node_added_to_a_running_cluster_hosts_replicas`).
 
+### Records on disk
+
+With `CALIMERO_TEST_RECORDS_ON_DISK=1` the tests' nodes read apps' records from disk, as `merod run --records-on-disk` does ([Records on disk](/protocol/storage/#records-on-disk)).
+CI runs the app tests this way too (`App tests with records on disk` in `ci-checks.yml`), beside the run that keeps them in memory:
+
+```bash
+CALIMERO_TEST_RECORDS_ON_DISK=1 cargo test -p calimero-node --test it component
+```
+
 ### Nodes without a copy (sparse clusters)
 
 Three nodes hold every organization: each tenant group votes on three nodes and
@@ -357,7 +366,8 @@ crashed, a frozen and a restarted node (`kv-failover`); a frozen leader under a
 confirmations (`orgs-and-keys`); signed packages from a registry on loopback
 (`packages`); a rolling upgrade of every node under a keyed write load
 (`rolling-upgrade`); the kv-store soak (`kv-soak`); every node killed at once
-under writes (`all-killed`); and, nightly, `rooms_fault.py`'s randomized
+under writes (`all-killed`); nodes with their records on disk and in memory
+in one cluster, through a crash and a new node (`records-on-disk`); and, nightly, `rooms_fault.py`'s randomized
 nemesis (`rooms-fault`), every node's disk losing what was not synced
 (`power-cut`), a node lost for good under load and replaced (`lost-server`),
 and many organizations made at once, whose number must not slow the others'
@@ -370,7 +380,7 @@ changes down much (`filling-cluster`). Each test starts its own
 | Set | What runs |
 | --- | --- |
 | default (PRs) | every test but the nightly ones, once, a 30 s soak |
-| `--smoke` | the release-image set: no `rolling-upgrade` (one image, one build), no `all-killed` and no nightly test; with `--merod PATH`, against another binary |
+| `--smoke` | the release-image set: no `rolling-upgrade` (one image, one build), no `all-killed`, no `records-on-disk` and no nightly test; with `--merod PATH`, against another binary |
 | `--nightly` | every test three times, a 900 s soak, 50 `rooms-fault` iterations |
 
 `--only a,b` and `--iterations N` pick and repeat tests. Its

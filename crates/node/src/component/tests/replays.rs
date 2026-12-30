@@ -75,13 +75,7 @@ fn digest_of(rows: &[(Vec<u8>, Vec<u8>)]) -> StateDigest {
 }
 
 fn rows_of(state: &GroupState) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut out = Vec::new();
-    let each = |k: &[u8], v: &[u8]| {
-        out.push((k.to_vec(), v.to_vec()));
-        Ok(true)
-    };
-    state.scan(&[], each).unwrap();
-    out
+    calimero_log::testing::portable_rows(state).unwrap()
 }
 
 fn replay(dir: &tempfile::TempDir) -> Replay<AppMachine> {

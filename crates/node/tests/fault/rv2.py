@@ -251,6 +251,7 @@ class Cluster:
         self.log = log
         self.secret = cluster_secret(cluster)
         self.node_env: dict[int, dict] = {}
+        self.node_args: dict[int, list[str]] = {}  # flags of one node alone, from its next start
         self.jobs: set[int] = set()  # those that are job nodes
         #: The merod each node starts with; `restart(i, binary)` changes one.
         self.binaries: dict[int, str] = {i: binary or MEROD for i in self.ids}
@@ -280,7 +281,7 @@ class Cluster:
             a += ["--registry-url", self.registry.url]
         if i == 1:
             a.append("--bootstrap")
-        return a
+        return a + self.node_args.get(i, [])
 
     def start_node(self, i, wait=True):
         assert self.procs.get(i) is None
@@ -371,6 +372,14 @@ class Cluster:
     def ops_status(self, i, timeout=2, cursor=None):
         query = f"?cursor={cursor}" if cursor else ""
         return http("GET", self.url(i) + "ops/status" + query, headers={"authorization": f"Bearer {self.ops_token}"}, timeout=timeout)
+
+    def metrics(self, i):
+        """Node i's `GET /ops/metrics`: each series, as it is written there, and its value."""
+        req = urllib.request.Request(self.url(i) + "ops/metrics", headers={"authorization": f"Bearer {self.ops_token}"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            lines = r.read().decode().splitlines()
+        return {series: float(value) for series, value in
+                (line.rsplit(" ", 1) for line in lines if line and not line.startswith("#"))}
 
     def app_status(self, i, app):
         cursor = None

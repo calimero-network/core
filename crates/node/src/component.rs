@@ -37,6 +37,7 @@ pub mod job_receipts;
 pub(crate) mod job_ticks;
 pub mod jobs;
 mod proofs;
+pub mod records;
 mod runs;
 pub mod tables;
 pub mod xcall;
@@ -1398,7 +1399,8 @@ impl ComponentHead {
 pub struct ComponentState {
     pub head: ComponentHead,
     /// The app's data, stored keys (generation prefix included). Shared with
-    /// running calls and views as their `StateView`.
+    /// running calls and views as their `StateView`. Empty on a node that keeps
+    /// records on disk ([`records`]).
     pub kv: Kv,
     /// The blobs the app holds, host records.
     pub blobs: BlobTable,
@@ -1410,10 +1412,12 @@ impl ComponentState {
     /// Read the app's storage and blob rows into memory (after a restart or a snapshot install).
     pub fn load(&mut self, state: &GroupState) -> eyre::Result<()> {
         let mut kv = Kv::default();
-        state.scan_hidden(rows::CKV, |k, v| {
-            let _prev = kv.insert(k.to_vec(), v.to_vec());
-            Ok(true)
-        })?;
+        if !state.orders(rows::CKV) {
+            state.scan_hidden(rows::CKV, |k, v| {
+                let _prev = kv.insert(k.to_vec(), v.to_vec());
+                Ok(true)
+            })?;
+        }
         self.kv = kv;
         self.blobs.load(state)
     }
@@ -1534,7 +1538,15 @@ impl AppMachine {
     /// The state a component's run reads: the current version, shared.
     #[must_use]
     pub fn view(&self) -> Arc<dyn host::StateView> {
-        Arc::new(self.state.component.kv.clone())
+        match self.records_on_disk() {
+            Some(group) => Arc::new(records::DiskRecords(group.records(rows::CKV))),
+            None => Arc::new(self.state.component.kv.clone()),
+        }
+    }
+
+    /// The group, if this node reads its records from disk.
+    pub(crate) fn records_on_disk(&self) -> Option<&GroupState> {
+        self.state.kv.group().filter(|g| g.orders(rows::CKV))
     }
 
     /// The blobs a component's run sees: the current records, shared.
@@ -1661,7 +1673,8 @@ impl AppMachine {
         }
         if outcome.status == Status::Ok {
             let c = &self.state.component;
-            let deltas = (!outcome.joins.is_empty()).then(|| diff_deltas(&c.kv, &outcome.diff));
+            let deltas = (!outcome.joins.is_empty())
+                .then(|| diff_deltas(|key| tx.get_hidden(rows::CKV, key), &outcome.diff));
             let starts = outcome.compute_starts.iter().flat_map(|s| &s.inputs);
             let mut used: Vec<&str> = starts.map(|i| i.id.as_str()).collect();
             used.extend(
@@ -1695,6 +1708,7 @@ impl AppMachine {
                 return Applied::conflict(index, why);
             }
         }
+        let on_disk = self.records_on_disk().is_some();
         let c = &mut self.state.component;
         c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
         if outcome.status == Status::Ok {
@@ -1724,21 +1738,18 @@ impl AppMachine {
             if !outcome.diff.is_empty() {
                 // References to blobs move with the values that hold them.
                 let mut deltas = BTreeMap::new();
-                // Copies only the paths a run's view still shares.
-                let kv = &mut c.kv;
                 for w in &outcome.diff {
-                    match &w.value {
-                        Some(v) => {
-                            tx.put_hidden(rows::CKV, &w.key.0, &v.0);
-                            let prev = kv.insert(w.key.0.clone(), v.0.clone());
-                            ref_deltas(&mut deltas, prev.as_deref(), Some(&v.0));
-                        }
-                        None => {
-                            tx.delete_hidden(rows::CKV, &w.key.0);
-                            let prev = kv.remove(&w.key.0);
-                            ref_deltas(&mut deltas, prev.as_deref(), None);
-                        }
+                    let new = w.value.as_ref().map(|v| v.0.as_slice());
+                    let prev = tx.replace_hidden(rows::CKV, &w.key.0, new);
+                    ref_deltas(&mut deltas, prev.as_deref(), new);
+                    if on_disk {
+                        continue;
                     }
+                    // Copies only the paths a run's view still shares.
+                    let _prev = match new {
+                        Some(v) => c.kv.insert(w.key.0.clone(), v.to_vec()),
+                        None => c.kv.remove(&w.key.0),
+                    };
                 }
                 deltas.retain(|_, d| *d != 0);
                 c.blobs.count(tx, &deltas, ts_ms);
@@ -2967,6 +2978,7 @@ mod tests {
     }
 
     mod builds;
+    mod disk_records;
     mod job_deliveries;
     mod job_receipts;
     mod job_ticks;
@@ -3576,13 +3588,21 @@ mod tests {
 
     impl Rig {
         fn new() -> Self {
+            Self::keeping(records::as_tested())
+        }
+
+        /// A rig whose store keeps the rows under `ordered_tags` in the order of their keys.
+        fn keeping(ordered_tags: &'static [u8]) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let engine = calimero_log::Engine::open(
                 1,
                 dir.path(),
                 &[7; 32],
                 Arc::new(NoTransport),
-                calimero_log::Config::default(),
+                calimero_log::Config {
+                    ordered_tags,
+                    ..calimero_log::Config::default()
+                },
             )
             .unwrap();
             let mut machine = AppMachine::new("app".into());
@@ -3598,7 +3618,7 @@ mod tests {
         /// Applies `cmd` as entry `index`, its batch written unsynced (the temp dir goes with
         /// the test): a test of a thousand entries waited on the disk once per entry.
         fn apply(&mut self, index: u64, cmd: &[u8]) -> Applied {
-            let state = self.engine.group_state(5);
+            let state = self.machine.state.kv.group().unwrap().clone();
             self.log.before(&self.machine, &state);
             let mut tx = StateTx::new(&state);
             let out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
@@ -4609,17 +4629,16 @@ mod tests {
         );
         assert_eq!(r.machine.state.component.head.timers["beat"], 2000);
         // The same slot again (a second leader's proposal), and an older one.
-        let _gone = r.machine.state.component.kv.remove(b"k".as_slice());
         assert!(
-            r.apply(3, &tick(2, 2000, Status::Ok, vec![w("k", "v")]))
+            r.apply(3, &tick(2, 2000, Status::Ok, vec![w("k", "again")]))
                 .conflict
         );
         assert!(
-            r.apply(4, &tick(3, 1000, Status::Ok, vec![w("k", "v")]))
+            r.apply(4, &tick(3, 1000, Status::Ok, vec![w("k", "again")]))
                 .conflict
         );
         assert!(
-            r.machine.view().get(b"k", false) == Ok(None),
+            r.machine.view().get(b"k", false) == Ok(Some(b"v".to_vec())),
             "an applied slot ran again"
         );
         assert_eq!(r.machine.state.component.head.timers["beat"], 2000);
@@ -5175,14 +5194,7 @@ mod tests {
 
     /// Every row of the app's group, as the state digest is taken over them.
     fn state_rows(r: &Rig) -> Vec<(Vec<u8>, Vec<u8>)> {
-        let mut out = Vec::new();
-        (r.engine.group_state(5))
-            .scan(&[], |k, v| {
-                out.push((k.to_vec(), v.to_vec()));
-                Ok(true)
-            })
-            .unwrap();
-        out
+        calimero_log::testing::portable_rows(&r.engine.group_state(5)).unwrap()
     }
 
     /// Past its byte limit the ring drops its oldest events, on the entry that stamps the limit

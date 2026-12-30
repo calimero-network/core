@@ -322,12 +322,7 @@ async fn now_on(node: &calimero_node::Node, app: &str) -> At {
         let g = node.hosted(app).ok_or("no replica")?;
         let applied = g.status().applied;
         let state = node.engine.group_state(g.id());
-        let mut rows = Vec::new();
-        let each = |k: &[u8], v: &[u8]| {
-            rows.push((k.to_vec(), v.to_vec()));
-            Ok(true)
-        };
-        state.scan(&[], each).unwrap();
+        let rows = calimero_log::testing::portable_rows(&state).unwrap();
         let log = calimero_log::testing::log_entries(&state).await.unwrap();
         let last = log.last().filter(|e| e.log_id.index == applied);
         let id = last.ok_or("its last entry is not applied")?.log_id;
