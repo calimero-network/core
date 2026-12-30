@@ -13,15 +13,21 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use calimero_app_engine_wasmtime::{CacheSweep, WasmtimeEngine};
 use calimero_app_host::{Engine as _, Prepared};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tracing::info;
 
 use super::component::BAD_BUNDLE;
 use crate::error::ApiError;
 
 /// The most runs of a method in a row that go straight off the async workers.
 const MAX_SKIPPED_ATTEMPTS: u32 = 1024;
+/// How many components compile at once for the apps asked for, in the order asked. Two: more would
+/// share the cores and end together, and one slow to compile leaves the others a place.
+const COMPILES_AT_ONCE: usize = 2;
 
 /// A method whose latest attempts on an async worker were cut.
 #[derive(Default)]
@@ -39,6 +45,14 @@ struct AppCuts {
     methods: HashMap<String, Cuts>,
 }
 
+/// One bundle being prepared.
+#[derive(Default)]
+pub(super) struct Flight {
+    one_at_a_time: tokio::sync::Mutex<()>,
+    /// Told when a request asks for the bundle.
+    asked: Notify,
+}
+
 /// The engines and what is prepared on them.
 pub(crate) struct Engines {
     /// Runs the apps whose bundle is a `calimero:app` component (one wasmtime
@@ -52,7 +66,11 @@ pub(crate) struct Engines {
     prepared: Mutex<HashMap<String, Prepared>>,
     /// One lock per bundle being prepared, so concurrent first uses wait for one
     /// prepare instead of each compiling it.
-    preparing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    preparing: Mutex<HashMap<String, Arc<Flight>>>,
+    /// The places of [`COMPILES_AT_ONCE`].
+    compiling: Arc<Semaphore>,
+    /// The one place of [`COMPILES_AT_ONCE`] that work no request waits for may take.
+    behind: Arc<Semaphore>,
     /// Per app, the attempts cut lately ([`Self::may_attempt`]).
     cuts: Mutex<HashMap<String, AppCuts>>,
     /// How many times this node ran the engine's `prepare` (feature `testing`).
@@ -67,6 +85,8 @@ impl Engines {
             compute,
             prepared: Mutex::new(HashMap::new()),
             preparing: Mutex::new(HashMap::new()),
+            compiling: Arc::new(Semaphore::new(COMPILES_AT_ONCE)),
+            behind: Arc::new(Semaphore::new(1)),
             cuts: Mutex::default(),
             #[cfg(feature = "testing")]
             prepares: std::sync::atomic::AtomicU64::new(0),
@@ -94,7 +114,7 @@ impl Engines {
     }
 
     /// The prepared component of `bundle`, if this node keeps one.
-    fn cached(&self, bundle: &str) -> Option<Prepared> {
+    pub(super) fn cached(&self, bundle: &str) -> Option<Prepared> {
         self.prepared
             .lock()
             .ok()
@@ -105,10 +125,13 @@ impl Engines {
     ///
     /// Single-flight per bundle: concurrent first uses wait for one
     /// prepare and then read its result, instead of each compiling the component.
+    /// Unless `asked` for by a request, `prepare` gets the flight to compile behind them with
+    /// ([`Self::prepare`]).
     pub(super) async fn prepared_or<F>(
         &self,
         bundle: &str,
-        prepare: impl FnOnce() -> F,
+        asked: bool,
+        prepare: impl FnOnce(Option<Arc<Flight>>) -> F,
     ) -> Result<Prepared, ApiError>
     where
         F: Future<Output = Result<Prepared, ApiError>>,
@@ -123,10 +146,13 @@ impl Engines {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             Arc::clone(preparing.entry(bundle.to_owned()).or_default())
         };
-        let _one_at_a_time = flight.lock().await;
+        if asked {
+            flight.asked.notify_one();
+        }
+        let _one_at_a_time = flight.one_at_a_time.lock().await;
         let result = match self.cached(bundle) {
             Some(p) => Ok(p),
-            None => prepare().await,
+            None => prepare((!asked).then(|| Arc::clone(&flight))).await,
         };
         // The last holder of the flight drops its entry (the map's reference and this
         // one are all that is left); a failed prepare lets the next waiter try again.
@@ -214,21 +240,60 @@ impl Engines {
     }
 
     /// Run the app engine's `prepare` on `component` (validation, ABI, compilation),
-    /// off the async workers. `422 BAD_BUNDLE` when the engine refuses it.
+    /// off the async workers. One the disk cache does not hold waits for its turn to compile.
+    /// With `behind`, that turn comes after the requests' ([`Self::turn`]).
+    /// `422 BAD_BUNDLE` when the engine refuses it.
     pub(super) async fn prepare(
         &self,
         hash: &str,
         component: Vec<u8>,
+        behind: Option<&Flight>,
     ) -> Result<Prepared, ApiError> {
         #[cfg(feature = "testing")]
         let _n = self
             .prepares
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let failed = |e: tokio::task::JoinError| ApiError::internal(&e.to_string());
+        let (wasm, of) = (Arc::clone(&self.app), hash.to_owned());
+        let cached = tokio::task::spawn_blocking(move || wasm.is_cached(&of));
+        let turn = if cached.await.map_err(failed)? {
+            None
+        } else {
+            let asked = Instant::now();
+            Some((self.turn(behind).await?, asked.elapsed()))
+        };
         let (wasm, hash) = (Arc::clone(&self.app), hash.to_owned());
-        tokio::task::spawn_blocking(move || wasm.prepare(&hash, &component))
-            .await
-            .map_err(|e| ApiError::internal(&e.to_string()))?
+        let prepared = tokio::task::spawn_blocking(move || {
+            let started = Instant::now();
+            let prepared = wasm.prepare(&hash, &component);
+            // The turn is held until here, though its caller may be gone.
+            if let Some((_turn, waited)) = turn {
+                let (waited_ms, took_ms) = (waited.as_millis(), started.elapsed().as_millis());
+                info!(component = %hash, waited_ms, took_ms, "compiled a component");
+            }
+            prepared
+        });
+        (prepared.await.map_err(failed)?)
             .map_err(|e| ApiError::new(422, BAD_BUNDLE, &e.to_string()))
+    }
+
+    /// A place to compile. Work `behind` the requests first waits for the one place such work may
+    /// take, until a request asks for the same bundle.
+    async fn turn(
+        &self,
+        behind: Option<&Flight>,
+    ) -> Result<(OwnedSemaphorePermit, Option<OwnedSemaphorePermit>), ApiError> {
+        let closed = |e: tokio::sync::AcquireError| ApiError::internal(&e.to_string());
+        let behind = match behind {
+            None => None,
+            Some(flight) => tokio::select! {
+                biased;
+                () = flight.asked.notified() => None,
+                turn = Arc::clone(&self.behind).acquire_owned() => Some(turn.map_err(closed)?),
+            },
+        };
+        let turn = Arc::clone(&self.compiling).acquire_owned().await;
+        Ok((turn.map_err(closed)?, behind))
     }
 
     /// Delete the compiled artifacts of bundles neither in `live` nor kept
@@ -301,6 +366,39 @@ mod tests {
         assert_eq!(skipped(&engines, "a"), 0);
         engines.attempted("a", "b", "heavy", false);
         assert_eq!(skipped(&engines, "a"), 1, "counted afresh");
+    }
+
+    #[test]
+    fn compiles_no_request_waits_for_leave_a_place_and_one_asked_for_goes_ahead() {
+        use futures_util::FutureExt as _;
+        let (engines, _dir) = engines();
+        let (first, second) = (Flight::default(), Flight::default());
+        let ticked = engines.turn(Some(&first)).now_or_never().unwrap().unwrap();
+        let mut waiting = Box::pin(engines.turn(Some(&second)));
+        assert!(waiting.as_mut().now_or_never().is_none(), "one at a time");
+        let request = engines.turn(None).now_or_never().expect("a place is left");
+        second.asked.notify_one();
+        assert!(waiting.as_mut().now_or_never().is_none(), "both are taken");
+        drop(request);
+        let _asked = waiting.now_or_never().expect("no longer behind").unwrap();
+        drop(ticked);
+    }
+
+    #[tokio::test]
+    async fn a_request_for_a_bundle_prepared_behind_the_requests_says_it_is_asked_for() {
+        let (engines, _dir) = engines();
+        let refused = || Err(ApiError::internal("not prepared"));
+        let ticked = engines.prepared_or("b", false, |flight| async move {
+            flight.unwrap().asked.notified().await;
+            refused()
+        });
+        let request = engines.prepared_or("b", true, |flight| async move {
+            assert!(flight.is_none(), "a request compiles behind no one");
+            refused()
+        });
+        let both = async { tokio::join!(ticked, request) };
+        let told = tokio::time::timeout(std::time::Duration::from_secs(10), both).await;
+        assert!(told.is_ok(), "the prepare was not told");
     }
 
     /// Which apps are hosted is read from the system group's state, which waits while an apply

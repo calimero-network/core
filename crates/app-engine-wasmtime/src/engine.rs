@@ -199,6 +199,12 @@ impl WasmtimeEngine {
             .map_or_else(CacheSweep::default, |c| c.sweep(&live))
     }
 
+    /// Whether the cache holds `component` (its SHA-256, lowercase hex) compiled, unchecked.
+    #[must_use]
+    pub fn is_cached(&self, component: &str) -> bool {
+        self.cache.as_ref().is_some_and(|c| c.has(component))
+    }
+
     /// How many components this engine has compiled since it was made; a component
     /// loaded from the disk cache is not counted.
     #[must_use]
