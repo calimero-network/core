@@ -809,18 +809,7 @@ async fn decide(w: &World, node: &Arc<Node>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_earlier_minute_is_built_from_what_was_written_and_restored() {
     let w = World::new().await;
-    let node = w.leader().await;
-    let mut had = Vec::new();
-    for minute in START..START + 4 {
-        for value in 0..6 {
-            w.write(minute * 10 + value).await;
-        }
-        applied_everywhere(&w).await;
-        pass_and_copies(&node, minute).await;
-        had.push(live_rows(&node, &w.app));
-    }
-    pass_and_copies(&node, START + 4).await;
-    assert_eq!(copies(&node, &w.app).len(), 1);
+    let (node, had) = with_a_copy_and_packs(&w).await;
     let group = node.hosted(&w.app).unwrap().id();
 
     let ops = ops_of(&w, &node).await;
@@ -837,6 +826,112 @@ async fn an_earlier_minute_is_built_from_what_was_written_and_restored() {
     assert!(given(&rows) == given(&had[1]), "not as it was");
     assert!(given(&rows) != given(&had[3]), "it went on since");
     w.write(1).await;
+}
+
+/// Four minutes of the app with a full copy and packs, and the rows it had at the end of each.
+async fn with_a_copy_and_packs(w: &World) -> (Arc<Node>, Vec<Rows>) {
+    let node = w.leader().await;
+    let mut had = Vec::new();
+    for minute in START..START + 4 {
+        for value in 0..6 {
+            w.write(minute * 10 + value).await;
+        }
+        applied_everywhere(w).await;
+        pass_and_copies(&node, minute).await;
+        had.push(live_rows(&node, &w.app));
+    }
+    pass_and_copies(&node, START + 4).await;
+    assert_eq!(copies(&node, &w.app).len(), 1);
+    (node, had)
+}
+
+/// That a restore was refused for the full copy, and says how the app is restored.
+fn refused_for_a_copy(e: &Error, app: &str) {
+    assert_eq!(e.code(), Some("UNKNOWN_BACKUP_FORMAT"), "{e}");
+    let said = e.to_string();
+    for part in [
+        "is a full copy",
+        &format!("ops build {app} --minute"),
+        &format!("ops restore {app} --built"),
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("newer one"), "{said}");
+}
+
+/// Neither named nor as the newest backup is a full copy restored, also with a whole state of the
+/// app beside it: the older state would come back without a word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_refuses_a_full_copy_and_says_how_to_restore_it() {
+    let w = World::new().await;
+    let (node, _had) = with_a_copy_and_packs(&w).await;
+    let ops = ops_of(&w, &node).await;
+    let path = format!("ops/apps/{}/restore", w.app);
+    let group = node.hosted(&w.app).unwrap().id();
+    let copy = copies_of(&node, &w.app).remove(0);
+    for body in [json!({}), json!({ "backup": copy })] {
+        let e = ops_signed(&ops, &path, body).await.unwrap_err();
+        refused_for_a_copy(&e, &w.app);
+    }
+    let _all = node.backup_everything().await.unwrap();
+    let whole = snapshot(&node, &w.app);
+    let e = ops_signed(&ops, &path, json!({})).await.unwrap_err();
+    refused_for_a_copy(&e, &w.app);
+    assert_eq!(node.hosted(&w.app).unwrap().id(), group, "nothing changed");
+    let named = ops_signed(&ops, &path, json!({ "backup": whole })).await;
+    assert_eq!(named.unwrap()["backup"]["name"], json!(whole));
+}
+
+/// A cluster founded again from backups with a full copy and packs of an app: the founder builds
+/// the app's state once both lie in its own backup directory, and restores it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_comes_back_from_a_copy_and_packs_after_a_founding() {
+    let mut w = World::new().await;
+    let (_node, had) = with_a_copy_and_packs(&w).await;
+    let store = tempfile::tempdir().unwrap();
+    for r in w.c.nodes.iter().flatten() {
+        pass(&r.node, START + 5).await.unwrap();
+        let dir = r.node.config.backup_dir.as_ref().unwrap();
+        crate::restore::collect(dir, store.path());
+    }
+    let name = w.c.name.clone();
+    for i in 0..3 {
+        w.c.stop(i).await;
+    }
+
+    let new = crate::restore::found_again(&name, store.path()).await;
+    let founder = Arc::clone(&new.nodes[0].as_ref().unwrap().node);
+    let ops = new.client(0);
+    ops.use_api_key("ops-secret").await;
+    let path = format!("ops/apps/{}/restore", w.app);
+    let e = ops_signed(&ops, &path, json!({})).await.unwrap_err();
+    assert_eq!(e.code(), Some("UNKNOWN_BACKUP_FORMAT"), "{e}");
+    let e = ops.ops().build(&w.app, START + 1, None, None).await;
+    assert_eq!(e.unwrap_err().code(), Some("BACKUP_NOT_FOUND"));
+
+    let own = founder.config.backup_dir.as_ref().unwrap();
+    for sub in [w.app.as_str(), "pieces"] {
+        crate::restore::collect(&store.path().join(sub), &own.join(sub));
+    }
+    // Its own passes go on beside them.
+    let _own = founder.backup().await.unwrap();
+    let built = ops.ops().build(&w.app, START + 1, None, None).await;
+    let built = wire(built.unwrap());
+    assert_eq!(built["proven"], json!(true), "{built}");
+    let body = json!({ "built": built["name"] });
+    let _restored = ops_signed(&ops, &path, body).await.unwrap();
+    let now = leader_of(&new, &w.app).await;
+    let given = crate::builds::given_back;
+    assert!(
+        given(&live_rows(&now, &w.app)) == given(&had[1]),
+        "not as it was"
+    );
+
+    let alice = new.client(0);
+    alice.use_session(w.alice.session().await.unwrap()).await;
+    let _fresh = alice.refresh().await.unwrap();
+    set(&alice, &w.app, 1).await;
+    let _own = founder.backup().await.unwrap();
 }
 
 /// The code a request for the app's state in `minute` ends with, `None` once it is built.

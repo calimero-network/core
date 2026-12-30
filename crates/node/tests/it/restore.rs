@@ -991,7 +991,7 @@ pub(crate) fn collect(from: &std::path::Path, to: &std::path::Path) {
 }
 
 /// A new cluster under `name`, its founder founding it again from `store`.
-async fn found_again(name: &str, store: &std::path::Path) -> Cluster {
+pub(crate) async fn found_again(name: &str, store: &std::path::Path) -> Cluster {
     Cluster::start_with(3, |config| {
         config.cluster = name.to_owned();
         if config.node_id == 1 {
