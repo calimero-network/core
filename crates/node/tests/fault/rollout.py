@@ -131,9 +131,6 @@ class Fleet(Cluster):
             self.node_env.setdefault(i, {})["MEROD_BACKUP_UPLOAD_STATE"] = str(self.upload_state)
         super().start_node(i, wait)
 
-    def running(self):
-        return [i for i, p in self.procs.items() if p is not None and p.poll() is None]
-
     def stop(self):
         for i in list(self.procs):
             self.kill(i)
