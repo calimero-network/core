@@ -331,6 +331,15 @@ pub(super) struct Missing {
 /// at its old address, before founding the cluster again.
 pub const OLD_NODE_PROBE: Duration = Duration::from_secs(3);
 
+/// Refuses where a restore into `g` ended with nothing in it: its seed purges the log before the end.
+fn require_filled(g: &Group<AppMachine>) -> Result<(), ApiError> {
+    g.purged().map(|_| ()).ok_or_else(|| {
+        ApiError::conflict(
+            "the restore was ended before the backup was in the app's new group: restore it again",
+        )
+    })
+}
+
 /// The state a backup of system-family group `group` (the system group, or a
 /// tenant group) holds: its rows, read into a state held whole.
 fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Result<SystemState> {
@@ -1005,7 +1014,8 @@ impl Node {
     /// (answering how many rows), its state at `from_index` of the group it
     /// came from, with the secret values `secrets`, or those kept for the restore; `backup`
     /// names it in the answer. A group that an earlier try filled is not filled again, and a
-    /// restore that one ended is answered as restored, with no rows.
+    /// restore that one ended is answered as restored, with no rows; one that ended with the group
+    /// never filled is `409 CONFLICT`.
     pub(crate) async fn seed_with(
         &self,
         (app_id, group): (&str, GroupId),
@@ -1041,6 +1051,7 @@ impl Node {
             let g = self.app_group(group).ok_or_else(|| {
                 ApiError::unavailable("the restore ended, and the app's replicas moved since")
             })?;
+            require_filled(&g)?;
             return Ok(restored(&g, 0, app.secrets_as_of));
         }
         self.read_secrets_again(&app).await?;
@@ -1060,6 +1071,7 @@ impl Node {
         let rows = if g.read_local(|m, _| m.state.bundle.is_some()) {
             let (now, _org) = Box::pin(self.app_now(app_id, &[])).await?;
             if now.group != group || now.restore.is_none() {
+                require_filled(&g)?;
                 return Ok(restored(&g, 0, now.secrets_as_of));
             }
             0

@@ -1137,7 +1137,7 @@ pub(crate) fn other_groups_restore_point(data_dir: &std::path::Path) -> bool {
 }
 
 /// What an undo is about to do: judge its caller, keep the newest states, write its record, answer that
-/// it is written (on the organization's leader), or seed its groups.
+/// it is written (on the organization's leader), or seed its groups. A restore writes and seeds too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UndoStep {
     Judge,

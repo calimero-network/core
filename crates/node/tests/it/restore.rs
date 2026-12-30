@@ -685,6 +685,45 @@ async fn a_restore_sent_to_a_node_without_a_replica_finishes() {
     }
 }
 
+/// A restore whose end is logged before its seed read the backup restored nothing: the operator is
+/// told so, and one sent again brings the data back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_that_ended_before_it_was_filled_is_not_answered_as_restored() {
+    use calimero_node::testing::{hold_undos, undo_waits, UndoStep};
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let kv = deploy(&alice, "kv").await;
+    let _i = set(&alice, &kv, "a", "1").await;
+    let (at, name) = back_up(&c, &kv).await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let data = node(at).config.data_dir.clone();
+    hold_undos(&data, Some(UndoStep::Seed));
+    let ends = async {
+        let waits = "the restore is logged";
+        crate::harness::poll::until(crate::harness::poll::EVENTUALLY, waits, || {
+            undo_waits(&data) && node(at).sys(|s| s.apps.records[&kv].restore.is_some())
+        })
+        .await;
+        let group = node(at).sys(|s| s.apps.records[&kv].group);
+        let end = SystemCmd::FinishRestore {
+            app_id: kv.clone(),
+            group,
+            secrets_confirmed: false,
+        };
+        let _ended = node((at + 1) % 3).sys_write(&end).await.unwrap();
+        restore_finished_on(&c, at, &kv, group).await;
+        hold_undos(&data, None);
+    };
+    let body = json!({ "backup": name });
+    let (done, ()) = tokio::join!(restore(&c, at, &kv, body.clone()), ends);
+    let e = done.unwrap_err();
+    assert_eq!(e.code(), Some("CONFLICT"), "{e}");
+
+    let _done = restore(&c, at, &kv, body).await.unwrap();
+    let back = on_replica(&c, at, &alice, &kv, "a", 0).await;
+    assert_eq!(back, json!("1"));
+}
+
 /// An app on a cluster of `nodes` whose restore stopped once its seed held the backup, as every
 /// other node refuses the bytes the seed hands it, and the seed's index. The restore is taken up
 /// again a second after each stop.

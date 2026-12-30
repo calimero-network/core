@@ -113,10 +113,18 @@ const TRANSFER_NEEDS_OWN_ORG: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a joint account owns apps only in an organization it owns",
 );
-/// A refusal: the operator restoring an app of an organization a joint account owns.
+/// A refusal: the operator restoring an app of an organization a joint account owns that has its
+/// data ([Under a joint owner](https://calimero-network.github.io/core/protocol/identities/#under-a-joint-owner)).
 pub(super) const JOINT_NOT_RESTORED: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "the operator does not restore the apps of an organization a joint account owns",
+    "the operator does not restore the apps of an organization a joint account owns, but for one \
+     that waits for its backup after the cluster was founded again",
+);
+/// A refusal: the operator restoring such an app from a state that nothing proves.
+pub(super) const JOINT_NOT_PROVEN: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "nothing proves that this is the state the app had, and the operator alone does not take such \
+     a state for the members of a joint account",
 );
 
 const EXPORTS_ITS_OWN: Rejection = Rejection::new(
@@ -879,6 +887,21 @@ impl SystemState {
     pub fn joint_owns(&self, org: Option<&Org>) -> bool {
         org.and_then(|o| o.members.iter().find(|(_, r)| **r == OrgRole::Owner))
             .is_some_and(|(owner, _)| self.is_joint(owner))
+    }
+
+    /// Whether the operator alone may restore `app`: of an organization a joint account owns, only
+    /// one that a founding left without its data, as a restore of any other replaces what its
+    /// owners have.
+    ///
+    /// # Errors
+    /// [`JOINT_NOT_RESTORED`].
+    pub fn operator_may_restore(&self, app: &AppRecord) -> Result<(), Rejection> {
+        let gone = self.cluster_brings(super::cluster_version::Feature::JointRestores)
+            && app.lacks_its_data();
+        if gone || !self.joint_owns(self.orgs.records.get(&app.org)) {
+            return Ok(());
+        }
+        Err(JOINT_NOT_RESTORED)
     }
 
     /// The members of joint account `account` whose approval of `action` counts now: signed by

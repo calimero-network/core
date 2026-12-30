@@ -457,6 +457,7 @@ fn undo_one(
     app.replicas = replicas;
     app.replicas_epoch += u64::from(counts);
     app.moving = None;
+    app.unrestored = false;
     app.restore = Some(crate::types::PendingRestore {
         seed: Some(file.node),
         source: Some(file.source.clone()),

@@ -591,6 +591,11 @@ pub struct AppRecord {
     /// dropped with it ([`Self::set_restore_point`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_with: Option<UnitMove>,
+    /// The restore under way began while the app waited for its backup after a founding, so it
+    /// has not run since and nothing living is replaced ([`Self::lacks_its_data`]). Set only once
+    /// the cluster version brings `JointRestores`, and left out when unset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unrestored: bool,
     /// The instance's own egress switch, off: no outbound request leaves the cluster for
     /// it, whatever its release declares and whatever its organization approved
     /// (`SystemCmd::SetEgress` naming the app; [`Org::egress_off`] turns off every app of
@@ -626,6 +631,12 @@ pub struct AppRecord {
 }
 
 impl AppRecord {
+    /// Whether a founding left the app without its data, and no restore of it is done since.
+    #[must_use]
+    pub fn lacks_its_data(&self) -> bool {
+        (self.restore.as_ref()).is_some_and(|r| r.awaits_backup() || self.unrestored)
+    }
+
     /// Replace the app's one undo and, with it, the unit its upgrade was for.
     pub fn set_restore_point(&mut self, point: Option<RestorePoint>, unit: Option<UnitMove>) {
         self.moved_with = unit.filter(|_| point.is_some());

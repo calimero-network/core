@@ -2,7 +2,7 @@
 //! ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
 
 use calimero_client::transport::Request;
-use calimero_client::types::TeamJoin;
+use calimero_client::types::{TeamJoin, ViewsRequestConsistency};
 use calimero_client::{Client, Error};
 use calimero_identity::recovery::recovery_public;
 use calimero_identity::testing::SoftAuthenticator;
@@ -13,10 +13,12 @@ use calimero_node::types::caps;
 use reqwest::Method;
 use serde_json::{json, Value};
 
+use crate::builds::{self, given_back, restore, rows_on, At};
 use crate::common::egress::{join, post};
 use crate::common::{self, signed_up, typed, wire, Cluster};
 use crate::component_cluster::{mpk_bound, mpk_using};
-use crate::harness::poll::{found, EVENTUALLY};
+use crate::harness::poll::{found, until, EVENTUALLY};
+use crate::restore::collect;
 
 const PACKAGE: &str = "com.test.joint";
 const V1: &str = "0.1.0";
@@ -878,4 +880,238 @@ async fn a_waiting_approval_survives_restarts_and_new_leaders() {
     let done = w.dave.post(&upgrade, next).await.unwrap();
     assert_eq!(done["status"], json!("ok"), "{done}");
     assert_eq!(w.owner_and_version().await, (joint, V2.to_owned()));
+}
+
+/// Why the operator may not restore an app the members of a joint account have.
+const NOT_BY_THE_OPERATOR: &str = "the operator does not restore the apps of an organization a";
+
+impl World {
+    /// `who` keeps a file of `len` bytes in `app`: its id.
+    async fn keep(who: &Person, app: &str, len: usize) -> String {
+        let body = common::stream(len, 1);
+        let put = (who.client)
+            .call_with_body(app, "putBody", &json!({}), None, body)
+            .await;
+        s(&put.unwrap().result)
+    }
+
+    /// What `who` reads of a file `app` keeps; null of one it does not.
+    #[allow(clippy::result_large_err, reason = "the client's own error type")]
+    async fn read(who: &Person, app: &str, file: &str) -> Result<Value, Error> {
+        let strong = Some(ViewsRequestConsistency::Strong);
+        let args = Some(json!({ "id": file }));
+        let read = who.client.apps().view(app, "fileInfo", args, strong, None);
+        Ok(read.await?.result)
+    }
+
+    /// Every row of `app` once a node that leads it applied what was written.
+    async fn state(&self, app: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let at = found(EVENTUALLY, "the app has a leader", || {
+            self.c.app_leader(app)
+        })
+        .await;
+        let node = &self.c.nodes[at].as_ref().unwrap().node;
+        let applied = node.hosted(app).unwrap().status().applied;
+        rows_on(&self.c, at, app, applied).await
+    }
+
+    /// Every node backs up all it holds, into one directory.
+    async fn back_up(&self, store: &std::path::Path) {
+        for running in self.c.nodes.iter().flatten() {
+            let _report = running.node.backup_everything().await.unwrap();
+            collect(running.node.config.backup_dir.as_ref().unwrap(), store);
+        }
+    }
+
+    /// The operator restores `app` on the first node.
+    #[allow(clippy::result_large_err, reason = "the client's own error type")]
+    async fn restore(&self, app: &str, body: Value) -> Result<Value, Error> {
+        restore(&self.c, 0, app, body).await.map_err(|e| *e)
+    }
+
+    /// The cluster lost and founded again from `store`, its people signed in again.
+    async fn found_again(&mut self, store: &std::path::Path) {
+        let name = self.c.configs[0].cluster.clone();
+        for i in 0..self.c.nodes.len() {
+            self.c.stop(i).await;
+        }
+        self.c = Cluster::start_with(3, |config| {
+            config.cluster.clone_from(&name);
+            config.restore_from = (config.node_id == 1).then(|| store.to_owned());
+        })
+        .await;
+        for (who, node) in [
+            (&mut self.alice, 0),
+            (&mut self.dave, 1),
+            (&mut self.erin, 2),
+            (&mut self.bob, 1),
+            (&mut self.carol, 2),
+        ] {
+            who.sign_in(&self.c, node).await;
+        }
+    }
+}
+
+/// The cluster of a joint account's organization is lost: the operator brings each of its apps back
+/// from the last backup, whole, and its members reach them and act as before. While an app has its
+/// data the operator restores it from nothing, before the founding and after its restore; one the
+/// members gave to a person who took it out of the organization is restored as any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_apps_of_a_joint_account_come_back_after_a_founding_and_only_then() {
+    let (mut w, joint) = World::jointly_owned().await;
+    let (app, hall) = (w.app.clone(), w.hall.clone());
+    let store = tempfile::tempdir().unwrap();
+    let first = World::keep(&w.bob, &app, 1000).await;
+    w.back_up(store.path()).await;
+    let older = {
+        let files = std::fs::read_dir(store.path().join(&app)).unwrap();
+        let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<_> = names.filter(|n| n.ends_with(".snap")).collect();
+        names.sort();
+        names.pop().expect("a backup of the app")
+    };
+    let second = World::keep(&w.dave, &app, 70_000).await;
+    let in_hall = World::keep(&w.erin, &hall, 3000).await;
+    w.back_up(store.path()).await;
+    let read = World::read(&w.bob, &app, &second).await.unwrap();
+    assert!(!read.is_null());
+    let (rows, hall_rows) = (w.state(&app).await, w.state(&hall).await);
+    let people = w.rows().await;
+
+    let e = w.restore(&app, json!({ "backup": older })).await;
+    denied(e, NOT_BY_THE_OPERATOR, "a living app");
+    assert!(w.state(&app).await == rows, "nothing of it changed");
+
+    w.found_again(store.path()).await;
+    refused(
+        World::read(&w.bob, &app, &second).await,
+        "APP_RESTORING",
+        "its data is in the backups alone",
+    );
+    for app in [&app, &hall] {
+        let done = w.restore(app, json!({})).await.unwrap();
+        assert_eq!(done["status"]["voters"].as_array().unwrap().len(), 3);
+    }
+    let back = w.state(&app).await;
+    assert!(given_back(&back) == given_back(&rows), "every row is back");
+    let back = w.state(&hall).await;
+    assert!(given_back(&back) == given_back(&hall_rows));
+    assert_eq!(w.rows().await, people);
+    for who in [&w.alice, &w.bob, &w.dave, &w.erin] {
+        let now = World::read(who, &app, &second).await.unwrap();
+        assert_eq!(now, read, "{}", who.id);
+        for (app, file) in [(&app, &first), (&hall, &in_hall)] {
+            assert!(!World::read(who, app, file).await.unwrap().is_null());
+        }
+    }
+    refused(
+        World::read(&w.carol, &app, &second).await,
+        "NOT_FOUND",
+        "a stranger",
+    );
+    let _written = World::keep(&w.bob, &app, 2000).await;
+
+    for body in [json!({}), json!({ "backup": older })] {
+        let e = w.restore(&app, body).await;
+        denied(e, NOT_BY_THE_OPERATOR, "it lives again");
+    }
+    let out = json!({ "to": w.alice.id, "jointAccount": joint });
+    let transfer = format!("apps/{app}/transfer");
+    let alice = w.alice.id.clone();
+    one_of_two(w.alice.post(&transfer, out.clone()).await, &alice);
+    let _ok = w.dave.post(&transfer, out).await.unwrap();
+    let e = w.restore(&app, json!({ "backup": older })).await;
+    denied(e, NOT_BY_THE_OPERATOR, "hers, in the organization still");
+
+    let made = w.alice.client.orgs().create("Hers", None, None).await;
+    let hers = s(&wire(made.unwrap())["orgId"]);
+    let to = json!({ "toOrg": hers, "bringMembers": false });
+    let _moved = (w.alice.post(&format!("apps/{app}/move"), to).await).unwrap();
+    until(EVENTUALLY, "the app is in her organization", || {
+        let node = &w.c.nodes[0].as_ref().unwrap().node;
+        node.sys(|s| s.apps.records[&app].org == hers)
+    })
+    .await;
+    let done = w.restore(&app, json!({ "backup": older })).await;
+    assert_eq!(done.unwrap()["backup"]["name"], json!(older));
+    let kept = World::read(&w.alice, &app, &first).await.unwrap();
+    let gone = World::read(&w.alice, &app, &second).await.unwrap();
+    assert!(!kept.is_null() && gone.is_null(), "as of that backup");
+}
+
+/// The minutes the backups are said to be of: a pack is named by its own alone.
+const MINUTES: [u64; 2] = [10, 20];
+
+impl World {
+    /// Bob writes to `app` up to an entry whose digest its replicas record.
+    async fn up_to_a_digest(&self, app: &str) -> At {
+        loop {
+            let _file = Self::keep(&self.bob, app, 100).await;
+            let at = builds::now(&self.c, 0, app).await;
+            if at.id.index % builds::EVERY == 0 {
+                return at;
+            }
+        }
+    }
+}
+
+/// An app of a joint account comes back from the state of its last proven minute. One that nothing
+/// proves is not the operator's to take for its members, whatever the request says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_joint_accounts_app_comes_back_from_a_proven_minute_only() {
+    let (mut w, _joint) = World::jointly_owned().await;
+    let (proven, unproven) = (w.app.clone(), w.hall.clone());
+    let store = tempfile::tempdir().unwrap();
+    let states = [
+        w.up_to_a_digest(&proven).await,
+        w.up_to_a_digest(&proven).await,
+    ];
+    builds::back_up(&w.c, 0, &proven, MINUTES[0], states.each_ref()).await;
+    let had = states[1].rows.clone();
+    let states = [
+        w.up_to_a_digest(&unproven).await,
+        w.up_to_a_digest(&unproven).await,
+    ];
+    builds::back_up_unproven(&w.c, 0, &unproven, MINUTES[1], states.each_ref()).await;
+    w.back_up(store.path()).await;
+    w.found_again(store.path()).await;
+
+    let ops = builds::ops_at(&w.c, 0).await;
+    let asked = json!({ "minute": MINUTES[0] });
+    let built = builds::build(&ops, &proven, asked).await.unwrap();
+    assert_eq!(built["proven"], json!(true), "{built}");
+    let done = w.restore(&proven, json!({ "built": built["name"] })).await;
+    assert_eq!(done.unwrap()["backup"]["name"], built["name"]);
+    let back = builds::now(&w.c, 0, &proven).await.rows;
+    assert!(given_back(&back) == given_back(&had), "every row is back");
+    let _written = World::keep(&w.bob, &proven, 100).await;
+
+    let asked = json!({ "minute": MINUTES[1], "unproven": true });
+    let built = builds::build(&ops, &unproven, asked).await.unwrap();
+    assert_eq!(built["proven"], json!(false), "{built}");
+    let body = json!({ "built": built["name"], "unproven": true });
+    refused(w.restore(&unproven, body).await, "NOT_PROVEN", "unproven");
+}
+
+/// An app that waits for its backup goes on waiting until the operator restores it, whatever
+/// another node logs, and then its members have it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn no_node_ends_the_wait_of_a_joint_accounts_app_for_its_backup() {
+    let (mut w, _joint) = World::jointly_owned().await;
+    let app = w.app.clone();
+    let store = tempfile::tempdir().unwrap();
+    let file = World::keep(&w.bob, &app, 1000).await;
+    w.back_up(store.path()).await;
+    w.found_again(store.path()).await;
+    let other = &w.c.nodes[1].as_ref().unwrap().node;
+    let end = SystemCmd::FinishRestore {
+        app_id: app.clone(),
+        group: other.sys(|s| s.apps.records[&app].group),
+        secrets_confirmed: false,
+    };
+    let ended = other.sys_write(&end).await;
+    assert!(ended.is_err(), "no restore of it began");
+    let _done = w.restore(&app, json!({})).await.unwrap();
+    let back = World::read(&w.bob, &app, &file).await.unwrap();
+    assert!(!back.is_null());
 }

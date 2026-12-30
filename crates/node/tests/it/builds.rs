@@ -74,7 +74,7 @@ async fn read(cl: &Client, app: &str) -> Vec<Value> {
 }
 
 /// The rows of `app` as node `i` holds them, once it applied `index` and no more.
-async fn rows_on(c: &Cluster, i: usize, app: &str, index: u64) -> Rows {
+pub(crate) async fn rows_on(c: &Cluster, i: usize, app: &str, index: u64) -> Rows {
     let node = &c.nodes[i].as_ref().unwrap().node;
     let applied = || {
         node.hosted(app)
@@ -348,7 +348,33 @@ pub(crate) async fn copy_now(node: &calimero_node::Node, app: &str, dir: &Path, 
 
 /// Backs up what node `i` holds of the app's log from `began` to `end`, as minute `minute`: a full
 /// copy in the minute before it, and a pack. Both are entries whose digests the replicas record.
-pub(crate) async fn back_up(c: &Cluster, i: usize, app: &str, minute: u64, [began, end]: [&At; 2]) {
+pub(crate) async fn back_up(c: &Cluster, i: usize, app: &str, minute: u64, states: [&At; 2]) {
+    back_up_as(c, i, app, minute, states, Says::default()).await;
+}
+
+/// [`back_up`], but no pack says that the replicas agreed on the state at the end.
+pub(crate) async fn back_up_unproven(
+    c: &Cluster,
+    i: usize,
+    app: &str,
+    minute: u64,
+    states: [&At; 2],
+) {
+    let says = Says {
+        unproven: true,
+        ..Says::default()
+    };
+    back_up_as(c, i, app, minute, states, says).await;
+}
+
+async fn back_up_as(
+    c: &Cluster,
+    i: usize,
+    app: &str,
+    minute: u64,
+    [began, end]: [&At; 2],
+    says: Says,
+) {
     let node = &c.nodes[i].as_ref().unwrap().node;
     let of = History {
         app: app.to_owned(),
@@ -385,15 +411,7 @@ pub(crate) async fn back_up(c: &Cluster, i: usize, app: &str, minute: u64, [bega
     let (dir, key) = (backups(c, i), node.cluster_key());
     let copied = (minute - 1) * 60;
     let _name = write_copy(&dir, key, &of, began, copied, Some(of_copy));
-    write_pack(
-        &dir,
-        (key, &of),
-        minute,
-        &log,
-        digests,
-        proof,
-        Says::default(),
-    );
+    write_pack(&dir, (key, &of), minute, &log, digests, proof, says);
 }
 
 fn data_dir(c: &Cluster, i: usize) -> &Path {

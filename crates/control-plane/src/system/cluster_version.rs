@@ -206,6 +206,11 @@ pub enum Feature {
     /// gives one. Apply rules, judged at the entry's position; no command is refused for it
     /// ([Operator statements](https://calimero-network.github.io/core/protocol/operator/#operator-statements)).
     OperatorStatements,
+    /// The operator restores an app of an organization a joint account owns while a founding left
+    /// it without its data ([Under a joint owner](https://calimero-network.github.io/core/protocol/identities/#under-a-joint-owner)).
+    /// And no restore ends before it began, for any app that waits for its backup. Apply rules,
+    /// judged at the entry's position; below it such a restore is refused.
+    JointRestores,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -258,6 +263,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::DrainBeforeMoves,
     Feature::RestoredReleases,
     Feature::OperatorStatements,
+    Feature::JointRestores,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -316,6 +322,7 @@ impl Feature {
             Self::DrainBeforeMoves => "drainBeforeMoves",
             Self::RestoredReleases => "restoredReleases",
             Self::OperatorStatements => "operatorStatements",
+            Self::JointRestores => "jointRestores",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -378,6 +385,7 @@ impl Feature {
             Self::DrainBeforeMoves => "1.0.21",
             Self::RestoredReleases => "1.0.22",
             Self::OperatorStatements => "1.0.23",
+            Self::JointRestores => "1.0.24",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

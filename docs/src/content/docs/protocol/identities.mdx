@@ -850,13 +850,33 @@ Everything else an owner does stops working, until joint accounts can approve it
   approvals, and the joint account cannot hand the organization back.
 - Nobody adds people, changes teams or access, or makes private channels under
   the app's team.
-- Updates never apply on their own, and the operator cannot restore its apps.
+- Updates never apply on their own.
+- The operator cannot restore an app that has its data: a restore takes back what its owners have
+  written since, and joint accounts cannot approve one yet. The one exception is below.
 - An upgrade of its apps cannot be undone (`POST /apps/{app}/undo` takes one person's passkey, and nobody alone may).
 - Its apps get no new [recovery files](/protocol/storage/#recovery-files). The
   handover removes the organization's backup key, which is the earlier owner's
   and would open everything to one person. Files written before are not deleted,
-  so whoever holds that key can still open what they contain. Replication still
-  protects the data; a lost cluster does not come back.
+  so whoever holds that key can still open what they contain. Replication and the
+  operator's [backups](/protocol/operator/#backups) still protect the data.
+
+**After the cluster was lost.** In a cluster [founded again from its
+backups](/protocol/storage/#founding-again) every app waits for its own backup:
+its data is in the backup alone, so to bring it back takes nothing from its
+owners. From cluster version 1.0.24 (`jointRestores`) the operator restores such
+an app too ([Found a cluster again](/operate/runbooks/#found-a-cluster-again-from-its-backups)).
+Until that restore is done the operator may start it over, from another backup
+too. Once it is done the app has its data, and nobody alone restores it again.
+
+The log enforces two things: the operator never replaces data that the app has,
+and never takes a state that nothing proves (`409 NOT_PROVEN`), also with
+`unproven`. It cannot see whether a newer backup exists, so which backup brings the
+app back is the operator's choice, as it is for every app after a founding, and it
+is final: take the last one.
+
+What counts is the organization the app is in when the restore applies. An app
+whose owner [moved it](/protocol/instance-lifecycle/#moving-an-app-to-another-organization)
+to an organization without a joint owner is restored there as any other.
 
 Two things keep working. A member with `CREATE_APP` can still make their own app
 in the organization. `APPROVE_RELEASES` is not checked at the handover: its
@@ -971,7 +991,8 @@ Code: `system/joint.rs`, `api/joint.rs`.
 - `Proofs::consent_of` sends a joint account's consent to `joint::verify`: a `types::JointConsent`, judged from the members' accounts alone. The command names the members in it, so a tenant is synced with them first (`tenant_sync::named_accounts`).
 - `Fleet::joint_accounts_allowed` (`SetJointAccounts`, the operator's) gates `CreateJointAccount` alone.
 - `joint::JOINT_METHODS` lists what one may do; `joint::refuse_unsigned` refuses a command that acts as one without a consent.
-- `joint::check_org_role` (with `ways_in`) and `check_new_owner` judge what one may own; `SystemState::joint_owns` turns off updates on their own, restores and new recovery files.
+- `joint::check_org_role` (with `ways_in`) and `check_new_owner` judge what one may own; `SystemState::joint_owns` turns off updates on their own and new recovery files.
+- `SystemState::operator_may_restore` judges a restore, at the API and at apply: refused (`JOINT_NOT_RESTORED`) unless `AppRecord::lacks_its_data`, which holds from a founding (`PendingRestore::AWAITING_BACKUP`) until `FinishRestore`; `AppRecord::unrestored` keeps it through a restore that starts over. `RestoreApp` alone sets that mark: a new app and an undo clear it. A state that nothing proves is refused at both too (`JOINT_NOT_PROVEN`), by the name it was built under.
 - `recovery::forget_joint_backup_key` drops the organization's backup key when the role changes and when root mirrors the organization.
 - `approve` checks a proposal and keeps the list within each member's share (`make_room`); `withdraw` (`WithdrawJointApproval`) takes one approval back.
 - `joint::authorize_export` and `joint::export` judge `SpendJointExport`; `api/app_export.rs` streams once it applied (`spend_approvals`).

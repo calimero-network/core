@@ -710,7 +710,8 @@ first replica is that node, the seed. The seed forms the group alone, writes
 the backup's rows into it (each opened and sealed again for the new group),
 appends `componentRestored`, snapshots and purges its log through that entry,
 then adds the other replicas, which can only catch up from that snapshot, and
-makes them voters; `FinishRestore` ends it. The new group's Raft terms start
+makes them voters; `FinishRestore` ends it. A restore whose end is logged before
+the seed filled the group answers `409 CONFLICT`: restore the app again. The new group's Raft terms start
 again at 1, so `componentRestored` moves the base of run ids past every term
 the restored state carries (D52). The old group is dropped everywhere.
 
@@ -737,6 +738,8 @@ What the operator decides is which backup the app goes back to: a restore is a
 rollback of the app's data, never a way to read it. A backup restores only on
 the cluster that sealed it (the same K_c), for the app its manifest names, on
 the release that wrote it or a later one ([Restore an app](/operate/runbooks/#restore-an-app)).
+An app of an organization that a joint account owns is restored only while it waits for its backup
+after a founding ([Under a joint owner](/protocol/identities/#under-a-joint-owner)).
 
 A caller that decided on what it saw earlier names the app's `group` of then.
 Where the app was restored or undone since, the restore is refused `409 APP_GROUP_CHANGED` and nothing is changed.

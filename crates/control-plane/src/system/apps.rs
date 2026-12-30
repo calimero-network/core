@@ -262,7 +262,7 @@ const RESTORE_REPLICAS_DISTINCT: Rejection = Rejection::new(
     "a restore's replicas are distinct registered nodes",
 );
 /// A restore's end for an app and group that have none under way.
-const NO_RESTORE_UNDER_WAY: Rejection = Rejection::new(
+pub(super) const NO_RESTORE_UNDER_WAY: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "no restore of that app into that group is under way",
 );
@@ -1262,6 +1262,7 @@ fn create_app(
     *state.apps.next_group = state.apps.next_group.max(1) + 1;
     app.group = *state.apps.next_group;
     app.restore = None;
+    app.unrestored = false;
     app.moving = None;
     app.replicas_epoch = 0;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
@@ -2150,9 +2151,13 @@ fn restore_app(
         return Err(RESTORE_REPLICAS_DISTINCT);
     }
     let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
-    if state.joint_owns(state.orgs.records.get(&app.org)) {
-        return Err(joint::JOINT_NOT_RESTORED);
+    state.operator_may_restore(app)?;
+    let unproven = restore.source.as_ref().is_some_and(|s| s.is_unproven());
+    if unproven && state.joint_owns(state.orgs.records.get(&app.org)) {
+        return Err(joint::JOINT_NOT_PROVEN);
     }
+    let brought = state.cluster_brings(cluster_version::Feature::JointRestores);
+    let unrestored = brought && app.lacks_its_data();
     state.ships_on_lineage(app, &bundle, compute_bundle.as_deref())?;
     // A pinned store is not rolled back, whoever signs it: an undo is the owner's way back.
     if state.restores_older(app, &bundle, compute_bundle.as_deref()) {
@@ -2186,23 +2191,28 @@ fn restore_app(
     // The operator's restore replaces the state an undo would go back from.
     app.set_restore_point(None, None);
     app.restore = Some(restore);
+    app.unrestored = unrestored;
     state.forget_moved_app_origins(&app_id);
     Ok(json!({ "group": group }))
 }
 
-/// End an app's restore into `group`, spending an undo's restore point.
+/// End an app's restore into `group`, spending an undo's restore point. An app that waits for its
+/// backup has none to end: it takes the operator's restore first.
 fn finish_restore(
     state: &mut SystemState,
     app_id: AppId,
     (group, secrets_confirmed): (u64, bool),
 ) -> Result<Value, Rejection> {
+    let waits_on = state.cluster_brings(cluster_version::Feature::JointRestores);
     let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
-    if app.group != group || app.restore.is_none() {
+    let began = |r: &crate::types::PendingRestore| !(waits_on && r.awaits_backup());
+    if app.group != group || !app.restore.as_ref().is_some_and(began) {
         return Err(NO_RESTORE_UNDER_WAY);
     }
     // An undo's restore is done: its restore point is spent. Only an app an
     // `UndoUpgrade` reverted has one marked undone, so earlier logs replay alike.
     let restore = app.restore.take();
+    app.unrestored = false;
     if let Some(r) = &restore {
         let unsure = r.secrets_as_of.filter(|_| !secrets_confirmed);
         // One of an earlier restore stays, unless the backup's values took their place.
