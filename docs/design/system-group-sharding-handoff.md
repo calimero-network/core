@@ -31,8 +31,8 @@ code is now:
   `MoveApp`; (5) `Accounts` as session groups keyed by session id, not by
   organization context (design note, "Session groups by session id"); (6) S8:
   the gate and the single-group path removed, the hard cutover declared
-  (`.github/upgrade-from`); (7) S7: each tenant and session group backed up
-  beside root, a cluster founded again keeping its sessions, invites and used
+  (`.github/upgrade-from`); (7) S7: each tenant group backed up
+  beside root, a cluster founded again keeping its invites and used
   proofs; (8) store format 3 (`calimero_log::STORE_FORMAT`), so a node refuses
   an earlier release's data directory, and a refound refuses an unsharded
   system backup (`node::restore::refuse_unsharded`).

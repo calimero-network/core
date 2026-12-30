@@ -409,6 +409,33 @@ impl<V> PerNode<V> {
     }
 }
 
+/// The system state with its sessions that [`keep_sessions`] took, by cluster name.
+static KEPT_SESSIONS: PerNode<crate::system::SystemState> = PerNode::new();
+
+/// Have the cluster of `node`, founded again, hold on root the sessions `node` holds now, as
+/// releases before 1.0.0-rc.50 founded one.
+pub fn keep_sessions(node: &crate::Node) {
+    KEPT_SESSIONS.set(&node.config.cluster, state_with_sessions(node));
+}
+
+/// Root's state with the sessions of every session group in it: what a recovery file held before
+/// 1.0.0-rc.50.
+#[must_use]
+pub fn state_with_sessions(node: &crate::Node) -> crate::system::SystemState {
+    let mut state = node.sys(Clone::clone);
+    for g in node.hosted_sessions() {
+        g.read_local(|m, _| crate::system::fold_sessions(&mut state, &m.state));
+    }
+    state
+}
+
+pub(crate) fn found_with_sessions(cluster: &str, state: &mut crate::system::SystemState) {
+    if let Some(kept) = KEPT_SESSIONS.get(cluster) {
+        state.sessions = kept.sessions;
+        state.used_proofs = kept.used_proofs;
+    }
+}
+
 /// The `(idle, deadline)` of the view streams of nodes that cut them sooner.
 pub(crate) static VIEW_STREAM_LIMITS: PerNode<(Duration, Duration)> = PerNode::new();
 

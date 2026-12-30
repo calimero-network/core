@@ -607,10 +607,10 @@ cluster (the cluster identity and every app's keys derive from K_c).
 <Steps>
 
 1. Collect the backups (every node's `--backup-dir`) into one directory:
-   `system/`, `session-*/`, `tenant-*/`, `cluster-key/`, `code/`, `pieces/` and one directory
-   per app. Where nodes were lost, add what `ops backup --all` writes on the survivors.
+   `system/`, `tenant-*/`, `cluster-key/`, `code/`, `pieces/` and one directory
+   per app. Leave out any `session-*/`: a release before 1.0.0-rc.50 wrote them, and a founding does not read them. Where nodes were lost, add what `ops backup --all` writes on the survivors.
    Then copy what you want to found from into a fresh directory, `/backups` below: all of
-   `cluster-key/`, `code/` and `pieces/`, and for the system and each session and tenant group one
+   `cluster-key/`, `code/` and `pieces/`, and for the system and each tenant group one
    `.snap` file, the newest you want, with its `.snap.manifest`. One file per group leaves
    no doubt about which is taken, and
    leaves out backups from before the cluster was last founded again. For each app take
@@ -644,8 +644,8 @@ cluster (the cluster identity and every app's keys derive from K_c).
 
    It opens `cluster-key/{release}` with its storage key (`no cluster key in
    ... opens with this node's storage key` names the releases that kept one),
-   forms the system group alone, seeds it with the newest backups of the system,
-   session and tenant groups and loads the code. While one of those is not good the
+   forms the system group alone, seeds it with the newest backups of the system
+   and tenant groups and loads the code. While one of those is not good the
    founder seeds nothing, logs `the cluster is not founded yet`
    with a code (`BAD_BACKUP` where none is named here) and the file, and tries again:
 
@@ -661,8 +661,7 @@ cluster (the cluster identity and every app's keys derive from K_c).
      newer one, or move the backup and its manifest away to accept the one before it. What
      was written after that one is lost.
 
-   A group with no backup at all is only warned about: its sessions, or its pending
-   invites, do not come back, and a session ended since may be valid again. One line
+   A group with no backup at all is only warned about: its pending invites do not come back. One line
    sums up the organizations: how many there are, how many have no backup
    (`without_backup`) and the age of the oldest one's (`oldest_backup_secs`). The
    founder logs the `index` and `written_at` of every backup it used: check them.
@@ -680,11 +679,10 @@ cluster (the cluster identity and every app's keys derive from K_c).
    Use `--accept-rollback` only when the newest disks are lost: for a planned
    founding, where mero-kms has seen the old node ids, give the nodes new ones.
 
-4. People sign in again with their passkeys, or refresh their sessions:
-   refresh tokens come back with the system state; sessions the old nodes
-   signed answer `401` once. A sign-out made after the session backup used was
-   written (its `written_at` in the founder's log) is undone: ask the people it
-   concerns to sign in and sign out everywhere.
+4. Everyone signs in again, with the passkeys they have.
+   [Sessions are in no backup](/protocol/operator/#sessions-are-in-no-backup): every session and refresh token of the old cluster answers `401`, and an app shows its sign-in page.
+   Someone who let an app open other apps without the passkey approves that again at the sign-in.
+   API keys, recovery codes, passkeys and people's roles are as of the system backup and work on without a step.
    Found a cluster with every node on one release: finish an upgrade first.
 
 5. Every app waits for its own backup (`409 APP_RESTORING`, hosted nowhere).
@@ -780,7 +778,7 @@ every node logs `apps whose holder set no backup key are not on the recovery
 disk`. The disk holds, per holder, `{recovery-dir}/operator/` or
 `{recovery-dir}/org-<id>/`: `app-<app>.<index>.<time>.rbak` per app (its
 state), `code-<hash>.rbak`, the holder's slice of the system state (`system`
-for the operator, the whole state; `holder` for an organization) and the
+for the operator, the whole state without the sessions; `holder` for an organization) and the
 segments of the apps' files (`seg-<app>.<hash>`, each sealed under a key from
 the app's file key, which only its `app-` file carries); the newest 3 of each
 are kept.
@@ -871,7 +869,7 @@ are kept.
    to set aside is still there. In either case start no other node: stop the
    founder, put the files right from the original disk, and begin again at step 3
    on an empty data directory.
-   People, organizations and packages are back; every app waits for its own
+   People, organizations and packages are back, and everyone signs in again with a passkey: no session comes back, also from a file of an earlier release that holds some. Every app waits for its own
    file (`409 APP_RESTORING`). Start the other `--peers` without
    `--bootstrap`, each on an empty data directory too; they join as on any founding. A recovery disk does not hold all that an
    organization's own backup does: set each organization's metadata and make the invites again, and review each organization's approvals.

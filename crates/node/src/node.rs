@@ -3230,14 +3230,10 @@ impl Node {
         )))
     }
 
-    /// Root's system state with the sessions of every session group this node
-    /// hosts folded in (`system::fold_sessions`): what a recovery file holds, so
-    /// a cluster founded again from it keeps its sessions.
-    pub(crate) fn sys_with_sessions(&self) -> SystemState {
+    /// Root's system state without the sessions it holds: what a recovery file holds.
+    pub(crate) fn sys_without_sessions(&self) -> SystemState {
         let mut state = self.sys(Clone::clone);
-        for g in self.hosted_sessions() {
-            g.read_local(|m, _| crate::system::fold_sessions(&mut state, &m.state));
-        }
+        state.sessions = crate::system::Sessions::default();
         state
     }
 

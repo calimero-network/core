@@ -38,6 +38,7 @@ const START: u64 = 29_000_001;
 struct World {
     c: Cluster,
     alice: Client,
+    pk: calimero_identity::testing::SoftAuthenticator,
     app: String,
 }
 
@@ -53,7 +54,7 @@ impl World {
     async fn new() -> Self {
         // Dense: the test names the nodes that hold the app.
         let c = Cluster::start_dense_with(3, uploads).await;
-        let (alice, _pk) = signed_up(&c, 0, "alice").await;
+        let (alice, pk) = signed_up(&c, 0, "alice").await;
         until(EVENTUALLY, "the cluster writes pieces", || {
             let mut nodes = c.nodes.iter().flatten();
             nodes.all(|r| r.node.sys(|s| s.cluster_brings(Feature::BackupPieces)))
@@ -63,7 +64,7 @@ impl World {
             answered(&r.node, START * 60);
         }
         let app = deploy(&alice, "kv").await;
-        Self { c, alice, app }
+        Self { c, alice, pk, app }
     }
 
     async fn leader(&self) -> Arc<Node> {
@@ -968,8 +969,7 @@ async fn an_app_comes_back_from_a_copy_and_packs_after_a_founding() {
     );
 
     let alice = new.client(0);
-    alice.use_session(w.alice.session().await.unwrap()).await;
-    let _fresh = alice.refresh().await.unwrap();
+    let _s = alice.sign_in(&mut w.pk).await.unwrap();
     set(&alice, &w.app, 1).await;
     let _own = founder.backup().await.unwrap();
 
@@ -1020,8 +1020,7 @@ async fn the_files_of_a_built_state_come_back_after_a_founding() {
     let _restored = ops_signed(&ops, &path, body).await.unwrap();
 
     let alice = w.c.client(0);
-    alice.use_session(w.alice.session().await.unwrap()).await;
-    let _fresh = alice.refresh().await.unwrap();
+    let _s = alice.sign_in(&mut w.alice_pk).await.unwrap();
     let streamed = egress::stream(&w, &alice).await.unwrap();
     assert!(streamed == egress::file_bytes(), "not the file's bytes");
     assert!(all_files(store.path()) == before, "written to");
@@ -1566,7 +1565,7 @@ async fn a_node_without_an_uploader_says_that_it_writes_whole_states() {
         config.backup_upload_state = Some(config.data_dir.join("uploaded.json"));
     })
     .await;
-    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (alice, pk) = signed_up(&c, 0, "alice").await;
     let app = deploy(&alice, "kv").await;
     until(EVENTUALLY, "the cluster could write pieces", || {
         let mut nodes = c.nodes.iter().flatten();
@@ -1574,7 +1573,7 @@ async fn a_node_without_an_uploader_says_that_it_writes_whole_states() {
     })
     .await;
     let node = leader_of(&c, &app).await;
-    let w = World { c, alice, app };
+    let w = World { c, alice, pk, app };
     pass(&node, START).await.unwrap();
     assert_eq!(fault(&w, &node).await, json!("noUploader"));
     assert_eq!(states(&node, &w.app), 1);
@@ -2233,9 +2232,9 @@ async fn whole_states_go_on_until_the_first_full_copy() {
         testing::advertise_cluster_version(&config.public_url, Some("1.0.16"));
     })
     .await;
-    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (alice, pk) = signed_up(&c, 0, "alice").await;
     let app = deploy(&alice, "kv").await;
-    let w = World { c, alice, app };
+    let w = World { c, alice, pk, app };
     applied_everywhere(&w).await;
     for r in w.c.nodes.iter().flatten() {
         answered(&r.node, START * 60);

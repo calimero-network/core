@@ -127,14 +127,6 @@ async fn a_backup_skips_a_group_dropped_from_the_node_while_it_runs() {
         named.contains("system"),
         "the system group's backup is named: {answer:?}"
     );
-    // A system member hosts every session group.
-    for k in 0..calimero_node::system::shard::SESSION_SHARDS {
-        let subject = calimero_node::backup::session_subject(k);
-        assert!(
-            named.contains(subject.as_str()),
-            "session group {k}, still on node 4, is backed up: {answer:?}"
-        );
-    }
 }
 
 /// The backup files of `app` in backup directory `dir`, by name.
@@ -720,12 +712,7 @@ async fn a_backup_skips_an_organization_the_node_holds_nothing_of_yet() {
         assert!(tokio::time::Instant::now() < deadline, "{report:?}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
-    let mut held = vec![subject, "system".to_owned()];
-    held.extend(
-        (0..calimero_node::system::shard::SESSION_SHARDS)
-            .map(calimero_node::backup::session_subject),
-    );
-    for subject in held {
+    for subject in [subject, "system".to_owned()] {
         assert!(report.backed_up.contains(&subject), "{subject}: {report:?}");
     }
 }

@@ -27,7 +27,7 @@ use crate::component::parse_hex32;
 pub struct BackupReport {
     /// How many snapshots it wrote (a snapshot the directory holds already is not written again).
     pub written: usize,
-    /// The subjects (an app id, [`SYSTEM`](super::SYSTEM), a session or tenant subject) whose backup the
+    /// The subjects (an app id, [`SYSTEM`](super::SYSTEM), a tenant subject) whose backup the
     /// directory now holds, written now or before.
     pub backed_up: Vec<String>,
     /// The subjects of the groups the node stopped holding while the backup ran, holds nothing of

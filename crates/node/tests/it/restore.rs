@@ -22,6 +22,7 @@ use calimero_client::{Client, Passkey, Request};
 use calimero_control_plane::system::cluster_version::Feature;
 use calimero_control_plane::system::shard::{SYSTEM_GROUP, TENANT_GROUP_BASE};
 use calimero_control_plane::system::{MoveStep, SystemCmd};
+use calimero_identity::testing::SoftAuthenticator;
 use calimero_log::testing::{hold_build, release_build, BuildPoint};
 use calimero_node::cluster_key::Founding;
 use calimero_node::testing;
@@ -575,8 +576,7 @@ async fn the_files_of_an_app_come_back_with_no_node_of_the_old_cluster() {
     })
     .await;
     let cl = w.c.client(0);
-    cl.use_session(w.alice.session().await.unwrap()).await;
-    let _fresh = cl.refresh().await.unwrap();
+    let _s = cl.sign_in(&mut w.alice_pk).await.unwrap();
     let ops = w.c.client(0);
     ops.use_api_key("ops-secret").await;
     let path = format!("ops/apps/{}/restore", w.app);
@@ -1001,17 +1001,53 @@ pub(crate) async fn found_again(name: &str, store: &std::path::Path) -> Cluster 
     .await
 }
 
-/// After founding again: alice is back through her refresh token, the app
-/// waits for its backup, and once restored holds its data and takes writes.
+/// Neither token of `session` signs anyone in, on any node.
+pub(crate) async fn is_over(c: &Cluster, session: &calimero_client::Session) {
+    for i in 0..c.nodes.len() {
+        let cl = c.client(i);
+        cl.use_session(session.clone()).await;
+        let e = refresh_caught_up(&cl).await.unwrap_err().to_string();
+        assert!(e.starts_with("401"), "refresh on node {i}: {e}");
+        cl.use_api_key(&session.session_token).await;
+        let e = cl.auth().me().await.unwrap_err().to_string();
+        assert!(e.starts_with("401"), "node {i}: {e}");
+    }
+}
+
+/// Whether root of `node` holds no session, live, exchanged or revoked.
+fn holds_no_session(node: &calimero_node::Node) -> bool {
+    node.sys(|s| {
+        let s = &s.sessions;
+        s.refresh.is_empty() && s.rotated_refresh.is_empty() && s.revoked_sessions.is_empty()
+    })
+}
+
+/// The files of session groups' backups in `dir`, each before its manifest.
+fn session_backups(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut files = backup_files(dir);
+    files.retain(|f| {
+        f.strip_prefix(dir)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("session-")
+    });
+    files.sort();
+    files
+}
+
+/// After founding again: alice's session of before is over and she signs in with her passkey, the
+/// app waits for its backup, and once restored holds its data and takes writes.
 async fn alice_and_her_app_come_back(
     new: &Cluster,
     alice: &Client,
+    pk: &mut SoftAuthenticator,
     kv: &str,
     expect: &[(&str, &str)],
 ) {
     let cl = new.client(0);
-    cl.use_session(alice.session().await.unwrap()).await;
-    let _fresh = cl.refresh().await.unwrap();
+    is_over(new, &alice.session().await.unwrap()).await;
+    let _s = cl.sign_in(pk).await.unwrap();
     assert_eq!(cl.auth().me().await.map(wire).unwrap()["name"], "alice");
     let e = cl
         .apps()
@@ -1076,7 +1112,7 @@ async fn a_cluster_is_founded_again_from_its_backups() {
         testing::advertise_cluster_version(&config.public_url, Some("1.0.18"));
     })
     .await;
-    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
     let kv = deploy(&alice, "kv").await;
     let _i = set(&alice, &kv, "a", "1").await;
     let _i = set(&alice, &kv, "b", "2").await;
@@ -1127,7 +1163,7 @@ async fn a_cluster_is_founded_again_from_its_backups() {
         "the new cluster's own system backup"
     );
     let founding = founder.founding_id().unwrap();
-    alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1"), ("b", "2")]).await;
+    alice_and_her_app_come_back(&new, &alice, &mut pk, &kv, &[("a", "1"), ("b", "2")]).await;
     for r in new.nodes.iter().flatten() {
         assert_eq!(
             r.node.founding_id().unwrap(),
@@ -1364,8 +1400,7 @@ async fn apps_come_back_and_are_made_after_a_founding() {
 
     let new = found_again(&name, store.path()).await;
     let cl = new.client(0);
-    cl.use_session(alice.session().await.unwrap()).await;
-    let _fresh = cl.refresh().await.unwrap();
+    let _s = cl.sign_in(&mut pk).await.unwrap();
     let out = restore(&new, 0, &second, json!({})).await.unwrap();
     let group = out["group"].as_u64().unwrap();
     for i in 0..3 {
@@ -1624,10 +1659,11 @@ async fn a_restore_without_a_name_takes_a_backup_of_the_apps_current_group() {
 
 /// A founding needs every backup it finds to be good: one group's files without a manifest stop
 /// it, and so does a system backup at a higher index that no manifest vouches for. It goes on once
-/// the files are whole or gone. Files not named as backups are passed over. The apps' code is written
-/// once every group's backup is read.
+/// the files are whole or gone. Files not named as backups are passed over, and an earlier release's
+/// backups of the session groups, good or not. The apps' code is written once every group's backup
+/// is read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_cluster_is_not_founded_again_while_a_session_backup_is_not_good() {
+async fn a_cluster_is_not_founded_again_while_a_backup_is_not_good() {
     let mut old = Cluster::start(1).await;
     let (alice, _pk) = signed_up(&old, 0, "alice").await;
     // Exchanged once, so a session group holds what root does not: the token rotated out.
@@ -1635,6 +1671,7 @@ async fn a_cluster_is_not_founded_again_while_a_session_backup_is_not_good() {
     let kv = deploy(&alice, "kv").await;
     let node = &old.nodes[0].as_ref().unwrap().node;
     let _report = node.backup_everything().await.unwrap();
+    node.back_up_sessions().await.unwrap();
     let (org, code) = node.sys(|s| {
         let app = &s.apps.records[&kv];
         (app.org.clone(), app.bundle.clone())
@@ -1692,14 +1729,6 @@ async fn a_cluster_is_not_founded_again_while_a_session_backup_is_not_good() {
 
     std::fs::remove_file(&unsealed).unwrap();
     founder.node.reconcile().await;
-    assert_eq!(
-        account_names(&founder.node),
-        Vec::<String>::new(),
-        "nothing was founded without the sessions"
-    );
-
-    collect(sessions.path(), store.path());
-    founder.node.reconcile().await;
     assert_eq!(account_names(&founder.node), Vec::<String>::new());
     let written = founder.node.engine.get_blob(&code).unwrap();
     assert!(written.is_none(), "code before the organization's backup");
@@ -1719,11 +1748,7 @@ async fn a_cluster_is_not_founded_again_while_a_session_backup_is_not_good() {
     assert!(founder.node.engine.get_blob(&code).unwrap().is_some());
     let report = founder.node.backup().await.unwrap();
     assert!(report.written > 0, "founded, it backs up again: {report:?}");
-    assert_eq!(
-        founder.node.sys(|s| s.sessions.rotated_refresh.len()),
-        1,
-        "the sessions came back"
-    );
+    assert!(holds_no_session(&founder.node));
     founder.stop().await;
 }
 
@@ -1767,8 +1792,6 @@ async fn a_survivor_that_was_behind_does_not_pass_for_the_newest_backup() {
         let in_store = store.path().join(file.strip_prefix(&survivor).unwrap());
         std::fs::remove_file(in_store).unwrap();
     }
-    // A group with no backup at all does not stop it.
-    std::fs::remove_dir_all(store.path().join("session-0")).unwrap();
     assert_eq!(
         accounts_founded(&name, store.path()).await,
         ["alice", "bob"]
@@ -1780,7 +1803,7 @@ async fn a_survivor_that_was_behind_does_not_pass_for_the_newest_backup() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_founded_from_an_older_system_backup_takes_an_apps_last_backup() {
     let mut old = Cluster::start(3).await;
-    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
     let kv = deploy(&alice, "kv").await;
     for n in 0..30 {
         let _i = set(&alice, &kv, "a", &format!("old{n}")).await;
@@ -1808,7 +1831,7 @@ async fn a_cluster_founded_from_an_older_system_backup_takes_an_apps_last_backup
     }
 
     let new = found_again(&name, store.path()).await;
-    alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1")]).await;
+    alice_and_her_app_come_back(&new, &alice, &mut pk, &kv, &[("a", "1")]).await;
 }
 
 /// The cluster key the store keeps for the test release, as its nodes wrapped it.
@@ -1823,7 +1846,7 @@ fn old_key(store: &std::path::Path) -> [u8; 32] {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_that_lost_its_system_majority_is_founded_again_from_a_survivor() {
     let mut old = Cluster::start(3).await;
-    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
     let kv = deploy(&alice, "kv").await;
     let _i = set(&alice, &kv, "a", "1").await;
     let last = set(&alice, &kv, "b", "2").await;
@@ -1852,7 +1875,7 @@ async fn a_cluster_that_lost_its_system_majority_is_founded_again_from_a_survivo
     old.stop(0).await;
 
     let new = found_again(&name, store.path()).await;
-    alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1"), ("b", "2")]).await;
+    alice_and_her_app_come_back(&new, &alice, &mut pk, &kv, &[("a", "1"), ("b", "2")]).await;
 }
 
 /// Holds or releases one step of a group on the node with that data directory.
@@ -2224,12 +2247,14 @@ pub(crate) fn no_op() -> SystemCmd {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restore_names_the_backups_where_the_newest_is_not_clear() {
     let mut old = Cluster::start(1).await;
-    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
     let kv = deploy(&alice, "kv").await;
     let _i = set(&alice, &kv, "a", "first").await;
-    // Her session group goes further than in the next cluster.
-    for _ in 0..10 {
-        let _fresh = alice.refresh().await.unwrap();
+    // Her organization's group goes further than in the next cluster.
+    let org = home_org(&alice).await;
+    for n in 0..30 {
+        let about = json!({ "logo": n.to_string() });
+        let _set = alice.orgs().metadata(&org, about).await.unwrap();
     }
     let node = &old.nodes[0].as_ref().unwrap().node;
     let _report = node.backup_everything().await.unwrap();
@@ -2242,6 +2267,7 @@ async fn a_restore_names_the_backups_where_the_newest_is_not_clear() {
     }
     let _report = node.backup_everything().await.unwrap();
     let past = node.system.applied();
+    node.back_up_sessions().await.unwrap();
     collect(&backup_dir(&old, 0), kept.path());
     let names = || -> std::collections::BTreeSet<String> {
         let files = std::fs::read_dir(kept.path().join(&kv)).unwrap();
@@ -2260,14 +2286,14 @@ async fn a_restore_names_the_backups_where_the_newest_is_not_clear() {
     })
     .await;
     let cl = new.client(0);
-    cl.use_session(alice.session().await.unwrap()).await;
-    let _fresh = cl.refresh().await.unwrap();
+    let _s = cl.sign_in(&mut pk).await.unwrap();
     let again = restore(&new, 0, &kv, json!({})).await.unwrap();
     assert_eq!(again["group"], before["group"], "{again}");
     let _i = set(&cl, &kv, "a", "new").await;
     let node = &new.nodes[0].as_ref().unwrap().node;
     let e = node.backup_everything().await.unwrap_err();
     assert!(e.to_string().contains("give this node a new one"), "{e:#}");
+    assert!(!session_backups(kept.path()).is_empty(), "another's: kept");
     while node.system.applied() <= past {
         let _null = node.sys_write(&no_op()).await.unwrap();
     }
@@ -2312,13 +2338,13 @@ async fn a_restore_names_the_backups_where_the_newest_is_not_clear() {
 }
 
 /// A cluster founded again from its backups keeps what only an organization's
-/// tenant group held and the sessions as they stood: an invite made before the
-/// backup is redeemed after it, and a refresh token already exchanged before the
-/// backup, presented again after it, is a reused copy that ends its session
+/// tenant group held, and no session: an invite made before the backup is redeemed after it, and
+/// neither a refresh token already exchanged before the backup nor the one it was exchanged for
+/// opens a session
 /// ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md),
 /// "snapshots, backup, recovery").
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_cluster_founded_again_keeps_invites_and_ends_a_reused_session() {
+async fn a_cluster_founded_again_keeps_invites_and_ends_every_session() {
     let mut old = Cluster::start(3).await;
     let (alice, mut pk) = signed_up(&old, 0, "alice").await;
     let org = alice
@@ -2383,19 +2409,8 @@ async fn a_cluster_founded_again_keeps_invites_and_ends_a_reused_session() {
     let read = bob.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(read["metadata"], about, "{read}");
 
-    // The exchanged token, presented again: a reuse, which ends the session.
-    let thief = new.client(0);
-    thief.use_session(first).await;
-    let reused = refresh_caught_up(&thief)
-        .await
-        .expect_err("an exchanged token is refused");
-    assert!(reused.to_string().starts_with("401"), "{reused}");
-    let owner = new.client(2);
-    owner.use_session(alice.session().await.unwrap()).await;
-    let ended = refresh_caught_up(&owner)
-        .await
-        .expect_err("the reused token's session ended");
-    assert!(ended.to_string().starts_with("401"), "{ended}");
+    is_over(&new, &first).await;
+    is_over(&new, &alice.session().await.unwrap()).await;
 }
 
 /// An app of `alice`'s with a backup, written to after it and then left on all four nodes of `c`
@@ -2627,6 +2642,13 @@ async fn backed_up_and_stopped(c: &mut Cluster) -> (String, tempfile::TempDir) {
     (name, store)
 }
 
+/// [`backed_up_and_stopped`], for a cluster that root holds the sessions of once it is founded
+/// again: what an earlier release founded.
+async fn backed_up_with_sessions(c: &mut Cluster) -> (String, tempfile::TempDir) {
+    testing::keep_sessions(&c.nodes[0].as_ref().unwrap().node);
+    backed_up_and_stopped(c).await
+}
+
 /// Cluster `name` founded again by the first of `n` nodes.
 async fn founded(name: &str, store: &std::path::Path, n: u64, rotate_after: Duration) -> Cluster {
     Cluster::start_with(n, |config| {
@@ -2685,7 +2707,7 @@ async fn founded_with_alice_waiting(
     // The last one, which the backup keeps live, expires later than those before it.
     tokio::time::sleep(Duration::from_secs(2)).await;
     let _next = alice.refresh().await.unwrap();
-    let (name, store) = backed_up_and_stopped(&mut old).await;
+    let (name, store) = backed_up_with_sessions(&mut old).await;
     let c = Cluster::start_with(n, |config| {
         restored(config, &name, store.path());
         config.refresh_rotate_after = rotate_after;
@@ -2900,7 +2922,7 @@ async fn with_an_opened_app() -> (
     };
     let _put = node.sys_write(&put).await.unwrap();
     drop(node);
-    let (name, store) = backed_up_and_stopped(&mut old).await;
+    let (name, store) = backed_up_with_sessions(&mut old).await;
     let opened = calimero_client::Session {
         refresh_token: token,
         ..first.clone()
@@ -2921,6 +2943,122 @@ async fn with_an_opened_app() -> (
     (found, opened)
 }
 
+/// A sign-in of `pk` on `cl`: what finishes it, and the session it opened.
+async fn finished_sign_in(
+    cl: &Client,
+    pk: &mut SoftAuthenticator,
+) -> (
+    (String, calimero_identity::Assertion),
+    calimero_client::Session,
+) {
+    let begin = cl.auth().login_begin(None, None, None, None).await;
+    let begin = begin.map(wire).unwrap();
+    let challenge = begin["options"]["challenge"].as_str().unwrap();
+    let assertion = pk.get(&calimero_identity::from_b64url(challenge).unwrap());
+    let id = begin["challengeId"].as_str().unwrap().to_owned();
+    let session = cl.auth().login_finish(&id, assertion.clone()).await;
+    ((id, assertion), session.unwrap())
+}
+
+/// A founding from the backups an earlier release wrote, its session groups' among them, reads none
+/// of these and brings no session back: not a sign-up's, an exchanged, a kept or a revoked one, and
+/// no sign-in finished before it finishes again. Passkeys, API keys and recovery codes work on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_founding_from_an_earlier_releases_backups_brings_no_session_back() {
+    let mut old = Cluster::start(1).await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
+    let mut sessions = vec![alice.session().await.unwrap()];
+    let (early, session) = finished_sign_in(&old.client(0), &mut pk).await;
+    let phone = old.client(0);
+    phone.use_session(session.clone()).await;
+    sessions.extend([session, phone.refresh().await.unwrap()]);
+    let gone = old.client(0);
+    let revoked = gone.sign_in(&mut pk).await.unwrap();
+    let _out = gone.auth().logout().await.unwrap();
+    sessions.push(revoked);
+    let code = alice.auth().recovery_create(Some(&mut pk)).await;
+    let code = code.map(wire).unwrap()["code"].as_str().unwrap().to_owned();
+    let label = typed(json!({ "label": "ci" }));
+    let key = alice.auth().apikey_create(label, Some(&mut pk)).await;
+    let key = key.unwrap().key;
+
+    let node = Arc::clone(&old.nodes[0].as_ref().unwrap().node);
+    let _report = node.backup_everything().await.unwrap();
+    node.back_up_sessions().await.unwrap();
+    let store = tempfile::tempdir().unwrap();
+    collect(&backup_dir(&old, 0), store.path());
+    assert!(session_backups(store.path()).len() >= 8, "of four groups");
+    let kept = backup_files(store.path());
+    // One no backup has.
+    let (late, session) = finished_sign_in(&old.client(0), &mut pk).await;
+    sessions.push(session);
+    let name = old.name.clone();
+    drop(node);
+    old.stop(0).await;
+
+    let new = found_again(&name, store.path()).await;
+    let founder = &new.nodes[0].as_ref().unwrap().node;
+    assert!(holds_no_session(founder));
+    for session in &sessions {
+        is_over(&new, session).await;
+    }
+    for (id, assertion) in [early, late] {
+        for i in 0..3 {
+            let on = new.client(i);
+            let again = on.auth().login_finish(&id, assertion.clone());
+            let e = again.await.unwrap_err();
+            assert_eq!(e.code(), Some("UNKNOWN_CHALLENGE"), "node {i}: {e}");
+        }
+    }
+
+    let machine = new.client(1);
+    machine.use_api_key(&key).await;
+    let me = machine.auth().me().await.map(wire).unwrap();
+    assert_eq!(me["name"], "alice");
+    let _begun = new.client(2).auth().account_recovery_begin(&code).await;
+    let _begun = _begun.unwrap();
+    let again = new.client(0);
+    let _s = again.sign_in(&mut pk).await.unwrap();
+    let _next = refresh_caught_up(&again).await.unwrap();
+    let _report = founder.backup_everything().await.unwrap();
+    assert_eq!(backup_files(store.path()), kept, "it is only read");
+}
+
+/// Backups hold nothing of the session groups, and those an earlier release left are deleted,
+/// also after a founding or a pass cut short, while sessions go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn session_groups_are_not_backed_up_and_their_old_backups_go() {
+    let c = Cluster::start(1).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let _next = alice.refresh().await.unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let dir = backup_dir(&c, 0);
+    let everything = node.backup_everything().await.unwrap();
+    let report = node.backup().await.unwrap();
+    for subject in everything.backed_up.iter().chain(&report.backed_up) {
+        assert!(!subject.starts_with("session-"), "{subject}");
+    }
+    assert!(session_backups(&dir).is_empty());
+
+    let others = backup_files(&dir);
+    node.back_up_sessions().await.unwrap();
+    let old = session_backups(&dir);
+    assert!(old.len() >= 8, "of four groups: {old:?}");
+    // As if a pass had stopped here: a backup's file goes before its manifest.
+    std::fs::remove_file(&old[0]).unwrap();
+    let _report = node.backup().await.unwrap();
+    assert!(session_backups(&dir).is_empty());
+    for k in 0..calimero_node::system::shard::SESSION_SHARDS {
+        assert!(!dir.join(calimero_node::backup::session_subject(k)).exists());
+    }
+    let left = backup_files(&dir);
+    assert!(
+        others.iter().all(|f| left.contains(f)),
+        "{others:?} {left:?}"
+    );
+    let _next = alice.refresh().await.unwrap();
+}
+
 /// One cluster of [`with_an_opened_app`].
 async fn founded_with_an_opened_app(
     n: u64,
@@ -2932,52 +3070,6 @@ async fn founded_with_an_opened_app(
 
 fn token_hash(token: &str) -> String {
     calimero_identity::b64url(&calimero_identity::sha256(token.as_bytes()))
-}
-
-/// A session group backed up amid its pass over expired sign-ins: the live ones go on after a
-/// founding, and none it forgot comes back.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_session_group_backed_up_amid_a_clean_up_founds_a_cluster() {
-    use calimero_node::system::SystemCmd;
-    use calimero_node::types::{now_secs, RefreshRecord};
-
-    let mut old = Cluster::start(1).await;
-    crate::tenant_shards::raise_cluster_version(&old).await;
-    let (alice, _pk) = signed_up(&old, 0, "alice").await;
-    let first = alice.session().await.unwrap();
-    let node = Arc::clone(&old.nodes[0].as_ref().unwrap().node);
-    let record = node
-        .refresh_record(&token_hash(&first.refresh_token))
-        .unwrap();
-    // Twenty expired ones, then live ones until a command stops amid them.
-    let amid = |s: &calimero_node::system::SystemState| s.sessions.refresh_checked.is_some();
-    let mut puts = 0;
-    while !node.refresh_sys(&first.refresh_token, amid) {
-        let live = puts >= 20;
-        let put = SystemCmd::PutSession {
-            hash: format!("-{puts:02}"),
-            record: RefreshRecord {
-                expires_at: if live { record.expires_at } else { 100 },
-                opened_at: if live { now_secs() } else { 0 },
-                ..record.clone()
-            },
-            exchanged: false,
-        };
-        let _put = node.sys_write(&put).await.unwrap();
-        puts += 1;
-        assert!(puts < 100, "no command stopped amid the tokens");
-    }
-    assert!(node.refresh_record("-00").is_none());
-    drop(node);
-    let (name, store) = backed_up_and_stopped(&mut old).await;
-    let c = founded(&name, store.path(), 1, Duration::ZERO).await;
-    c.nodes[0].as_ref().unwrap().node.sys(|s| {
-        assert!(!s.sessions.known("-00"));
-        assert!(s.sessions.known("-20"));
-    });
-    let alice = c.client(0);
-    alice.use_session(first).await;
-    let _next = refresh_caught_up(&alice).await.unwrap();
 }
 
 /// A session that opened another app holds a token for each: both go on after a founding, on every
@@ -3176,7 +3268,7 @@ async fn a_session_moves_once_every_node_can_apply_a_move() {
     let mut old = Cluster::start_with(1, |config| older(config)).await;
     let (alice, _pk) = signed_up(&old, 0, "alice").await;
     let session = alice.session().await.unwrap();
-    let (name, store) = backed_up_and_stopped(&mut old).await;
+    let (name, store) = backed_up_with_sessions(&mut old).await;
     for held_back in [false, true] {
         let mut c = Cluster::start_with(3, |config| {
             restored(config, &name, store.path());
@@ -3610,7 +3702,7 @@ async fn an_ended_session_stays_over_when_the_cluster_is_founded_a_second_time()
     let _kept = f.alice.refresh().await.unwrap();
     let _out = f.alice.auth().logout().await.unwrap();
     f.forgets_by(f.expires_at - 1).await;
-    let (name, store) = backed_up_and_stopped(&mut f.c).await;
+    let (name, store) = backed_up_with_sessions(&mut f.c).await;
     f.c = founded(&name, store.path(), 1, KEEP).await;
     f.stays_over(&live).await;
 }
@@ -3728,7 +3820,7 @@ async fn a_session_bound_to_a_device_key_stays_over_after_a_founding() {
     let (alice, mut pk) = signed_up(&old, 0, "alice").await;
     let device = Holder::new();
     let token = sign_in_held(&alice, &mut pk, &device).await.refresh_token;
-    let (name, store) = backed_up_and_stopped(&mut old).await;
+    let (name, store) = backed_up_with_sessions(&mut old).await;
     let c = founded(&name, store.path(), 1, KEEP).await;
     let mut f = Founded {
         alice: c.client(0),

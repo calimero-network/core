@@ -1097,8 +1097,9 @@ pub struct FoundedAgain {
 /// from them, and every app waits for its own backup
 /// ([`crate::types::PendingRestore::AWAITING_BACKUP`]): its group is hosted
 /// nowhere until the operator restores it. `founding_id`, newly drawn, tells its logs from those of
-/// the cluster backed up, and `founded` says when this is. Accounts, organizations, teams,
-/// packages, governance and the operator key are kept as they were.
+/// the cluster backed up, and `founded` says when this is. No session comes back: everyone signs in
+/// again. Accounts, organizations, teams, packages, governance and the operator key are kept as
+/// they were.
 pub fn refound(
     s: &mut SystemState,
     founders: &[NodeRecord],
@@ -1108,6 +1109,7 @@ pub fn refound(
 ) {
     *s.founding_id = Some(founding_id);
     *s.founded_again = Some(founded);
+    s.sessions = sessions::Sessions::default();
     let new: BTreeSet<u64> = founders.iter().map(|n| n.id).collect();
     let gone: Vec<u64> = s
         .replica_nodes()
@@ -1154,12 +1156,10 @@ pub fn refound(
     }
 }
 
-/// Fold a session group's sessions into root's state `root`, for a system
-/// backup or recovery file that holds the cluster's sessions whole: a cluster
-/// founded again from it starts with empty session groups, and each session
-/// moves back into its group on its first refresh (`MoveSession`). A session the
-/// group holds replaces root's copy (root keeps the one a sign-up opened, whose
-/// token the group may have exchanged since), and one it revoked stays revoked.
+/// Folds a session group's sessions into root's state `root`, as releases before 1.0.0-rc.50 did
+/// when they founded a cluster again: in such a cluster each moves back into its group on its first
+/// refresh (`MoveSession`). Tests only.
+#[cfg(any(test, feature = "testing"))]
 pub fn fold_sessions(root: &mut SystemState, group: &SystemState) {
     root.sessions.fold(&group.sessions);
     root.used_proofs.extend(group.used_proofs.iter());
