@@ -799,6 +799,22 @@ pub fn slow_tenant_restore(data_dir: &std::path::Path, pause: Duration) {
     TENANT_RESTORE.set(data_dir, pause);
 }
 
+/// How often an unchanged organization is backed up again, by node.
+pub(crate) static ORGANIZATION_BACKUP_EVERY: PerNode<Duration> = PerNode::new();
+
+/// Make the node on `data_dir` back an unchanged organization up again after `every`.
+pub fn back_organizations_up_every(data_dir: &std::path::Path, every: Duration) {
+    ORGANIZATION_BACKUP_EVERY.set(data_dir, every);
+}
+
+/// Which nodes back organizations up whole, as releases before did.
+pub(crate) static WHOLE_ORGANIZATIONS: PerNode<bool> = PerNode::new();
+
+/// Make the node on `data_dir` back organizations up whole, as an earlier release does.
+pub fn back_organizations_up_whole(data_dir: &std::path::Path, whole: bool) {
+    WHOLE_ORGANIZATIONS.set(data_dir, whole);
+}
+
 /// How long a leader of founding nodes none of which founds the cluster waits to say so, by node.
 pub(crate) static UNFOUNDED: PerNode<Duration> = PerNode::new();
 
@@ -820,9 +836,16 @@ pub fn founding_warning(data_dir: &std::path::Path) -> Option<String> {
 pub(crate) static RESTORE_POINT_WAIT: PerNode<Duration> = PerNode::new();
 
 /// Make the node whose data directory is `data_dir` give up on a restore point after `wait`
-/// instead of what `node::RESTORE_POINT_WAIT` leaves it.
+/// instead of what `node::RESTORE_POINT_WAIT` leaves it. Zero ends the waits under way too.
 pub fn restore_point_wait(data_dir: &std::path::Path, wait: Duration) {
     RESTORE_POINT_WAIT.set(data_dir, wait);
+}
+
+/// Returns once [`restore_point_wait`] set the node's wait to zero.
+pub(crate) async fn restore_point_given_up(data_dir: &std::path::Path) {
+    while RESTORE_POINT_WAIT.get(data_dir) != Some(Duration::ZERO) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// How long a restore point somebody waits for may take, by node.
@@ -1392,6 +1415,7 @@ pub fn damage_packs(dir: &std::path::Path, on: bool) {
     toggle(&DAMAGED_PACKS, dir, on);
 }
 
+#[expect(clippy::disallowed_methods, reason = "a test's pack")]
 pub(crate) fn damage_pack(dir: &std::path::Path, name: &str) -> std::io::Result<()> {
     if !is_on(&DAMAGED_PACKS, dir) {
         return Ok(());
@@ -1416,7 +1440,19 @@ pub fn fail_piece(app: &str, on: bool) {
     }
 }
 
-pub(crate) fn read_piece(app: &str) -> std::io::Result<()> {
+static SLOW_PIECES: PerNode<Duration> = PerNode::new();
+
+/// Have each read of a log for a pack take `delay` longer on the node of `data_dir`; a new `delay`
+/// counts for a read held now too.
+pub fn slow_pieces(data_dir: &std::path::Path, delay: Duration) {
+    SLOW_PIECES.set(data_dir, delay);
+}
+
+pub(crate) fn read_piece(data_dir: &std::path::Path, app: &str) -> std::io::Result<()> {
+    let began = std::time::Instant::now();
+    while (SLOW_PIECES.get(data_dir)).is_some_and(|delay| began.elapsed() < delay) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     if UNREAD_PIECES
         .lock()
         .is_ok_and(|u| u.iter().any(|a| a == app))

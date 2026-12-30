@@ -98,6 +98,15 @@ what the client sees. Name it for the behaviour
 (`teams_work_like_v1_subgroups`,
 `a_node_added_to_a_running_cluster_hosts_replicas`).
 
+### Records on disk
+
+With `CALIMERO_TEST_RECORDS_ON_DISK=1` the tests' nodes read apps' records from disk, as `merod run --records-on-disk` does ([Records on disk](/protocol/storage/#records-on-disk)).
+CI runs the app tests this way too (`App tests with records on disk` in `ci-checks.yml`), beside the run that keeps them in memory:
+
+```bash
+CALIMERO_TEST_RECORDS_ON_DISK=1 cargo test -p calimero-node --test it component
+```
+
 ### Nodes without a copy (sparse clusters)
 
 Three nodes hold every organization: each tenant group votes on three nodes and
@@ -356,8 +365,13 @@ crashed, a frozen and a restarted node (`kv-failover`); a frozen leader under a
 10 s write budget (`frozen-leader`); organizations, scoped API keys and passkey
 confirmations (`orgs-and-keys`); signed packages from a registry on loopback
 (`packages`); a rolling upgrade of every node under a keyed write load
-(`rolling-upgrade`); the kv-store soak (`kv-soak`); and, nightly,
-`rooms_fault.py`'s randomized nemesis (`rooms-fault`). Each test starts its own
+(`rolling-upgrade`); the kv-store soak (`kv-soak`); every node killed at once
+under writes (`all-killed`); nodes with their records on disk and in memory
+in one cluster, through a crash and a new node (`records-on-disk`); and, nightly, `rooms_fault.py`'s randomized
+nemesis (`rooms-fault`), every node's disk losing what was not synced
+(`power-cut`), a node lost for good under load and replaced (`lost-server`),
+and many organizations made at once, whose number must not slow the others'
+changes down much (`filling-cluster`). Each test starts its own
 3-node `merod run --dev` cluster (`rv2.py`) on ports 7600-7699 (+
 `WORKFLOW_PORT_OFFSET`), drives it over plain HTTP with API keys and through
 `meroctl`, and stops it; a failed test keeps its directory under
@@ -365,8 +379,8 @@ confirmations (`orgs-and-keys`); signed packages from a registry on loopback
 
 | Set | What runs |
 | --- | --- |
-| default (PRs) | every test but `rooms-fault`, once, a 30 s soak |
-| `--smoke` | the release-image set: no `rolling-upgrade` (one image, one build) and no `rooms-fault`; with `--merod PATH`, against another binary |
+| default (PRs) | every test but the nightly ones, once, a 30 s soak |
+| `--smoke` | the release-image set: no `rolling-upgrade` (one image, one build), no `all-killed`, no `records-on-disk` and no nightly test; with `--merod PATH`, against another binary |
 | `--nightly` | every test three times, a 900 s soak, 50 `rooms-fault` iterations |
 
 `--only a,b` and `--iterations N` pick and repeat tests. Its
@@ -499,6 +513,10 @@ the latest published one, against this tree:
    while the system group has a leader and its voters (`DELETE /ops/nodes/{id}`).
    Every decision is signed with the operator key. Once the first app has moved,
    apps sit on both releases and everything is read back (**mixed**).
+   Four people read and write two apps throughout (`users.py`): no write acknowledged to them is lost, and
+   this tree's nodes refuse none of them more than once.
+   They are sent to the old nodes while there are any; what those refuse is printed, not failed, since the
+   release rolled from is published.
 4. **Verify, extend, restart.** With this tree's `meroctl`, every value is read
    back on the new nodes, the saved sessions included (issued by a node that is
    gone, refreshed by the client); then new data is written: an account, a key,
@@ -512,7 +530,8 @@ the latest published one, against this tree:
 **Snapshots between releases.** The roll never leaves an old node behind a new leader's log cut, so the three-node job then runs `crates/node/tests/fault/upgrade_snapshots.py`.
 It starts a cluster of both releases, stops one replica of an app until the others have cut the log past it, and starts it again: once with a leader on this tree and a follower on the pinned release, once the other way round.
 The returning node takes no snapshot of its own, so `calimero_group_snapshot_index` past what it had applied proves that the leader's arrived.
-In between, a node on this tree that has cut its log and keeps no snapshot file goes back to the pinned release, which makes its own snapshot and goes on.
+In between, a node on this tree that has cut its log and keeps no snapshot file goes back to the pinned release, which starts on what it finds and goes on.
+A release before 1.0.0-rc.49 makes a snapshot of its own first.
 
 **A stop beside the release.** The same job runs `crates/node/tests/fault/upgrade_stops.py`: a node on this tree leads an app whose other replicas run the pinned release, and stops on SIGTERM.
 One of them must lead the app within 2 seconds, sooner than an election would have it.
@@ -912,6 +931,10 @@ The jobs:
   (`clients`): mero-js's `test:cluster` and calimero-client-py's cluster tests
   against `build-release`'s `merod`. Both clients are this tree's `sdks/clients/`,
   so a change that breaks a client carries the client's fix in the same PR.
+- job `leader on a slow disk` (`slow-disk`, nightly): `scripts/capped-volume.sh` mounts an encrypted volume
+  that takes 240 MiB/s and 3,600 writes/s, and `crates/log/tests/flooded_disk.rs` keeps one of three
+  replicas on it. That replica seals a 900 MiB state again and again for two minutes and must go on
+  leading a small group. The test fails if the volume turns out faster than its cap;
 - job `consent page in a browser` (`consent-page`): the suite above against
   `build-release`'s `merod`, `meroctl` and kv component. Unlike the jobs above it
   runs on every PR that reaches the pages it drives (`crates/node/src/consent_page.rs`,

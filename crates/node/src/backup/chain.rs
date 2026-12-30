@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use super::build::PIECES;
 use super::copy::CopyManifest;
 use super::pack::{Doubt, History, Piece, Proof, Proving, Row, PACK_SUFFIX};
+use crate::node::pieces::ALL_APPS_EVERY;
 use crate::node::proof::majority;
 
 /// How far a copy's proof may stand after it: replicas record a digest every 16 entries.
@@ -114,7 +115,7 @@ pub enum Refusal {
     None,
     #[error("backups of the app from the foundings {0:?} are at hand: name one of them")]
     Foundings(BTreeSet<String>),
-    #[error("no pack at hand says where the app's log ended in that minute; {0}")]
+    #[error("no pack at hand says where the app's log ended in that minute; {0}{later}", later = .0.or_later())]
     NotNamed(Near),
     /// By the clock of the node that wrote it, which may be wrong.
     #[error(
@@ -176,6 +177,19 @@ impl Refusal {
 pub struct Near {
     pub before: Option<u64>,
     pub after: Option<u64>,
+}
+
+impl Near {
+    /// What to do where only a pack still to come can say that the app was quiet.
+    fn or_later(self) -> String {
+        if self.before.is_none() || self.after.is_some() {
+            return String::new();
+        }
+        format!(
+            "; an app that writes nothing is named only every {ALL_APPS_EVERY} minutes: ask again \
+             after that, or take the nearest minute before, the last state these files show"
+        )
+    }
 }
 
 impl std::fmt::Display for Near {

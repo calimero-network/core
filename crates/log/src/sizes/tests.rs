@@ -671,7 +671,7 @@ async fn a_count_caches_no_rows() {
     db.scan_uncached(Column::State, &[], |_, _| Ok(true))
         .unwrap();
     assert!(grown() < 1 << 20, "{} bytes of rows cached", grown());
-    db.scan_pinned(Column::State, &[], |_, _| Ok(true)).unwrap();
+    db.scan(Column::State, &[], |_, _| Ok(true)).unwrap();
     assert!(grown() > 1 << 20, "a plain read caches these rows");
 }
 

@@ -1422,8 +1422,8 @@ sent again because its answer was lost is refused as made already
 (`REFRESH_EXCHANGED`), and the refresh goes on with the token it made. A node that
 cannot catch up asks the log, and answers `503` where the log does not decide. Each tenant group is backed up
 too (`backup::tenant_subject`); the founder puts back what root's mirror does
-not hold, the organization's pending invites and used proofs, before the tenant
-is seeded (`RestoreTenant`). Regressions:
+not hold: the organization's metadata, in the state it seeds the tenant from, and its
+pending invites and used proofs before the tenant is seeded (`RestoreTenant`). Regressions:
 `restore::a_cluster_founded_again_keeps_invites_and_ends_a_reused_session`,
 `restore::an_organization_takes_changes_once_its_state_is_back`.
 

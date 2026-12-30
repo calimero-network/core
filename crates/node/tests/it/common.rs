@@ -206,6 +206,7 @@ impl Cluster {
                         election_max_ms: 1000,
                         snapshot_every: 200,
                         snapshot_scale_bytes: None,
+                        ordered_tags: calimero_node::component::records::as_tested(),
                         ..calimero_log::Config::default()
                     },
                     read_wait: Duration::from_secs(2),
@@ -1014,4 +1015,16 @@ pub fn read_until_told(
         drop(end);
         reader.join().unwrap();
     }
+}
+
+/// `client`, using the API key `body` asks for, which `person` approves with `pk`.
+pub async fn with_key(
+    client: Client,
+    person: &Client,
+    pk: &mut SoftAuthenticator,
+    body: serde_json::Value,
+) -> Client {
+    let made = person.auth().apikey_create(typed(body), Some(pk)).await;
+    client.use_api_key(&made.unwrap().key).await;
+    client
 }

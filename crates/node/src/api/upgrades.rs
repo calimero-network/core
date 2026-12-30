@@ -1934,6 +1934,7 @@ async fn org_upgrade_status(
     let (limit, after) = (q.limit()?, q.after()?);
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
+    p.within_org(&org)?;
     let account = p.account()?;
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     // Membership is read from the org's tenant group; the upgrade runs are
@@ -1945,6 +1946,7 @@ async fn org_upgrade_status(
             o?.role(&account)?;
             s.orgs.records.get(&org)?.upgrade_runs.get(&run).cloned()
         })
+        .filter(|r| p.only_package().is_none_or(|pkg| r.package == pkg))
         .ok_or_else(|| ApiError::not_found("no such upgrade"))?;
     let page = run_page(r, after.as_deref(), limit);
     Ok(Json(serde_json::to_value(page).unwrap_or_default()))

@@ -3,6 +3,7 @@
 //! The whole app goes only to its owner or an admin with a passkey step-up, as one stream opened by a manifest; one file goes to any member, unless a joint account owns the organization: then either goes to the member its approvals name. No app code runs, the egress switch does not apply, and every export is a row of the export log.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write;
 use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use calimero_collections::encoding::key::{self, KeyPart};
-use calimero_log::{Group, PortableRow};
+use calimero_log::{Group, PortableRow, SteadyFile};
 use calimero_sealed::file::{
     ExportManifest, ExportRef, Segment, SegmentWriter, StreamPiece, StreamRecord,
 };
@@ -245,7 +246,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
 }
 
 /// The app, the caller and its account when the caller is the owner or a member of the organization, judged once its state is caught up.
-/// A non-member and a session on the app's own page, where the release's code runs, get `404`.
+/// A non-member, a session on the app's own page, where the release's code runs, and a package key
+/// get `404`.
 async fn exporter(
     node: &Node,
     headers: &HeaderMap,
@@ -258,7 +260,7 @@ async fn exporter(
     };
     crate::types::require_files_app(&app)?;
     require_caught_up(node.org_fresh(&app.org).await)?;
-    if p.bound_app().is_some() || !may_handle_files(node, &app, Some(&account)) {
+    if p.only_package().is_some() || !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::not_found("no such app"));
     }
     Ok((app, account))
@@ -727,7 +729,8 @@ fn jobs_row(key: &[u8]) -> bool {
 /// Reads the snapshot once: its state rows go to segment files in `dir`, its files are listed,
 /// all within `limits`.
 fn collect(snapshot: &Snapshot<'_>, dir: &FsPath, limits: &BuildLimits) -> eyre::Result<Collected> {
-    let store = |s: &Segment| std::fs::write(dir.join(hex::encode(s.hash)), &s.bytes);
+    let store =
+        |s: &Segment| SteadyFile::create(dir.join(hex::encode(s.hash)))?.write_all(&s.bytes);
     let mut writer = SegmentWriter::new();
     let mut files = BTreeMap::new();
     let (started, mut written) = (Instant::now(), 0_u64);

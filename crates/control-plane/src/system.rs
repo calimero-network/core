@@ -32,6 +32,7 @@ mod deployments;
 mod differences;
 pub mod effects;
 mod fleet;
+mod founding_rows;
 mod id_lengths;
 pub mod joint;
 mod orgs;
@@ -58,6 +59,7 @@ pub use approvals::{
 pub use apps::{Apps, CHANGED_WHILE_MOVING, MOVE_ENDED, MOVE_REPLACED, MOVE_WAITS};
 pub use byte_caps::ByteCaps;
 pub use compute::Compute;
+pub use deployments::holds_secret_values;
 pub use deployments::DeploymentTables;
 pub use deployments::{
     check_deployment_sign_up, check_operator_secret, deployment_sign_up_args,
@@ -1111,6 +1113,12 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize, fo
     s.formed_groups.clear();
     s.founding.clear();
     s.group_voters.clear();
+    // Each tenant is seeded with this record: a stand-in would become the metadata itself.
+    for org in s.orgs.records.values_mut() {
+        if tenant_sync::is_stand_in(&org.metadata) {
+            org.metadata = Value::Null;
+        }
+    }
     let fleet: Vec<u64> = s.replica_nodes().map(|n| n.id).collect();
     let want = replicas.min(fleet.len()).max(1);
     for app in s.apps.records.values_mut() {
@@ -4029,6 +4037,13 @@ impl SystemState {
             .or_else(|| self.sole_release_of(&app.bundle))
     }
 
+    /// Whether `app` runs a release of `package` ([`Self::running_release`]).
+    #[must_use]
+    pub fn runs_package(&self, app: &AppRecord, package: &str) -> bool {
+        self.running_release(app)
+            .is_some_and(|r| r.package == package)
+    }
+
     /// The compute component `bundle` alone names: the one every release `who` sees ships with it,
     /// none if none does, an error if they differ.
     pub fn compute_of(&self, bundle: &str, who: &str) -> Result<Option<String>, &'static str> {
@@ -5700,6 +5715,18 @@ impl SystemState {
         Ok(scope)
     }
 
+    /// Whether `key`'s own limits admit `app`: its list of apps, its package (that of the
+    /// release the app runs) and its organization. Its account's access is judged apart.
+    #[must_use]
+    pub fn key_admits(&self, key: &ApiKeyRecord, app: &AppRecord) -> bool {
+        key.apps.as_ref().is_none_or(|a| a.contains(&app.app_id))
+            && key.org.as_ref().is_none_or(|o| *o == app.org)
+            && key
+                .package
+                .as_ref()
+                .is_none_or(|p| self.runs_package(app, p))
+    }
+
     /// Whether `record` may be made with upgrade scope `scope`: nothing
     /// else scoped, an app its account may upgrade now, running a release
     /// of the package, whose pinned signer the scope names.
@@ -7249,6 +7276,14 @@ pub fn api_key_args(
     // Likewise a pipeline scope, which only a key made on 1.0.0-rc.45 or earlier carries.
     if let (Some(pipelines), Some(obj)) = (&record.legacy_pipelines, args.as_object_mut()) {
         let _prev = obj.insert("pipelines".to_owned(), json!(pipelines));
+    }
+    // Likewise a package key's package and organization.
+    if let Some(obj) = args.as_object_mut() {
+        for (name, limit) in [("package", &record.package), ("org", &record.org)] {
+            if let Some(limit) = limit {
+                let _prev = obj.insert(name.to_owned(), json!(limit));
+            }
+        }
     }
     // Likewise `then`, stated only by a key made with follow-up calls.
     if let Some(obj) = args.as_object_mut().filter(|_| !then.is_empty()) {
@@ -9960,6 +9995,8 @@ pub struct SystemMachine {
     /// The accounts root's entries changed ([`account_log`]), for `Node::sync_tenant`. Local
     /// to this process, as `registries_epoch`.
     accounts_log: account_log::AccountLog,
+    /// What an organization's backup holds of its state ([`founding_rows`]).
+    founding: founding_rows::FoundingRows,
     /// Unit tests only: a machine made with `default()` applies every shard's
     /// commands, so one machine exercises every area's rules; one made with
     /// [`Self::new`] checks its role as a node's does.
@@ -9990,6 +10027,7 @@ impl SystemMachine {
         };
         Self {
             cluster,
+            founding: founding_rows::FoundingRows::of(state.own_org.as_deref()),
             state,
             role,
             registries_epoch: next_registries_epoch(),
@@ -10451,7 +10489,8 @@ impl SystemMachine {
         if self.state.own_org.is_none() {
             self.accounts_log.note(touched);
         }
-        self.state.flush(tx);
+        let state = &mut self.state;
+        self.founding.note(index, tx, |tx| state.flush(tx));
         if let Some(store) = self.state.store() {
             store.applying(false);
         }
@@ -10480,6 +10519,7 @@ impl SystemMachine {
         self.routing.forget();
         self.registries_epoch = next_registries_epoch();
         self.accounts_log = account_log::AccountLog::default();
+        self.founding = founding_rows::FoundingRows::of(self.state.own_org.as_deref());
         Ok(())
     }
 

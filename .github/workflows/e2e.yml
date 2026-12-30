@@ -179,7 +179,7 @@ jobs:
   result:
     name: E2E result
     if: ${{ !cancelled() }}
-    needs: [plan, build-release, build-scenarios, scenarios, process-suite, compute-e2e, clients, clients-swift, consent-page, release-image, release-fixtures, release-scenarios, release-process-suite, flamegraph, upgrade-range-plan, upgrade-range]
+    needs: [plan, build-release, build-scenarios, scenarios, process-suite, slow-disk, compute-e2e, clients, clients-swift, consent-page, release-image, release-fixtures, release-scenarios, release-process-suite, flamegraph, upgrade-range-plan, upgrade-range]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -485,6 +485,47 @@ jobs:
             target/fault-suite
           if-no-files-found: ignore
           retention-days: 14
+
+  # Nightly: a leader whose disk is as slow as a Cloud node's keeps its lead while large files
+  # are written (crates/log/tests/flooded_disk.rs).
+  slow-disk:
+    name: leader on a slow disk
+    if: github.event_name == 'schedule' || inputs.nightly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DISK_MIB: "240"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: ci-checks
+          rust-cache: false
+
+      # Optimized: a debug build seals files slower than the volume takes them.
+      - name: Build the test
+        run: |
+          mkdir -p target/flooded-disk
+          bin=$(cargo test --locked --release -p calimero-log --test flooded_disk --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "flooded_disk" and .executable != null) | .executable')
+          cp "$bin" target/flooded-disk/flooded_disk
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+      - name: Mount the slow volume
+        run: sudo scripts/capped-volume.sh /slow "$DISK_MIB" 3600
+
+      - name: A leader keeps its lead
+        env:
+          DISK: /slow
+          OTHER_DISK: /dev/shm
+        run: target/flooded-disk/flooded_disk --ignored --nocapture
 
   # Nightly: where one node's CPU goes during the kv-store soak.
   flamegraph:

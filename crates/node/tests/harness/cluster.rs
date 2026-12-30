@@ -214,6 +214,7 @@ pub fn node_config(id: u64, peers: &BTreeMap<u64, String>, dir: &std::path::Path
             election_max_ms: 1000,
             snapshot_every: 200,
             snapshot_scale_bytes: None,
+            ordered_tags: calimero_node::component::records::as_tested(),
             ..calimero_log::Config::default()
         },
         read_wait: Duration::from_secs(2),

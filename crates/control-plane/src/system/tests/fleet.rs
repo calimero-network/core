@@ -411,6 +411,164 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     assert_eq!((&app.replicas[..], &app.moving), (&[1, 2, 3, 4][..], &None));
 }
 
+/// An organization's stand-in for its metadata, where no backup brought the metadata itself, does
+/// not become it; what a backup brought stays.
+#[test]
+fn a_cluster_founded_again_takes_no_stand_in_for_metadata() {
+    let (m, ..) = proven_cluster();
+    let real = json!({ "logo": "acme.svg" });
+    let org = m.state.orgs.records.keys().next().unwrap().clone();
+    let mut mirrored = m.state.orgs.records[&org].clone();
+    mirrored.metadata = real.clone();
+    let stand_in = tenant_sync::root_view(&mirrored, &m.state).metadata;
+    for (held, want) in [
+        (stand_in, serde_json::Value::Null),
+        (real.clone(), real),
+        (json!("Acme"), json!("Acme")),
+    ] {
+        let mut s = m.state.clone();
+        s.orgs.records.get_mut(&org).unwrap().metadata = held;
+        super::refound(&mut s, &[], 3, "second".into());
+        assert_eq!(s.orgs.records[&org].metadata, want);
+    }
+}
+
+/// A new table does not compile here until it is said whether a founding needs it: one that only an
+/// organization's group holds is lost with the cluster unless its backup takes it
+/// (`founding_rows`) and `Node::keep_tenant_restores` puts it back. Say too whether it holds secret
+/// values: `holds_secret_values` keeps their rows out of a compressed frame.
+#[test]
+fn every_table_says_where_a_founding_takes_it_from() {
+    let SystemState {
+        // From the organization's own backup; of `records`, the metadata.
+        orgs:
+            crate::system::orgs::Orgs {
+                records: _,
+                invites: _,
+                // Root's own.
+                invite_org: _,
+                held_deleted: _,
+                waiting: _,
+                unbinding: _,
+            },
+        used_proofs: _,
+        // From the system group's backup, of which an organization's group holds copies or
+        // reports its own records to.
+        fleet:
+            crate::system::fleet::Fleet {
+                org_quotas: _,
+                pools: _,
+                price_table: _,
+                joint_accounts_allowed: _,
+                nodes: _,
+                removed_nodes: _,
+                draining_nodes: _,
+                node_epoch: _,
+                quotas: _,
+                operator_key: _,
+            },
+        packages:
+            crate::system::packages::Packages {
+                records: _,
+                bundles: _,
+                publishers: _,
+                unbound_publishers: _,
+                package_origins: _,
+                retired_handovers: _,
+                app_names: _,
+            },
+        accounts:
+            crate::system::accounts::Accounts {
+                records: _,
+                activity: _,
+                credentials: _,
+                api_keys: _,
+                changes: _,
+                joint: _,
+            },
+        recovery:
+            crate::system::recovery::Recovery {
+                codes: _,
+                pending: _,
+                backup_keys: _,
+            },
+        approvals:
+            crate::system::approvals::Approvals {
+                operator_outbound: _,
+                release_deadlines: _,
+                operator_releases: _,
+                managed_packages: _,
+            },
+        deployments:
+            crate::system::deployments::DeploymentTables {
+                deployers: _,
+                cluster_owner: _,
+                records: _,
+                deployment_secrets: _,
+                deployment_gates: _,
+                operator_secrets: _,
+                operator_secrets_version: _,
+                operator_secret_use: _,
+                instance_caps: _,
+                instance_reservations: _,
+                instance_windows: _,
+            },
+        sign_up:
+            crate::system::sign_up::SignUps {
+                invites: _,
+                deployments: _,
+            },
+        compute:
+            crate::system::compute::Compute {
+                runs: _,
+                next_run_seq: _,
+                run_served: _,
+                run_grants: _,
+                released_runs: _,
+            },
+        governance: _,
+        cluster_version: _,
+        tenant_groups: _,
+        next_tenant_group: _,
+        apps:
+            crate::system::apps::Apps {
+                records: _,
+                app_invites: _,
+                delegations: _,
+                differences: _,
+                earlier_groups: _,
+                moved_in: _,
+                // Counted up from the apps' groups by the seed.
+                next_group: _,
+                // Moves under way and byte counts: a founding begins without them.
+                moved_out: _,
+                waiting_moves: _,
+                app_file_bytes: _,
+                payer_file_bytes: _,
+            },
+        // From the session groups' backups.
+        sessions:
+            crate::system::sessions::Sessions {
+                refresh: _,
+                revoked_sessions: _,
+                revoked_at: _,
+                rotated_refresh: _,
+                rotated_seq: _,
+                refresh_checked: _,
+            },
+        // Of one founding, or of one node.
+        root_through: _,
+        mirrored: _,
+        formed_groups: _,
+        founding: _,
+        group_voters: _,
+        founding_id: _,
+        proofs_forgotten_through: _,
+        own_org: _,
+        store: _,
+    } = SystemState::default();
+}
+
 /// Removing a removed node again takes a signature of its own and changes nothing, from the
 /// cluster version that brings it; the signature is spent, so it does not remove the node once
 /// it is registered again.

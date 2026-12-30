@@ -6,12 +6,15 @@ use std::time::Duration;
 
 use axum::extract::Path;
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::Redirect;
 use axum::routing::get;
 use axum::Router;
 use reqwest::Client;
 use tokio::net::TcpListener;
 
-use super::{fetch_backoff, fetch_signed, ReleaseUnreachable, Signed, FETCH_MAX_BACKOFF};
+use super::{
+    fetch_backoff, fetch_signed, http_client_builder, ReleaseUnreachable, Signed, FETCH_MAX_BACKOFF,
+};
 
 /// Serve `app` on a free local port; returns its base URL and a client that
 /// bypasses any proxy.
@@ -171,4 +174,58 @@ async fn a_forbidden_that_is_not_a_rate_limit_is_refused() {
         let err = fetch_error(&base, &client).await;
         assert!(!is_unreachable(&err), "403 {headers:?}: {err:#}");
     }
+}
+
+/// A documentation address (RFC 5737): a connection to it is never answered.
+const SILENT: [u8; 4] = [192, 0, 2, 1];
+
+#[tokio::test]
+async fn a_silent_address_is_passed_over_for_the_next_one() {
+    let (base, _) = release(&[("a", "body"), ("a.sig", "sig"), ("a.bundle.json", "{}")]).await;
+    let port = base.rsplit(':').next().expect("port");
+    let addrs = [(SILENT, 0).into(), ([127, 0, 0, 1], 0).into()];
+    let client = http_client_builder()
+        .no_proxy()
+        .resolve_to_addrs("release.test", &addrs)
+        .build()
+        .expect("client builds");
+    let base = format!("http://release.test:{port}");
+
+    let fetch = fetch_signed(&client, &base, "v1", "a");
+    let fetched = tokio::time::timeout(Duration::from_secs(8), fetch)
+        .await
+        .expect("the next address is tried well before the request times out");
+
+    assert!(matches!(fetched, Ok(Signed::Published(_))));
+}
+
+#[tokio::test]
+async fn an_unconnectable_download_host_is_named_with_what_to_check() {
+    // Bound then dropped, so connecting is refused.
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener should bind")
+        .local_addr()
+        .expect("local addr")
+        .port();
+    // Releases redirect to a second host, which the message has to cover.
+    let target = format!("http://cdn.test:{closed}/file");
+    let (base, _) = serve(Router::new().fallback(move || {
+        let target = target.clone();
+        async move { Redirect::temporary(&target) }
+    }))
+    .await;
+    let client = http_client_builder()
+        .no_proxy()
+        .resolve("cdn.test", ([127, 0, 0, 1], 0).into())
+        .build()
+        .expect("client builds");
+
+    let err = fetch_error(&base, &client).await;
+
+    assert!(is_unreachable(&err), "{err}");
+    let text = err.to_string();
+    assert!(text.contains("could not connect to 127.0.0.1"), "{text}");
+    assert!(text.contains("redirects downloads to"), "{text}");
+    assert!(text.contains("firewall"), "{text}");
 }

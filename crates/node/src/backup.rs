@@ -2,7 +2,8 @@
 //! bucket), and the keys the cluster derives per app from its cluster key K_c
 //! (`crate::cluster_key`).
 //!
-//! A backup is the app group's Raft snapshot file as the log wrote it, sealed
+//! A backup is the app group's Raft snapshot file as the log wrote it (the
+//! system group's a compressed copy of its state, [`copy`]), sealed
 //! frame by frame under K_c, beside its manifest ([`Manifest`]): which app,
 //! group and index it holds, the file's SHA-256, and the release and backup
 //! format that wrote it, sealed under a key derived from K_c and bound to the
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use calimero_log::store::Sealer;
+use calimero_log::SteadyFile;
 use ring::hmac;
 use tracing::warn;
 
@@ -288,6 +290,7 @@ pub fn keep_cluster_key(
 }
 
 /// Opens the plain file at `path`: a pipe there would keep whoever reads it waiting.
+#[expect(clippy::disallowed_methods, reason = "opened to read")]
 pub(crate) fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
@@ -385,7 +388,7 @@ pub fn keep_code(
 }
 
 /// Write `name` in `dir` whole or not at all: under a temporary name, made durable, then renamed.
-fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
+pub(crate) fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
     put_file_written(dir, name, bytes, None)
 }
 
@@ -396,9 +399,19 @@ fn put_file_written(
     bytes: &[u8],
     at: Option<SystemTime>,
 ) -> eyre::Result<()> {
-    put_aside(dir, name, bytes, at)?;
-    std::fs::rename(aside(dir, name), dir.join(name))?;
+    let tmp = aside(dir, name);
+    let put =
+        put_aside(dir, name, bytes, at).and_then(|()| Ok(std::fs::rename(&tmp, dir.join(name))?));
+    gone_if_failed(put, &tmp)?;
     sync_dir(dir)
+}
+
+/// Removes `tmp` where `put` failed: the next try may take another name.
+fn gone_if_failed(put: eyre::Result<()>, tmp: &Path) -> eyre::Result<()> {
+    if put.is_err() {
+        let _gone = std::fs::remove_file(tmp);
+    }
+    put
 }
 
 /// Where `name` of `dir` lies until it gets its name.
@@ -407,6 +420,10 @@ fn aside(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Writes `bytes`, durable, to where `name` waits for its name.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "its callers hold these bytes in memory: a manifest, a key, one segment"
+)]
 fn put_aside(dir: &Path, name: &str, bytes: &[u8], at: Option<SystemTime>) -> eyre::Result<()> {
     let tmp = aside(dir, name);
     std::fs::write(&tmp, bytes)?;
@@ -539,6 +556,32 @@ pub fn write(
     write_as(dir, cluster_key, snapshot, manifest, id)
 }
 
+/// [`write()`] a backup of `rows` alone, `(key, value)`. Answers its name.
+///
+/// # Errors
+/// As [`write()`].
+pub fn write_rows(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    rows: &[(Vec<u8>, Vec<u8>)],
+    manifest: &Manifest,
+) -> eyre::Result<String> {
+    let (id, group) = (&manifest.snapshot_id, manifest.group);
+    let at = dir.join(&manifest.app);
+    std::fs::create_dir_all(&at)?;
+    let rows_at = at.join(format!(".{id}.rows.tmp"));
+    let wrote = calimero_log::write_snapshot_file(cluster_key, group, id, &rows_at, rows)
+        .and_then(|()| write(dir, cluster_key, &rows_at, manifest));
+    let removed = std::fs::remove_file(&rows_at);
+    let _wrote = wrote?;
+    removed?;
+    Ok(file_name(
+        manifest.index,
+        group,
+        &stored_id(&manifest.app, id),
+    ))
+}
+
 /// [`write`], with `id` as the backup's snapshot id.
 fn write_as(
     dir: &Path,
@@ -576,29 +619,33 @@ fn write_as(
     // once both are there.
     // Each on the disk before the rename names it: a crash then never leaves a
     // backup listed whose file or manifest is empty or short.
-    let tmp = path.join(format!(".{name}.tmp"));
-    if manifest.app == SYSTEM {
-        let _bytes = std::fs::copy(snapshot, &tmp)?;
-    } else {
-        calimero_log::filter_snapshot_file(
-            cluster_key,
-            manifest.group,
-            &live_id,
-            snapshot,
-            &manifest.snapshot_id,
-            &tmp,
-            |_| false,
-        )?;
-    }
-    // Held here, once the copy is written: two backups of one snapshot meet
-    // on the same temporary file.
-    #[cfg(feature = "testing")]
-    crate::testing::backup_file_write(dir);
-    std::fs::File::open(&tmp)?.sync_all()?;
-    manifest.sha256 = file_sha256(&tmp)?;
-    let sealed = seal_manifest(cluster_key, &name, &manifest)?;
-    put_file(&path, &format!("{name}{MANIFEST_SUFFIX}"), &sealed)?;
-    std::fs::rename(&tmp, &out)?;
+    let tmp = aside(&path, &name);
+    let mut put = || -> eyre::Result<()> {
+        if manifest.app == SYSTEM {
+            let mut from = std::fs::File::open(snapshot)?;
+            let _bytes = std::io::copy(&mut from, &mut SteadyFile::create(&tmp)?)?;
+        } else {
+            calimero_log::filter_snapshot_file(
+                cluster_key,
+                manifest.group,
+                &live_id,
+                snapshot,
+                &manifest.snapshot_id,
+                &tmp,
+                |_| false,
+            )?;
+        }
+        // Held here, once the copy is written: two backups of one snapshot meet
+        // on the same temporary file.
+        #[cfg(feature = "testing")]
+        crate::testing::backup_file_write(dir);
+        std::fs::File::open(&tmp)?.sync_all()?;
+        manifest.sha256 = file_sha256(&tmp)?;
+        let sealed = seal_manifest(cluster_key, &name, &manifest)?;
+        put_file(&path, &format!("{name}{MANIFEST_SUFFIX}"), &sealed)?;
+        Ok(std::fs::rename(&tmp, &out)?)
+    };
+    gone_if_failed(put(), &tmp)?;
     #[cfg(feature = "testing")]
     crate::testing::backup_renamed(dir)?;
     sync_dir(&path)?;

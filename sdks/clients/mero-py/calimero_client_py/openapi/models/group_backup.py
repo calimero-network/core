@@ -26,12 +26,13 @@ class GroupBackup:
     node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader
     confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear`
     (the backup written last is not the one at the highest log index), `keyCopy`, or, of an app whose log entries are
-    backed up, `gap` (entries are in no pack, and no full copy is after them), `differs` (its replicas have different
-    states), `notProven` (no majority of its voters confirmed a state for 10 minutes) or `lowDisk` (the disk has no room
-    for more). An idle group's backup stays the newest while `index` is what the group applied. `pieces` is there while
-    the app's log entries are backed up every minute: `index` and `writtenAt` are then its last piece's, `proven` the
-    index of the newest state a majority of its voters confirmed, `copy` the index of the node's newest full copy and
-    `copyWrittenAt` when that was written (Unix seconds).
+    backed up, `gap` (entries are in no pack this node wrote, and no full copy of its own is after them; another node's
+    packs may hold them), `differs` (its replicas have different states), `notProven` (no majority of its voters
+    confirmed a state for 10 minutes) or `lowDisk` (the disk has no room for more). An idle group's backup stays the
+    newest while `index` is what the group applied; an organization's is written once what it holds changed, and once a
+    day, so its `index` may be lower. `pieces` is there while the app's log entries are backed up every minute: `index`
+    and `writtenAt` are then its last piece's, `proven` the index of the newest state a majority of its voters
+    confirmed, `copy` the index of the node's newest full copy and `copyWrittenAt` when that was written (Unix seconds).
 
         Attributes:
             index (Union[None, int]):

@@ -421,6 +421,66 @@ async fn one_node_backs_an_organization_up_before_and_after_every_node_is_upgrad
     assert_eq!(backed_up_by(&nodes, &org).await, [leader]);
 }
 
+/// The system group's backup is a snapshot file until every node reads a compressed copy; a
+/// founding then takes the copy beside the older files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_system_group_s_backup_is_compressed_once_every_node_is_upgraded() {
+    let mut c = Cluster::start_dense_with(3, |config| {
+        if config.node_id == 3 {
+            testing::advertise_cluster_version(&config.public_url, Some("1.0.18"));
+        }
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let made = alice.orgs().create("Acme", None, None).await.unwrap();
+    // A state of a few KiB is padded to about what it was.
+    for n in 0..40 {
+        let _account = signed_up(&c, 0, &format!("member-{n}")).await;
+    }
+    let all = nodes(&c);
+    let system = system_leader(&all);
+    let dir = system.config.backup_dir.clone().unwrap();
+    let ops = c.client(usize::try_from(system.config.node_id).unwrap() - 1);
+    ops.use_api_key("ops-secret").await;
+    let newest = || async {
+        let report = system.backup_everything().await.unwrap();
+        assert!(report.unreadable.is_empty(), "{report:?}");
+        let page = ops.ops().groups(None, None).await.map(harness::wire);
+        let page = page.unwrap();
+        let mut items = page["items"].as_array().unwrap().iter();
+        let root = items.find(|g| g["family"] == "root").unwrap();
+        assert_eq!(root["backup"]["good"], true, "{root}");
+        let key = system.cluster_key();
+        calimero_node::backup::find_newest(&dir, key, "system", |_, _| true).unwrap()
+    };
+    let before = newest().await;
+    assert_eq!(before.format(), 1);
+
+    testing::advertise_cluster_version(&c.urls[2], None);
+    tenant_leaders_back_up(&all).await;
+    let after = newest().await;
+    assert_eq!(after.format(), 2);
+    let bytes = |f: &calimero_node::backup::Found| f.path.metadata().unwrap().len();
+    let sizes = (bytes(&before), bytes(&after));
+    assert!(sizes.1 * 2 < sizes.0, "{sizes:?}");
+    let report = system.backup_everything().await.unwrap();
+    assert!(
+        report.backed_up.contains(&"system".to_owned()),
+        "{report:?}"
+    );
+
+    let kept = tempfile::tempdir().unwrap();
+    crate::restore::collect(&dir, kept.path());
+    let name = c.name.clone();
+    drop((system, all));
+    for i in 0..3 {
+        c.stop(i).await;
+    }
+    let new = crate::restore::found_again(&name, kept.path()).await;
+    let node = &new.nodes[0].as_ref().unwrap().node;
+    assert!(node.sys(|s| s.orgs.records.contains_key(&made.org_id)));
+}
+
 /// Five nodes, of which three vote in the system group: its leader, the other two voters, and the
 /// two that do not vote, which can stop without it.
 struct Five {

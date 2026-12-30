@@ -55,6 +55,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use calimero_log::state_copy::COPY_FORMAT;
 use calimero_log::{Group, GroupId, NodeId, PortableRow, WriteError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -65,6 +66,7 @@ use super::present_secrets::{stage_with, SeedSecrets};
 use super::{MoveGuard, Node, SYSTEM_GROUP};
 use crate::api::ops::hold_with_files_on;
 use crate::app::AppMachine;
+use crate::backup::copy::Copy;
 use crate::backup::{Found, SegmentHash};
 use crate::cluster_key::{is_being_founded, Founding};
 use crate::component::ComponentCmd;
@@ -336,16 +338,24 @@ fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Re
         eyre::bail!("{} is not a backup of group {group}", found.name);
     }
     let mut rows = Vec::new();
-    calimero_log::read_snapshot_file(
-        cluster_key,
-        found.group,
-        &found.snapshot_id,
-        &found.path,
-        |key, value| {
-            rows.push((key.to_vec(), value.to_vec()));
+    if found.format() == COPY_FORMAT {
+        let copy = Copy::of_backup(cluster_key, found)?;
+        let _read = copy.rows(cluster_key, |key, value| {
+            rows.push((key.to_vec(), value));
             Ok(())
-        },
-    )?;
+        })?;
+    } else {
+        calimero_log::read_snapshot_file(
+            cluster_key,
+            found.group,
+            &found.snapshot_id,
+            &found.path,
+            |key, value| {
+                rows.push((key.to_vec(), value.to_vec()));
+                Ok(())
+            },
+        )?;
+    }
     if rows.is_empty() && group == SYSTEM_GROUP {
         eyre::bail!("{} holds no system state", found.name);
     }
@@ -499,7 +509,7 @@ impl Node {
         self.check_same_deployment(&state)?;
         self.refuse_while_old_nodes_answer(&state).await?;
         // Before the code is written: one organization's backup that is not good stops the pass.
-        let restores = self.keep_tenant_restores(dir, &state)?;
+        let restores = self.keep_tenant_restores(dir, &mut state)?;
         let code = super::off_workers(|| crate::backup::code(dir, &key))?;
         for (hash, bytes) in code {
             self.disk().put_blob(&hash, &bytes)?;
@@ -513,9 +523,14 @@ impl Node {
         Ok(())
     }
 
-    /// Keep in this node's store what of `state`'s tenant groups only their own backups in `dir`
-    /// hold, until each is written back ([`Self::restore_tenant`]). Answers their groups.
-    fn keep_tenant_restores(&self, dir: &Path, state: &SystemState) -> eyre::Result<Vec<GroupId>> {
+    /// Put into `state` each organization's metadata, which only its own backup in `dir` holds, and
+    /// keep in this node's store what else only that one does, until it is written back
+    /// ([`Self::restore_tenant`]). Answers the groups of those kept.
+    fn keep_tenant_restores(
+        &self,
+        dir: &Path,
+        state: &mut SystemState,
+    ) -> eyre::Result<Vec<GroupId>> {
         let (mut groups, mut written) = (Vec::new(), Vec::new());
         for (org, group) in state.tenant_groups.iter() {
             // An earlier try's, maybe of another backup.
@@ -524,9 +539,15 @@ impl Node {
             let found =
                 super::off_workers(|| founding_state(dir, &self.cluster_key, &subject, *group))?;
             written.push(found.as_ref().map(|(_, at)| *at));
-            let Some((tenant, _)) = found else {
+            let Some((mut tenant, _)) = found else {
                 continue;
             };
+            if let (Some(own), Some(org)) = (
+                tenant.orgs.records.get_mut(org),
+                state.orgs.records.get_mut(org),
+            ) {
+                org.metadata = std::mem::take(&mut own.metadata);
+            }
             let restore = TenantRestore::of(org, tenant);
             if restore.invites.is_empty() && restore.used_proofs.is_empty() {
                 continue;
@@ -1234,6 +1255,12 @@ impl Node {
         dirs
     }
 
+    /// `app_id`'s own directory in each of [`Self::backup_dirs`], this node's own first.
+    fn dirs_beside(&self, app_id: &str) -> Vec<PathBuf> {
+        let dirs = (self.config.backup_dir.iter()).chain(&self.config.restore_from);
+        dirs.map(|dir| dir.join(app_id)).collect()
+    }
+
     /// Refuses a restore from the file `from` before anything changes, where this node, its seed, has
     /// no room for the state in it.
     pub(crate) fn require_room_for(&self, from: &Path) -> Result<(), ApiError> {
@@ -1255,7 +1282,7 @@ impl Node {
     }
 
     /// The segments of the files the state `found` lists that lie neither in this node's store nor
-    /// in its backup directory, by their names there. The caller gives it a thread.
+    /// beside the app's backups, by their names there. The caller gives it a thread.
     pub(super) fn segments_not_here(
         &self,
         app_id: &str,
@@ -1263,13 +1290,13 @@ impl Node {
         go_on: impl Fn() -> Result<(), ApiError>,
     ) -> Result<Vec<String>, ApiError> {
         let file_key = crate::backup::file_key(&self.cluster_key, app_id);
-        let beside = (self.config.backup_dir.as_ref()).map(|dir| dir.join(app_id));
+        let beside = self.dirs_beside(app_id);
         let files = self.files_of_backup(found)?;
         let all: std::collections::BTreeSet<&String> = files.iter().flatten().collect();
         let here = |hash: &str| {
             self.engine.has_segment(hash).unwrap_or(false)
-                || (beside.as_ref())
-                    .is_some_and(|dir| crate::backup::kept_segment(dir, &file_key, hash).is_some())
+                || (beside.iter())
+                    .any(|dir| crate::backup::kept_segment(dir, &file_key, hash).is_some())
         };
         let mut missing = Vec::new();
         for hash in all {
@@ -1329,16 +1356,21 @@ impl Node {
         named.sort();
         named.truncate(MISSING_NAMED);
         // The backups to take instead of a state built here lie where it was built from.
-        let mut near = found.clone();
-        if let Some(dir) =
-            (self.config.backup_dir.as_ref()).filter(|_| found.path.starts_with(self.built_dir()))
-        {
-            near.path = dir.join(app_id).join(&found.name);
-        }
-        let instead = self.complete_instead(app_id, &near, &missing);
-        let app_dir = near.path.parent().unwrap_or(Path::new(""));
-        let dir = app_dir.parent().unwrap_or(app_dir);
-        let unread = super::off_workers(|| crate::backup::unread_after(dir, &key, app_id, found));
+        let app_dirs = if found.path.starts_with(self.built_dir()) {
+            self.dirs_beside(app_id)
+        } else {
+            found.path.parent().map(PathBuf::from).into_iter().collect()
+        };
+        let instead = app_dirs.iter().find_map(|dir| {
+            let mut near = found.clone();
+            near.path = dir.join(&found.name);
+            self.complete_instead(app_id, &near, &missing)
+        });
+        let unread: Vec<String> = super::off_workers(|| {
+            let dirs = app_dirs.iter().filter_map(|dir| dir.parent());
+            dirs.flat_map(|dir| crate::backup::unread_after(dir, &key, app_id, found))
+                .collect()
+        });
         let offer = instead.as_ref().map_or_else(
             || "no complete backup was found near it in this directory".to_owned(),
             |name| format!("the nearest complete backup is {name}"),
@@ -1414,8 +1446,8 @@ impl Node {
         #[cfg(feature = "testing")]
         let wait = (crate::testing::SEGMENT_WAIT.get(&self.config.data_dir)).unwrap_or(wait);
         let file_key = crate::backup::file_key(&self.cluster_key, app_id);
-        let backups = (self.config.backup_dir.as_ref()).map(|dir| dir.join(app_id));
-        let beside = [found.path.parent().map(PathBuf::from), backups];
+        let mut beside = self.dirs_beside(app_id);
+        beside.extend(found.path.parent().map(PathBuf::from));
         let app = self.sys(|s| s.apps.records.get(app_id).cloned());
         let mut peers = app.map_or_else(Vec::new, |app| self.other_replicas(&app));
         for addr in self.other_nodes() {
@@ -1439,7 +1471,7 @@ impl Node {
             };
             if !here {
                 let kept = super::off_workers(|| {
-                    (beside.iter().flatten())
+                    (beside.iter())
                         .find_map(|dir| crate::backup::kept_segment(dir, &file_key, hash))
                 });
                 if let Some(bytes) = kept {
@@ -1711,7 +1743,12 @@ mod founding_tests {
     use std::os::unix::fs::{symlink, PermissionsExt as _};
     use std::path::{Path, PathBuf};
 
+    use calimero_log::StateDigest;
+
     use super::*;
+    use crate::backup::copy::{self, CopyManifest};
+    use crate::backup::pack::History;
+    use crate::backup::SYSTEM;
     use crate::log_safe::tests::logged;
 
     const KEY: [u8; 32] = [7; 32];
@@ -1761,6 +1798,94 @@ mod founding_tests {
 
     fn found(dir: &Path, subject: &str) -> eyre::Result<Option<(SystemState, u64)>> {
         founding_state(dir, &KEY, subject, GROUP)
+    }
+
+    /// The full copy at `index` of a system state on `version`, whose manifest is as `edit` left it.
+    fn copied(
+        dir: &Path,
+        index: u64,
+        version: &str,
+        edit: impl FnOnce(&mut CopyManifest),
+    ) -> PathBuf {
+        let mut state = SystemState::default();
+        *state.cluster_version = Some(version.to_owned());
+        let rows = state.to_rows().unwrap();
+        let digest =
+            |d: StateDigest, (k, v): &(Vec<u8>, Vec<u8>)| d.plus(StateDigest::of_row(k, v));
+        let mut manifest = CopyManifest {
+            format: COPY_FORMAT,
+            merod: crate::RELEASE_VERSION.to_owned(),
+            release: "test".to_owned(),
+            node: 1,
+            of: History {
+                app: SYSTEM.to_owned(),
+                group: GROUP,
+                founding: "f".to_owned(),
+            },
+            last: calimero_log::testing::entry(1, index, None).log_id,
+            digest: rows.iter().fold(StateDigest::default(), digest),
+            digest_version: calimero_log::DIGEST_VERSION,
+            state_bytes: 0,
+            state_rows: 0,
+            at: index,
+            guessed: true,
+            confirmed_at: None,
+            file_bytes: 0,
+            sha256: String::new(),
+            needed_to_read: Vec::new(),
+        };
+        edit(&mut manifest);
+        let app_dir = dir.join(&manifest.of.app);
+        let name = copy::write(dir, &KEY, manifest, |out| {
+            rows.iter().try_for_each(|(k, v)| out.row(k, v))
+        });
+        app_dir.join(name.unwrap())
+    }
+
+    /// A directory of a cluster rolled forward holds snapshot files, then full copies.
+    #[test]
+    fn a_founding_takes_the_newest_of_snapshot_files_and_full_copies() {
+        let (dir, _file) = backed_up(SYSTEM, crate::RELEASE_VERSION);
+        let dir = dir.path();
+        let version = || {
+            let (state, at) = found(dir, SYSTEM).unwrap().unwrap();
+            (state.cluster_version.clone(), at)
+        };
+        assert_eq!(version(), (None, 9));
+        let copy = copied(dir, 10, "1.0.19", |_| {});
+        assert_eq!(version(), (Some("1.0.19".to_owned()), 10));
+        let _file = back_up(dir, SYSTEM, crate::RELEASE_VERSION, 11);
+        assert_eq!(version(), (None, 11));
+
+        let last = copied(dir, 12, "1.0.19", |_| {});
+        std::fs::copy(copy, &last).unwrap();
+        let name = last.file_name().unwrap().to_str().unwrap();
+        stops(dir, SYSTEM, "BAD_BACKUP", name);
+    }
+
+    #[test]
+    fn a_full_copy_a_newer_release_wrote_stops_a_founding() {
+        // What this release does not know of it is no damage.
+        for needs in [vec![], vec!["later".to_owned()]] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = copied(dir.path(), 9, "1.0.19", |m| {
+                m.merod = "99.0.0".to_owned();
+                m.needed_to_read = needs;
+            });
+            let name = file.file_name().unwrap().to_str().unwrap();
+            stops(dir.path(), SYSTEM, "BACKUP_FROM_NEWER_RELEASE", name);
+        }
+    }
+
+    /// Only the system group's backup is ever a full copy: another's is not taken for a backup.
+    #[test]
+    fn a_full_copy_of_another_group_is_no_backup_to_found_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = copied(dir.path(), 9, "1.0.19", |m| {
+            m.of.app = "session-0".to_owned();
+        });
+        let name = file.file_name().unwrap().to_str().unwrap();
+        stops(dir.path(), "session-0", "UNKNOWN_BACKUP_FORMAT", name);
     }
 
     /// `subject`'s backup is there, so a founding stops at it with `code`, naming `file`.

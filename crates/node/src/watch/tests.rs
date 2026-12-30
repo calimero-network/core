@@ -450,3 +450,18 @@ fn watches_are_bounded_per_stream_and_freed_with_it() {
     assert_eq!(watches.total(), 0);
     assert!(watches.stream_of("w3").is_none());
 }
+
+#[test]
+fn a_key_held_to_an_app_watches_as_that_apps_page_does() {
+    let by_key = |package: Option<&str>| {
+        let key = serde_json::json!({
+            "keyId": "k", "label": "", "account": "ada", "expiresAt": 1, "package": package,
+        });
+        Holder {
+            api_key: Some(serde_json::from_value(key).unwrap()),
+            ..holder_of("ada")
+        }
+    };
+    assert!(by_key(Some("com.test.chat")).reach().page);
+    assert!(!by_key(None).reach().page);
+}

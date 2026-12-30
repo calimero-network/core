@@ -188,7 +188,7 @@ A node can write two kinds of backup, and a production cluster wants both:
 <OpsRecoveryFlow />
 
 - **`--backup-dir DIR`**: every 60 seconds, a snapshot of each group the node
-  leads, sealed under the cluster key K_c, beside K_c wrapped under this
+  leads (of an organization's, only what a founding reads, once that changed), sealed under the cluster key K_c, beside K_c wrapped under this
   release's storage key and the code the system state names. Only a node that
   holds K_c (this cluster's, or a founder whose mero-kms still opens a kept
   copy) reads it. It restores one app (`meroctl ops restore APP`) or founds

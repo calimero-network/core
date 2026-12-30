@@ -103,7 +103,7 @@ def sync_detailed(
     an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then
     `DELETE /ops/nodes/{id}`, which refuses as ever while an app is on the node. Signed as the removal
     is, over `cluster / __remove_node / { id }`, without spending it. Refused `400` where no other
-    replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.19. Again: changes nothing.
+    replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.21. Again: changes nothing.
     Registering the node again ends the drain.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
@@ -148,7 +148,7 @@ def sync(
     an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then
     `DELETE /ops/nodes/{id}`, which refuses as ever while an app is on the node. Signed as the removal
     is, over `cluster / __remove_node / { id }`, without spending it. Refused `400` where no other
-    replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.19. Again: changes nothing.
+    replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.21. Again: changes nothing.
     Registering the node again ends the drain.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
@@ -188,7 +188,7 @@ async def asyncio_detailed(
     an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then
     `DELETE /ops/nodes/{id}`, which refuses as ever while an app is on the node. Signed as the removal
     is, over `cluster / __remove_node / { id }`, without spending it. Refused `400` where no other
-    replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.19. Again: changes nothing.
+    replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.21. Again: changes nothing.
     Registering the node again ends the drain.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
@@ -231,7 +231,7 @@ async def asyncio(
     an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then
     `DELETE /ops/nodes/{id}`, which refuses as ever while an app is on the node. Signed as the removal
     is, over `cluster / __remove_node / { id }`, without spending it. Refused `400` where no other
-    replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.19. Again: changes nothing.
+    replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.21. Again: changes nothing.
     Registering the node again ends the drain.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;

@@ -15,6 +15,7 @@
 //! `SCENARIO_FILES=a.json,b.json` runs those cluster scenario files instead of the discovered ones.
 
 #![allow(
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]

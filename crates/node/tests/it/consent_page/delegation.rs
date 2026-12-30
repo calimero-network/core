@@ -1,6 +1,7 @@
 //! Delegation: an app's frontend asks to call another app as the person.
 
 use super::*;
+use crate::common;
 
 /// An app's frontend asks the person to let it call another app as them: the page names both
 /// apps and every method the app's release lists for the other's package, the person's passkey
@@ -9,7 +10,7 @@ use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_apps_frontend_asks_to_act_as_the_person_in_another_app_on_the_page() {
     let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
-    let (alice, alice_key) = signed_up(&c, 0, "alice").await;
+    let (alice, mut alice_key) = signed_up(&c, 0, "alice").await;
     let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
     let cal = "com.test.delegated-cal";
@@ -47,6 +48,11 @@ async fn an_apps_frontend_asks_to_act_as_the_person_in_another_app_on_the_page()
             .map(wire)
             .unwrap(),
     );
+
+    let scope = json!({ "package": PACKAGE });
+    let own_key = common::with_key(c.client(1), &alice, &mut alice_key, scope).await;
+    let scope = json!({ "package": cal });
+    let other_key = common::with_key(c.client(1), &alice, &mut alice_key, scope).await;
 
     // Alice signs in on the plugin's own frontend.
     let port = url::Url::parse(&c.urls[1]).unwrap().port().unwrap();
@@ -97,6 +103,12 @@ async fn an_apps_frontend_asks_to_act_as_the_person_in_another_app_on_the_page()
     assert_eq!(args["__method"], "__delegate", "{args}");
     assert_eq!(args["target"], json!(target), "{args}");
     assert_eq!(args["methods"], json!(["recordWho", "whoView"]), "{args}");
+
+    // What came of it is for the app that asked: its own key reads it, another app's does not.
+    let result = format!("consent/{}/result", made["requestId"].as_str().unwrap());
+    let _own = get(&own_key, &result).await.unwrap();
+    let e = get(&other_key, &result).await.unwrap_err();
+    assert_eq!(status(&e), 404, "{e}");
 
     let listed = get_until(&alice, &format!("apps/{source}/delegations"), |v| {
         v["items"][0]["target"] == json!(target)

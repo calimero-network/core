@@ -88,6 +88,7 @@ async fn cluster(n: u64) -> Cluster {
         snapshot_scale_bytes: None,
         log_budget: Default::default(),
         memory: Default::default(),
+        ordered_tags: &[],
     };
     let net = Arc::new(Net::default());
     let mut dirs = Vec::new();

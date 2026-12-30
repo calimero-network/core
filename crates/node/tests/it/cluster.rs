@@ -177,6 +177,11 @@ impl Cluster {
             .collect();
         let mut config = node_config(i as u64 + 1, &peers, self._dirs[i].path());
         config.cluster.clone_from(&self.name);
+        self.start_again_as(i, config).await;
+    }
+
+    /// Start stopped node `i` again with `config`.
+    pub(crate) async fn start_again_as(&mut self, i: usize, mut config: calimero_node::Config) {
         config.bootstrap = false;
         // The stopped node's tasks may hold its store for a moment, longer on a loaded runner
         // or a sparse cluster's six nodes.

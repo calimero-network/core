@@ -11,6 +11,8 @@
 // openraft 0.10's futures nest deeper than the default limit lets rustc lay out the
 // handlers that await a group's Raft core (`api::account_proof::prove`).
 #![recursion_limit = "256"]
+// Tests write their files however is shortest; clippy lints the crate without them too.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -588,6 +590,26 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                 };
                 if let Err(e) = backed_up {
                     warn!(error = %e, "backup failed");
+                }
+            }
+        }));
+    }
+
+    // Beside the passes: one also copies files, which takes time an app that writes much has not.
+    if node.config.backup_dir.is_some() {
+        let weak = Arc::downgrade(&node);
+        let stop = shutdown.clone();
+        let fills = node.engine.log_fills();
+        drop(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = fills.notified() => {}
+                }
+                let Some(node) = weak.upgrade() else { return };
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = node.write_early_packs() => {}
                 }
             }
         }));

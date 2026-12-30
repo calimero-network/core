@@ -407,10 +407,12 @@ Then the leader cuts it all the same, logs that once with the group and the reas
 Any replica keeps entries longer for a third reason: a backup that reads the log (`Engine::hold_log`) and has not read them yet.
 That hold has limits of its own, and one hold that is broken leaves the others as they are.
 It lasts until the log takes 256 MiB, or what a follower may have if that is more.
+Past half of that its reader is told, so that it can read before the log is cut (`Engine::log_fills`).
 Once a node keeps more than 4 GiB of log for backups alone, or 5 % of its disk if that is less, the groups that keep the most let go first, until less than three quarters of that is left.
-Such a group's log is kept again only once its reader has released it.
+Such a group's log is kept again only once its reader has released it or asked for it anew (`Engine::hold_log_anew`).
 While less than 15 % of the disk is free nothing is kept for backups, until 20 % is free again.
 A backup whose entries are gone is told so when it reads them.
+The leader of an app holds its log so for its own packs, and every other replica with a backup directory from the entry the leader's packs reach to ([Pieces](/protocol/operator/#pieces)).
 A follower that is down, or hangs, holds nothing: back soon, it gets the entries it missed; back after a cut, one snapshot and the entries since.
 A log whose size is still being counted (after an upgrade from a release that did not keep it) is cut up to 100 entries behind its last snapshot, as those releases cut it, until the size is known.
 Only what a backup still reads is kept longer, up to the same limits: the size of a log that a backup holds is counted before anything else.
@@ -644,9 +646,9 @@ then how long each step of the stop took (`the node stopped`).
 
 ## Upgrading the on-disk format
 
-The store names its format (`calimero_log::STORE_FORMAT`, 1) in the sealed node
-row `store-format`, settled when the engine opens it: an empty store takes it, any other
-format is refused ([Format versions](/protocol/storage/#format-versions)).
+The store names its format (1, or `calimero_log::STORE_FORMAT`, 2, on a node that keeps records in order) in the sealed node
+row `store-format`, settled when the engine opens it: an empty store takes the one the node writes,
+format 1 is read by both, and any other is refused ([Format versions](/protocol/storage/#format-versions)).
 No earlier store is read: a rollout's new nodes start empty and receive their
 data by snapshot.
 
@@ -822,6 +824,7 @@ Every `DIGEST_COMPARE_EVERY` (60 s, `lib.rs`) the leader of each app group asks 
 for its digests (`POST /internal/digests { groups }`, `Node::digests_for`: only groups the caller is
 a voter or learner of, at most `DIGEST_GROUPS_PER_ASK`) and compares them at the latest index both
 recorded (`Node::compare_digests`).
+The same request says how far the leader's packs of each app reach (`packed`), which an earlier release passes over ([Pieces](/protocol/operator/#pieces)).
 A difference logs an error once per (group, peer) and sets `calimero_group_diverged{group,peer}`
 (the index) until a comparison agrees (`metrics::digest_compared`);
 `calimero_group_divergences_total` counts them, and `calimero_group_digest_comparisons_total{group}`

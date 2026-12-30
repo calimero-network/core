@@ -243,8 +243,9 @@ Set `--backup-dir` on every node: a group is backed up by the node that leads it
 a node without it is not backed up. Each node then writes, every 60 seconds, a snapshot of
 each app group it leads that has moved since its last one:
 `{backup-dir}/{app-id}/{index:020}.{group}.{snapshot-id}.snap`, with its
-manifest beside it (`….snap.manifest`). Each organization's group is written the same
-way by the node that leads it, under `tenant-{org}/`. The system group's leader writes the
+manifest beside it (`….snap.manifest`). Each organization's metadata, pending invites and used proofs
+are written by the node that leads it, under `tenant-{org}/`, when they changed and at least once a day;
+the rest of an organization is in the system group's backup. The system group's leader writes the
 system group's the same way, under `{backup-dir}/system/` (accounts and
 passkeys, organizations and teams, packages, the app directory, governance,
 the operator key), with the code the directory names (`code/{hash}`, sealed).
@@ -255,7 +256,8 @@ backup --all` backs up every group the node holds, leader or not.
 Either answers once the states are written. `filesWaiting` is how many pieces of apps'
 files the node's backups still lack: its own pass, once a minute, copies them. Ask again until it is 0.
 
-- Snapshots are the Raft snapshot files as written, sealed frame by frame under
+- Snapshots are the Raft snapshot files as written, and the system group's a compressed
+  full copy of its state, sealed frame by frame under
   the cluster key K_c. The manifest names the app, group, log index, the
   file's SHA-256, the backup format and the `merod` version and mero-tee
   release that wrote it, sealed under a key derived from K_c and bound to the
@@ -341,9 +343,12 @@ status` then says what is wrong, beside the reasons above:
 - `failed`: the app could not be read, or no pack could be written three times in a row (log line `no
   pack of the apps' entries could be written`). Look for a full or read-only disk. The entries wait in
   the log and go into the next pack.
-- `gap`: the node has no full copy that the app's packs go on from. It has just begun to write for the
+- `gap`: this node's own packs of the app have a hole, or no full copy they go on from. It has just begun to write for the
   app, or entries left the log before they were in a pack, or the copy went from the directory.
   The node writes one at once (10 minutes after one went), and minutes from then on can be built from its files; those in the gap cannot.
+  That does not say that a minute is lost: the packs and copies of the nodes that led the app before may hold it.
+  `calimero_backup_pack_gaps_total` tells the causes apart. After `began` nothing is lost if the packs of the leader before reach to where this node's begin. After `limit` or `other` the minutes from the last pack to the next full copy usually are lost.
+  To be sure, [build the minute](#restore-the-state-of-a-minute) from the files of every node: only a refusal there (`BACKUP_GAP` or `MINUTE_NOT_BACKED_UP`) means that it cannot be restored.
   A new app, a restored one and one with a new leader say so for a minute or two.
   Where it stays, look for `a full copy was not written` in the log.
 - `differs`: the replicas have different states ([A replica's state differs](#a-replicas-state-differs)).
@@ -431,6 +436,11 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    where that one has no manifest that opens, or another was written later: name one
    then. Right after a restore, or an undo that moved the app, the present group has none yet (`404
    BACKUP_NOT_FOUND`): name one of an earlier group.
+
+   Where the group has a full copy, which the node writes beside [packs](#packs-of-entries), it takes
+   none (`409 UNKNOWN_BACKUP_FORMAT`): the packs may hold more than any whole state there.
+   [Build the state of a minute](#restore-the-state-of-a-minute) and restore that, or name a whole
+   state. A full copy cannot be named either.
 
    While an earlier restore of the app is not done, it takes the backup that restore
    took, and answers `409` on a node that does not hold it.
@@ -539,9 +549,14 @@ once its uploader works ([Packs of entries](#packs-of-entries)). Without them a 
 
 <Steps>
 
-1. Put the app's directory with `segments/`, and `pieces/`, into the `--backup-dir` of a node that holds
+1. Collect the app's directory with `segments/`, and `pieces/`, from the backups of every node, not only of the one that
+   leads the app now: each leader wrote its own part. No two files of different content have the same name.
+   Put them together into the `--backup-dir` of a node that holds
    app replicas and has memory free for about twice the app's state. Leave out what in `segments/`
    starts with a dot: those are the notes of the node that wrote them.
+   A founder needs no copy of what lies in the `--restore-from` it was founded from.
+   Once its own `--backup-dir` has files of the app, name the old cluster's `--founding` to build from
+   there: the answer of an earlier build names it.
 
 2. Build it on that node. The app runs on meanwhile:
 
@@ -562,6 +577,11 @@ once its uploader works ([Packs of entries](#packs-of-entries)). Without them a 
    `at` is when the last entry the state holds was applied. Where `holeAfter` is true, entries
    after it are missing. Where a voter is not in `packsFrom`, its pack of that minute was not at hand,
    and the minute may have gone on past the last entry: add that pack and build again. A refusal names the nearest minutes to be had.
+
+   An app that writes nothing is named in a pack only every 10 minutes, so the last minutes of a quiet app
+   are refused with `409 MINUTE_NOT_BACKED_UP`: until it is named again, no file shows that nothing is missing.
+   Ask again after that, or take the nearest minute before, the last state the files show.
+   On a lost cluster no later pack comes: take the minute before.
 
 3. Restore it on the same node, within 24 hours:
 
@@ -587,10 +607,10 @@ cluster (the cluster identity and every app's keys derive from K_c).
 <Steps>
 
 1. Collect the backups (every node's `--backup-dir`) into one directory:
-   `system/`, `session-*/`, `tenant-*/`, `cluster-key/`, `code/` and one directory
+   `system/`, `session-*/`, `tenant-*/`, `cluster-key/`, `code/`, `pieces/` and one directory
    per app. Where nodes were lost, add what `ops backup --all` writes on the survivors.
    Then copy what you want to found from into a fresh directory, `/backups` below: all of
-   `cluster-key/` and `code/`, and for the system and each session and tenant group one
+   `cluster-key/`, `code/` and `pieces/`, and for the system and each session and tenant group one
    `.snap` file, the newest you want, with its `.snap.manifest`. One file per group leaves
    no doubt about which is taken, and
    leaves out backups from before the cluster was last founded again. For each app take
@@ -598,8 +618,8 @@ cluster (the cluster identity and every app's keys derive from K_c).
    one name are the same): the bytes of files follow the backup that lists them, so the
    newest one may not be complete, least of all in a copy made while the nodes ran. Do not found from one
    node's directory: it holds only the groups that node backed up, and an organization's file
-   there may be old or missing, which nothing refuses. That organization's pending invites and
-   used proofs are then as of that file; its members, teams and roles are in the system backup.
+   there may be old or missing, which nothing refuses. That organization's metadata, pending
+   invites and used proofs are then as of that file; its members, teams and roles are in the system backup.
 
 2. Stop every node of the cluster backed up. A founder refuses to start while
    one still answers, as a node of this cluster, at an address the new
@@ -671,10 +691,14 @@ cluster (the cluster identity and every app's keys derive from K_c).
    finds its backup in `--restore-from`, or on any node holding it in its `--backup-dir`:
 
    ```bash
-   for app in $(ls /backups | grep -vE '^(system|session-.*|tenant-.*|cluster-key|code)$'); do
+   for app in $(ls /backups | grep -vE '^(system|session-.*|tenant-.*|cluster-key|code|pieces)$'); do
      meroctl --operator-key-file operator.key ops restore "$app"
    done
    ```
+
+   An app with a full copy is refused there (`409 UNKNOWN_BACKUP_FORMAT`):
+   [build the state of its last minute and restore it](#restore-the-state-of-a-minute), on the founder,
+   which reads the full copies and packs in `--restore-from` too.
 
    Compare `backup.name` in each answer with the backups you collected: the first
    number is the log index, the second the group.
@@ -701,8 +725,8 @@ cluster (the cluster identity and every app's keys derive from K_c).
 
 What the system backup does not hold of an organization is in the organization's own backup
 (`tenant-<org>/`), and comes back as of that one.
-An organization without one comes back with its members, teams and apps: make its invites
-again, and review its approvals.
+An organization without one comes back with its members, teams and apps: set its metadata
+(a logo, settings) and make its invites again, and review its approvals.
 
 If the founder is lost before the last organization is back (its members' changes
 wait until then), found the cluster again from the same backups, every node on an
@@ -848,7 +872,7 @@ are kept.
    People, organizations and packages are back; every app waits for its own
    file (`409 APP_RESTORING`). Start the other `--peers` without
    `--bootstrap`, each on an empty data directory too; they join as on any founding. A recovery disk does not hold all that an
-   organization's own backup does: make the invites again, and review each organization's approvals.
+   organization's own backup does: set each organization's metadata and make the invites again, and review each organization's approvals.
    Do not stop the founder before `system.voters` in `meroctl ops status` shows
    `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
    `voters` for every organization and session group, which get theirs later.

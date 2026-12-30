@@ -16,6 +16,8 @@
     clippy::result_large_err,
     reason = "openraft's trait signatures fix these error types"
 )]
+// Tests write their files however is shortest; clippy lints the crate without them too.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -40,10 +42,12 @@ mod leases;
 pub mod machine;
 pub mod network;
 pub mod quiet;
+pub mod records;
 pub mod sealed_file;
 mod sizes;
 mod squeeze;
 pub mod state_copy;
+mod steady_file;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -56,19 +60,20 @@ pub use cut::LogBudget;
 pub use digest::{Comparison, DigestAt, Digests, LogEnd, OwnDigests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use leases::SnapshotLease;
+#[cfg(any(test, feature = "testing"))]
+pub use machine::hidden_state_row;
 pub use machine::replay::{Replay, ReplayError};
 pub use machine::{
-    filter_snapshot_file, read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow,
-    Shared, SNAPSHOT_FORMAT,
+    filter_snapshot_file, read_snapshot_file, read_snapshot_rows, write_snapshot_file, Applied,
+    Machine, PortableRow, Shared, SNAPSHOT_FORMAT,
 };
-#[cfg(any(test, feature = "testing"))]
-pub use machine::{hidden_state_row, write_snapshot_file};
 use network::Batcher;
 pub use network::{
     BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_APPEND_TIME,
     MAX_HEARTBEATS_PER_BATCH, MAX_OPEN_APPEND_BYTES, MAX_OPEN_SMALL_APPEND_BYTES,
 };
 pub use openraft::async_runtime::WatchReceiver;
+pub use steady_file::SteadyFile;
 use store::{Db, LogStore};
 pub use store::{GroupState, LogRead, StateTx};
 pub use types::{Bytes, GroupId, Metrics, NodeId, Raft};
@@ -107,6 +112,9 @@ pub struct Config {
     /// The memory the node's database may use for its block cache and memtables,
     /// shared by every group ([`store::MemoryBudget`]).
     pub memory: store::MemoryBudget,
+    /// The hidden tags whose rows this node keeps in the order of their keys, to read them from
+    /// the disk ([`records`]). Each node chooses for itself: what replicas exchange is the same.
+    pub ordered_tags: &'static [u8],
 }
 
 impl Default for Config {
@@ -119,6 +127,7 @@ impl Default for Config {
             snapshot_scale_bytes: Some(DEFAULT_SNAPSHOT_SCALE_BYTES),
             log_budget: LogBudget::default(),
             memory: store::MemoryBudget::default(),
+            ordered_tags: &[],
         }
     }
 }
@@ -785,11 +794,15 @@ struct Receiving {
     next: u64,
 }
 
+/// Whether `node` is one of the voters `m` names.
+fn votes(node: NodeId, m: &types::Metrics) -> bool {
+    let membership = m.membership_config.membership();
+    membership.voter_ids().any(|v| v == node)
+}
+
 /// Whether `node` is one of the voters `m` names and knows no voter that leads them.
 fn electing(node: NodeId, m: &types::Metrics) -> bool {
-    let membership = m.membership_config.membership();
-    let voter = |id: NodeId| membership.voter_ids().any(|v| v == id);
-    voter(node) && !m.current_leader.is_some_and(voter)
+    votes(node, m) && !m.current_leader.is_some_and(|leader| votes(leader, m))
 }
 
 /// The members of `committed` and of `newest`, which may commit yet, each with whether it votes in
@@ -896,6 +909,10 @@ impl<M: Machine> Group<M> {
         let log = cut::Extent::of(&m, self.applied(), bytes.unwrap_or(0));
         let most = budget.held(state_bytes.unwrap_or(0));
         let backup = self.reopen.backup_holds.of(self.id, most);
+        if let Some(hold) = backup.filter(|h| h.after >= purged) {
+            let held = log.applied_after(hold.after);
+            self.reopen.backup_holds.grew(self.id, hold, held);
+        }
         let (true, Some(state_bytes)) = (bytes.is_some(), state_bytes) else {
             // Being counted, which takes hours for a large state and starts over with the node.
             fresh_from.set(0, within);
@@ -1932,17 +1949,24 @@ impl<M: Machine> Group<M> {
                 return Ok(self.read_local(f));
             }
         }
-        let _read = match self.confirm_leader().await {
-            Err(WriteError::NotLeader { .. }) if self.electing() => {
-                let node = self.node;
-                let _led = (self.raft().wait(Some(ELECTION_WAIT)))
-                    .metrics(move |m| !electing(node, m), "a voter leads")
-                    .await;
-                self.confirm_leader().await?
+        let until = tokio::time::Instant::now() + ELECTION_WAIT;
+        loop {
+            match self.confirm_leader().await {
+                Err(WriteError::NotLeader { leader })
+                    if self.unled(leader.is_none()) && tokio::time::Instant::now() < until => {}
+                read => {
+                    let _index = read?;
+                    return Ok(self.read_local(f));
+                }
             }
-            read => read?,
-        };
-        Ok(self.read_local(f))
+            // The metrics may name this node for a moment after its core stood down.
+            let heartbeat = Duration::from_millis(self.raft().config().heartbeat_interval);
+            tokio::time::sleep(heartbeat).await;
+            let (node, left) = (self.node, until - tokio::time::Instant::now());
+            let _led = (self.raft().wait(Some(left)))
+                .metrics(move |m| !electing(node, m), "a voter leads")
+                .await;
+        }
     }
 
     /// Wait until this node's Raft state names another leader than `old`, in a term after `term`.
@@ -1957,9 +1981,11 @@ impl<M: Machine> Group<M> {
         }
     }
 
-    /// Whether this node is a voter and knows no voter that leads.
-    fn electing(&self) -> bool {
-        electing(self.node, &self.raft().metrics().borrow_watched())
+    /// Whether this node is a voter and knows no voter that leads, or its core just `said` so.
+    fn unled(&self, said: bool) -> bool {
+        let metrics = self.raft().metrics();
+        let m = metrics.borrow_watched();
+        electing(self.node, &m) || said && votes(self.node, &m)
     }
 
     /// Read this node's applied state. While an apply commits (its batch may wait
@@ -3089,6 +3115,9 @@ impl<M: Machine> RpcTarget for Group<M> {
             return Box::pin(std::future::ready(()));
         };
         for hold in cut.broken {
+            if hold.reason == cut::Reason::Backup {
+                holds.broke(self.id, hold);
+            }
             if self.reopen.broken_holds[hold.reason as usize].note(purged, cut.through) {
                 tracing::warn!(
                     group = self.id,
@@ -3163,7 +3192,8 @@ async fn receive_snapshot<M: Machine>(
         eyre::bail!("group {group}: a snapshot piece out of order; send it again from its start");
     };
     // A write to the disk: on the blocking pool.
-    let (path, first, data) = (r.path.clone(), chunk.offset == 0, chunk.data.0);
+    let (path, offset, data) = (r.path.clone(), chunk.offset, chunk.data.0);
+    let first = offset == 0;
     let len = data.len() as u64;
     #[cfg(feature = "testing")]
     let db = Arc::clone(db);
@@ -3171,13 +3201,17 @@ async fn receive_snapshot<M: Machine>(
         use std::io::Write;
         #[cfg(feature = "testing")]
         db.pause_build(group, testing::BuildPoint::Receive);
-        let mut file = std::fs::OpenOptions::new()
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "written through SteadyFile below"
+        )]
+        let file = std::fs::OpenOptions::new()
             .create(first)
             .truncate(first)
             .append(!first)
             .write(true)
             .open(&path)?;
-        file.write_all(&data)
+        SteadyFile::after(file, offset).write_all(&data)
     })
     .await??;
     r.next += len;
@@ -3381,6 +3415,7 @@ pub struct Engine {
     snapshotting: AtomicBool,
     factory: RwLock<Option<GroupFactory>>,
     removals: Removals,
+    openings: Openings,
     /// Groups left with entries the disk did not sync: the next start syncs them first.
     unsynced: Arc<Unsynced>,
     /// One turn: groups whose sizes are not known are counted one at a time
@@ -3393,6 +3428,27 @@ pub struct Engine {
 /// removal has finished, so no start opens a state a removal deletes under it.
 #[derive(Clone, Default)]
 struct Removals(Arc<std::sync::Mutex<HashMap<GroupId, u32>>>);
+
+/// One open or delete of a group's rows at a time. An open goes on after the call that started
+/// it is dropped, and may still rewrite rows ([`records`]): a second one waits for it.
+#[derive(Default)]
+struct Openings(std::sync::Mutex<HashMap<GroupId, std::sync::Weak<tokio::sync::Mutex<()>>>>);
+
+impl Openings {
+    async fn turn(&self, id: GroupId) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut held = (self.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+            held.retain(|_, turn| turn.strong_count() > 0);
+            let turn = held.get(&id).and_then(std::sync::Weak::upgrade);
+            turn.unwrap_or_else(|| {
+                let turn = Arc::default();
+                let _gone = held.insert(id, Arc::downgrade(&turn));
+                turn
+            })
+        };
+        turn.lock_owned().await
+    }
+}
 
 impl Removals {
     fn contains(&self, id: GroupId) -> bool {
@@ -3452,7 +3508,7 @@ impl Engine {
         transport: Arc<dyn Transport>,
         config: Config,
     ) -> eyre::Result<Arc<Self>> {
-        let db = Db::open_with(dir, key, config.memory)?;
+        let db = Db::open_with(dir, key, config.memory, config.ordered_tags)?;
         let _settled = format::settle(&db).map_err(|e| {
             e.wrap_err(format!(
                 "the node store at {}",
@@ -3474,6 +3530,7 @@ impl Engine {
             snapshotting: AtomicBool::new(false),
             factory: RwLock::new(None),
             removals: Removals::default(),
+            openings: Openings::default(),
             unsynced: Arc::default(),
             counting: Arc::new(Semaphore::new(1)),
         }))
@@ -3524,9 +3581,66 @@ impl Engine {
     /// its next cut check on: set again, the hold moves; [`Engine::release_log`] and
     /// [`Engine::remove_group`] end it, and so does a restart. Not kept at any price: past 256 MiB
     /// of log, too much in all groups or a low disk they go, and the read answers
-    /// [`LogRead::Cut`]. One let go for the others' sake is kept again only once it was released.
+    /// [`LogRead::Cut`]. One let go for the others' sake is kept again only once it was released, or by
+    /// [`Engine::hold_log_anew`].
     pub fn hold_log(&self, group: GroupId, after: u64) {
         self.backup_holds.set(group, after);
+    }
+
+    /// [`Engine::hold_log`], also of a log that was let go: it is kept again.
+    pub fn hold_log_anew(&self, group: GroupId, after: u64) {
+        self.backup_holds.set_anew(group, after);
+    }
+
+    /// [`Engine::hold_log_anew`] for all of the log there is, also of a group that does not run yet.
+    /// Answers after which entry that is; `None` of a group that applied none here. Blocks on the disk.
+    pub fn hold_whole_log(&self, group: GroupId) -> eyre::Result<Option<u64>> {
+        if machine::last_applied(&self.db, group)?.is_none() {
+            return Ok(None);
+        }
+        let purged = self.db.get_meta::<types::LogId>(group, "purged")?;
+        let after = purged.map_or(0, |last| last.index);
+        self.hold_log_anew(group, after);
+        Ok(Some(after))
+    }
+
+    /// Told when a log kept by [`Engine::hold_log`] takes over half of what it may: once for each
+    /// place of the hold, and [`Engine::take_filling`] names it.
+    #[must_use]
+    pub fn log_fills(&self) -> Arc<tokio::sync::Notify> {
+        self.backup_holds.filling()
+    }
+
+    /// The groups whose kept log fills up, each named once.
+    #[must_use]
+    pub fn take_filling(&self) -> Vec<GroupId> {
+        self.backup_holds.take_filling()
+    }
+
+    /// Whether the log was cut past the place of `group`'s hold.
+    #[must_use]
+    pub fn hold_was_broken(&self, group: GroupId) -> bool {
+        self.backup_holds.is_broken(group)
+    }
+
+    /// Keep at most `bytes` of one group's log for a backup. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn keep_for_backup_at_most(&self, bytes: u64) {
+        self.backup_holds.keep_at_most(bytes);
+    }
+
+    /// From which entry on `group`'s log is kept for a backup. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn log_held_after(&self, group: GroupId) -> Option<u64> {
+        let hold = self.backup_holds.of(group, 0);
+        hold.filter(|hold| hold.most > 0).map(|hold| hold.after)
+    }
+
+    /// Keep at most `bytes` of all groups' logs together for backups. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn keep_all_for_backup_at_most(&self, bytes: u64) {
+        self.backup_holds.keep_all_at_most(bytes);
     }
 
     /// End [`Engine::hold_log`].
@@ -3650,6 +3764,16 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(f));
     }
 
+    fn check_startable(&self, id: GroupId) -> eyre::Result<()> {
+        if self.hosts(id) {
+            eyre::bail!("group {id} is already running on this node");
+        }
+        if self.removals.contains(id) {
+            eyre::bail!("group {id} is being removed from this node");
+        }
+        Ok(())
+    }
+
     /// Start (or reopen) a group with `machine` as its state machine.
     ///
     /// Refuses a group this engine already hosts: two Raft instances over one
@@ -3659,12 +3783,10 @@ impl Engine {
         id: GroupId,
         machine: M,
     ) -> eyre::Result<Arc<Group<M>>> {
-        if self.hosts(id) {
-            eyre::bail!("group {id} is already running on this node");
-        }
-        if self.removals.contains(id) {
-            eyre::bail!("group {id} is being removed from this node");
-        }
+        // Refused at once rather than after a removal's disk; and again once no other open runs.
+        self.check_startable(id)?;
+        let turn = self.openings.turn(id).await;
+        self.check_startable(id)?;
         let config = openraft::Config {
             cluster_name: format!("group-{id}"),
             heartbeat_interval: self.config.heartbeat_ms,
@@ -3698,7 +3820,7 @@ impl Engine {
         let applied_tx = Arc::new(applied_tx);
         // Reads the group's state from the disk (an in-memory machine's whole
         // checkpoint): on the blocking pool, not an async worker.
-        let (sm, log) = {
+        let (sm, log, _turn) = {
             let (db, applied_tx) = (Arc::clone(&self.db), Arc::clone(&applied_tx));
             let unsynced = Arc::clone(&self.unsynced);
             tokio::task::spawn_blocking(move || {
@@ -3706,7 +3828,7 @@ impl Engine {
                 unsynced.settle(id, || db.sync(&[id]))?;
                 let sm = machine::StateMachine::open(id, db, machine, applied_tx)?;
                 let log = LogStore::open(&sm.state())?;
-                Ok::<_, eyre::Report>((sm, log))
+                Ok::<_, eyre::Report>((sm, log, turn))
             })
             .await??
         };
@@ -3859,10 +3981,11 @@ impl Engine {
             t.shutdown().await;
         }
         let (db, unsynced) = (Arc::clone(&self.db), Arc::clone(&self.unsynced));
+        let turn = self.openings.turn(id).await;
         // Once started, the delete runs to its end even if this future is
         // dropped; the group stays refused a start until it has.
         tokio::task::spawn_blocking(move || {
-            let _removal = removal;
+            let _held = (removal, turn);
             let dropped = match target {
                 Some(t) if keep_voter && t.votes() => t.leave_data().map(|()| false),
                 Some(t) => t.drop_data().map(|()| true),

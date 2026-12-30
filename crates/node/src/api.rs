@@ -892,9 +892,10 @@ impl Principal {
     /// Whether `gate`, which admitted this principal to `app` with method `*`, still
     /// would on `s`, the facts that can change since judged again: the session not ended
     /// and its passkey, origin and issuing release still holding; the API key not revoked
-    /// or expired; the account still reaching the app. What cannot change (a signature, the
-    /// key's own scope) is not. A visitor opens only an event stream ([`EVENTS_GATE`]), and is
-    /// still admitted while its public link admits visitors to `app_id`. A session token's
+    /// or expired, and still admitting the app, which may change package or organization; the
+    /// account still reaching the app. What cannot change (a signature) is not. A visitor
+    /// opens only an event stream ([`EVENTS_GATE`]), and is still admitted while its public
+    /// link admits visitors to `app_id`. A session token's
     /// own expiry does not end a stream: it is a refresh, not a revocation. For a stream,
     /// through [`still_admitted`]. `app` and `org` are the records the organization's own group
     /// holds.
@@ -922,6 +923,7 @@ impl Principal {
             }
             (None, Some(k)) => {
                 k.expires_at > now
+                    && s.key_admits(k, app)
                     && s.accounts
                         .api_keys
                         .values()
@@ -950,12 +952,9 @@ impl Principal {
         site_of(self.session.as_ref()?)
     }
 
-    /// How this session reached the instance ([`Reach`]).
+    /// How this session or API key reached the instance ([`Reach`]).
     pub(crate) fn reach(&self) -> Reach {
-        Reach {
-            site: self.site(),
-            page: self.bound_app().is_some(),
-        }
+        Reach::of(self.session.as_ref(), self.api_key.as_ref())
     }
 
     /// Whether the caller is an upgrade key ([`ApiKeyRecord::upgrades`]).
@@ -972,6 +971,26 @@ impl Principal {
     /// bound to: it reaches that package's apps only.
     pub(crate) fn bound_app(&self) -> Option<&str> {
         self.session.as_ref().and_then(|s| s.app.as_deref())
+    }
+
+    /// The one package this principal uses: a page session's ([`Self::bound_app`]) or an app
+    /// key's ([`ApiKeyRecord::package`]).
+    pub(crate) fn only_package(&self) -> Option<&str> {
+        self.bound_app()
+            .or_else(|| self.api_key.as_ref()?.package.as_deref())
+    }
+
+    /// The one organization a package key is held to ([`ApiKeyRecord::org`]).
+    pub(crate) fn only_org(&self) -> Option<&str> {
+        self.api_key.as_ref()?.org.as_deref()
+    }
+
+    /// Refuse a key held to another organization as one not in `org`.
+    pub(crate) fn within_org(&self, org: &str) -> Result<(), ApiError> {
+        match self.only_org() {
+            Some(only) if only != org => Err(ApiError::not_found("no such organization")),
+            _ => Ok(()),
+        }
     }
 
     /// Whether the registration of the origin this session was opened under admits
@@ -996,10 +1015,13 @@ impl Principal {
             .clone()
     }
 
-    /// Refuse a package-bound session: credentials, keys, approvals and
+    /// Refuse a package-bound session and a package key: credentials, keys, approvals and
     /// upgrades are the account holder's, on the cluster's own origin.
     fn unbound(&self) -> Result<(), ApiError> {
-        match self.bound_app() {
+        match self.only_package() {
+            Some(_) if self.api_key.is_some() => Err(ApiError::forbidden(
+                "this API key uses one app only; this needs an unscoped key or a passkey session",
+            )),
             Some(_) => Err(ApiError::forbidden(
                 "a session opened on an app's frontend can use that app only; do this on the cluster's own page",
             )),
@@ -1071,44 +1093,44 @@ impl Principal {
     }
 
     /// Whether this principal reads organization `o` at all: a package-bound
-    /// session only one that holds its package, with an app team for it or an
+    /// session or a package key only one that holds its package, with an app team for it or an
     /// instance running a release of it, so one app's frontend reads nothing
     /// of its person's other organizations (they answer `404`, as one they
     /// are not in). See [sessions and authority](https://calimero-network.github.io/core/protocol/sessions-and-authority/#what-an-apps-frontend-session-may-call).
     pub(crate) fn reads_org(&self, s: &SystemState, o: &crate::types::Org) -> bool {
-        let Some(pkg) = self.bound_app() else {
+        if self.within_org(&o.org_id).is_err() {
+            return false;
+        }
+        let Some(pkg) = self.only_package() else {
             return true;
         };
         o.teams.values().any(|t| t.app_package() == Some(pkg))
-            || s.apps.records.values().any(|a| {
-                a.org == o.org_id && s.running_release(a).is_some_and(|r| r.package == pkg)
-            })
+            || s.apps
+                .records
+                .values()
+                .any(|a| a.org == o.org_id && s.runs_package(a, pkg))
     }
 
-    /// Whether this principal reads `team` of `o`: a package-bound session only
+    /// Whether this principal reads `team` of `o`: a package-bound session or a package key only
     /// its package's app team or a team below it ([`crate::types::Org::package_of_team`]).
     pub(crate) fn reads_team(&self, o: &crate::types::Org, team: &str) -> bool {
-        self.bound_app()
-            .is_none_or(|pkg| o.package_of_team(team).is_some_and(|(p, _)| p == pkg))
+        self.within_org(&o.org_id).is_ok()
+            && self
+                .only_package()
+                .is_none_or(|pkg| o.package_of_team(team).is_some_and(|(p, _)| p == pkg))
     }
 
     /// Whether this principal may touch `app` at all: a package-bound
     /// session only an app running a release of its package, and an API key
-    /// scoped to some apps only those (on every route that names an app, not
-    /// only [`gate`]'s: security review, a key's scope skipped on the record,
-    /// metadata, alias and delegation routes).
+    /// only one its limits admit ([`SystemState::key_admits`]), on every route
+    /// that names an app, not only [`gate`]'s: security review, a key's scope
+    /// skipped on the record, metadata, alias and delegation routes.
     pub(crate) fn within(
         &self,
         node: &Node,
         app: &crate::types::AppRecord,
     ) -> Result<(), ApiError> {
-        if self
-            .api_key
-            .as_ref()
-            .is_some_and(|k| !key_scoped_to(k, &app.app_id))
-        {
-            return Err(key_not_scoped());
-        }
+        self.in_scope(node, app)?;
         // A session vouches for its account only where the node that signed
         // it may hold the data: a node on an unapproved release cannot mint
         // its way into an app.
@@ -1120,6 +1142,23 @@ impl Principal {
                     "this session was signed by a node whose release is not approved for this app; sign in again",
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// [`Self::within`] without the session's release: whether the key, page or site this
+    /// principal is held to admits `app`, for what a person takes back without opening the app.
+    pub(crate) fn in_scope(
+        &self,
+        node: &Node,
+        app: &crate::types::AppRecord,
+    ) -> Result<(), ApiError> {
+        if self
+            .api_key
+            .as_ref()
+            .is_some_and(|k| !node.sys(|s| s.key_admits(k, app)))
+        {
+            return Err(key_not_scoped());
         }
         if !node.sys(|s| self.origin_admits(s, Some(&app.app_id))) {
             return Err(ApiError::not_found("no such app"));
@@ -1152,24 +1191,36 @@ impl Principal {
         }
     }
 
+    /// Refuse to change `alias` of `account` while it names an app this principal may not touch.
+    pub(crate) fn within_alias(
+        &self,
+        node: &Node,
+        account: &str,
+        alias: &str,
+    ) -> Result<(), ApiError> {
+        let named = node.sys(|s| {
+            let account = s.accounts.records.get(account)?;
+            s.apps.records.get(account.aliases.get(alias)?).cloned()
+        });
+        named.map_or(Ok(()), |app| self.in_scope(node, &app))
+    }
+
     /// Refuse a scoped API key (to apps, methods or reads): what reaches past
     /// one app, such as an organization's settings, needs an unscoped key or
     /// a passkey session, as installing does ([`installer`]).
     pub(crate) fn unscoped(&self) -> Result<(), ApiError> {
         match &self.api_key {
-            Some(k) if k.read_only || k.apps.is_some() || k.method_scoped() => {
-                Err(ApiError::forbidden(
-                    "this API key is scoped; this needs an unscoped key or a passkey session",
-                ))
-            }
+            Some(k) if key_scoped(k) => Err(ApiError::forbidden(
+                "this API key is scoped; this needs an unscoped key or a passkey session",
+            )),
             _ => Ok(()),
         }
     }
 }
 
-/// Whether `key` reaches `app`: a key scoped to no app reaches every one.
-pub(crate) fn key_scoped_to(key: &ApiKeyRecord, app: &str) -> bool {
-    key.apps.as_ref().is_none_or(|a| a.iter().any(|x| x == app))
+/// Whether `key` is less than its account's own: held to apps, a package, methods or reads.
+const fn key_scoped(key: &ApiKeyRecord) -> bool {
+    key.read_only || key.apps.is_some() || key.package.is_some() || key.method_scoped()
 }
 
 fn key_not_scoped() -> ApiError {
@@ -1571,7 +1622,7 @@ async fn installer(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiErr
     let p = signed_in(node, headers).await?;
     p.unbound()?;
     if let Some(k) = &p.api_key {
-        if k.read_only || k.apps.is_some() || k.method_scoped() {
+        if key_scoped(k) {
             return Err(ApiError::forbidden(
                 "this API key is scoped; installing code and creating apps needs an unscoped key or a passkey session",
             ));
@@ -2317,9 +2368,6 @@ async fn gate_once(
         if write && k.read_only {
             return Err(ApiError::forbidden("read-only API key"));
         }
-        if !key_scoped_to(k, &app.app_id) {
-            return Err(key_not_scoped());
-        }
         if !k.calls(method) {
             return Err(ApiError::forbidden("API key not scoped to this method"));
         }
@@ -2412,14 +2460,15 @@ async fn step_up(
         ));
     }
     // A package-bound session steps up over its package's apps and teams
-    // only: never for the account, the rest of an organization, the
-    // cluster or another package.
-    if p.bound_app().is_some() {
+    // only (a package key: its apps): never for the account, the rest of an
+    // organization, the cluster or another package.
+    if p.only_package().is_some() {
         match node.sys(|s| s.apps.records.get(app_id).cloned()) {
             Some(app) => p.within(node, &app)?,
             None => {
                 let own_team = app_id
                     .strip_prefix("org:")
+                    .filter(|_| p.bound_app().is_some())
                     .zip(BOUND_TEAM_STEP_UPS.iter().find(|(m, _)| *m == method))
                     .zip(args.get("team").and_then(Value::as_str));
                 match own_team {
@@ -2895,11 +2944,21 @@ fn may_handle_files(node: &Node, app: &crate::types::AppRecord, account: Option<
 }
 
 /// How a caller reached an instance (`Reach`): the origin registration a `site` session was opened
-/// under, and whether the session is bound to one of the app's own pages.
+/// under, and whether it is held to the app: a session on one of its own pages, or a package key.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Reach {
     pub site: Option<crate::origins::SiteSession>,
     pub page: bool,
+}
+
+impl Reach {
+    pub(crate) fn of(session: Option<&SessionClaims>, key: Option<&ApiKeyRecord>) -> Self {
+        Self {
+            site: session.and_then(site_of),
+            page: session.is_some_and(|s| s.app.is_some())
+                || key.is_some_and(|k| k.package.is_some()),
+        }
+    }
 }
 
 /// The origin registration `claims` were opened under, if a registered origin opened them.
@@ -3207,6 +3266,16 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     );
     let _r = writeln!(
         out,
+        "# HELP calimero_backup_pack_gaps_total Times this node's packs of an app did not go on from its last one, by cause: `limit` (the log kept for them reached a limit), `began` (it had just begun to write for the app, as after a leader change: packs of other nodes may hold what is missing) or `other`.\n# TYPE calimero_backup_pack_gaps_total counter"
+    );
+    for (cause, gaps) in node.pack_gaps() {
+        let _r = writeln!(
+            out,
+            "calimero_backup_pack_gaps_total{{cause=\"{cause}\"}} {gaps}"
+        );
+    }
+    let _r = writeln!(
+        out,
         "# HELP calimero_build_conflicts_total Entries this node appended that applied as conflicts and ran again.\n# TYPE calimero_build_conflicts_total counter\ncalimero_build_conflicts_total {}",
         node.conflicts.load(std::sync::atomic::Ordering::Relaxed)
     );
@@ -3426,8 +3495,8 @@ async fn with_last_writes(node: &Node, apps: &mut [Value]) {
 /// The report of one approval scope's apps for an account: an
 /// organization's (`org`) or the account's own outside one (`None`). Lists
 /// the apps the account reaches or may upgrade, within what its credential
-/// is scoped to (a package-bound session: that package's apps; an API key
-/// naming apps: those). Each app carries when it last committed a write
+/// is scoped to (a package-bound session: that package's apps; an API key:
+/// those its limits admit). Each app carries when it last committed a write
 /// ([`with_last_writes`]).
 async fn scope_report(
     node: &Node,
@@ -3446,7 +3515,6 @@ async fn scope_report(
     let nodes: Vec<u64> = node.sys(|s| s.replica_nodes().map(|n| n.id).collect());
     let runtimes = node.runtimes(&nodes).await;
     let bound = p.bound_app();
-    let key_apps = p.api_key.as_ref().and_then(|k| k.apps.as_ref());
     // Each app's organization, read from its shard, for the reach check below.
     let org_recs: std::collections::HashMap<crate::types::OrgId, crate::types::Org> = node
         .sys(|s| {
@@ -3475,7 +3543,7 @@ async fn scope_report(
                         .is_some_and(|r| r.package == pkg)
                 })
                 && p.origin_admits(s, Some(&a.app_id))
-                && key_apps.is_none_or(|apps| apps.contains(&a.app_id))
+                && p.api_key.as_ref().is_none_or(|k| s.key_admits(k, a))
         };
         let (page, next) = report::page(s, after, limit, keep);
         let apps: Vec<Value> = page

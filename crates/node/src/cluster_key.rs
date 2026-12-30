@@ -142,6 +142,7 @@ pub fn open_secret(
 
 /// Write `bytes` to `dir/file`, readable by this user only, all at once
 /// (a temporary file renamed over it).
+#[expect(clippy::disallowed_methods, reason = "a key")]
 pub fn write_secret(dir: &Path, file: &str, bytes: &[u8]) -> eyre::Result<()> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(file);

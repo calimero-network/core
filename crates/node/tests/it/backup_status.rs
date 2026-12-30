@@ -153,6 +153,11 @@ fn write_as_before(file: &Path, bytes: &[u8]) {
     opened.set_modified(before.modified().unwrap()).unwrap();
 }
 
+/// Holds the cluster at a version whose backup of the system group is a snapshot file.
+fn writes_snapshot_files(config: &mut calimero_node::Config) {
+    testing::advertise_cluster_version(&config.public_url, Some("1.0.18"));
+}
+
 /// An idle group's backup that no longer opens is written again, though its file has the size and
 /// time it was written with and the group has not moved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -205,7 +210,7 @@ async fn a_backup_damaged_after_it_was_found_good_is_written_again() {
 /// So is one whose frames do not open, though it is the file its manifest names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_backup_whose_frames_do_not_open_is_written_again() {
-    let c = Cluster::start_dense(1).await;
+    let c = Cluster::start_dense_with(1, writes_snapshot_files).await;
     let node = &c.nodes[0].as_ref().unwrap().node;
     let dir = node.config.backup_dir.clone().unwrap();
     let ops = c.client(0);
@@ -289,7 +294,26 @@ async fn a_backup_whose_manifest_never_opened_is_written_again() {
 /// One whose snapshot does not open either is told, and not written in every pass.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_backup_of_a_damaged_snapshot_is_written_once() {
+    let c = Cluster::start_dense_with(1, writes_snapshot_files).await;
+    let file = without_a_snapshot_that_opens(&c).await;
+    let stored = std::fs::metadata(&file).unwrap().modified().unwrap();
+    is_told_unreadable(&c).await;
+    let now = std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(now, stored, "written again");
+}
+
+/// A full copy of it is not written at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_full_copy_of_a_damaged_snapshot_is_written() {
     let c = Cluster::start_dense(1).await;
+    let file = without_a_snapshot_that_opens(&c).await;
+    is_told_unreadable(&c).await;
+    assert!(!file.exists());
+}
+
+/// Damages the system group's snapshots and removes its newest backup, and has a pass fail for it.
+/// Answers where that backup was.
+async fn without_a_snapshot_that_opens(c: &Cluster) -> PathBuf {
     let node = &c.nodes[0].as_ref().unwrap().node;
     let subject = node.config.backup_dir.clone().unwrap().join("system");
     let ops = c.client(0);
@@ -309,14 +333,18 @@ async fn a_backup_of_a_damaged_snapshot_is_written_once() {
     std::fs::remove_file(&file).unwrap();
     let failed = ops.ops().backup(Some(true)).await.unwrap_err();
     assert!(failed.to_string().contains("system"), "{failed}");
-    let stored = std::fs::metadata(&file).unwrap().modified().unwrap();
+    file
+}
+
+async fn is_told_unreadable(c: &Cluster) {
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
     for _ in 0..3 {
         let failed = node.backup_everything().await.unwrap_err().to_string();
         assert!(failed.contains("system"), "{failed}");
         assert_eq!(system_backup(&ops).await["reason"], "unreadable");
     }
-    let now = std::fs::metadata(&file).unwrap().modified().unwrap();
-    assert_eq!(now, stored, "written again");
 }
 
 /// `plant`s files beside the system group's own newest backup: passes say `unreadable`, and store
@@ -358,7 +386,7 @@ async fn is_not_written_again_for(
 /// one whose manifest says it was written last.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_idle_group_is_not_written_again_for_another_s_file() {
-    let c = Cluster::start_dense(3).await;
+    let c = Cluster::start_dense_with(3, writes_snapshot_files).await;
     let first = &c.nodes[0].as_ref().unwrap().node;
     let (leader, _addr) = first.system.leader().await.unwrap();
     let follower = usize::try_from(leader).unwrap() % 3;

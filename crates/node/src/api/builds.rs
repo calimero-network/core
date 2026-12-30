@@ -35,15 +35,16 @@ pub(super) async fn ops_build(
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     operator(&node, &headers)?;
-    let Some(dir) = node.config.backup_dir.clone() else {
+    // It opens the app's state here, as a restore does, and is judged on the same record.
+    let (app, org) = node.app_now(&app_id, &[]).await?;
+    let dirs = node.backup_dirs(&app);
+    if dirs.is_empty() {
         return Err(ApiError::new(
             409,
             "NO_BACKUP_DIR",
-            "this node has no --backup-dir to build from",
+            "this node has no --backup-dir or --restore-from to build from",
         ));
-    };
-    // It opens the app's state here, as a restore does, and is judged on the same record.
-    let (app, org) = node.app_now(&app_id, &[]).await?;
+    }
     let release = node.own_release();
     if !node.sys(|s| s.release_may_hold_in(&app, Some(&release), org.as_deref())) {
         return Err(ApiError::forbidden(&format!(
@@ -56,7 +57,7 @@ pub(super) async fn ops_build(
         unproven: b.unproven,
     };
     // On a thread of its own: a caller that disconnects, or waits no longer, does not end it.
-    tokio::task::spawn_blocking(move || node.build_state(&dir, &app_id, &want))
+    tokio::task::spawn_blocking(move || node.build_state(&dirs, &app_id, &want))
         .await
         .map_err(|e| ApiError::internal(&e.to_string()))?
         .map(|built| Json(json!(built)))

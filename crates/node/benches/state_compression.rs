@@ -9,6 +9,7 @@
 //! ```
 
 #![allow(
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     clippy::print_stdout,
     reason = "a bench's panic is its report, and it prints its measurements"

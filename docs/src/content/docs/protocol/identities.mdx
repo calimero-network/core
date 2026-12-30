@@ -273,12 +273,13 @@ passkey, or the API key.
 
 ## API keys
 
-`POST /auth/apikeys { label, apps?, methods?, readOnly?, allowConfirm?, ttlSecs? }`
+`POST /auth/apikeys { label, apps?, package?, org?, methods?, readOnly?, allowConfirm?, ttlSecs? }`
 creates a key `cal_…` for the signed-in account, approved with a passkey (`412`
 first; the consent binds the key's hash and record); only its hash is stored and
 the key is shown once. A key may be scoped:
 
 - `apps`: only these app instances (default: every app the account reaches);
+- `package`, with an optional `org`: a [package key](#package-keys);
 - `methods`: only these methods (`*` for any);
 - `readOnly`: views, events and reads only;
 - `allowConfirm`: may carry the account holder's passkey assertion for a confirm
@@ -286,6 +287,19 @@ the key is shown once. A key may be scoped:
 - `ttlSecs`: lifetime, at most and by default one year.
 - `upgrades: { app, package? }`: an [upgrade key](#upgrade-keys), which takes
   none of the fields above but `ttlSecs`.
+
+### Package keys
+
+A key with `apps` names instances, so it reaches none created later and creates none.
+A **package key** names the app itself, by its `package`: it reaches every instance of the package that its account reaches, those created later included, and creates more of them from the package as installed here (`POST /apps`; not when it is `readOnly` or scoped to `methods`).
+Every other package's instances answer it `403`, and it installs nothing by itself, though creating an instance of its own package at a release the cluster lacks fetches that release, as for a [package-bound session](#package-bound-sessions).
+With `org` it is held to that organization too: the package's instances in any other answer `403`, the other organizations themselves `404`, and an instance it creates goes into its own.
+Past the app's own methods it is held as a session on the app's page is: it exports no files, streams a file received from another app only while [bytes egress](/protocol/blobs/#bytes-egress) is open there, and changes no alias or delegation of another app.
+In an organization that holds other apps too, it reads the teams, upgrades and update policies of its own package only.
+An app is judged by what it is now: one moved to another organization, or to another package, leaves the key's reach, and the event streams the key had open on it end.
+`package` goes with neither `apps` nor `upgrades`, and `org` only with `package` (`400 BAD_PACKAGE_KEY`).
+A package the account cannot use, or an organization it is not in, is `404` before the passkey is asked.
+A release from before package keys would drop the limit and read the key as its account's, so until every node keeps it the request is refused `409 FEATURE_NOT_ACTIVE` ([cluster version](/protocol/upgrades/#the-cluster-version)).
 
 ### Follow-ups
 
@@ -354,7 +368,7 @@ How the session check and the account's authority combine for each request, with
 | Action | Passkey session | Package-bound session | Unscoped API key | Scoped API key |
 | --- | --- | --- | --- | --- |
 | Call and read apps it reaches | ✓ | that package's apps only | ✓ | within scope |
-| Install packages, create apps | ✓ | instances of its own package only | ✓ | — |
+| Install packages, create apps | ✓ | instances of its own package only | ✓ | a [package key](#package-keys): instances of its own package only |
 | Manage passkeys, API keys, approvals, upgrades, uninstalls | ✓ | — | — | — |
 | Manage organizations, teams, members and invites; delete an app or change its access | ✓ | its own package's channels directly ([below](#package-bound-sessions)); everything else through the [consent page](/protocol/consent-page/#organizations-and-invites) only: create, rename or delete an organization; mint, accept or revoke an invite; leave; remove a member or change their role, teams, capabilities or all-apps grant; a team's or the organization's default capabilities | — | — |
 | Upgrade one app to signed releases of its package, without a step-up | — | — | — | an [upgrade key](#upgrade-keys), and nothing else |

@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
+import shutil
 import time
 from pathlib import Path
 
@@ -95,11 +97,9 @@ class UpgradePolicies(DeepCase):
 
 
 def _backup_answer(w, node, every=False):
-    """What `POST /ops/backup` (`?all=true` with `every`) answers on `node`. The harness's nodes share one
-    backup directory, so a write racing another's fails with a 500 `No such file or directory` or `does not open`:
-    that is tried again, and a damaged backup still fails the case after 20 seconds. So is a 500 `raft stopped` from
-    a node of the release rolled from: 1.0.0-rc.42 fails a whole backup for a tenant group it stops holding while
-    the backup runs, which on more than three nodes it drops as a non-holder
+    """What `POST /ops/backup` (`?all=true` with `every`) answers on `node`. A 500 `raft stopped` from a node of
+    the release rolled from is tried again for 20 seconds: 1.0.0-rc.42 fails a whole backup for a tenant group it
+    stops holding while the backup runs, which on more than three nodes it drops as a non-holder
     (https://github.com/calimero-network/core/issues/5961); a new backup lists the groups it holds again. This
     tree's nodes skip such a group, so there the 500 fails the case. A node runs one asked backup
     at a time: a case waits for the turn of another."""
@@ -115,9 +115,8 @@ def _backup_answer(w, node, every=False):
                 time.sleep(0.25)
                 deadline = time.time() + 20
                 continue
-            racing = any(m in str(e.body) for m in ("No such file or directory", "does not open"))
             dropped = rolled_from(w, node) and "raft stopped" in str(e.body)
-            if e.status != 500 or not (racing or dropped) or time.time() > deadline:
+            if e.status != 500 or not dropped or time.time() > deadline:
                 raise
             time.sleep(0.5)
     check(out is not None and isinstance(out.get("written"), int), f"a backup on node {node}: {out}")
@@ -211,6 +210,11 @@ class AccountQuotaOverride(DeepCase):
     def exercise(self, w, s):
         # The override stays as set: `ops-state` reads the quotas whole across the roll.
         self.check(w, s)
+
+
+def _packs(w):
+    """The packs in the nodes' backup directories."""
+    return [f for node in w.members() for f in (w.fleet.backup_dir(node) / "pieces").glob("[!.]*.pack")]
 
 
 @case
@@ -332,8 +336,9 @@ class BackupFiles(BackupStatus):
 
     def _copied(self, w, s):
         # One sealed file per segment, and each of these files is one segment.
-        kept = (Path(w.fleet.workdir) / "backups" / s["app"] / "segments").glob("[!.]*")
-        eq(len(list(kept)), len(s["files"]), "the segments beside the app's backups")
+        for node in hosts(w, s["app"]):
+            kept = (w.fleet.backup_dir(node) / s["app"] / "segments").glob("[!.]*")
+            eq(len(list(kept)), len(s["files"]), f"the segments beside the app's backups on node {node}")
 
     def exercise(self, w, s):
         self._keep(w, s, b"kept after the roll")
@@ -347,33 +352,43 @@ class UploadedBackups(DeepCase):
     group = "backup-uploads"
     area = "Ops"
     since = "1.0.0-rc.49"
-    seeds = ("an app backed up twice on every node, then an uploader's state file (`MEROD_BACKUP_UPLOAD_STATE`) that "
-             "names the app's backups written until then as uploaded")
-    verifies = ("a later backup deletes the app's uploaded backups and keeps the newest one, which is good, "
-                "and the app answers as before")
+    seeds = ("an app and its owner's organization backed up twice on every node, then an uploader's state file "
+             "(`MEROD_BACKUP_UPLOAD_STATE`) that names their backups written until then as uploaded")
+    verifies = ("a later backup deletes the organization's uploaded backups and keeps the newest one, and those of "
+                "the app too while no node writes packs, and the app answers as before")
 
-    def _files(self, w, s):
-        """The app's backups and their manifests, in the directory the harness's nodes share."""
-        return list((Path(w.fleet.workdir) / "backups" / s["app"]).glob("[!.]*.snap*"))
+    def _files(self, w, node, subject):
+        """The backups of `subject` and their manifests in `node`'s directory."""
+        return list((w.fleet.backup_dir(node) / subject).glob("[!.]*.snap*"))
 
-    def _backups(self, w, s):
-        return {f.name for f in self._files(w, s) if f.name.endswith(".snap")}
+    def _backups(self, w, node, subject):
+        return {f.name for f in self._files(w, node, subject) if f.name.endswith(".snap")}
+
+    def _cleaned(self, w, s):
+        """Whose uploaded backups a node deletes: an app's only while no node writes packs."""
+        return [f"tenant-{s['org']}", *([] if _packs(w) else [s["app"]])]
 
     def _set_and_back_up(self, w, s):
-        """One more backup of the app on every node, told apart from the last by the second it was written in."""
+        """One more backup of both on every node, told apart from the last by the second it was written in: the
+        groups each node backed up. One that let a group go since keeps what it wrote of it."""
         s["n"] += 1
-        person(w, "ulrike").call(s["app"], "set", {"key": "k", "value": str(s["n"])})
+        ulrike = person(w, "ulrike")
+        ulrike.call(s["app"], "set", {"key": "k", "value": str(s["n"])})
+        ulrike.raw("post", f"orgs/{s['org']}/metadata", {"metadata": {"n": s["n"]}})
         time.sleep(1.1)
-        for node in w.members():
-            _backup_answer(w, node, every=True)
+        return {node: _backup_answer(w, node, every=True).get("backedUp", []) for node in w.members()}
 
     def _clean_up(self, w, s):
-        """Uploads the app's backups as they are now, and waits until they went."""
-        self._set_and_back_up(w, s)
-        old = self._backups(w, s)
-        check(old, "no backup of the app was written")
+        """Uploads the backups of both as they are now, and waits until they went."""
+        backed = self._set_and_back_up(w, s)
+        subjects = self._cleaned(w, s)
+        old = {(node, subject): self._backups(w, node, subject)
+               for node in backed for subject in subjects if subject in backed[node]}
+        check(all(old.values()) and {subject for _, subject in old} == set(subjects),
+              f"no backup of one was written: {old}")
         now = int(time.time())
-        done = {f"{s['app']}/{f.name}": [f.stat().st_size, f.stat().st_mtime_ns, now] for f in self._files(w, s)}
+        done = {f"{f.parent.name}/{f.name}": [f.stat().st_size, f.stat().st_mtime_ns, now]
+                for held in old for f in self._files(w, *held)}
         # No segment counts as uploaded: the other cases' stay.
         state = {"format": 1, "parts": {"keptBefore": 1, "at": now}, "done": done}
         path = w.fleet.upload_state
@@ -382,9 +397,13 @@ class UploadedBackups(DeepCase):
         tmp.rename(path)
 
         def gone():
-            self._set_and_back_up(w, s)
-            left = self._backups(w, s)
-            check(left and not left & old, f"uploaded backups left: {sorted(left & old)} of {sorted(left)}")
+            backed = self._set_and_back_up(w, s)
+            held = [(node, subject) for node, subject in old if subject in backed.get(node, [])]
+            check({subject for _, subject in held} == set(subjects), f"not each of {subjects} is backed up: {backed}")
+            for node, subject in held:
+                left, was = self._backups(w, node, subject), old[node, subject]
+                check(left and not left & was,
+                      f"node {node}: uploaded backups of {subject} left: {sorted(left & was)} of {sorted(left)}")
 
         try:
             until("the uploaded backups are deleted", gone, 60, 1)
@@ -393,13 +412,18 @@ class UploadedBackups(DeepCase):
             path.write_text(json.dumps({**state, "url": "https://manager.test", "answeredAt": int(time.time()), "done": {}}))
 
     def populate(self, w):
-        s = {"app": person(w, "ulrike").deploy(kv_wasm(w, self.since), "uploaded-backups"), "n": 0}
+        ulrike = person(w, "ulrike")
+        org = new_org(ulrike, "Uploaded Org")
+        s = {"app": ulrike.deploy(kv_wasm(w, self.since), "uploaded-backups", org=org), "org": org, "n": 0}
         self._clean_up(w, s)
         return s
 
     def check(self, w, s):
         eq(person(w, "ulrike").result(s["app"], "get", {"key": "k"}), str(s["n"]), "the app's key")
-        check(self._backups(w, s), "a backup of the app is left")
+        for subject in (s["app"], f"tenant-{s['org']}"):
+            # Also in the directory of a node that left.
+            left = w.fleet.backup_dir(1).parent.glob(f"node*/{subject}/[!.]*.snap")
+            check(any(left), f"no backup of {subject} is left")
 
     def exercise(self, w, s):
         self._clean_up(w, s)
@@ -413,7 +437,8 @@ class StateOfAMinute(DeepCase):
     since = "1.0.0-rc.49"
     seeds = "an app, and a build of its state at a minute no node backed up, asked of each node"
     verifies = ("each node refuses the build (`POST /ops/apps/{app}/build`), as nothing of that minute is in its "
-                "backup directory, and `GET` on the same path says so, also of a build asked for before the roll")
+                "backup directory, and `GET` on the same path says so on each node that was asked, also before the "
+                "roll or a restart, and `404 NOT_FOUND` on one that was not")
 
     def _last(self, w, s, node):
         last = ops(w, "GET", f"ops/apps/{s['app']}/build", node=node)
@@ -429,10 +454,15 @@ class StateOfAMinute(DeepCase):
 
     def check(self, w, s):
         for node in w.members():
-            self._last(w, s, node)
+            if node in s["asked"]:
+                self._last(w, s, node)
+            else:
+                refused("NOT_FOUND", lambda node=node: ops(w, "GET", f"ops/apps/{s['app']}/build", node=node),
+                        f"node {node} was never asked for a build")
 
     def exercise(self, w, s):
-        for node in w.members():
+        s["asked"] = w.members()
+        for node in s["asked"]:
             refused(s["codes"], lambda node=node: ops(w, "POST", f"ops/apps/{s['app']}/build", {"minute": 0}, node=node),
                     f"node {node} builds a minute nobody backed up")
             self._last(w, s, node)
@@ -476,11 +506,43 @@ class BackupPieces(DeepCase):
                     break
         check(found, "no node backs the app up in pieces")
         check(any(g["backup"]["index"] == g["status"]["applied"] for g in found), f"the last piece: {found}")
-        packs = (Path(w.fleet.workdir) / "backups" / "pieces").glob("[!.]*.pack")
-        check(list(packs), "no pack in the backup directory")
+        check(_packs(w), "no pack in a backup directory")
 
     def exercise(self, w, s):
         self._write(w, s)
+        self.check(w, s)
+
+
+@case
+class CompressedSystemBackup(DeepCase):
+    name = "ops-compressed-system-backup"
+    area = "Ops"
+    since = "1.0.0-rc.50"
+    seeds = "an account, then a backup of every group on each node (`POST /ops/backup?all=true`)"
+    verifies = ("once every node is upgraded the newest backup of the system group is a compressed full copy "
+                "(backup format 2), and `GET /ops/groups` says it is good")
+
+    def populate(self, w):
+        s = {"account": person(w, "birgit").a.name}
+        self.check(w, s)
+        return s
+
+    def check(self, w, s):
+        until("the system group's newest backup is a good full copy", lambda: self._copied(w))
+
+    def _copied(self, w):
+        for node in w.members():
+            _backup_answer(w, node, every=True)
+            root = next(g for g in _ops_groups(w, node) if g["family"] == "root")
+            if root.get("backup"):
+                check(root["backup"]["good"], f"node {node}'s system backup: {root['backup']}")
+        files = [f for f in Path(w.fleet.workdir).rglob("system/*.snap") if not f.name.startswith(".")]
+        check(files, "no system backup")
+        newest = max(files, key=lambda f: f.name)
+        with newest.open("rb") as f:
+            check(f.read(12) == b"CALIBKUP" + (2).to_bytes(4, "big"), f"{newest.name} is not a full copy")
+
+    def exercise(self, w, s):
         self.check(w, s)
 
 
@@ -924,17 +986,15 @@ class StateDigests(DeepCase):
         self.check(w, s)
 
 
-MOVE_STEPS = "1.0.14"  # the cluster version that brings `Feature::ReplicaMoveSteps`
-
-
 @case
 class ReplicaMoves(DeepCase):
     name = "replica-moves"
     area = "Ops"
-    since = MOVE_STEPS
+    since = "1.0.0-rc.49"
     seeds = "an app on three nodes with a key and a file (a call's byte body), no move of it under way"
     verifies = ("`GET /ops/placement` names three nodes for it and no move under way (`moving`), and it answers with its "
-                "key and its file (size and SHA-256); on the new release, with five nodes, one of its nodes is replaced "
+                "key and its file (size and SHA-256); each move the roll made of it counted two steps "
+                "(`replicasEpoch`); on the new release, with five nodes, one of its nodes is replaced "
                 "by one that does not hold it, and it takes writes. With three nodes that move names the nodes it is on "
                 "and changes nothing. From a release before the steps the app is made after the roll, so no move of the "
                 "roll touches it")
@@ -944,14 +1004,26 @@ class ReplicaMoves(DeepCase):
         app = ona.deploy(kv_wasm(w), "moved")
         ona.call(app, "set", {"key": "kept", "value": "v"})
         data = random.Random(23).randbytes(70_000)
-        return {"app": app, "file": ona.a.put_file(app, data)["id"], "size": len(data),
-                "sha256": hashlib.sha256(data).hexdigest()}
+        s = {"app": app, "file": ona.a.put_file(app, data)["id"], "size": len(data),
+             "sha256": hashlib.sha256(data).hexdigest()}
+        self._count(w, s)
+        return s
+
+    def _steps(self, w, s):
+        """The steps counted of the app's moves, and how often a rollout asked for one."""
+        return person(w, "ona").get(f"apps/{s['app']}").get("replicasEpoch", 0), w.fleet.move_requests[s["app"]]
+
+    def _count(self, w, s):
+        s["steps"] = self._steps(w, s)
 
     def check(self, w, s):
         ona = person(w, "ona")
         row = next(a for a in ops(w, "GET", "ops/placement")["apps"] if a["app"] == s["app"])
         check("moving" not in row, f"a move never ended: {row}")
         eq(len(row["replicas"]), 3, "the app's nodes")
+        steps, asked = (now - before for now, before in zip(self._steps(w, s), s["steps"]))
+        # A move asked for again may begin anew.
+        check(2 * min(asked, 1) <= steps <= 2 * asked, f"{steps} steps counted of {asked} moves asked for")
         eq(ona.result(s["app"], "get", {"key": "kept"}), "v", "what the app held")
         info = ona.a.file_info(s["app"], s["file"])
         eq((info["size"], info["sha256"]), (s["size"], s["sha256"]), "the app's file")
@@ -963,6 +1035,7 @@ class ReplicaMoves(DeepCase):
         until("the app moves", lambda: w.fleet.operate("move", s["app"], "--replicas", ",".join(map(str, target))), 60)
         eq(sorted(hosts(w, s["app"])), sorted(target), "the nodes it was moved onto")
         person(w, "ona").call(s["app"], "set", {"key": "later", "value": "w"})
+        self._count(w, s)
         self.check(w, s)
 
 
@@ -1099,7 +1172,7 @@ class RestoreBackup(DeepCase):
     name = "restore-backup"
     area = "Ops"
     since = "1.0.0-rc.42"
-    seeds = ("an app with a key and a file (a call's byte body), backed up on every node (`POST /ops/backup`), then given another "
+    seeds = ("an app with a key and a file (a call's byte body), backed up on every node (`POST /ops/backup?all=true`), then given another "
              "key and another file: the second ones are not in the backup")
     verifies = ("the app answers with both keys as before; on the new release the operator restores the old "
                 "release's backup by name (`ops restore --backup`), not a newer one, through a node that holds no "
@@ -1112,17 +1185,30 @@ class RestoreBackup(DeepCase):
         return {k: rowan.result(s["app"], "get", {"key": k}) for k in s["want"]}
 
     def _back_up(self, w, app):
-        """Back up on every node; the app's leader, the one that lists it, must hold all it applied in the directory.
-        A snapshot can come late, and a backup another case asks for at the same time can write the file first."""
-        answers = [_backup_answer(w, node) for node in w.members()]
+        """Back up on every node; one that holds the app must hold all it applied in its directory.
+        A snapshot can come late, and a backup another case asks for at the same time can write the file first.
+        Once nodes write packs, only a backup of every group writes the whole state that `--backup` names."""
+        answers = [_backup_answer(w, node, every=True) for node in w.members()]
         check(any(app in out.get("backedUp", []) and app not in [b["subject"] for b in out.get("behind", [])]
                   for out in answers), f"no node has a whole backup of {app}: {answers}")
 
     def _newest_backup(self, w, app):
-        """The newest backup file of `app` in the harness's backup directory (`<dir>/<app>/<name>`)."""
-        files = [f.name for f in (Path(w.fleet.workdir) / "backups" / app).glob("[!.]*.snap")]
+        """The newest whole state of `app` in the nodes' backup directories (`<dir>/<app>/<name>`). A full copy
+        (`<index>.<group>.<index>-<32 hex digits>.snap`) is for `ops build`: a restore by name refuses it."""
+        files = [f.name for node in w.members() for f in (w.fleet.backup_dir(node) / app).glob("[!.]*.snap")
+                 if not re.search(r"\.\d+-[0-9a-f]{32}\.snap$", f.name)]
         check(files, f"no backup of {app} was written")
         return max(files)
+
+    def _collect(self, w, s, node):
+        """Puts the backup and the segments beside it into `node`'s directory, as an operator does, from the
+        nodes that have them, also ones that left."""
+        to = w.fleet.backup_dir(node) / s["app"]
+        (to / "segments").mkdir(parents=True, exist_ok=True)
+        for of in to.parent.parent.glob(f"node*/{s['app']}"):
+            if of != to:
+                for f in [*of.glob(f"{s['backup']}*"), *of.glob("segments/[!.]*")]:
+                    shutil.copy2(f, to / f.relative_to(of))
 
     def populate(self, w):
         rowan = person(w, "rowan")
@@ -1131,11 +1217,12 @@ class RestoreBackup(DeepCase):
         kept = random.Random(21).randbytes(70_000)
         kept_id = rowan.a.put_file(app, kept)["id"]
         until("the app backed up", lambda: self._back_up(w, app), 60, 2)
+        backup = self._newest_backup(w, app)
         rowan.call(app, "set", {"key": "lost", "value": "after the backup"})
         lost_id = rowan.a.put_file(app, random.Random(22).randbytes(70_000))["id"]
         s = {"app": app, "want": {"kept": "before the backup", "lost": "after the backup"},
-             "kept": {"id": kept_id, "size": len(kept), "sha256": hashlib.sha256(kept).hexdigest()}, "lost": lost_id}
-        s["backup"] = self._newest_backup(w, app)
+             "kept": {"id": kept_id, "size": len(kept), "sha256": hashlib.sha256(kept).hexdigest()}, "lost": lost_id,
+             "backup": backup}
         eq(self._keys(w, s), s["want"], "the app's keys before a restore")
         return s
 
@@ -1151,13 +1238,13 @@ class RestoreBackup(DeepCase):
                     "the file written after the backup")
 
     def exercise(self, w, s):
-        # Sent to a node that holds the backup (the harness's nodes share one backup directory) but no
-        # replica of the app where there is one (the five-node run): the seed fetches the backup's
-        # segments before the restore is logged, so it hands them to the replicas. On three nodes every
-        # node is a replica.
+        # Sent to a node with no replica of the app where there is one (the five-node run): the seed
+        # fetches the backup's segments before the restore is logged, so it hands them to the replicas.
+        # On three nodes every node is a replica.
         replicas = hosts(w, s["app"])
-        out = w.fleet.operate("restore", s["app"], "--backup", s["backup"],
-                              node=next((n for n in w.members() if n not in replicas), replicas[0]))
+        node = next((n for n in w.members() if n not in replicas), replicas[0])
+        self._collect(w, s, node)
+        out = w.fleet.operate("restore", s["app"], "--backup", s["backup"], node=node)
         eq((out.get("backup") or {}).get("name"), s["backup"], "the backup the restore names")
         s["want"] = {"kept": "before the backup", "lost": None}
         got = until("the restored app answers", lambda: self._keys(w, s), 60)
@@ -1279,6 +1366,10 @@ not_covered("Operations", "Peers attest each other with a quote over their own n
             "`a_peer_is_attested_with_a_quote_over_its_own_nonce` (`attest.rs`) and "
             "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster/attestation.rs`) cover it on one build")
 
+not_covered("Ops", "Deleting an app's uploaded backups once nodes write packs",
+            "a node does not delete uploaded packs and full copies yet, nor an app's whole states beside them. "
+            "`ops-uploaded-backups` checks the backups of an organization there, and an app's own before the packs begin")
+
 not_covered("Ops", "A replica move with steps (`MoveStep`) after a roll of three nodes",
             "it needs a fourth node, which only the path with five has: `replica-moves` moves its app there. "
             "`component_files/replica_moves.rs` covers the steps, a restart at each and the files on one build")
@@ -1307,3 +1398,9 @@ not_covered("Operations", "From which entry on a replica's state came from its l
 not_covered("Ops", "The state of a minute, built and restored (`POST /ops/apps/{app}/build`, `ops restore --built`)",
             "it needs full copies and packs, which no node writes yet. `tests/it/builds.rs` writes them from a running "
             "cluster's log, and covers the build, its restore and a node that restarts on one build")
+
+not_covered("Operations", "Apps' records read from disk (`merod run --records-on-disk`, `calimero_log::records`)",
+            "the setting is off unless an operator gives it, and the old release does not know the flag, so a roll "
+            "carries no store of its shape; the first release that has it can be rolled from with it on. The suite's "
+            "`records-on-disk` restarts nodes with it on and off in one cluster, and `any_other_store_is_refused_and_left_as_it_was` "
+            "(`crates/log/src/format.rs`) covers the store's format")

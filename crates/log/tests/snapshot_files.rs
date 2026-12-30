@@ -3,6 +3,7 @@
 //! ends after its group was removed leaves nothing behind.
 
 #![allow(
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
@@ -67,6 +68,7 @@ fn open(dir: &Path) -> Arc<Engine> {
         snapshot_scale_bytes: None,
         log_budget: Default::default(),
         memory: Default::default(),
+        ordered_tags: &[],
     };
     Engine::open(1, dir, &KEY, Arc::new(Nowhere), config).unwrap()
 }

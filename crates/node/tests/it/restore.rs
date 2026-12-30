@@ -991,7 +991,7 @@ pub(crate) fn collect(from: &std::path::Path, to: &std::path::Path) {
 }
 
 /// A new cluster under `name`, its founder founding it again from `store`.
-async fn found_again(name: &str, store: &std::path::Path) -> Cluster {
+pub(crate) async fn found_again(name: &str, store: &std::path::Path) -> Cluster {
     Cluster::start_with(3, |config| {
         config.cluster = name.to_owned();
         if config.node_id == 1 {
@@ -1071,7 +1071,11 @@ async fn alice_and_her_app_come_back(
 /// release, another cluster name) cannot found it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_is_founded_again_from_its_backups() {
-    let mut old = Cluster::start(3).await;
+    // Below the version of compressed system backups: the test seals a snapshot file's manifest.
+    let mut old = Cluster::start_with(3, |config| {
+        testing::advertise_cluster_version(&config.public_url, Some("1.0.18"));
+    })
+    .await;
     let (alice, _pk) = signed_up(&old, 0, "alice").await;
     let kv = deploy(&alice, "kv").await;
     let _i = set(&alice, &kv, "a", "1").await;
@@ -2195,6 +2199,12 @@ async fn a_cluster_founded_again_keeps_invites_and_ends_a_reused_session() {
         .as_str()
         .unwrap()
         .to_owned();
+    let about = json!({ "logo": "acme.svg" });
+    let _set = (alice.orgs())
+        .metadata(&org, about.clone())
+        .await
+        .map(wire)
+        .unwrap();
     // Alice's first refresh token is exchanged before the backup.
     let first = alice.session().await.unwrap();
     let _second = alice.refresh().await.unwrap();
@@ -2229,6 +2239,9 @@ async fn a_cluster_founded_again_keeps_invites_and_ends_a_reused_session() {
         bob.sole_org().await.is_ok_and(|o| o == org),
         "bob joined Acme"
     );
+
+    let read = bob.orgs().get(&org, None, None).await.map(wire).unwrap();
+    assert_eq!(read["metadata"], about, "{read}");
 
     // The exchanged token, presented again: a reuse, which ends the session.
     let thief = new.client(0);

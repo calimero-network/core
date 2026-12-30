@@ -9,10 +9,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use calimero_log::state_copy::COPY_FORMAT;
 use calimero_log::store::Sealer;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use super::copy::Copy;
 use super::manifest::read_manifest;
 use super::uploads::{lets_go, Uploads};
 use super::{app_names, names, naming, open_file, put_file, put_file_written, read_at_most, tag};
@@ -346,6 +348,17 @@ pub(crate) fn opens_whole(
         return Ok(None);
     };
     let path = app_dir.join(name);
+    if m.format == COPY_FORMAT {
+        // Only the system group's reads as a backup, and its state lists no files.
+        let found = super::find(
+            app_dir.parent().unwrap_or(app_dir),
+            cluster_key,
+            app_id,
+            name,
+        )?;
+        let _rows = Copy::of_backup(cluster_key, &found)?.rows(cluster_key, |_, _| Ok(()))?;
+        return Ok(Some(Arc::default()));
+    }
     let (segments, sha256) = listed_segments(cluster_key, m.group, &m.snapshot_id, &path, app)?;
     Ok((sha256 == m.sha256).then_some(segments))
 }

@@ -299,6 +299,8 @@ key never creates another.
 | --- | --- |
 | `label` | A name for it. |
 | `apps` | Only these apps. Absent: every app the account reaches. |
+| `package` | A **package key**: only this app, by its package. It reaches every instance of it the account reaches, those created later included, and creates more of them. Not with `apps` or `upgrades`. |
+| `org` | With `package`: only its instances in this organization, and new ones go there. |
 | `methods` | Only these methods (`*` for any). |
 | `readOnly` | Refuse writes. |
 | `allowConfirm` | May call confirm methods; each call still needs the account holder's passkey assertion. Without it such calls answer `403`. |
@@ -307,13 +309,17 @@ key never creates another.
 
 A key cannot manage credentials (passkeys, other keys, sessions), approvals or
 upgrades (an upgrade key's one app aside): those need a passkey session. A key scoped to apps or methods, or
-read-only, also cannot install code or create apps. `meroctl` takes a key with
+read-only, also cannot install code or create apps; a package key creates instances
+of its own package only. Which of `apps` and `package` to use: `apps` for a key
+that must stay on the instances it names, `package` for a backend that creates
+an instance per customer. `meroctl` takes a key with
 `--api-key` or `CALIMERO_API_KEY`:
 
 ```bash
 # with a passkey session (development cluster: a file passkey approves it)
 meroctl account api-key create --label ci --instance notes --read-only --dev-passkey ./dev-passkey.json
 meroctl account api-key create --label reader --instance notes --methods get,list --dev-passkey ./dev-passkey.json
+meroctl account api-key create --label backend --package com.example.notes --org ORG --dev-passkey ./dev-passkey.json
 meroctl account api-key create --label deploy --upgrades notes --dev-passkey ./dev-passkey.json
 # then, on the machine that uses it
 export CALIMERO_API_KEY=cal_...

@@ -118,12 +118,14 @@ async fn cluster(n: u64) -> Cluster {
     let net = Arc::new(Net::default());
     let config = Config {
         heartbeat_ms: 50,
-        election_min_ms: 300,
-        election_max_ms: 600,
+        // Longer than a loaded machine stalls: a leader that loses its lead refuses the writes.
+        election_min_ms: 2_000,
+        election_max_ms: 4_000,
         snapshot_every: 200,
         snapshot_scale_bytes: None,
         log_budget: Default::default(),
         memory: Default::default(),
+        ordered_tags: &[],
     };
     let mut dirs = Vec::new();
     let mut groups = HashMap::new();
@@ -175,6 +177,7 @@ async fn lose_and_win_the_lead(c: &Cluster, g: &Group<Counters>) {
         leader_commit: None,
     };
     let _answer = engine.handle_rpc(1, RpcRequest::Append(other)).await;
+    let _asked = g.raft().trigger().elect(false).await;
     for _ in 0..200 {
         let m = g.metrics();
         if m.current_term > term + 1 && m.state.is_leader() {
