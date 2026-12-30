@@ -58,7 +58,7 @@ pub use core::xcall_ops::{
     MAX_XCALLS, MAX_XCALL_NAME_BYTES, MAX_XCALL_REFS, XCALL_BAD_TARGET, XCALL_DUPLICATE_REF,
     XCALL_TOO_MANY, XCALL_TOO_MANY_REFS,
 };
-pub use core::{HostCore, Progress};
+pub use core::{HostCore, Progress, STATE_UNAVAILABLE};
 pub use engine::{Engine, PrepareError, Prepared};
 pub use entry::{entry_bytes, EntryIds, EntryOf, MAX_ENTRY_BYTES};
 #[cfg(feature = "testing")]
@@ -100,7 +100,7 @@ pub use runs::{
     RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE, RUN_INPUT_MISSING, RUN_RECORDS_UNREADABLE,
     RUN_TOO_MANY_ACTIVE, RUN_TOO_MANY_INPUTS, RUN_TOO_MANY_STARTS,
 };
-pub use state::{stored_key, KeyValue, StateView, GENERATION};
+pub use state::{stored_key, Entries, KeyValue, ReadFault, StateView, GENERATION};
 pub use types::{
     Audience, Budget, Caller, ComputeCtx, Directory, Event, HostDenied, InvalidInvocation,
     Invocation, InvocationKind, OrgRole, Outcome, Status, TimerCtx, TrapKind, Usage, Write, Xcall,

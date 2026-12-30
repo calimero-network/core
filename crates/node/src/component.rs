@@ -1183,8 +1183,8 @@ impl FromIterator<(Vec<u8>, Vec<u8>)> for Kv {
 }
 
 impl host::StateView for Kv {
-    fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
-        self.0.get(key).cloned()
+    fn get(&self, key: &[u8], _cached: bool) -> Result<Option<Vec<u8>>, host::ReadFault> {
+        Ok(self.0.get(key).cloned())
     }
 
     fn range<'s>(
@@ -1192,7 +1192,8 @@ impl host::StateView for Kv {
         start: &[u8],
         end: &[u8],
         reverse: bool,
-    ) -> Box<dyn Iterator<Item = host::KeyValue> + 's> {
+        _cached: bool,
+    ) -> host::Entries<'s> {
         use std::ops::Bound;
         // `[start, end)`, an empty `end` unbounded, as `StateView` says; an empty
         // range when `start >= end` (which `OrdMap::range` would panic on).
@@ -1206,7 +1207,7 @@ impl host::StateView for Kv {
         let iter = self
             .0
             .range::<_, [u8]>(bounds)
-            .map(|(k, v)| (k.clone(), v.clone()));
+            .map(|(k, v)| Ok((k.clone(), v.clone())));
         if reverse {
             Box::new(iter.rev())
         } else {
@@ -4618,7 +4619,7 @@ mod tests {
                 .conflict
         );
         assert!(
-            r.machine.view().get(b"k").is_none(),
+            r.machine.view().get(b"k", false) == Ok(None),
             "an applied slot ran again"
         );
         assert_eq!(r.machine.state.component.head.timers["beat"], 2000);
@@ -4702,8 +4703,8 @@ mod tests {
         let _a = r.apply(2, &call(1, None, vec![w("k", "1")]));
         let held = r.machine.view();
         let _a = r.apply(3, &call(2, None, vec![w("k", "2")]));
-        assert_eq!(held.get(b"k"), Some(b"1".to_vec()));
-        assert_eq!(r.machine.view().get(b"k"), Some(b"2".to_vec()));
+        assert_eq!(held.get(b"k", false), Ok(Some(b"1".to_vec())));
+        assert_eq!(r.machine.view().get(b"k", false), Ok(Some(b"2".to_vec())));
     }
 
     /// The persistent map answers every read as a `BTreeMap` does:
@@ -4736,15 +4737,15 @@ mod tests {
             for (s, e) in [(&start, &end), (&start, &Vec::new()), (&end, &start)] {
                 for reverse in [false, true] {
                     assert_eq!(
-                        host::StateView::range(&held, s, e, reverse).collect::<Vec<_>>(),
-                        host::StateView::range(&map, s, e, reverse).collect::<Vec<_>>(),
+                        host::StateView::range(&held, s, e, reverse, false).collect::<Vec<_>>(),
+                        host::StateView::range(&map, s, e, reverse, false).collect::<Vec<_>>(),
                         "[{s:?}, {e:?}) reverse {reverse}"
                     );
                 }
             }
             assert_eq!(
-                host::StateView::get(&held, &start),
-                host::StateView::get(&map, &start)
+                host::StateView::get(&held, &start, false),
+                host::StateView::get(&map, &start, false)
             );
         }
         assert!(kv.iter().map(|(k, v)| (k.clone(), v.clone())).eq(map));
@@ -4763,7 +4764,7 @@ mod tests {
             .map(|n| w(&format!("key-{n:06}"), &"v".repeat(64)))
             .collect();
         let _f = r.apply(2, &call(1, None, fill));
-        assert_eq!(r.machine.view().range(b"", b"", false).count(), KEYS);
+        assert_eq!(r.machine.view().range(b"", b"", false, false).count(), KEYS);
 
         // Each write's median time, `viewing` with a view taken before each
         // write and held across it, as a replica serving steady reads does.
@@ -4784,7 +4785,7 @@ mod tests {
                     let took = start.elapsed();
                     next += 1;
                     if let Some(held) = held {
-                        let before = held.get(key.as_bytes()).map(|v| v.len());
+                        let before = held.get(key.as_bytes(), false).unwrap().map(|v| v.len());
                         assert_eq!(before, Some(64), "the view moved with the write");
                     }
                     took
@@ -4800,8 +4801,8 @@ mod tests {
             "a write under a view took {viewed:?}, one with no view {alone:?}"
         );
         let view = r.machine.view();
-        assert_eq!(view.get(b"key-000000"), Some(b"new".to_vec()));
-        assert_eq!(view.range(b"", b"", false).count(), KEYS);
+        assert_eq!(view.get(b"key-000000", false), Ok(Some(b"new".to_vec())));
+        assert_eq!(view.range(b"", b"", false, false).count(), KEYS);
     }
 
     fn with_ts(raw: &[u8], ts_ms: u64) -> Vec<u8> {

@@ -8,11 +8,11 @@
 use calimero_cbor::Value;
 
 use super::run_limit::{RunLimit, MAX_RUN_BYTES};
-use super::HostCore;
+use super::{HostCore, ATTEMPT_OVER, STATE_UNAVAILABLE};
 use crate::fuel::{per_byte, FUEL_HOST_CALL, FUEL_PER_RANGE_ENTRY, FUEL_STATE_ACCESS};
 use crate::overlay::Cursor;
 use crate::read_set::CursorRead;
-use crate::state::{stored_key, KeyValue, GENERATION};
+use crate::state::{stored_key, KeyValue, ReadFault, GENERATION};
 use crate::types::{HostDenied, InvocationKind};
 
 /// Bytes of an app key (before the generation prefix). Values have no separate cap:
@@ -44,7 +44,7 @@ impl HostCore {
         check_key(key)?;
         let key = stored_key(GENERATION, key);
         self.note(|set| set.key(&key));
-        let value = self.current(&key);
+        let value = self.current(&key)?;
         self.burn_call(FUEL_STATE_ACCESS, value.as_ref().map_or(0, Vec::len));
         Ok(value)
     }
@@ -103,7 +103,7 @@ impl HostCore {
             return Ok(Err(limit));
         }
         let stored = stored_key(GENERATION, key);
-        let current = match self.current(&stored) {
+        let current = match self.current(&stored)? {
             None => 0,
             Some(bytes) => cbor_integer(&bytes)?,
         };
@@ -176,12 +176,13 @@ impl HostCore {
         };
         let max = max.min(MAX_RANGE_BATCH) as usize;
         let batch = cursor.next_batch(
-            &*self.state,
+            (&*self.state, self.attempt.is_some()),
             &self.overlay,
             max,
             MAX_RANGE_BATCH_BYTES,
             &mut self.peak_buffered,
         );
+        let batch = batch.map_err(|fault| self.unreadable(fault))?;
         if let Some(read) = self.cursor_reads.get_mut(&id.0) {
             match batch.last() {
                 Some((last, _)) => read.last = Some(last.clone()),
@@ -293,10 +294,22 @@ impl HostCore {
     }
 
     /// The current value of a stored key: the overlay, then the committed state.
-    fn current(&self, key: &[u8]) -> Option<Vec<u8>> {
+    fn current(&self, key: &[u8]) -> Result<Option<Vec<u8>>, HostDenied> {
         match self.overlay.get(key) {
-            Some(slot) => slot.map(<[u8]>::to_vec),
-            None => self.state.get(key),
+            Some(slot) => Ok(slot.map(<[u8]>::to_vec)),
+            None => (self.state.get(key, self.attempt.is_some())).map_err(|f| self.unreadable(f)),
+        }
+    }
+
+    /// Ends the run on a read the state could not answer: it is never an absent key. An attempt
+    /// that needs the disk leaves the read to the run made in full.
+    fn unreadable(&self, fault: ReadFault) -> HostDenied {
+        match fault {
+            ReadFault::NotCached => HostDenied::new(ATTEMPT_OVER),
+            ReadFault::Failed => {
+                self.state_unavailable.set(true);
+                HostDenied::new(STATE_UNAVAILABLE)
+            }
         }
     }
 }

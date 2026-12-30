@@ -66,6 +66,9 @@ use file_ops::FileTable;
 /// Why an attempt ended, which only its embedder sees.
 const ATTEMPT_OVER: &str = "the attempt is over";
 
+/// Why a run whose app's state could not be read ended.
+pub const STATE_UNAVAILABLE: &str = "the app's state is not available";
+
 /// The host side of one invocation. Built per run, consumed by [`HostCore::finish`].
 ///
 /// It owns or shares everything it reads, so it is `Send + 'static` and can be a
@@ -150,6 +153,8 @@ pub struct HostCore {
     deadline: Option<Instant>,
     /// Whether a host call met the deadline: `finish` answers `Timeout`.
     timed_out: bool,
+    /// Whether the committed state could not be read: `finish` answers `Unavailable`.
+    state_unavailable: Cell<bool>,
     /// When an attempt stops making host calls (`with_attempt`); `None`: a run in full.
     attempt: Option<Instant>,
 
@@ -235,6 +240,7 @@ impl HostCore {
             host_fuel: Cell::new(0),
             deadline: None,
             timed_out: false,
+            state_unavailable: Cell::new(false),
             attempt: None,
             read_set: RefCell::new(None),
             cursor_reads: BTreeMap::new(),
@@ -407,8 +413,8 @@ impl HostCore {
     /// The outcome of the run. Anything but `Ok` drops everything the run would have
     /// changed (diff, events, xcalls, started actions, files, compute starts and cancels);
     /// the result, the app log and the HTTP exchanges are kept. A run that met its
-    /// deadline in a host call ends `Timeout`, and one that lost a file to node load ends
-    /// `Unavailable`, whatever the engine reports. `usage.writes` is the core's own count.
+    /// deadline in a host call ends `Timeout`, and one that lost a file to node load, or
+    /// could not read its state, ends `Unavailable`, whatever the engine reports. `usage.writes` is the core's own count.
     #[must_use]
     pub fn finish(mut self, status: Status, result: Vec<u8>, usage: Usage) -> Outcome {
         let mut read_set = self.read_set.get_mut().take();
@@ -422,6 +428,8 @@ impl HostCore {
             trap(TrapKind::Timeout, WALL_CLOCK_EXCEEDED)
         } else if self.files.unavailable() {
             trap(TrapKind::Unavailable, FILE_UNAVAILABLE)
+        } else if self.state_unavailable.get() {
+            trap(TrapKind::Unavailable, STATE_UNAVAILABLE)
         } else {
             status
         };
