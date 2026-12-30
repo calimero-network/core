@@ -24,6 +24,8 @@ class ApikeyCreateBody:
     Attributes:
         label (Union[Unset, str]):
         apps (Union[Unset, list[str]]):
+        package (Union[Unset, str]):
+        org (Union[Unset, str]):
         methods (Union[Unset, list[str]]):
         read_only (Union[Unset, bool]):
         allow_confirm (Union[Unset, bool]):
@@ -36,6 +38,8 @@ class ApikeyCreateBody:
 
     label: Union[Unset, str] = UNSET
     apps: Union[Unset, list[str]] = UNSET
+    package: Union[Unset, str] = UNSET
+    org: Union[Unset, str] = UNSET
     methods: Union[Unset, list[str]] = UNSET
     read_only: Union[Unset, bool] = UNSET
     allow_confirm: Union[Unset, bool] = UNSET
@@ -54,6 +58,10 @@ class ApikeyCreateBody:
         apps: Union[Unset, list[str]] = UNSET
         if not isinstance(self.apps, Unset):
             apps = self.apps
+
+        package = self.package
+
+        org = self.org
 
         methods: Union[Unset, list[str]] = UNSET
         if not isinstance(self.methods, Unset):
@@ -87,6 +95,10 @@ class ApikeyCreateBody:
             field_dict["label"] = label
         if apps is not UNSET:
             field_dict["apps"] = apps
+        if package is not UNSET:
+            field_dict["package"] = package
+        if org is not UNSET:
+            field_dict["org"] = org
         if methods is not UNSET:
             field_dict["methods"] = methods
         if read_only is not UNSET:
@@ -114,6 +126,10 @@ class ApikeyCreateBody:
         label = d.pop("label", UNSET)
 
         apps = cast(list[str], d.pop("apps", UNSET))
+
+        package = d.pop("package", UNSET)
+
+        org = d.pop("org", UNSET)
 
         methods = cast(list[str], d.pop("methods", UNSET))
 
@@ -147,6 +163,8 @@ class ApikeyCreateBody:
         apikey_create_body = cls(
             label=label,
             apps=apps,
+            package=package,
+            org=org,
             methods=methods,
             read_only=read_only,
             allow_confirm=allow_confirm,
