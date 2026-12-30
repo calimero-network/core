@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use calimero_log::state_copy::{read_copy, CopyWriter, Rows, COPY_FORMAT};
 use calimero_log::types::LogId;
-use calimero_log::{NodeId, StateDigest};
+use calimero_log::{NodeId, StateDigest, SteadyFile};
 use serde::{Deserialize, Serialize};
 
 use super::pack::{known, History, Proof};
@@ -144,7 +144,7 @@ pub fn write(
     dir: &Path,
     cluster_key: &[u8; 32],
     mut manifest: CopyManifest,
-    rows: impl FnOnce(&mut CopyWriter<BufWriter<std::fs::File>>) -> eyre::Result<()>,
+    rows: impl FnOnce(&mut CopyWriter<BufWriter<SteadyFile>>) -> eyre::Result<()>,
 ) -> eyre::Result<String> {
     let app_dir = dir.join(&manifest.of.app);
     std::fs::create_dir_all(&app_dir)?;
@@ -157,7 +157,7 @@ pub fn write(
     let named = format!("{name}{MANIFEST_SUFFIX}");
     let mut renamed = false;
     let written = (|| {
-        let out = BufWriter::new(std::fs::File::create(&tmp)?);
+        let out = BufWriter::new(SteadyFile::create(&tmp)?);
         let mut out = CopyWriter::new(out, cluster_key, &manifest.context()?, is_secrets_key)?;
         rows(&mut out)?;
         let (out, wrote) = out.finish()?;

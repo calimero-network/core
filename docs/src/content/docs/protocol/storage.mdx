@@ -28,6 +28,9 @@ The database is opened with tuned column and table options
 cache (128 MiB). Log appends, votes and blobs are synced before they count, and groups never queue behind
 one another.
 The node syncs its write-ahead log for one round of appends at a time: every append written before a sync starts shares it, and one that arrives during it waits for the next (`calimero-log`'s `flush`).
+That sync waits for whatever else the disk is writing, and a leader whose sync takes longer than an election loses its groups.
+So a large file goes to the disk 8 MiB at a time as it is written, not all at once at its end: snapshots, full copies, packs and recovery files (`calimero-log`'s `SteadyFile`), and RocksDB's table files (`bytes_per_sync`).
+RocksDB's blob files go a few values at a time.
 The `blobs` column keeps values of 64 KiB and up in RocksDB blob files, uncompressed, so compaction moves pointers and not the bytes.
 
 ## Columns

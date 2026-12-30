@@ -422,20 +422,17 @@ impl Node {
         file_key: &[u8; 32],
         hash: &str,
     ) -> EyreResult<bool> {
-        let path = at.join(segment_file(app_id, hash));
-        if super::off_workers(|| path.exists()) {
+        let name = segment_file(app_id, hash);
+        if super::off_workers(|| at.join(&name).exists()) {
             return Ok(false);
         }
         let Some(bytes) = self.engine.get_segment(hash)? else {
             return Ok(false);
         };
-        let tmp = at.join(format!(".{}.tmp", segment_file(app_id, hash)));
         super::off_workers(|| {
             let sealed = seal_segment(file_key, hash, &bytes)?;
             std::fs::create_dir_all(at)?;
-            std::fs::write(&tmp, &sealed)?;
-            std::fs::rename(&tmp, &path)?;
-            Ok::<_, eyre::Report>(())
+            crate::backup::put_file(at, &name, &sealed)
         })?;
         Ok(true)
     }

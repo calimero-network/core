@@ -5,6 +5,8 @@
 use eyre::Result as EyreResult;
 use rocksdb::{BlockBasedOptions, Cache, DBCompressionType, Options};
 
+use crate::steady_file::SYNC_EVERY_BYTES;
+
 /// Bloom filter density: ~1% false positives for ~1.25 bytes per key.
 ///
 /// Without a filter, a point lookup for an absent key reads a data block from
@@ -76,8 +78,8 @@ const DELETION_COMPACTION_RATIO: f64 = 0.5;
 ///
 /// # Errors
 ///
-/// Only if RocksDB rejects the compression-threshold options string, which is
-/// a constant: rust-rocksdb has no setter for `max_compressed_bytes_per_kb`.
+/// Only if RocksDB rejects the options string, which is a constant: rust-rocksdb has no
+/// setter for `max_compressed_bytes_per_kb` or `strict_bytes_per_sync`.
 pub fn column_options(table: &BlockBasedOptions) -> EyreResult<Options> {
     let mut options = Options::default();
 
@@ -100,10 +102,12 @@ pub fn column_options(table: &BlockBasedOptions) -> EyreResult<Options> {
         DELETION_COMPACTION_RATIO,
     );
 
+    // Table and blob files reach the disk as they are written, as a `SteadyFile` does.
     // Only the named fields change; the rest of each struct keeps what the
     // setters above put there.
     let options = options.get_options_from_string(format!(
-        "compression_opts={{max_compressed_bytes_per_kb={MAX_COMPRESSED_BYTES_PER_KB}}};\
+        "bytes_per_sync={SYNC_EVERY_BYTES};strict_bytes_per_sync=true;\
+         compression_opts={{max_compressed_bytes_per_kb={MAX_COMPRESSED_BYTES_PER_KB}}};\
          bottommost_compression_opts={{max_compressed_bytes_per_kb={MAX_COMPRESSED_BYTES_PER_KB}}}"
     ))?;
 

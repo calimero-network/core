@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use calimero_log::store::Sealer;
+use calimero_log::SteadyFile;
 use ring::hmac;
 use tracing::warn;
 
@@ -385,7 +386,7 @@ pub fn keep_code(
 }
 
 /// Write `name` in `dir` whole or not at all: under a temporary name, made durable, then renamed.
-fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
+pub(crate) fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
     put_file_written(dir, name, bytes, None)
 }
 
@@ -578,7 +579,8 @@ fn write_as(
     // backup listed whose file or manifest is empty or short.
     let tmp = path.join(format!(".{name}.tmp"));
     if manifest.app == SYSTEM {
-        let _bytes = std::fs::copy(snapshot, &tmp)?;
+        let mut from = std::fs::File::open(snapshot)?;
+        let _bytes = std::io::copy(&mut from, &mut SteadyFile::create(&tmp)?)?;
     } else {
         calimero_log::filter_snapshot_file(
             cluster_key,
