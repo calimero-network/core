@@ -21143,7 +21143,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Build the state an app had at a minute",
-        "description": "From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.\n\n**Who:** the ops token.",
+        "description": "From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. `broughtBack` names a request whose uploaded backups were brought back into `{backup-dir}/.brought-back/{id}/`: the state is built from those alone, once they are all there for this app and minute, else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.\n\n**Who:** the ops token.",
         "security": [
           {
             "opsToken": []
@@ -21178,6 +21178,9 @@
                   },
                   "unproven": {
                     "type": "boolean"
+                  },
+                  "broughtBack": {
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -21259,7 +21262,7 @@
             ]
           },
           "409": {
-            "description": "`APP_BETWEEN_GROUPS`; `BACKUP_FROM_NEWER_RELEASE`; `BACKUP_GAP`; `BUILD_IN_PROGRESS`; `BUILD_TOO_LARGE`; `BUILD_TOO_LONG`; `FOUNDING_NOT_CLEAR`; `MINUTE_NOT_BACKED_UP`; `NOT_PROVEN`; `NO_BACKUP_DIR`; `OTHER_DIGEST_VERSION`. `details` of `APP_BETWEEN_GROUPS`: a `BuildRefused`, `BACKUP_FROM_NEWER_RELEASE`: a `BuildRefused`, `BACKUP_GAP`: a `BuildRefused`, `BUILD_IN_PROGRESS`: a `BuildRefused`, `FOUNDING_NOT_CLEAR`: a `BuildRefused`, `MINUTE_NOT_BACKED_UP`: a `BuildRefused`, `NOT_PROVEN`: a `BuildRefused`, `OTHER_DIGEST_VERSION`: a `BuildRefused`.",
+            "description": "`APP_BETWEEN_GROUPS`; `BACKUP_FROM_NEWER_RELEASE`; `BACKUP_GAP`; `BUILD_IN_PROGRESS`; `BUILD_TOO_LARGE`; `BUILD_TOO_LONG`; `FOUNDING_NOT_CLEAR`; `MINUTE_NOT_BACKED_UP`; `NOT_BROUGHT_BACK`; `NOT_PROVEN`; `NO_BACKUP_DIR`; `OTHER_DIGEST_VERSION`. `details` of `APP_BETWEEN_GROUPS`: a `BuildRefused`, `BACKUP_FROM_NEWER_RELEASE`: a `BuildRefused`, `BACKUP_GAP`: a `BuildRefused`, `BUILD_IN_PROGRESS`: a `BuildRefused`, `FOUNDING_NOT_CLEAR`: a `BuildRefused`, `MINUTE_NOT_BACKED_UP`: a `BuildRefused`, `NOT_PROVEN`: a `BuildRefused`, `OTHER_DIGEST_VERSION`: a `BuildRefused`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21276,6 +21279,7 @@
               "BUILD_TOO_LONG",
               "FOUNDING_NOT_CLEAR",
               "MINUTE_NOT_BACKED_UP",
+              "NOT_BROUGHT_BACK",
               "NOT_PROVEN",
               "NO_BACKUP_DIR",
               "OTHER_DIGEST_VERSION"

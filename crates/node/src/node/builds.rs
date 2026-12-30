@@ -13,7 +13,7 @@ use super::restore::MISSING_NAMED;
 use super::{backup_files, off_workers, Node};
 use crate::backup::build::{self, Asked, Build, BuildError, Built, Room};
 use crate::backup::chain::{Near, Refusal, Unproven, Want};
-use crate::backup::{BackupError, Found};
+use crate::backup::{brought_back, BackupError, Found};
 use crate::error::ApiError;
 use crate::types::now_secs;
 
@@ -246,6 +246,32 @@ fn build_from<T>(
 impl Node {
     pub(crate) fn built_dir(&self) -> PathBuf {
         self.config.data_dir.join(BUILT_DIR)
+    }
+
+    /// The folder in this node's backup directory to build `app` at `minute` from, of what was
+    /// brought back for the request `id`; none without a backup directory.
+    pub(crate) fn brought_back(
+        &self,
+        id: &str,
+        app: &str,
+        minute: u64,
+    ) -> Result<Vec<PathBuf>, ApiError> {
+        if !brought_back::is_id(id) {
+            let why = "broughtBack is 1 to 64 letters, digits and hyphens";
+            return Err(ApiError::bad_request("BAD_REQUEST", why));
+        }
+        let Some(dir) = &self.config.backup_dir else {
+            return Ok(Vec::new());
+        };
+        let folder = brought_back::ready(dir, id, app, minute).ok_or_else(|| {
+            ApiError::new(
+                409,
+                "NOT_BROUGHT_BACK",
+                "the backups of this request are not all on this node, or are of another app or \
+                 minute; nothing was built",
+            )
+        })?;
+        Ok(vec![folder])
     }
 
     /// The state of `app_id` that was built here as `name`.

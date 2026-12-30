@@ -1,7 +1,8 @@
 """The uploads of a cluster's backups, on one machine: the real upload program and a stand-in for its bucket.
 
-A node image runs mero-tee's `calimero-backup-upload.py` beside merod. `Uploads` runs that program, at a pinned
-commit and unchanged, one for each node; only where its HTTPS connections go is replaced. `Bucket` answers as mdma
+A node image runs mero-tee's `calimero-backup-upload.py` beside merod, and once more to bring uploaded files back.
+`Uploads` runs that program, at a pinned commit and unchanged, for each node; only where its HTTPS connections go
+and how long it rests are replaced. `Bucket` answers as mdma
 (which gives the links) and the object store do, and keeps the tars. `unpack` makes of them the directory a new
 cluster is founded from, by the rules of the runbook
 ([Found a cluster again](https://calimero-network.github.io/core/operate/runbooks/#found-a-cluster-again-from-its-backups)).
@@ -25,17 +26,22 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PROGRAM_COMMIT = "c45e6389ae9c72bda5fa849ac4b67265a120bdbf"  # mero-tee v2.3.177
-PROGRAM_SHA256 = "2597c9874bfc20cc90a188d5f3497ff851de60ebecb98917aee057241eaa230e"
+PROGRAM_COMMIT = "987644928175331be55632e9df98f1587585c4f8"
+PROGRAM_SHA256 = "bd4b466722e478fd5215234e9c55182c52405029efa821aad115b5f6b2cacad3"
 PROGRAM_URL = ("https://raw.githubusercontent.com/calimero-network/mero-tee/{}/"
                "mero-tee/ansible/roles/merotee/files/calimero-backup-upload.py")
 KEPT_S = 45 * 86_400  # the bucket deletes an object this long after its upload or its last renewal
 STEP_S = 43_200  # of the clock, at each pass of a program that is run ahead
 # Runs the program as it is, but for where its connections go. Given a third argument, its clock goes on by
-# STEP_S where it would rest between two passes, until it is that many seconds ahead.
+# STEP_S where it would rest between two passes, until it is that many seconds ahead. As `fetch` it brings
+# files back, and asks what to bring every second.
 RUN = f"""import http.client, runpy, sys, time
-if len(sys.argv) > 3:
-    ahead, until, sleep, now, now_ns = 0, int(sys.argv[3]), time.sleep, time.time, time.time_ns
+port, program, how = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
+sleep = time.sleep
+if how == ["fetch"]:
+    time.sleep = lambda seconds: sleep(min(seconds, 1))
+elif how:
+    ahead, until, now, now_ns = 0, int(how[0]), time.time, time.time_ns
     def rest(seconds):
         global ahead
         if seconds < 1:  # it reads a file no faster than allowed
@@ -44,9 +50,9 @@ if len(sys.argv) > 3:
             sys.exit()
         ahead += {STEP_S}
     time.sleep, time.time, time.time_ns = rest, lambda: now() + ahead, lambda: now_ns() + ahead * 10**9
-port = int(sys.argv[1])
+sys.argv[1:] = how if how == ["fetch"] else []
 http.client.HTTPSConnection = lambda _host, _port, timeout: http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-runpy.run_path(sys.argv[2], run_name="__main__")
+runpy.run_path(program, run_name="__main__")
 """
 
 
@@ -74,6 +80,9 @@ class Bucket:
         self.errors: set[str] = set()  # what the programs reported
         self._now: dict[int, float] = {}  # by each node's clock
         self._until: dict[str, float] = {}  # when an object goes
+        self.wanted: dict[int, dict] = {}  # what each node is to bring back
+        self.told: dict[int, dict] = {}  # how each last said that goes
+        self._offered: dict[int, list[str]] = {}  # the tars of it, by number
         self._lock = threading.Lock()
         bucket = self
 
@@ -91,8 +100,21 @@ class Bucket:
                 self._answer(*bucket._put(self.path.split("?")[0].removeprefix("/bucket/"), self.rfile.read(size),
                                           size, self.headers["Content-MD5"]))
 
+            def do_GET(self):  # noqa: N802
+                try:
+                    data = (bucket.root / self.path.split("?")[0].removeprefix("/bucket/")).read_bytes()
+                except FileNotFoundError:
+                    return self._answer(404, {})
+                if part := self.headers["Range"]:
+                    first, last = map(int, part.removeprefix("bytes=").split("-"))
+                    where = (("Content-Range", f"bytes {first}-{last}/{len(data)}"),)
+                    return self._send(206, data[first:last + 1], where)
+                return self._send(200, data)
+
             def _answer(self, status, body, headers=()):
-                data = json.dumps(body).encode()
+                self._send(status, json.dumps(body).encode(), headers)
+
+            def _send(self, status, data, headers=()):
                 self.send_response(status)
                 for k, v in (*headers, ("Content-Length", str(len(data)))):
                     self.send_header(k, v)
@@ -104,7 +126,16 @@ class Bucket:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def _asked(self, node, step, said):
-        """mdma's answers: a link for one object, which of the tars to keep are gone, what is uploaded."""
+        """mdma's answers: a link for one object, which of the tars to keep are gone, what is uploaded, what to
+        bring back and links to read that."""
+        if step == "fetch":
+            self.told[node] = said
+            return 200, {"request": self.wanted.get(node)}
+        if step == "fetch-links":
+            names = [(n, self.root / self._offered[node][n]) for n in said["tars"]]
+            return 200, {"tars": [{"tar": n, "sha256": f.stem, "size": f.stat().st_size,
+                                   "url": f"https://storage.googleapis.com/bucket/{f.relative_to(self.root)}?signed=1"}
+                                  for n, f in names]}
         now = self._now[node] = said["issuedAt"] / 1000
         self._expire(node)
         if step == "uploads":
@@ -147,6 +178,12 @@ class Bucket:
             self.objects.append((time.time(), node, name, size))
         return 200, {}, (("x-goog-hash", f"crc32c=AAAAAA==,md5={md5}"), ("x-goog-stored-content-length", str(size)))
 
+    def bring_back(self, node, request, app, minute, what="state"):
+        """Asks `node` for what a build of `app` at `minute` needs, or for the bytes of the app's `files`."""
+        names = [name for _, _, name, _ in self.objects if ("/parts/" in name) == (what == "files")]
+        self._offered[node] = names
+        self.wanted[node] = {"id": request, "app": app, "minute": minute, "what": what, "tars": len(names)}
+
     def names(self) -> set[str]:
         """Every file in a tar of the bucket."""
         found = set()
@@ -162,6 +199,7 @@ class Uploads:
     def __init__(self, fleet, workdir: Path, cache: Path):
         self.fleet, self.workdir, self.program = fleet, Path(workdir), program(cache)
         self.procs: dict[int, subprocess.Popen] = {}
+        self.fetchers: dict[int, subprocess.Popen] = {}
         keys = {}
         for i in fleet.ids:
             self.dir(i).mkdir(parents=True)
@@ -182,16 +220,23 @@ class Uploads:
     def start(self, ahead=None):
         """Starts the programs; with `ahead`, each ends once its clock is that many seconds ahead."""
         for i in self.fleet.ids:
-            d = self.dir(i)
-            env = {"PATH": os.environ["PATH"], "BACKUP_DIR": str(self.fleet.backup_dir(i)), "NODE_KEY_FILE": str(d / "key.pem"),
-                   "BACKUP_UPLOAD_URL": "https://manager.test", "STATE_FILE": str(self.state(i))}
-            with open(d / "log", "ab") as log:
-                self.procs[i] = subprocess.Popen([sys.executable, "-I", "-c", RUN, str(self.bucket.port), str(self.program),
-                                                  *([] if ahead is None else [str(ahead)])],
-                                                 env=env, stdout=log, stderr=log)
+            self.procs[i] = self._run(i, *([] if ahead is None else [str(ahead)]))
+
+    def start_fetch(self, i):
+        """Starts the program of node `i` that brings uploaded files back."""
+        (self.fleet.backup_dir(i) / ".brought-back").mkdir(exist_ok=True)  # as the machine's start does
+        self.fetchers[i] = self._run(i, "fetch")
+
+    def _run(self, i, *how):
+        d = self.dir(i)
+        env = {"PATH": os.environ["PATH"], "BACKUP_DIR": str(self.fleet.backup_dir(i)), "NODE_KEY_FILE": str(d / "key.pem"),
+               "BACKUP_UPLOAD_URL": "https://manager.test", "STATE_FILE": str(self.state(i))}
+        with open(d / "log", "ab") as log:
+            return subprocess.Popen([sys.executable, "-I", "-c", RUN, str(self.bucket.port), str(self.program), *how],
+                                    env=env, stdout=log, stderr=log)
 
     def stop(self):
-        for p in self.procs.values():
+        for p in [*self.procs.values(), *self.fetchers.values()]:
             p.kill()
             p.wait()
 

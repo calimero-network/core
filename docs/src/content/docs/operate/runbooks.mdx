@@ -570,6 +570,9 @@ once its uploader works ([Packs of entries](#packs-of-entries)). Without them a 
    Once its own `--backup-dir` has files of the app, name the old cluster's `--founding` to build from
    there: the answer of an earlier build names it.
 
+   Where a program on the node brought the uploaded backups back itself, collect nothing: add
+   `--brought-back <id>` to the build ([Backups brought back](/protocol/operator/#backups-brought-back)).
+
 2. Build it on that node. The app runs on meanwhile:
 
    ```bash

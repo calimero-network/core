@@ -100,7 +100,7 @@ class OpsFacade internal constructor(
     /**
      * Build the state an app had at a minute
      *
-     * From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
+     * From the full copies and packs in the receiving node's `--backup-dir`, never relayed to another; `409 NO_BACKUP_DIR` without one, `404 BACKUP_NOT_FOUND` where no such file of the app is there. `minute` is a Unix minute (seconds since the epoch, divided by 60): the state is the one after the last entry of that minute. `founding` names the founding of the cluster it is of, needed where files of more than one are at hand (`409 FOUNDING_NOT_CLEAR`, whose `details` name them). A state the replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. `broughtBack` names a request whose uploaded backups were brought back into `{backup-dir}/.brought-back/{id}/`: the state is built from those alone, once they are all there for this app and minute, else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET` then says how it went); one is built at a time on a node, another is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
      *
      * **Who:** the ops token.
      *
@@ -113,8 +113,9 @@ class OpsFacade internal constructor(
         minute: kotlin.Long,
         founding: kotlin.String? = null,
         unproven: kotlin.Boolean? = null,
+        broughtBack: kotlin.String? = null,
     ): StateBuilt =
-        api(null, null, emptySet()).ops.opsBuild(app = app, opsBuildRequest = OpsBuildRequest(minute = minute, founding = founding, unproven = unproven))
+        api(null, null, emptySet()).ops.opsBuild(app = app, opsBuildRequest = OpsBuildRequest(minute = minute, founding = founding, unproven = unproven, broughtBack = broughtBack))
 
     /**
      * How the last build of an app's state went

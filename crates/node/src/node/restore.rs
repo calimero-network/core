@@ -1258,6 +1258,20 @@ impl Node {
         dirs.map(|dir| dir.join(app_id)).collect()
     }
 
+    /// Where the bytes of the files that `found` lists may lie: beside the app's backups, beside
+    /// `found`, then, for a state built here, with the uploaded backups that were brought back.
+    fn segment_dirs(&self, app_id: &str, found: &Found) -> Vec<PathBuf> {
+        let mut dirs = self.dirs_beside(app_id);
+        dirs.extend(found.path.parent().map(PathBuf::from));
+        let own =
+            (self.config.backup_dir.as_ref()).filter(|_| found.path.starts_with(self.built_dir()));
+        dirs.extend(
+            own.into_iter()
+                .flat_map(|dir| crate::backup::brought_back::app_dirs(dir, app_id)),
+        );
+        dirs
+    }
+
     /// Refuses a restore from the file `from` before anything changes, where this node, its seed, has
     /// no room for the state in it.
     pub(crate) fn require_room_for(&self, from: &Path) -> Result<(), ApiError> {
@@ -1287,7 +1301,7 @@ impl Node {
         go_on: impl Fn() -> Result<(), ApiError>,
     ) -> Result<Vec<String>, ApiError> {
         let file_key = crate::backup::file_key(&self.cluster_key, app_id);
-        let beside = self.dirs_beside(app_id);
+        let beside = self.segment_dirs(app_id, found);
         let files = self.files_of_backup(found)?;
         let all: std::collections::BTreeSet<&String> = files.iter().flatten().collect();
         let here = |hash: &str| {
@@ -1443,8 +1457,7 @@ impl Node {
         #[cfg(feature = "testing")]
         let wait = (crate::testing::SEGMENT_WAIT.get(&self.config.data_dir)).unwrap_or(wait);
         let file_key = crate::backup::file_key(&self.cluster_key, app_id);
-        let mut beside = self.dirs_beside(app_id);
-        beside.extend(found.path.parent().map(PathBuf::from));
+        let beside = self.segment_dirs(app_id, found);
         let app = self.sys(|s| s.apps.records.get(app_id).cloned());
         let mut peers = app.map_or_else(Vec::new, |app| self.other_replicas(&app));
         for addr in self.other_nodes() {

@@ -264,6 +264,48 @@ async fn followers_keep_no_more_of_the_log_once_uploaded_packs_are_deleted() {
     assert_eq!(keeps, packed, "after a start while the bucket is silent");
 }
 
+/// Backups that were brought back are none of the node's own: they change nothing of what it says of
+/// its backups and deletes of them, and give back a minute that it deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn what_was_brought_back_stays_and_gives_a_deleted_minute_back() {
+    use crate::builds::{build as ask, given_back, BROUGHT_BACK};
+
+    let w = World::new().await;
+    let node = w.leader().await;
+    let had = with_two_copies(&w, &node, now_secs() / 60 - 9 * DAY - 4).await;
+    let (minute, rows) = &had[1];
+    let dir = node.config.backup_dir.as_ref().unwrap();
+    let said = json!(status(&w, &node).await);
+    let brought = dir.with_file_name("brought");
+    copy_missing(dir, &brought.join("r-1"));
+    let ready = json!({ "id": "r-1", "app": w.app, "minute": minute, "what": "state" });
+    std::fs::write(brought.join("r-1/state.json"), ready.to_string()).unwrap();
+    std::fs::rename(&brought, dir.join(BROUGHT_BACK)).unwrap();
+    let brought = all_files(&dir.join(BROUGHT_BACK));
+    assert_eq!(json!(status(&w, &node).await), said);
+
+    uploaded(&node, now_secs());
+    // The first copy, and each pack but the last.
+    let packs = files(&node).len();
+    assert_eq!(cleaned(&node).await, packs);
+    assert_eq!(cleaned(&node).await, 0);
+    assert!(all_files(&dir.join(BROUGHT_BACK)) == brought);
+
+    let ops = ops_of(&w, &node).await;
+    let mut asked = json!({ "minute": minute });
+    let e = ask(&ops, &w.app, asked.clone()).await.unwrap_err();
+    assert_eq!(e.code(), Some("MINUTE_NOT_BACKED_UP"), "{e}");
+    asked["broughtBack"] = json!("r-1");
+    let built = ask(&ops, &w.app, asked).await.unwrap();
+    assert_eq!(built["proven"], true, "{built}");
+    let path = format!("ops/apps/{}/restore", w.app);
+    let body = json!({ "built": built["name"] });
+    let _restored = ops_signed(&ops, &path, body).await.unwrap();
+    let now = w.leader().await;
+    assert!(given_back(&live_rows(&now, &w.app)) == given_back(rows));
+    assert!(all_files(&dir.join(BROUGHT_BACK)) == brought);
+}
+
 /// Its word counts while its server answered it within the hour, by a clock that was not set.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn nothing_goes_while_the_uploader_is_silent_or_after_the_clock_was_set() {
@@ -825,7 +867,12 @@ async fn each_minute_is_restored_from_what_all_nodes_left_and_what_was_uploaded(
 
     let ops = ops_of(&w, &node).await;
     let (minute, rows) = &had[1];
-    let built = wire(ops.ops().build(&w.app, *minute, None, None).await.unwrap());
+    let built = wire(
+        ops.ops()
+            .build(&w.app, *minute, None, None, None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(built["proven"], json!(true), "{built}");
     let body = json!({ "built": built["name"] });
     let path = format!("ops/apps/{}/restore", w.app);
