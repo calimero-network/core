@@ -1078,7 +1078,11 @@ async fn a_request_is_passed_on_once_when_every_holder_takes_another_for_one() {
             .await
             .map(drop),
         there.apps().create(harness::typed(body)).await.map(drop),
-        there.apps().create(harness::typed(chosen)).await.map(drop),
+        there
+            .apps()
+            .create(harness::typed(chosen.clone()))
+            .await
+            .map(drop),
     ];
     for answer in answers {
         assert!(
@@ -1086,9 +1090,17 @@ async fn a_request_is_passed_on_once_when_every_holder_takes_another_for_one() {
             "{answer:?}"
         );
     }
-    // Three went to both of the others, by whichever node each was sent to. The last, whose
-    // organization the node chose, is refused only once its handler began, so it went to one.
-    assert_eq!(passed_on(), before + 3 * 2 + 1);
+    // Each went to both of the others, by whichever node it was sent to.
+    assert_eq!(passed_on(), before + 4 * 2);
+    // One marked as relayed that is refused only once its handler began does not say nothing ran.
+    let late = calimero_client::Request::new(reqwest::Method::POST, "apps")
+        .header(
+            reqwest::header::HeaderName::from_static("x-calimero-relayed"),
+            reqwest::header::HeaderValue::from_static("1"),
+        )
+        .json(chosen);
+    let late = there.transport().json(late).await.unwrap_err();
+    assert!(late.to_string().contains("held on other nodes"), "{late}");
 }
 
 /// `POST /apps` names no organization in its path. Through a node that holds no copy of the
