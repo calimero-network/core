@@ -593,6 +593,26 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }));
     }
 
+    // Beside the passes: one also copies files, which takes time an app that writes much has not.
+    if node.config.backup_dir.is_some() {
+        let weak = Arc::downgrade(&node);
+        let stop = shutdown.clone();
+        let fills = node.engine.log_fills();
+        drop(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = fills.notified() => {}
+                }
+                let Some(node) = weak.upgrade() else { return };
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = node.write_early_packs() => {}
+                }
+            }
+        }));
+    }
+
     // The full copies the packs of a backup pass go on from.
     if node.config.backup_dir.is_some() {
         let weak = Arc::downgrade(&node);

@@ -407,6 +407,7 @@ Then the leader cuts it all the same, logs that once with the group and the reas
 Any replica keeps entries longer for a third reason: a backup that reads the log (`Engine::hold_log`) and has not read them yet.
 That hold has limits of its own, and one hold that is broken leaves the others as they are.
 It lasts until the log takes 256 MiB, or what a follower may have if that is more.
+Past half of that its reader is told, so that it can read before the log is cut (`Engine::log_fills`).
 Once a node keeps more than 4 GiB of log for backups alone, or 5 % of its disk if that is less, the groups that keep the most let go first, until less than three quarters of that is left.
 Such a group's log is kept again only once its reader has released it.
 While less than 15 % of the disk is free nothing is kept for backups, until 20 % is free again.

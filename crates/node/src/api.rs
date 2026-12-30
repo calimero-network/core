@@ -3207,6 +3207,16 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     );
     let _r = writeln!(
         out,
+        "# HELP calimero_backup_pack_gaps_total Times this node's packs of an app did not go on from its last one, by cause: `limit` (the log kept for them reached a limit), `began` (it had just begun to write for the app, as after a leader change: packs of other nodes may hold what is missing) or `other`.\n# TYPE calimero_backup_pack_gaps_total counter"
+    );
+    for (cause, gaps) in node.pack_gaps() {
+        let _r = writeln!(
+            out,
+            "calimero_backup_pack_gaps_total{{cause=\"{cause}\"}} {gaps}"
+        );
+    }
+    let _r = writeln!(
+        out,
         "# HELP calimero_build_conflicts_total Entries this node appended that applied as conflicts and ran again.\n# TYPE calimero_build_conflicts_total counter\ncalimero_build_conflicts_total {}",
         node.conflicts.load(std::sync::atomic::Ordering::Relaxed)
     );

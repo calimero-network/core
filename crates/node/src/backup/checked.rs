@@ -102,7 +102,7 @@ pub(crate) mod reason {
     pub(crate) const FILES: &str = "files"; // some of its files' bytes are not in the directory
     pub(crate) const UNCLEAR: &str = "unclear"; // log indexes and times name different files
     pub(crate) const KEY_COPY: &str = "keyCopy"; // the cluster key's copy does not open
-    pub(crate) const GAP: &str = "gap"; // entries are in no pack, and no full copy is after them
+    pub(crate) const GAP: &str = "gap"; // entries are in no pack of this node, and no full copy is after them
     pub(crate) const DIFFERS: &str = "differs"; // the replicas have different states
     pub(crate) const NOT_PROVEN: &str = "notProven"; // no majority confirmed a state for too long
     pub(crate) const LOW_DISK: &str = "lowDisk"; // the disk is nearly full, so none is written

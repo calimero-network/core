@@ -87,7 +87,7 @@ impl Extent {
     }
 
     /// The bytes a snapshot taken now would let go, on top of one at `index`.
-    fn applied_after(self, index: u64) -> u64 {
+    pub(crate) fn applied_after(self, index: u64) -> u64 {
         scale(
             self.bytes,
             self.applied.saturating_sub(index),

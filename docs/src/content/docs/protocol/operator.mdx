@@ -469,6 +469,11 @@ Once there is room it goes on from the last entry its packs hold. A minute of th
 app wrote is not one to build. The feature is switched on only together with the clean-up of uploaded packs, since the
 program stops at too many files ([Limits](/protocol/limits/)).
 
+An app that logs much does not wait for the minute: once the log kept for its next pack takes more than half of what it may ([State, restarts and snapshots](/protocol/replication/#state-restarts-and-snapshots)), the node writes a pack of that app alone.
+It writes one at a time, after a pack that is being written, and none where packs stop for want of room.
+One that fails is not tried again before the minute's pack, and if the log is cut meanwhile the app has a gap.
+That all groups together reach the node's limit starts none.
+
 **A pack** is `pieces/{unix-minute}.{node}.{random}.pack` (`backup::pack`), with 16 random hex digits, and opens under
 that name alone. No name is ever used again, so a node may write several packs for one minute, as after a
 restart, and a build takes them all. The node writes it under a
@@ -519,6 +524,7 @@ Later ones are refused.
 
 When the log no longer reaches back to the mark, the app has a gap: the next piece begins at the
 oldest entry there is, or after the last applied one when the state did not come from the log.
+The node counts it by its cause (`calimero_backup_pack_gaps_total`).
 Its status is `gap` (or `differs`, which is said first) until a full copy holds the entry the pieces go on after, and so is that of an app of which the node has no full copy yet: no minute can be built from its files before.
 A node that wrote whole states of an app goes on with them beside the pieces until that first copy is written. A group that the node drops while it writes for it, after a restore, an undo
 or a move, gets a last piece first, for 30 seconds at most.

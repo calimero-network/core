@@ -103,6 +103,34 @@ struct State {
     uploads: bool,
     /// The apps the last pass failed for.
     failed: BTreeSet<String>,
+    /// Whether the last pass kept the logs of all apps this node wrote for, none for want of room.
+    kept_all: bool,
+    /// Why the next pack of a group would not go on from the one before, where that is known.
+    gap_causes: BTreeMap<GroupId, GapCause>,
+    /// How often a pack did not go on from the one before, by [`GapCause`].
+    gaps: [u64; GapCause::ALL.len()],
+}
+
+/// Why the log did not reach back to an app's last pack here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GapCause {
+    /// This node has just begun to write for the app: it kept no log for it before.
+    Began,
+    /// The log kept for the packs reached a limit.
+    Limit,
+    Other,
+}
+
+impl GapCause {
+    pub(crate) const ALL: [Self; 3] = [Self::Began, Self::Limit, Self::Other];
+
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::Began => "began",
+            Self::Limit => "limit",
+            Self::Other => "other",
+        }
+    }
 }
 
 /// Why the node begins no pieces, or does not know the ones it writes to be taken away.
@@ -245,6 +273,7 @@ struct Ready {
     new: Option<New>,
     /// Where the next piece goes on from, when the log did not reach the mark.
     base: Option<LogId>,
+    gap: Option<GapCause>,
 }
 
 /// What the voters and root say of some groups.
@@ -259,13 +288,14 @@ struct Judged {
 enum Next {
     New(Box<New>),
     /// The last applied entry, where the state here did not come from the entries before it.
-    Base(LogId),
+    Base(LogId, GapCause),
 }
 
 /// The entries after an app's mark.
 struct New {
     /// The last entry the log no longer has, where it does not go on from the mark.
     gap: Option<LogId>,
+    gap_cause: Option<GapCause>,
     segments: Arc<[SegmentHash]>,
     /// The work its entries are, once they were read.
     work: Cell<u64>,
@@ -896,6 +926,9 @@ impl Drop for Holds<'_> {
             for (group, _) in std::mem::take(&mut *self.node.pieces.held()) {
                 self.node.engine.release_log(group);
             }
+            let mut state = self.node.pieces.state();
+            state.gap_causes.clear();
+            state.kept_all = false;
         }
     }
 }
@@ -910,6 +943,12 @@ impl Node {
     fn release_log(&self, group: GroupId) {
         let _held = self.pieces.held().remove(&group);
         self.engine.release_log(group);
+    }
+
+    /// How often a pack of this node did not go on from its last one, by why.
+    pub(crate) fn pack_gaps(&self) -> [(&'static str, u64); 3] {
+        let gaps = self.pieces.state().gaps;
+        GapCause::ALL.map(|cause| (cause.code(), gaps[cause as usize]))
     }
 
     /// The id of the applied entry of `g` at `index`.
@@ -1023,7 +1062,6 @@ impl Node {
         if mode != Mode::Pieces {
             // One lets older files go, and may take less room than the packs keep.
             self.pieces.copies_due.notify_one();
-            self.hold_only(&[]);
             // What there is of each app is still told.
             let known = (mode == Mode::Stopped).then(|| self.know_marks(&place, &[]));
             let unread = known.and_then(Result::err);
@@ -1080,19 +1118,55 @@ impl Node {
         let app = g.read_local(|m, _| m.app_id.clone());
         let last = tokio::time::timeout(within, async {
             let _one = self.backing_up.lock().await;
-            let mut failed = Vec::new();
-            let of = self.history(&app, g);
-            let of = of.ok_or_else(|| eyre::eyre!("root's state is not here"))?;
-            let ready = self
-                .ready(vec![(of, Arc::clone(g))], false, &mut failed)
-                .await;
-            let wrote = off_workers(|| self.write_packs(&place, ready, &mut failed))?;
-            failed.pop().map_or(Ok(wrote), |(_, e)| Err(e))
+            self.write_pack_of(&place, &app, g).await
         });
         if !matches!(last.await, Ok(Ok(_))) {
             warn!(app = %app, group = g.id(), "the last entries of a group that goes are in no pack");
         }
         self.release_log(g.id());
+    }
+
+    /// Writes what `g`, the group of `app`, applied since the last pack. Answers whether it wrote.
+    async fn write_pack_of(
+        &self,
+        place: &Place<'_>,
+        app: &str,
+        g: &Arc<AppGroup>,
+    ) -> eyre::Result<bool> {
+        let mut failed = Vec::new();
+        let of = self.history(app, g);
+        let of = of.ok_or_else(|| eyre::eyre!("root's state is not here"))?;
+        let ready = self
+            .ready(vec![(of, Arc::clone(g))], false, &mut failed)
+            .await;
+        let wrote = off_workers(|| self.write_packs(place, ready, &mut failed))?;
+        failed.pop().map_or(Ok(wrote), |(_, e)| Err(e))
+    }
+
+    /// Writes a pack of each app whose kept log fills up, before the minute is over. One that fails
+    /// waits for the minute's.
+    pub async fn write_early_packs(&self) {
+        let Some(dir) = &self.config.backup_dir else {
+            return;
+        };
+        let _one = self.backing_up.lock().await;
+        if off_workers(|| disk_is_low(dir)) {
+            return;
+        }
+        for group in self.engine.take_filling() {
+            let writes = self.pieces.held().contains_key(&group);
+            let g = self
+                .app_group(group)
+                .filter(|g| writes && g.status().is_leader);
+            let Some(g) = g.filter(|g| self.serves_app(g)) else {
+                continue;
+            };
+            let app = g.read_local(|m, _| m.app_id.clone());
+            if let Err(e) = self.write_pack_of(&self.packs_in(dir), &app, &g).await {
+                let error_kind = crate::log_safe::kind(e.as_ref());
+                warn!(app = %app, %error_kind, "an app that writes much got no early pack; the minute's is next");
+            }
+        }
     }
 
     /// What there is of `app`'s backup in pieces. `last` is what the pass before found.
@@ -1201,6 +1275,19 @@ impl Node {
         for group in ours.difference(&held) {
             self.hold_log(*group, 0);
         }
+        let mut state = self.pieces.state();
+        // After a pause or a start it may have written for the app before, or led it all along.
+        let cause = if state.kept_all {
+            GapCause::Began
+        } else {
+            GapCause::Other
+        };
+        state.gap_causes.retain(|group, _| ours.contains(group));
+        for group in ours.difference(&held) {
+            // One whose gap is in no pack yet is let go too, and keeps its cause.
+            let _first = state.gap_causes.entry(*group).or_insert(cause);
+        }
+        state.kept_all = true;
     }
 
     /// Reads the marks from the directory, once since the start.
@@ -1341,12 +1428,15 @@ impl Node {
             .digests()
             .ok_or_else(|| eyre::eyre!("an app without a digest"))?;
         let applied = digests.applied.index;
-        let (new, base) = if chain.mark.is_some_and(|m| m.index >= applied) {
-            (None, None)
+        let (new, base, gap) = if chain.mark.is_some_and(|m| m.index >= applied) {
+            (None, None, None)
         } else {
             match self.next_of(&of, &group, chain, digests, &listed)? {
-                Next::New(new) => (Some(*new), None),
-                Next::Base(base) => (None, Some(base)),
+                Next::New(new) => {
+                    let gap = new.gap_cause;
+                    (Some(*new), None, gap)
+                }
+                Next::Base(base, gap) => (None, Some(base), Some(gap)),
             }
         };
         let last = (new.as_ref().map(|n| n.last)).or(base).or(chain.mark);
@@ -1372,6 +1462,7 @@ impl Node {
             confirmed_at: complete.then_some(asked_at),
             new,
             base,
+            gap,
         })
     }
 
@@ -1395,7 +1486,7 @@ impl Node {
     ) -> eyre::Result<Next> {
         let applied = digests.applied.index;
         let mut before = chain.mark;
-        let mut gap = None;
+        let (mut gap, mut gap_cause) = (None, None);
         let read = |from: Option<LogId>| {
             let from = from.map(|b| b.index);
             self.engine.applied_entries(g.id(), from, 1)
@@ -1408,7 +1499,15 @@ impl Node {
             "the state here is older than the last pack"
         );
         if !some(&first) {
-            warn!(app = %of.app, "the log does not reach back to the last pack");
+            let broken = self.engine.hold_was_broken(g.id());
+            let cause = if broken {
+                GapCause::Limit
+            } else {
+                GapCause::Other
+            };
+            let cause = *(self.pieces.state().gap_causes.entry(g.id())).or_insert(cause);
+            gap_cause = Some(cause);
+            warn!(app = %of.app, reason = cause.code(), "the log does not reach back to the last pack");
             // Anew: the engine may have let go of this one.
             self.release_log(g.id());
             before = g.metrics().purged;
@@ -1416,8 +1515,10 @@ impl Node {
             if before.is_none() || !some(&read(before)?) {
                 let at = g.metrics().last_applied;
                 let at = at.ok_or_else(|| eyre::eyre!("an app without an entry"))?;
-                return Ok(Next::Base(at));
+                return Ok(Next::Base(at, cause));
             }
+        } else {
+            let _none = self.pieces.state().gap_causes.remove(&g.id());
         }
         let after = before.map(|b| b.index);
         let last = self.id_at(g, applied);
@@ -1439,6 +1540,7 @@ impl Node {
         let applied_at = self.applied_at(g, last, chain);
         Ok(Next::New(Box::new(New {
             gap,
+            gap_cause,
             work: Cell::new(0),
             segments,
             before,
@@ -1481,8 +1583,12 @@ impl Node {
                 Ok(bytes) => {
                     for (r, bytes) in ready.drain(..bytes.len()).zip(bytes) {
                         let mut state = self.pieces.state();
-                        let chain = state.chains.entry(r.of.clone()).or_default();
                         let group = r.group.id();
+                        let _cause = state.gap_causes.remove(&group);
+                        if let Some(cause) = r.gap {
+                            state.gaps[cause as usize] += 1;
+                        }
+                        let chain = state.chains.entry(r.of.clone()).or_default();
                         chain.wrote(r, place.minute * 60, bytes);
                         let mark = chain.mark;
                         drop(state);
