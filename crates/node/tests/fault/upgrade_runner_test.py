@@ -690,6 +690,46 @@ class DrainingRemoval(unittest.TestCase):
         self.assertIn("group 4294967300: 5: HttpError", said)
 
 
+class PeopleAtWork(unittest.TestCase):
+    """Refusals of this tree's nodes fail the roll; those of the release rolled from are printed."""
+
+    def judged(self, asked, refusals, kept="9"):
+        """The result once one person was refused `refusals` times with only node `asked` up."""
+        def refuse(*_a, **_kw):
+            raise rv2.HttpError(503, "app not hosted here")
+
+        up = [1]
+        owner = SimpleNamespace(raw=lambda *_a: {"appId": "app"}, call=refuse, view=lambda *_a, **_kw: {"result": kept})
+        w = SimpleNamespace(account=lambda _name: owner, members=lambda: list(up), phase="rollout",
+                            registry=SimpleNamespace(publish=lambda _mpk: ("kv", "1.0.0")),
+                            fixtures={"kv_from": "kv.mpk", "from_version": "1.0.0-old"},
+                            fleet=SimpleNamespace(release={1: upgrade_path.FROM_RELEASE, 6: upgrade_path.TO_RELEASE}))
+        people, refused = upgrade_path.people_at_work(w)
+        up[:] = [asked]
+        for _ in range(refusals):
+            with self.assertRaises(rv2.HttpError):
+                people.write(0, "app", "key", "1")
+        people.acked["app", "key"] = 9
+        out, results = io.StringIO(), []
+        with contextlib.redirect_stdout(out):
+            upgrade_path.people_served(w, people, refused, results)
+        return results[0], out.getvalue()
+
+    def test_two_refusals_by_this_trees_node_fail(self):
+        result, _ = self.judged(asked=6, refusals=2)
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("this tree's nodes, by person: {0: 2}", result["error"])
+
+    def test_refusals_by_the_release_rolled_from_are_printed(self):
+        result, said = self.judged(asked=1, refusals=2)
+        self.assertEqual(result["status"], "pass")
+        self.assertIn("refused by nodes of 1.0.0-old, by person: {0: 2}", said)
+
+    def test_a_lost_write_fails_whichever_release_took_it(self):
+        result, _ = self.judged(asked=1, refusals=0, kept="8")
+        self.assertIn("acknowledged writes lost", result["error"])
+
+
 class SeededBackup(unittest.TestCase):
     """`restore-backup` seeds until the directory holds all the app's leader applied."""
 
