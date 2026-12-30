@@ -7,6 +7,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -200,6 +201,7 @@ fn config() -> Config {
         snapshot_scale_bytes: None,
         log_budget: SMALL_LOG,
         memory: Default::default(),
+        ordered_tags: &[],
     }
 }
 
@@ -1571,6 +1573,75 @@ async fn a_row_a_replica_cannot_read_stops_it_rather_than_applying_differently()
     );
 }
 
+/// A machine whose `restore`, a step of the group's open, waits for `go`.
+struct SlowToOpen {
+    open: Arc<AtomicUsize>,
+    most: Arc<AtomicUsize>,
+    go: Arc<AtomicBool>,
+}
+
+impl Machine for SlowToOpen {
+    fn apply(&mut self, _index: u64, _command: &[u8], _state: &mut StateTx<'_>) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn restore(&mut self, _data: &[u8]) -> eyre::Result<()> {
+        let open = self.open.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        self.most
+            .fetch_max(open, std::sync::atomic::Ordering::SeqCst);
+        while !self.go.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.open.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+struct Released(Arc<AtomicBool>);
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// An open whose caller went away still runs, and may write rows: neither another open of the
+/// group nor its removal runs beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_abandoned_open_ends_before_the_group_is_opened_or_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let wire = Arc::new(Wire(Arc::new(Net::default()), 1));
+    let engine = Engine::open(1, dir.path(), &KEY, wire, config()).unwrap();
+    let (open, most, go) = (Arc::default(), Arc::default(), Arc::default());
+    let machine = || SlowToOpen {
+        open: Arc::clone(&open),
+        most: Arc::clone(&most),
+        go: Arc::clone(&go),
+    };
+    // A failure lets the opens end too: the runtime waits for them.
+    let _ends = Released(Arc::clone(&go));
+    let soon = Duration::from_millis(200);
+    for _ in 0..2 {
+        let abandoned = tokio::time::timeout(soon, engine.start_group(1, machine())).await;
+        assert!(abandoned.is_err());
+    }
+    assert_eq!(
+        most.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "two opens at once"
+    );
+    let removal = tokio::time::timeout(soon, engine.remove_group(1)).await;
+    assert!(removal.is_err(), "removed under an open");
+
+    go.store(true, std::sync::atomic::Ordering::SeqCst);
+    let both = tokio::join!(
+        engine.start_group(1, machine()),
+        engine.start_group(1, machine())
+    );
+    assert!(both.0.is_ok() != both.1.is_ok(), "one of two starts runs");
+    assert_eq!(most.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
 /// A stopped node's stored commit index (group 1).
 fn commit_record(dir: &tempfile::TempDir) -> Option<LogId> {
     let db = Db::open(dir.path(), &KEY).unwrap();
@@ -2289,6 +2360,69 @@ async fn replicas_that_applied_the_same_entries_hold_the_same_digest() {
         );
     }
     drop(g4);
+}
+
+/// Replicas that lay their rows out differently hold the same state and digest: a new node
+/// filled by a snapshot of the other layout, and one that starts again with the other layout.
+async fn a_new_layout_joins(old: &'static [u8], new: &'static [u8]) {
+    let mut c = DiskCluster::with(
+        3,
+        &[],
+        Config {
+            ordered_tags: old,
+            ..config()
+        },
+    )
+    .await;
+    let mut last = 0;
+    for i in 0..40 {
+        last = c.put(&format!("k{}", i % 7), &i.to_string()).await;
+    }
+    let _all = digests_at(&c, last).await;
+    // The log node 4 could replay instead is purged.
+    for g in c.groups.values() {
+        g.snapshot_through(last, Duration::from_secs(10))
+            .await
+            .unwrap();
+        g.purge_log_through(last, Duration::from_secs(10))
+            .await
+            .unwrap();
+    }
+    c.config.ordered_tags = new;
+    let _g = c.start_node(4, tempfile::tempdir().unwrap()).await;
+    c.groups[&c.leader().await]
+        .add_learner(4, "node-4".into(), calimero_log::testing::soon())
+        .await
+        .unwrap();
+    last = c.put("after", "join").await;
+    let _all = digests_at(&c, last).await;
+    let applied = c.applies[&4].lock().unwrap().clone();
+    assert!(applied.len() <= 1, "node 4 came by snapshot: {applied:?}");
+
+    let _g = c.restart(1).await;
+    last = c.put("k1", "last").await;
+    let all = digests_at(&c, last).await;
+    for (id, d) in &all {
+        assert!(
+            matches!(all[&2].compare(d), Comparison::Agree { index } if index >= last - 1),
+            "node {id}: {:?}",
+            all[&2].compare(d)
+        );
+        for (key, value) in [("k1", "last"), ("k6", "34"), ("after", "join")] {
+            let held = c.groups[id].read_local(|m, _| m.get(key));
+            assert_eq!(held.as_deref(), Some(value), "node {id}: {key}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_with_ordered_rows_joins_replicas_with_hidden_ones() {
+    a_new_layout_joins(&[], b"k").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_with_hidden_rows_joins_replicas_with_ordered_ones() {
+    a_new_layout_joins(b"k", &[]).await;
 }
 
 /// A replica that applies an entry differently from the others (as one that

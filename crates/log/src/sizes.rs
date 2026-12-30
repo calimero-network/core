@@ -15,6 +15,7 @@ use openraft::impls::leader_id_adv::LeaderId as CommittedLeaderId;
 use serde::{Deserialize, Serialize};
 
 use crate::machine::Shared;
+use crate::records::portable_bytes;
 use crate::store::{Column, Db, GroupState, Transaction};
 use crate::types::{GroupId, LogId, NodeId};
 
@@ -219,7 +220,7 @@ pub(crate) fn count_state<M>(
         if stop() || !k.starts_with(&prefix) {
             return Ok(false);
         }
-        counted += (k.len() + v.len()) as u64;
+        counted += portable_bytes(&k[prefix.len()..], v);
         Ok(true)
     })?;
     drop(guard);

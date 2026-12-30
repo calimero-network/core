@@ -23,9 +23,11 @@ target/app-components/kv.wasm --package com.calimero.kv-store --app-version 1.0.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -54,6 +56,10 @@ ORGS_EACH = 18  # an account may own 20
 CHANGES_S = 10
 FULL_SHARE = 0.4  # of the empty cluster's rate, that a full one keeps
 SUITE_RELEASE = "suite"  # what a fleet's nodes attest
+LISTED = 1000  # fixture-kv's LIST_LIMIT
+BIG_VALUE = 400_000  # characters; a call's arguments are limited to 512 KiB
+BIG_WRITES = 40  # of it to each app: past 8 MiB a log is cut, and a new replica needs a snapshot
+COMPARED_WITHIN_S = 75  # node/digests.rs DIGEST_COMPARE_EVERY (60 s) and slack
 FROZEN_LEADER_BUDGET_S = 2 * FORWARD_TIMEOUT_S + ELECTION_MAX_S + 2  # two stale forwards, one election, 2 s slack
 
 
@@ -590,6 +596,166 @@ def lost_server(ctx, cl):
     check(lost not in left, f"node {lost} is still in the cluster: {left}")
     missing = users.verify(lambda app, key: alice.view(app, "get", {"key": key}, node=new)["result"])
     check(not missing, f"acknowledged writes lost: {missing[:5]}")
+
+
+class Records:
+    """Records of all shapes in three apps, and what every node must answer of them.
+
+    People write to the first two under keys of their own, which sort after all of these: a listing
+    of `LISTED` entries holds none of theirs. The third is small, so a listing reaches its end."""
+
+    def __init__(self, ctx, alice):
+        self.alice = alice
+        at_second = copy.copy(alice)  # the same account, at the second running node first
+        at_second.index = 1
+        hands = (alice, at_second)  # none at the last one first: it may be joining, and serve no app yet
+        self.pool = ThreadPoolExecutor(16)
+        rng = random.Random(ctx.seed)
+        self.apps = [alice.deploy(ctx.kv_wasm, f"kv{i}") for i in range(3)]
+        self.busy = self.apps[:2]
+        self.kept = {app: self._fill(rng, app, n) for app, n in zip(self.apps, (1300, 1300, 300))}
+        self.users = Users(self.busy, 6,
+                           lambda who, app, key, value: hands[who % 2].call(app, "set", {"key": key, "value": value}),
+                           lambda who, app, key: hands[who % 2].view(app, "get", {"key": key})["result"])
+
+    def _fill(self, rng, app, count):
+        """Writes `count` records, some of them again, removes some: `{key: value, or None}`."""
+        def value():
+            return rng.randbytes(rng.choice((0, 20, 300, 3000))).hex()
+
+        def put(record):
+            self.alice.call(app, "put", dict(zip(("key", "value"), record)))
+
+        prefixes = ("a", "a/b", "a0", "Z", "m-\u00e9", "p" * 200)
+        kept = {f"{rng.choice(prefixes)}/{n}": value() for n in range(count)}
+        list(self.pool.map(put, kept.items()))
+        again = {key: value() for key in rng.sample(sorted(kept), count // 4)}
+        list(self.pool.map(put, again.items()))
+        kept.update(again)
+        for _ in range(BIG_WRITES):
+            kept["big"] = rng.randbytes(BIG_VALUE // 2).hex()
+            put(("big", kept["big"]))
+        removed = rng.sample(sorted(kept.keys() - {"big"}), count // 5)
+        list(self.pool.map(lambda key: self.alice.call(app, "remove", {"key": key}), removed))
+        return kept | dict.fromkeys(removed)
+
+    def _get(self, node, app, keys, index):
+        def get(key):
+            return self.alice.view(app, "get", {"key": key}, node=node, stale=True, min_index=index)["result"]
+        return dict(zip(keys, self.pool.map(get, keys)))
+
+    def check(self, *nodes):
+        """Each of `nodes` answers every record, and a listing in key order, from its own replica."""
+        for app, kept in self.kept.items():
+            kept["mark"] = str(time.time())
+            index = self.alice.call(app, "put", {"key": "mark", "value": kept["mark"]})["index"]
+            want = dict(sorted((k, v) for k, v in kept.items() if v is not None)[:LISTED])
+            for node in nodes:
+                got = self._get(node, app, list(kept), index)
+                wrong = [k for k in kept if got[k] != kept[k]]
+                check(not wrong, f"node {node} answers {len(wrong)} records of {app} wrong: {wrong[:5]}")
+                listed = self.alice.view(app, "entries", node=node, stale=True, min_index=index)["result"]
+                wrong = sorted(k for k in listed.keys() | want.keys() if listed.get(k) != want.get(k))
+                check(not wrong, f"node {node} lists {len(wrong)} records of {app} wrong: {wrong[:5]}")
+
+    def check_settled(self, *nodes):
+        """`check`, and with nobody writing: every node holds the same of what people wrote, all of it."""
+        self.check(*nodes)
+        for app in self.apps:
+            keys = sorted(key for a, key in self.users.acked if a == app)
+            index = self.alice.call(app, "put", {"key": "mark", "value": self.kept[app]["mark"]})["index"]
+            held = {n: (self._get(n, app, keys, index),
+                        self.alice.view(app, "len", node=n, stale=True, min_index=index)["result"]) for n in nodes}
+            records = sum(v is not None for v in self.kept[app].values()) + len(keys)
+            for node in nodes:
+                check(held[node] == held[nodes[0]], f"nodes {nodes[0]} and {node} hold different records of {app}")
+                check(held[node][1] == records, f"node {node} counts {held[node][1]} records of {app}, not {records}")
+        for node in nodes:
+            lost = self.users.verify(lambda app, key: self.alice.view(app, "get", {"key": key}, node=node)["result"])
+            check(not lost, f"acknowledged writes lost: {lost[:5]}")
+
+
+def wait_in_groups(cl, node, apps):
+    rollout.wait(f"node {node} is back in every app's group",
+                 lambda: all(cl.app_status(node, app) for app in apps), 30, every=0.1)
+
+
+def restart_with_records(cl, records, node, on_disk):
+    """Restart `node` with its records on disk or in memory; its rows are brought to that shape."""
+    log = cl.workdir / f"node{node}.log"
+    before = log.stat().st_size
+    cl.node_args[node] = ["--records-on-disk"] if on_disk else []
+    cl.node_env.setdefault(node, {})["NO_COLOR"] = "1"  # plain `name=value` fields in its log
+    cl.restart(node)
+    wait_in_groups(cl, node, records.apps)
+    records.check(*cl.members)
+    with open(log, "rb") as f:
+        f.seek(before)
+        brought = re.findall(rf"\bgroup=(\d+) rows=(\d+) ordered={str(on_disk).lower()}\b",
+                             f.read().decode(errors="replace"))
+    rows = {int(group): int(n) for group, n in brought}
+    for app, kept in records.kept.items():
+        stored, n = sum(v is not None for v in kept.values()), rows.get(cl.app_status(node, app)["group"], 0)
+        check(n >= stored, f"node {node} brought {n} rows of {app} to the shape of on_disk={on_disk}, of {stored} records")
+
+
+def check_digests(cl, apps):
+    """Each app's leader compares every replica's state digest with its own from now on, and none ever differed."""
+    groups = {app: cl.app_status(cl.any_node(), app)["group"] for app in apps}
+
+    def compared():
+        nodes = [cl.metrics(i) for i in cl.members]
+        for m in nodes:
+            check(not m["calimero_group_divergences_total"], "a replica's state digest differed")
+        return {app: sum(m.get(f'calimero_group_digest_comparisons_total{{group="{g}"}}', 0) for m in nodes)
+                for app, g in groups.items()}
+
+    before = compared()
+    others = len(cl.members) - 1
+    rollout.wait("each app's leader compares its replicas",
+                 lambda: all(n >= before[app] + others for app, n in compared().items()), COMPARED_WITHIN_S)
+    for i in cl.members:
+        found = cl.ops_get("ops/differences", node=i)["items"]
+        check(not found, f"node {i} reports differences between replicas: {found}")
+
+
+@test("records-on-disk", 7645, "(core's own)", fleet=True)
+def records_on_disk(ctx, cl):
+    """Nodes with their records on disk and in memory in one cluster answer the same, through crashes and a new node."""
+    records = Records(ctx, ctx.accounts(cl, "alice")[0])
+    users, lost, new = records.users, 3, 4
+    with users:
+        users.progress(300)
+        for node in cl.ids:
+            restart_with_records(cl, records, node, True)
+            users.progress(300)
+        cl.kill(1)
+        users.progress(500)
+        cl.start_node(1)
+        wait_in_groups(cl, 1, records.apps)
+        records.check(1)
+        cl.kill(lost)
+        for app in records.apps:
+            find_leader(cl, app)  # a move sent before then is directed to the lost node
+        cl.node_args[new] = ["--records-on-disk"]
+        cl.join(new, rv2.MEROD, SUITE_RELEASE)
+        rollout.move_apps(cl, {lost}, [1, 2, new], ctx.note)
+        cl.removed.add(lost)
+        rollout._remove_draining(cl, lost)
+        users.progress(300)
+    records.check_settled(1, 2, new)
+    metrics = cl.metrics(new)
+    for app in records.apps:
+        group = cl.app_status(new, app)["group"]
+        check(metrics.get(f'calimero_group_snapshot_index{{group="{group}"}}'), f"node {new} took no snapshot of {app}")
+    with users:
+        restart_with_records(cl, records, 1, False)
+        users.progress(300)
+    records.check_settled(1, 2, new)
+    refused = [f for f in users.failures if f[2].startswith("HttpError") and not f[2].startswith("HttpError: 503")]
+    ctx.note(f"{users.answered} answers, {len(users.failures)} failures, the slowest {users.slowest:.1f} s")
+    check(not refused, f"requests refused: {refused[:5]}")
+    check_digests(cl, records.apps)
 
 
 @test("filling-cluster", 7608, "(core's own)", pr=False)

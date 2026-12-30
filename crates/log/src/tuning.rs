@@ -3,7 +3,7 @@
 //! deletion-heavy files.
 
 use eyre::Result as EyreResult;
-use rocksdb::{BlockBasedOptions, Cache, DBCompressionType, Options};
+use rocksdb::{BlockBasedIndexType, BlockBasedOptions, Cache, DBCompressionType, Options};
 
 use crate::steady_file::SYNC_EVERY_BYTES;
 
@@ -49,6 +49,13 @@ const BOTTOMMOST_ZSTD_TRAIN_BYTES: i32 = BOTTOMMOST_ZSTD_DICT_BYTES * 100;
 /// saving at all (1023) measured the same as this; this bar only spares
 /// blocks that would be decompressed to save almost nothing.
 const MAX_COMPRESSED_BYTES_PER_KB: u32 = 1016;
+
+/// The data block of rows read in key order: against 4 KiB, a page of 50 records of 4 KiB
+/// takes about half the time from the disk.
+const ORDERED_BLOCK_BYTES: usize = 16 * 1024;
+
+/// A partition of an ordered table's index or filter.
+const ORDERED_METADATA_BLOCK_BYTES: usize = 4 * 1024;
 
 /// Sliding window, in entries, that the deletion-triggered compaction collector
 /// inspects.
@@ -130,6 +137,22 @@ pub fn table_options(cache: &Cache) -> BlockBasedOptions {
     table.set_bloom_filter(BLOOM_FILTER_BITS_PER_KEY, false);
     table.set_cache_index_and_filter_blocks(true);
     table.set_pin_l0_filter_and_index_blocks_in_cache(true);
+
+    table
+}
+
+/// [`table_options`] for rows read in the order of their keys, with more of them than the
+/// block cache holds: the index and filter are split, so a read loads a few KiB of them and
+/// not a whole file's, and larger blocks hold more of a page of records.
+#[must_use]
+pub fn ordered_table_options(cache: &Cache) -> BlockBasedOptions {
+    let mut table = table_options(cache);
+
+    table.set_index_type(BlockBasedIndexType::TwoLevelIndexSearch);
+    table.set_partition_filters(true);
+    table.set_metadata_block_size(ORDERED_METADATA_BLOCK_BYTES);
+    table.set_pin_top_level_index_and_filter(true);
+    table.set_block_size(ORDERED_BLOCK_BYTES);
 
     table
 }

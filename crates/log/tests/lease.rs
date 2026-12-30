@@ -140,6 +140,7 @@ async fn cluster_with(
         snapshot_scale_bytes: None,
         log_budget: Default::default(),
         memory: Default::default(),
+        ordered_tags: &[],
     };
     let (mut dirs, mut engines, mut groups) = (Vec::new(), HashMap::new(), HashMap::new());
     for id in 1..=3 {

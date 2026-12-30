@@ -60,6 +60,7 @@ crates/node/src/node/cluster_version.rs | "could not log the cluster version a p
 crates/node/src/node/cluster_version.rs | "could not raise the cluster version yet" | a system proposal's error: versions and the node's own refusals
 
 # --- calimero-node: compute runs and job nodes ---------------------------------
+crates/node/src/component/records.rs | "a run could not read its app's records" | RocksDB errors and this node's own texts: paths, errno, the group's id
 crates/node/src/node/component/compute.rs | "assignment not built" | build_assignment: hex decoding, the node's key unwrap and signing; inputs are named by their file ids
 crates/node/src/job_node/exec.rs | "cannot start a compute run's thread" | std::thread spawn error (io)
 crates/node/src/job_node/exec.rs | "a compute run could not be served" | TODO(F6): the engine's error (compile, instantiate, inputs); a guest's trap goes to the outcome, not here, but a host error may quote an import name

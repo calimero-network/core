@@ -5,7 +5,10 @@
 //! | --- | --- | --- |
 //! | 1 | every release since 1.0.0 | every row CBOR (`calimero-cbor`), on the TD's encrypted data disk; node rows and snapshot rows sealed; the system group sharded (root, a tenant group per organization, the session groups), its state and an app group's own records as `calimero-collections` tables |
 //!
-//! 1.0.0 started the numbering again: the releases before it (1.0.0-rc.N) kept their
+//! | 2 | a node that keeps records in the order of their keys ([`crate::Config::ordered_tags`]), from its first start so | as 1, and rows of the `state` column under `1 ‖ tag ‖ key` ([`crate::records`]) |
+//!
+//! A node that keeps none writes format 1, which the release before reads too; a store once
+//! marked 2 stays 2. 1.0.0 started the numbering again: the releases before it (1.0.0-rc.N) kept their
 //! format, 0 to 8, in the node row `format`, and none of them is read. An empty store
 //! (new, or created and never written) takes [`STORE_FORMAT`] at once; any other store is
 //! refused ([`OtherStore`]) and the node does not start: one that carries the old `format`
@@ -22,8 +25,12 @@
 
 use crate::store::Db;
 
-/// The store format this release writes, and the only one it reads.
-pub const STORE_FORMAT: u32 = 1;
+/// The latest store format this release writes; it reads format 1 too.
+/// Spec: [Changing a stored format](https://calimero-network.github.io/core/operate/compatibility/#changing-a-stored-format)
+pub const STORE_FORMAT: u32 = 2;
+
+/// The format of a store that holds no ordered row, which a node that keeps none writes.
+pub(crate) const HIDDEN_FORMAT: u32 = 1;
 
 /// The node row the format is kept in.
 pub(crate) const ROW: &str = "store-format";
@@ -35,10 +42,13 @@ pub(crate) const PRE_1_0_ROW: &str = "format";
 /// What opening found, for the log line [`crate::Engine::open`] writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settled {
-    /// The store was empty and is now marked [`STORE_FORMAT`].
+    /// The store was empty and is now marked.
     Created,
-    /// The store was already at [`STORE_FORMAT`].
+    /// The store was already in a format this node writes.
     Current,
+    /// The store was in format 1 and is now marked [`STORE_FORMAT`]: each group's rows
+    /// follow as it opens.
+    Raised,
 }
 
 /// The store is in another format than this release reads: `found` is its marker (`None`:
@@ -57,14 +67,14 @@ pub enum Settled {
     } else if found.is_some_and(|f| f > STORE_FORMAT) {
         format!(
             "the store is in format {}, which a later release wrote, and this release reads \
-             format {STORE_FORMAT} only: a node rolls forward only, so run that release or a \
+             format {STORE_FORMAT} at most: a node rolls forward only, so run that release or a \
              later one",
             found.unwrap_or_default()
         )
     } else {
         format!(
             "the store holds rows but no format marker, and this release reads format \
-             {STORE_FORMAT} only: start the node on a new data directory (the cluster's data \
+             {HIDDEN_FORMAT} and {STORE_FORMAT} only: start the node on a new data directory (the cluster's data \
              comes back from a peer)"
         )
     }
@@ -84,12 +94,22 @@ pub(crate) fn marked(db: &Db) -> eyre::Result<Option<u32>> {
     })
 }
 
-/// Read the store's format: mark an empty store [`STORE_FORMAT`], refuse any other.
+/// Read the store's format: mark an empty store, or one that is to hold its first ordered row,
+/// and refuse one in a format this release does not read.
 pub(crate) fn settle(db: &Db) -> eyre::Result<Settled> {
+    let writes = if db.ordered_tags.is_empty() {
+        HIDDEN_FORMAT
+    } else {
+        STORE_FORMAT
+    };
     match marked(db)? {
-        Some(STORE_FORMAT) => Ok(Settled::Current),
+        Some(HIDDEN_FORMAT) if writes > HIDDEN_FORMAT => {
+            db.put_sealed_meta(ROW, &writes)?;
+            Ok(Settled::Raised)
+        }
+        Some(HIDDEN_FORMAT | STORE_FORMAT) => Ok(Settled::Current),
         None if db.is_empty()? => {
-            db.put_sealed_meta(ROW, &STORE_FORMAT)?;
+            db.put_sealed_meta(ROW, &writes)?;
             Ok(Settled::Created)
         }
         found => {
@@ -113,7 +133,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path(), &KEY).unwrap();
         assert_eq!(settle(&db).unwrap(), Settled::Created);
-        assert_eq!(marked(&db).unwrap(), Some(STORE_FORMAT));
+        assert_eq!(marked(&db).unwrap(), Some(HIDDEN_FORMAT));
         assert_eq!(settle(&db).unwrap(), Settled::Current, "marked once");
     }
 

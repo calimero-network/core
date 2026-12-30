@@ -38,11 +38,12 @@ latest release image's `merod`) and in `release.yml`'s `E2E on the merod image`
 | `all-killed` | pr | (core's own) | twelve people write; every node gets SIGKILL at once, three times over; every acknowledged write is read back after each |
 | `power-cut` | nightly | (core's own) `power.py` | the same, but every node's volume also loses what was not synced |
 | `lost-server` | nightly | (core's own) | node 3 is killed for good under load, node 4 takes its place: every app is back on three voters, node 3 is out of the cluster, no acknowledged write is lost, and nobody has more than one failed request |
+| `records-on-disk` | pr | (core's own) | three nodes restarted one at a time with `--records-on-disk` while six people write: each brings its rows to the new shape, and every node answers the same records and lists from its own replica; then node 1 gets SIGKILL under load, node 4 takes node 3's place and is filled by snapshots, and node 1 goes back to records in memory; the nodes hold the same, no acknowledged write is lost, and each app's leader finds no replica's state digest different |
 | `filling-cluster` | nightly | (core's own) | 288 organizations with an app each, made by 16 people at once, none refused; organization changes a second are then at least 40 % of what they were before |
 
 `--nightly` runs every test three times, a 900 s soak and 50 rooms-fault
 iterations. `--smoke` is the release-image set: no `rolling-upgrade` (one image,
-one build), no `all-killed` and no nightly test.
+one build), no `all-killed`, no `records-on-disk` and no nightly test.
 
 ## Running
 
@@ -79,7 +80,7 @@ with `nodeN.log`).
 Ports: test `T` uses its base (`suite.py --list` order: all-killed 7600,
 power-cut 7604, filling-cluster 7608, lost-server 7655, rooms-fault 7610,
 kv-failover 7620, frozen-leader 7625, orgs-and-keys 7630, packages 7635,
-rolling-upgrade 7640, kv-soak 7650; `compute_e2e.py` 7660; `upgrade_path.py` 7670, nodes 1-6 and job nodes 9 and 10) + node, plus `WORKFLOW_PORT_OFFSET`, so two
+rolling-upgrade 7640, records-on-disk 7645, kv-soak 7650; `compute_e2e.py` 7660; `upgrade_path.py` 7670, nodes 1-6 and job nodes 9 and 10) + node, plus `WORKFLOW_PORT_OFFSET`, so two
 checkouts can run at once. `scripts/soak-flamegraph.sh` finds kv-soak's node by
 that port.
 

@@ -948,19 +948,22 @@ fn log_key(prefix: &[u8], seq: u64) -> Vec<u8> {
     key
 }
 
-/// The reference counts `diff` moves on `kv`, a key written twice counted from its last value.
+/// The reference counts `diff` moves on the values `held`, a key written twice counted from its
+/// last value.
 #[must_use]
-pub fn diff_deltas(kv: &super::Kv, diff: &[crate::app::Write]) -> BTreeMap<[u8; 32], i64> {
+pub fn diff_deltas(
+    held: impl Fn(&[u8]) -> Option<Vec<u8>>,
+    diff: &[crate::app::Write],
+) -> BTreeMap<[u8; 32], i64> {
     let mut deltas = BTreeMap::new();
     let mut latest: BTreeMap<&[u8], Option<&[u8]>> = BTreeMap::new();
     for w in diff {
         let key = w.key.0.as_slice();
-        let prev = latest
-            .get(key)
-            .copied()
-            .unwrap_or_else(|| kv.get(key).map(Vec::as_slice));
         let new = w.value.as_ref().map(|v| v.0.as_slice());
-        ref_deltas(&mut deltas, prev, new);
+        match latest.get(key) {
+            Some(prev) => ref_deltas(&mut deltas, *prev, new),
+            None => ref_deltas(&mut deltas, held(key).as_deref(), new),
+        }
         let _old = latest.insert(key, new);
     }
     deltas

@@ -30,12 +30,14 @@ use tokio::sync::watch;
 
 use crate::digest::{DigestAt, Installed, Recorded, StateDigest, DIGEST_EVERY, INSTALLED_META};
 use crate::leases::{SnapshotLease, SEAL_RESERVE_BYTES};
+use crate::records::{Count, CountAt, COUNT_META};
 use crate::sizes::{
     row_bytes, settle_state, stage_state_bytes, StateBytesAt, Tally, STATE_BYTES_META,
 };
 use crate::steady_file::SteadyFile;
 use crate::store::{
     load_generation, off_workers, wait_off_workers, Column, Db, GroupState, StateTx, Transaction,
+    GENERATION_META,
 };
 use crate::types::{
     Bytes, Entry, GroupId, LogId, SnapshotMeta, StorageError, StoredMembership, TypeConfig,
@@ -312,11 +314,26 @@ fn load_installed(
 fn totals_of_rows(db: &Db, group: GroupId, generation: u32) -> eyre::Result<(StateDigest, u64)> {
     let (mut d, mut bytes) = (StateDigest::default(), 0);
     db.scan_state(group, generation, &[], |k, v| {
-        d = d.plus(StateDigest::of_row(k, v));
-        bytes += row_bytes(k, v);
+        let (k, v) = db.portable(group, k, v);
+        d = d.plus(StateDigest::of_row(&k, &v));
+        bytes += row_bytes(&k, &v);
         Ok(true)
     })?;
     Ok((d, bytes))
+}
+
+/// Stage how many ordered rows a state holds at `index`; a node that orders none keeps no count.
+fn stage_count(
+    db: &Db,
+    tx: &mut Transaction,
+    group: GroupId,
+    index: u64,
+    count: Count,
+) -> eyre::Result<()> {
+    if db.ordered_tags.is_empty() {
+        return Ok(());
+    }
+    db.stage_meta(tx, group, COUNT_META, &CountAt { index, count })
 }
 
 /// The state row an in-memory machine's checkpoint lives in (and so where a
@@ -622,6 +639,14 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
     st.recorded.clear();
     let (group, index) = (state.group(), st.applied_index());
     let generation = state.generation.load(Ordering::Acquire);
+    if !db.ordered_tags.is_empty() {
+        let kept = db.get_meta::<CountAt>(group, COUNT_META)?;
+        let count = match kept.filter(|k| k.index == index) {
+            Some(k) => k.count,
+            None => db.count_records(group, generation)?,
+        };
+        state.flags.set_records(count);
+    }
     let kept = db.size_row::<StateBytesAt>(group, STATE_BYTES_META)?;
     let mut bytes = kept.filter(|k| k.index == index).map(|k| k.bytes);
     if M::IN_MEMORY {
@@ -733,6 +758,7 @@ impl<M: Machine> StateMachine<M> {
         let generation = load_generation(&db, group)?;
         // A crash mid-install leaves rows of a generation never switched to.
         db.drop_other_generations(group, generation)?;
+        db.settle_records(group, generation)?;
         let state = GroupState::new(Arc::clone(&db), group, generation);
         machine.attach(state.clone());
         let mut applied = Applied {
@@ -832,6 +858,7 @@ impl<M: Machine> StateMachine<M> {
         }
         let digest = st.digest.plus(tx.digest_delta());
         let size = st.size.plus(tx.size_change()).checked("state", &self.state);
+        let records = tx.records();
         // The batch's writes and the index they bring the state to land
         // together; readers, held off by the lock, see neither until then.
         let mut batch = Transaction::default();
@@ -839,6 +866,7 @@ impl<M: Machine> StateMachine<M> {
         (tx.into_batch(&mut batch)).map_err(|e| not_applied(unreadable, e.to_string()))?;
         if !M::IN_MEMORY && last > 0 {
             stage_state_bytes(&self.db, &mut batch, self.group, last, size).map_err(io)?;
+            stage_count(&self.db, &mut batch, self.group, last, records).map_err(io)?;
             self.db
                 .stage_meta(
                     &mut batch,
@@ -871,6 +899,7 @@ impl<M: Machine> StateMachine<M> {
         if !self.db.losing_unsynced(self.group) {
             self.db.commit(&batch, false).map_err(io)?;
         }
+        self.state.flags.set_records(records);
         st.machine.committed();
         if !M::IN_MEMORY {
             st.digest = digest;
@@ -987,16 +1016,17 @@ impl<M: Machine> StateMachine<M> {
         let prefix = crate::store::state_prefix(self.group, generation);
         let (then, mut bytes) = (st.size, 0);
         let mut guard = Some(st);
-        self.db.scan_pinned(Column::State, &prefix, |k, v| {
+        self.db.scan_uncached(Column::State, &prefix, |k, v| {
             // The view is open: let applies continue.
             drop(guard.take());
             let Some(key) = k.strip_prefix(prefix.as_slice()) else {
                 return Ok(false);
             };
-            // Stored as it is; sealed in the file, which may leave this disk.
-            let sealed = self.db.seal_state(self.group, key, v)?;
-            w.row(key, &sealed)?;
-            bytes += row_bytes(key, v);
+            // In the shape every node reads; sealed in the file, which may leave this disk.
+            let (key, v) = self.db.portable(self.group, key, v);
+            let sealed = self.db.seal_state(self.group, &key, &v)?;
+            w.row(&key, &sealed)?;
+            bytes += row_bytes(&key, &v);
             Ok(true)
         })?;
         drop(guard);
@@ -1213,11 +1243,11 @@ impl<M: Machine> StateMachine<M> {
         st: &mut Applied<M>,
         next: u32,
         meta: &SnapshotMeta,
-        (digest, bytes): (StateDigest, u64),
+        (digest, bytes, count): (StateDigest, u64, Count),
     ) -> eyre::Result<()> {
         let (db, group) = (&self.db, self.group);
         let mut switch = Transaction::default();
-        db.stage_meta(&mut switch, group, "generation", &next)?;
+        db.stage_meta(&mut switch, group, GENERATION_META, &next)?;
         db.stage_meta(
             &mut switch,
             group,
@@ -1239,8 +1269,10 @@ impl<M: Machine> StateMachine<M> {
         }
         let size = st.size.reset(bytes);
         stage_state_bytes(db, &mut switch, group, at.index, size)?;
+        stage_count(db, &mut switch, group, at.index, count)?;
         db.commit(&switch, true)?;
         self.state.generation.store(next, Ordering::Release);
+        self.state.flags.set_records(count);
         st.size = size;
         // A state that came by snapshot, not by the entries recorded before.
         st.recorded.clear();
@@ -1278,11 +1310,12 @@ impl<M: Machine> StateMachine<M> {
         let db = Arc::clone(&self.db);
         let file = std::fs::File::open(&path)?;
         let (mut digest, mut bytes) = (StateDigest::default(), 0);
+        let mut count = Count::default();
         let read = read_frames(&db.snapshot_sealer, group, &id, file, |key, sealed| {
             let plain = db.open_state(group, key, sealed)?;
             digest = digest.plus(StateDigest::of_row(key, &plain));
             bytes += row_bytes(key, &plain);
-            db.stage_state(&mut batch, group, next, key, Some(&plain))?;
+            db.stage_portable(&mut batch, (group, next), key, &plain, &mut count)?;
             pending += key.len() + plain.len();
             if pending >= INSTALL_BATCH_BYTES {
                 db.commit(&batch, false)?;
@@ -1305,7 +1338,7 @@ impl<M: Machine> StateMachine<M> {
             self.state.begin_install();
             let mut st = self.shared.write().map_err(|e| eyre::eyre!("{e}"))?;
             // A core started again since then has read the state already, and reads it no more.
-            self.switch_to(&mut st, next, meta, (digest, bytes))
+            self.switch_to(&mut st, next, meta, (digest, bytes, count))
                 .inspect_err(|_| self.read_back(&mut st))?;
             self.state.end_install();
         }
@@ -1615,6 +1648,7 @@ fn replace_state_with<M: Machine>(
     let mut pending = 0_usize;
     let mut rows = 0_u64;
     let (mut digest, mut bytes) = (StateDigest::default(), 0);
+    let mut count = Count::default();
     let read = read(&mut |key, plain| {
         #[cfg(feature = "testing")]
         if db.replace_fails(group) {
@@ -1622,7 +1656,7 @@ fn replace_state_with<M: Machine>(
         }
         digest = digest.plus(StateDigest::of_row(key, &plain));
         bytes += row_bytes(key, &plain);
-        db.stage_state(&mut batch, group, next, key, Some(&plain))?;
+        db.stage_portable(&mut batch, (group, next), key, &plain, &mut count)?;
         pending += key.len() + plain.len();
         rows += 1;
         if pending >= INSTALL_BATCH_BYTES {
@@ -1644,7 +1678,7 @@ fn replace_state_with<M: Machine>(
     {
         let mut st = shared.write().map_err(|e| eyre::eyre!("{e}"))?;
         let mut switch = Transaction::default();
-        db.stage_meta(&mut switch, group, "generation", &next)?;
+        db.stage_meta(&mut switch, group, GENERATION_META, &next)?;
         db.stage_meta(&mut switch, group, REPLACED_META, &true)?;
         // So a snapshot served from here on holds the replaced state.
         db.stage_drop_meta(&mut switch, group, "snapshot");
@@ -1658,8 +1692,10 @@ fn replace_state_with<M: Machine>(
         db.stage_meta(&mut switch, group, INSTALLED_META, &from)?;
         let size = st.size.reset(bytes);
         stage_state_bytes(db, &mut switch, group, at.index, size)?;
+        stage_count(db, &mut switch, group, at.index, count)?;
         db.commit(&switch, true)?;
         state.generation.store(next, Ordering::Release);
+        state.flags.set_records(count);
         st.size = size;
         (st.machine.restore(&[])).map_err(|e| e.wrap_err(NotRestored))?;
         // Another state at the same index: what was recorded before no longer holds.

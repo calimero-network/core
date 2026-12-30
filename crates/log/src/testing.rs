@@ -394,6 +394,22 @@ pub async fn all_committed<M: crate::Machine>(group: &crate::Group<M>) -> crate:
     })
 }
 
+/// The rows of the group `state` is of as digests, snapshots and backups carry them, however this
+/// node lays them out, by key.
+///
+/// # Errors
+/// The rows do not read.
+pub fn portable_rows(state: &crate::store::GroupState) -> eyre::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    let mut out = Vec::new();
+    state.scan(&[], |k, v| {
+        let (k, v) = state.db.portable(state.group(), k, v);
+        out.push((k.into_owned(), v.into_owned()));
+        Ok(true)
+    })?;
+    out.sort();
+    Ok(out)
+}
+
 /// Every entry the log of the group `state` is of holds on this node.
 ///
 /// # Errors

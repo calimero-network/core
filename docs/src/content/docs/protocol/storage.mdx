@@ -65,6 +65,18 @@ A machine can hide a key (`StateTx::put_hidden`). The row is then stored at
 `u32 BE key length ‖ key ‖ value`. The disk then shows neither which keys an app
 uses nor how they sort; reading a hidden key needs K_c.
 
+### Records on disk
+
+Hidden rows have no order on disk, so a range of keys cannot be read from them.
+A node can be told to keep the rows of a tag in the order of their keys instead (`calimero_log::Config::ordered_tags`, empty unless set): `merod run --records-on-disk` does so for apps' records (`c`).
+Such a row lies at `0x01 ‖ tag ‖ key` in the `state` column, with the value alone as its value, and a run reads it from the disk through a view of one moment (`calimero_log::records`).
+The key is then in the clear within the disk the TD encrypts, as every value already is.
+
+Only that column on that node changes.
+A state digest, a state's size, a snapshot file and a backup carry each row as the hidden row it stands for, so nodes that differ in this setting agree, and each installs the other's snapshots.
+When the setting changes, a group's rows are brought to the other shape as the group opens, in batches that each move their rows whole, so a start cut short is taken up by the next.
+The group's meta row `records` keeps how many ordered rows it holds and their bytes.
+
 ### A row an apply cannot read
 
 An entry's apply reads rows through its batch (`StateTx`). A read that fails (a
@@ -94,7 +106,7 @@ something about the app:
 An SDK 0.12 app's rows (`k`, `i`, `r`) are kept as they were and read by no
 run: that runtime is gone.
 
-Each replica also holds the app's storage (the `c` rows) whole in memory, every key and value,
+Unless it keeps [records on disk](#records-on-disk), each replica also holds the app's storage (the `c` rows) whole in memory, every key and value,
 in key order: hidden rows have no order on disk, and a run reads ranges.
 It is read from the rows when the group opens and after a snapshot is installed, and each applied entry changes both.
 A run reads one fixed version of it, which entries applied meanwhile do not change.
@@ -289,17 +301,19 @@ refuses what a later release wrote instead of misreading it:
 
 | Container | Where the version is | This release | Unmarked (written before markers) |
 | --- | --- | --- | --- |
-| The store (every row of every column) | node row `store-format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 1 (CBOR rows, the system group sharded, openraft 0.10's vote and snapshot rows, the system state and an app group's own records as `calimero-collections`' tables; only format 1 is read) | refused; a store with the release candidates' row `format` is refused as from a release before 1.0.0 |
+| The store (every row of every column) | node row `store-format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 1 (CBOR rows, the system group sharded, openraft 0.10's vote and snapshot rows, the system state and an app group's own records as `calimero-collections`' tables), or 2 on a node that keeps [records in order](#records-on-disk) (format 1, and rows under `0x01 ‖ tag ‖ key`); both are read | refused; a store with the release candidates' row `format` is refused as from a release before 1.0.0 |
 | Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-V1-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 1 (sealed frames of store format 1's rows; only format 1 is read) | none: every file says its format; a release candidate's file (`CALIMERO-SNAPSHOT-<n>`) is refused as from a release before 1.0.0 |
 | A component app's log entries (with the outcomes and file marks they carry) | the first byte, a CBOR integer below 24 (`component::ENTRY_FORMAT`) | 2 (CBOR, each command `{ "op", "args" }`, its name first; only format 2 is read) | an earlier entry (a release candidate's JSON, `{` first, marker 3, or format 1, which carried the pipeline engine's commands) stops the group, as any other format does |
 | Sealed files and their segments | the domain strings the chunk AAD and the file id are bound to (`calimero.file.v1`, `calimero.file.segments.v1`) | v1 | none |
 | Recovery files (`.rbak`) | the first line, `calimero.recovery-backup.v1`, and the header's `format` (`calimero_client::recovery::FORMAT`) | 1 | none |
 
 The store's format is settled when the engine opens it, before any group
-starts: an empty store takes the current format, and any other store is
+starts: an empty store takes the format the node writes, and a store in format 1
+is marked 2 before a node writes its first ordered row. It stays 2 from then on, so a
+release that reads format 1 alone refuses it. Any other store is
 refused and the node does not start: one with the release candidates' `format`
 row as from a release before 1.0.0, one a later release marked (`this release
-reads format 1 only`) because a node rolls forward only, and one with rows and
+reads format 2 at most`) because a node rolls forward only, and one with rows and
 no marker. No earlier store is read; a rollout
 never needs one, since a new release's nodes start on empty data directories
 and receive their data by snapshot. A snapshot or backup of a later format is refused
@@ -346,6 +360,7 @@ Code: `app.rs`, `component.rs`.
 `AppMachine` holds in memory its small `Head` (bundle, executor, the component's host records), the
 app's whole storage (`component::Kv`, a persistent map in key order, filled by
 `ComponentState::load`), the blob records and the tables' keys.
+With [records on disk](#records-on-disk) that map stays empty: `AppMachine::view` hands a run a view of the rows (`component/records.rs`), and an apply reads the value it replaces from them.
 On disk the app's keys are hidden rows of its group (`rows::CKV`), idempotency records too
 (`rows::CIDEM`), events a ring of `EVENT_RING` and `EVENT_RING_BYTES` (`rows::EVENT`, `RingBytes`).
 The system groups keep their state as tables too (`system/rows.rs`, [The system group's tables](#the-system-groups-tables)).

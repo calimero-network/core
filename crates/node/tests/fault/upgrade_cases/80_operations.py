@@ -1393,3 +1393,9 @@ not_covered("Operations", "From which entry on a replica's state came from its l
 not_covered("Ops", "The state of a minute, built and restored (`POST /ops/apps/{app}/build`, `ops restore --built`)",
             "it needs full copies and packs, which no node writes yet. `tests/it/builds.rs` writes them from a running "
             "cluster's log, and covers the build, its restore and a node that restarts on one build")
+
+not_covered("Operations", "Apps' records read from disk (`merod run --records-on-disk`, `calimero_log::records`)",
+            "the setting is off unless an operator gives it, and the old release does not know the flag, so a roll "
+            "carries no store of its shape; the first release that has it can be rolled from with it on. The suite's "
+            "`records-on-disk` restarts nodes with it on and off in one cluster, and `any_other_store_is_refused_and_left_as_it_was` "
+            "(`crates/log/src/format.rs`) covers the store's format")

@@ -104,7 +104,7 @@ A run ends with one status, the same whichever engine ran it:
 | `Ok` | the result, and the events the caller is in the audience of | the diff, events, xcalls, started actions and compute starts |
 | `AppError { code, message }` (the method returned an error) | `422 APP_ERROR`, `details.{code, fields}` | logged, nothing else kept |
 | Trap `OutOfFuel`, `OutOfMemory`, `StackOverflow`, `Fault` (a guest panic, an out-of-bounds access, `unreachable`, a host panic), `HostDenied` (a call the run's kind may not make) | `422 TRAP`, `details.{kind, detail}` | logged, nothing else kept |
-| Trap `Timeout` (the wall clock ran out) or `Unavailable` (the node had no instance slot, memory or file bytes for it) | `503 TIMEOUT`, `details.retryAfter` | not logged |
+| Trap `Timeout` (the wall clock ran out) or `Unavailable` (the node had no instance slot, memory or file bytes for it, or could not read the app's state) | `503 TIMEOUT`, `details.retryAfter` | not logged |
 
 A logged failure spends the call's idempotency key, so a retry with the key
 answers the same failure. A timeout depends on the node's load, not on the call,
