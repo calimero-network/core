@@ -2,6 +2,7 @@ import React, {
   forwardRef,
   useRef,
   useEffect,
+  useLayoutEffect,
   useState,
   useCallback,
 } from "react";
@@ -140,6 +141,9 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
     const [currentValue, setCurrentValue] = useState(
       value || defaultValue || "",
     );
+    // The last HTML handed to `onChange`. A ref, because a second edit can come
+    // before React renders the first, when `currentValue` is still the old one.
+    const reportedRef = useRef(currentValue);
     const lastSelectionRef = useRef<{ from: number; to: number } | null>(null);
     // Read by the Placeholder extension through a callback so a changed
     // `placeholder` prop takes effect without tearing down the editor (which
@@ -199,16 +203,18 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
         const cleanedHtml = cleanEmptyContent(html);
         
         // Only update state if content actually changed
-        if (cleanedHtml !== currentValue) {
+        if (cleanedHtml !== reportedRef.current) {
+          reportedRef.current = cleanedHtml;
           setCurrentValue(cleanedHtml);
           onChange?.(cleanedHtml);
         }
         
         // Only clean editor if it's truly empty (no content at all)
         if (cleanedHtml === '' && html !== '') {
-          // Use setTimeout to avoid interfering with current operation
+          // Use setTimeout to avoid interfering with current operation. The
+          // person may have typed by the time it runs: then nothing is cleared.
           setTimeout(() => {
-            if (editor && editor.getHTML() !== '') {
+            if (!editor.isDestroyed && cleanEmptyContent(editor.getHTML()) === '') {
               editor.commands.setContent('');
             }
           }, 0);
@@ -301,8 +307,10 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
       },
     });
 
-    // Update editor content when external value changes
-    useEffect(() => {
+    // Update editor content when external value changes. A layout effect, so it
+    // runs in the commit that brings `value`: after a plain effect's delay the
+    // person may have typed on, and the older `value` would replace their text.
+    useLayoutEffect(() => {
       if (value !== undefined && editor) {
         const currentHtml = cleanEmptyContent(editor.getHTML());
         const cleanedValue = cleanEmptyContent(value);
@@ -311,13 +319,6 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
         }
       }
     }, [value, editor]);
-
-    // Update internal value when external value changes
-    useEffect(() => {
-      if (value !== undefined) {
-        setCurrentValue(cleanEmptyContent(value));
-      }
-    }, [value]);
 
     // Placeholder decorations are recomputed on transactions, not on React
     // renders. Changing the prop alone would leave the previous text on screen
