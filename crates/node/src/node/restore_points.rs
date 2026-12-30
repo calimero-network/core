@@ -273,10 +273,19 @@ impl Node {
                 "this replica is behind the app's group",
             ));
         }
-        let snap = match tokio::time::timeout_at(by, self.fresh_snapshot(&g)).await {
-            Ok(snap) => snap.map(Some),
+        let ended = tokio::time::sleep_until(by);
+        #[cfg(feature = "testing")]
+        let ended = async {
+            tokio::select! {
+                () = ended => {}
+                () = crate::testing::restore_point_given_up(&self.config.data_dir) => {}
+            }
+        };
+        let snap = tokio::select! {
+            biased;
+            snap = self.fresh_snapshot(&g) => snap.map(Some),
             // The one there now may still hold all that is needed.
-            Err(_) => self.engine.snapshot_file(g.id()),
+            () = ended => self.engine.snapshot_file(g.id()),
         };
         let (mut index, snapshot_id, file) = snap
             .map_err(|e| internal(&e))?
