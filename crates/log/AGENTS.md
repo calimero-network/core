@@ -134,6 +134,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
 - A file that may grow large is written through `SteadyFile`, which syncs it every 8 MiB, and RocksDB's
   table and blob files are opened to do the same (`tuning.rs`): one that reaches the disk only with a sync
   at its end holds the log's own syncs up for seconds, and a leader that waits so long loses its groups.
+  Regression, nightly: `tests/flooded_disk.rs`. Clippy refuses `File::create`, `OpenOptions::open`, `fs::copy`
+  and `fs::write` here and in `calimero-node`: a file that stays small says so in an `#[expect]`.
 - Disk work never runs on an async worker: every group of a node shares them, so
   a slow fsync or a long apply there would hold up the other groups' heartbeats
   and start elections across the cluster. `RaftLogStorage`'s append, `save_vote`,

@@ -38,6 +38,7 @@ fn deprecated_routes() {
     }
     out.push_str("]\n");
     let target = PathBuf::from(std::env::var("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    #[expect(clippy::disallowed_methods, reason = "a build's file, not a node's")]
     std::fs::write(target.join("deprecated_routes.rs"), out).expect("write deprecated_routes.rs");
 }
 

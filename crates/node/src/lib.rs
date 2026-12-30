@@ -11,6 +11,8 @@
 // openraft 0.10's futures nest deeper than the default limit lets rustc lay out the
 // handlers that await a group's Raft core (`api::account_proof::prove`).
 #![recursion_limit = "256"]
+// Tests write their files however is shortest; clippy lints the crate without them too.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 use std::sync::Arc;
 use std::time::Duration;

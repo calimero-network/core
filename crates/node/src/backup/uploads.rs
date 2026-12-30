@@ -181,6 +181,7 @@ impl Uploads {
         };
         let m = std::fs::metadata(path)?;
         if u64::try_from(m.mtime()).is_ok_and(|written| written > self.now) {
+            #[expect(clippy::disallowed_methods, reason = "only its time is set")]
             let file = std::fs::File::options().write(true).open(path)?;
             file.set_modified(UNIX_EPOCH + Duration::from_secs(self.now))?;
             return Ok(false);

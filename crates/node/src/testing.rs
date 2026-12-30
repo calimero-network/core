@@ -1392,6 +1392,7 @@ pub fn damage_packs(dir: &std::path::Path, on: bool) {
     toggle(&DAMAGED_PACKS, dir, on);
 }
 
+#[expect(clippy::disallowed_methods, reason = "a test's pack")]
 pub(crate) fn damage_pack(dir: &std::path::Path, name: &str) -> std::io::Result<()> {
     if !is_on(&DAMAGED_PACKS, dir) {
         return Ok(());

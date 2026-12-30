@@ -289,6 +289,7 @@ pub fn keep_cluster_key(
 }
 
 /// Opens the plain file at `path`: a pipe there would keep whoever reads it waiting.
+#[expect(clippy::disallowed_methods, reason = "opened to read")]
 pub(crate) fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
@@ -408,6 +409,10 @@ fn aside(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Writes `bytes`, durable, to where `name` waits for its name.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "its callers hold these bytes in memory: a manifest, a key, one segment"
+)]
 fn put_aside(dir: &Path, name: &str, bytes: &[u8], at: Option<SystemTime>) -> eyre::Result<()> {
     let tmp = aside(dir, name);
     std::fs::write(&tmp, bytes)?;

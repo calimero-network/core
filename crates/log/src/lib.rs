@@ -16,6 +16,8 @@
     clippy::result_large_err,
     reason = "openraft's trait signatures fix these error types"
 )]
+// Tests write their files however is shortest; clippy lints the crate without them too.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -3174,6 +3176,10 @@ async fn receive_snapshot<M: Machine>(
         use std::io::Write;
         #[cfg(feature = "testing")]
         db.pause_build(group, testing::BuildPoint::Receive);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "written through SteadyFile below"
+        )]
         let file = std::fs::OpenOptions::new()
             .create(first)
             .truncate(first)
