@@ -2,7 +2,9 @@
 //! by a clock the test sets
 //! ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#pieces)).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -2353,20 +2355,24 @@ async fn a_piece_after_a_start_or_a_gap_lists_every_part_of_the_files() {
 /// What a node may keep of an app's log for its packs in the tests of a busy app.
 const KEPT: u64 = 8 << 20;
 
+/// Has the app log 64 KB as text under one of a few keys.
+async fn write_large(w: &World, n: usize) {
+    let value: String = (0..32)
+        .map(|_| hex::encode(calimero_identity::random::<1000>()))
+        .collect();
+    let args = json!({ "key": format!("big{n}"), "value": value });
+    let _done = (w
+        .alice
+        .apps()
+        .call(&w.app, "put", Some(args), None, None, None)
+        .await)
+        .unwrap();
+}
+
 /// Has the app log about 1.5 MiB, in calls of 64 KB.
 async fn write_much(w: &World) {
     for _ in 0..2 {
-        let calls = (0..6).map(|i| {
-            let (apps, app) = (w.alice.apps(), w.app.clone());
-            async move {
-                let value: String = (0..32)
-                    .map(|_| hex::encode(calimero_identity::random::<1000>()))
-                    .collect();
-                let args = json!({ "key": format!("big{i}"), "value": value });
-                let _done = (apps.call(&app, "put", Some(args), None, None, None).await).unwrap();
-            }
-        });
-        let _all = futures_util::future::join_all(calls).await;
+        let _all = futures_util::future::join_all((0..6).map(|n| write_large(w, n))).await;
     }
 }
 
@@ -2427,11 +2433,13 @@ async fn an_early_pack_that_fails_ends_in_a_gap_that_is_told_and_a_full_copy() {
     }
     assert_eq!(pieces(&node, &w.app).len(), 1);
     // The minute's pack fails as well, and the cause is still known after it.
-    let _failed = pass(&node, START + 1).await;
-    assert_eq!(status(&w, &node).await.reason.as_deref(), Some("failed"));
+    testing::damage_packs(&packs_of(&node), true);
+    let _failed = pass(&node, START + 1).await.unwrap_err();
+    testing::damage_packs(&packs_of(&node), false);
     assert_eq!(gaps(&w, &node).await, ["0", "0", "0"]);
-    testing::fail_piece(&w.app, false);
+    // Told though the log still does not read: what is left of it is not needed.
     pass(&node, START + 2).await.unwrap();
+    testing::fail_piece(&w.app, false);
     assert_eq!(status(&w, &node).await.reason.as_deref(), Some("gap"));
     assert_eq!(gaps(&w, &node).await, ["0", "1", "0"]);
     let lost = build_as(&node, &w.app, START + 2, true).unwrap_err();
@@ -2443,6 +2451,155 @@ async fn an_early_pack_that_fails_ends_in_a_gap_that_is_told_and_a_full_copy() {
     assert_eq!(gaps(&w, &node).await, ["0", "1", "0"], "told once");
     let (_, got) = build_as(&node, &w.app, START + 3, true).unwrap();
     assert!(got == live_rows(&node, &w.app));
+}
+
+/// Longer than from one cut check to the next.
+const SLOW_READ: Duration = Duration::from_millis(1200);
+
+/// [`pass`] in a task of its own, so that its blocking reads hold up nothing else.
+async fn pass_apart(node: &Arc<Node>, minute: u64) -> eyre::Result<()> {
+    let node = Arc::clone(node);
+    tokio::spawn(async move { pass(&node, minute).await })
+        .await
+        .unwrap()
+}
+
+/// Runs `other` while the app logs about 1 MiB a second.
+async fn while_it_writes<T>(w: &World, other: impl Future<Output = T>) -> T {
+    let ended = Cell::new(false);
+    let writes = async {
+        while !ended.get() {
+            write_large(w, 0).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let other = async {
+        let done = other.await;
+        ended.set(true);
+        done
+    };
+    tokio::join!(other, writes).0
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_past_its_limit_that_writes_on_is_backed_up_again_while_reads_are_slow() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    node.engine.keep_for_backup_at_most(KEPT);
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    testing::fail_piece(&w.app, true);
+    let mut rounds = 0;
+    while broken_holds(&w, &node).await == "0" {
+        rounds += 1;
+        assert!(rounds < 60, "the log is kept without a limit");
+        write_much(&w).await;
+    }
+    testing::fail_piece(&w.app, false);
+    testing::slow_pieces(&node.config.data_dir, SLOW_READ);
+    while_it_writes(&w, async {
+        pass_apart(&node, START + 1).await.unwrap();
+        assert_eq!(status(&w, &node).await.reason.as_deref(), Some("gap"));
+        assert_eq!(gaps(&w, &node).await, ["0", "1", "0"]);
+        assert!(node.write_due_copies().await.is_empty());
+        w.write(2).await;
+        pass_apart(&node, START + 2).await.unwrap();
+        assert_eq!(status(&w, &node).await.reason, None);
+    })
+    .await;
+    // Of a minute in which it writes on, the last entry is not certain.
+    pass(&node, START + 3).await.unwrap();
+    assert_eq!(gaps(&w, &node).await, ["0", "1", "0"], "told once");
+    let (_, got) = build_as(&node, &w.app, START + 3, true).unwrap();
+    assert!(got == live_rows(&node, &w.app));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_limit_reached_while_the_log_is_read_is_told_as_one() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    node.engine.keep_for_backup_at_most(KEPT);
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    w.write(2).await;
+    let g = node.hosted(&w.app).unwrap();
+    let first = g.applied();
+    testing::slow_pieces(&node.config.data_dir, EVENTUALLY * 2);
+    let outgrown = async {
+        let mut rounds = 0;
+        while g.purged() < Some(first) {
+            rounds += 1;
+            assert!(rounds < 60, "the log is kept without a limit");
+            write_much(&w).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        testing::slow_pieces(&node.config.data_dir, Duration::ZERO);
+    };
+    let (read, ()) = tokio::join!(pass_apart(&node, START + 1), outgrown);
+    let _cut = read.unwrap_err();
+    pass(&node, START + 2).await.unwrap();
+    assert_eq!(gaps(&w, &node).await, ["0", "1", "0"]);
+}
+
+/// Cuts the app's log past its last pack, for no cause the node knows.
+async fn cut_past_the_pack(w: &World, node: &Node) {
+    w.write(2).await;
+    let g = node.hosted(&w.app).unwrap();
+    let cut = g.applied();
+    g.snapshot_through(cut, EVENTUALLY).await.unwrap();
+    g.purge_log_through(cut, EVENTUALLY).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn what_is_left_of_a_log_after_a_gap_is_kept_while_it_is_read() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    cut_past_the_pack(&w, &node).await;
+    for _ in 0..3 {
+        write_much(&w).await;
+    }
+    // No cut goes past the last snapshot.
+    let g = node.hosted(&w.app).unwrap();
+    g.snapshot_through(g.applied(), EVENTUALLY).await.unwrap();
+    testing::slow_pieces(&node.config.data_dir, SLOW_READ);
+    let done = while_it_writes(&w, pass_apart(&node, START + 1)).await;
+    done.unwrap();
+    assert_eq!(gaps(&w, &node).await, ["0", "0", "1"]);
+    assert_eq!(pieces(&node, &w.app).len(), 2);
+}
+
+/// While passes fail one after another, what they keep of a log has a limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_log_kept_after_a_gap_is_cut_at_its_limit() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    node.engine.keep_for_backup_at_most(KEPT);
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    cut_past_the_pack(&w, &node).await;
+    testing::fail_piece(&w.app, true);
+    write_much(&w).await;
+    let mut minute = START;
+    while broken_holds(&w, &node).await == "0" {
+        minute += 1;
+        assert!(
+            minute < START + 20,
+            "the log is not kept, or without a limit"
+        );
+        let _failed = pass(&node, minute).await.unwrap_err();
+        for _ in 0..2 {
+            write_much(&w).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let group = node.hosted(&w.app).unwrap().id();
+    let bytes = || node.engine.log_bytes(group).unwrap();
+    until(EVENTUALLY, "the log is cut to its limit", || {
+        bytes().is_some_and(|b| b <= KEPT)
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

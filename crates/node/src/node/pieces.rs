@@ -289,7 +289,8 @@ struct Judged {
 /// The entries after the mark, or where to go on instead.
 enum Next {
     New(Box<New>),
-    /// The last applied entry, where the state here did not come from the entries before it.
+    /// The last applied entry, where the state here did not come from the entries before it, or the
+    /// log reached a limit.
     Base(LogId, GapCause),
 }
 
@@ -915,9 +916,11 @@ impl Holds<'_> {
     /// Keeps the logs until the next pass. Anew: one the engine let go is kept again only then.
     fn renew(mut self) {
         self.done = true;
-        for (group, after) in self.node.pieces.held().iter() {
-            self.node.engine.release_log(*group);
-            self.node.engine.hold_log(*group, *after);
+        let held = self.node.pieces.held().clone();
+        for (group, after) in held {
+            self.node.note_limit(group);
+            self.node.engine.release_log(group);
+            self.node.engine.hold_log(group, after);
         }
     }
 }
@@ -945,6 +948,14 @@ impl Node {
     fn release_log(&self, group: GroupId) {
         let _held = self.pieces.held().remove(&group);
         self.engine.release_log(group);
+    }
+
+    /// Notes if the log of `group` reached a limit: the engine forgets it once the hold moves.
+    fn note_limit(&self, group: GroupId) {
+        if self.engine.hold_was_broken(group) {
+            let causes = &mut self.pieces.state().gap_causes;
+            let _before = causes.insert(group, GapCause::Limit);
+        }
     }
 
     /// How often a pack of this node did not go on from its last one, by why.
@@ -1507,23 +1518,27 @@ impl Node {
             !matches!(first, LogRead::Behind),
             "the state here is older than the last pack"
         );
-        if !some(&first) {
-            let broken = self.engine.hold_was_broken(g.id());
-            let cause = if broken {
-                GapCause::Limit
-            } else {
-                GapCause::Other
-            };
-            let cause = *(self.pieces.state().gap_causes.entry(g.id())).or_insert(cause);
+        self.note_limit(g.id());
+        let cause = self.pieces.state().gap_causes.get(&g.id()).copied();
+        // That cut may still be to happen: what reads now may be gone before it was read.
+        let limit = cause == Some(GapCause::Limit);
+        if limit || !some(&first) {
+            let cause = cause.unwrap_or(GapCause::Other);
+            let _before = self.pieces.state().gap_causes.insert(g.id(), cause);
             gap_cause = Some(cause);
             warn!(app = %of.app, reason = cause.code(), "the log does not reach back to the last pack");
             // Anew: the engine may have let go of this one.
             self.release_log(g.id());
-            before = g.metrics().purged;
+            // At a limit the next cut takes what is left.
+            before = g.metrics().purged.filter(|_| !limit);
+            if let Some(before) = before {
+                self.hold_log(g.id(), before.index);
+            }
             gap = before;
             if before.is_none() || !some(&read(before)?) {
                 let at = g.metrics().last_applied;
                 let at = at.ok_or_else(|| eyre::eyre!("an app without an entry"))?;
+                self.hold_log(g.id(), at.index);
                 return Ok(Next::Base(at, cause));
             }
         } else {
@@ -1656,7 +1671,7 @@ impl Node {
                 entries: Box::new(Entries {
                     read: Box::new(|after| {
                         #[cfg(feature = "testing")]
-                        crate::testing::read_piece(&r.of.app)?;
+                        crate::testing::read_piece(&self.config.data_dir, &r.of.app)?;
                         self.engine.applied_entries(r.group.id(), after, READ_BYTES)
                     }),
                     after: new.before.map(|b| b.index),
