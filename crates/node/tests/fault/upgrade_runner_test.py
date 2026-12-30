@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -252,6 +253,7 @@ class FakeFleet:
         self.failing = set(failing)
         self.lock = threading.Lock()
         self.inflight = self.peak = 0
+        self.move_requests = Counter()
 
     def placement(self):
         with self.lock:
@@ -301,6 +303,8 @@ class MoveApps(unittest.TestCase):
         with mock.patch.object(rollout, "MOVE_TIMEOUT_S", 0.3), self.assertRaisesRegex(rollout.RolloutError, "a2"):
             self.move(fleet, 4)
         self.assertEqual(fleet.on_new(), ["a0", "a1", "a3"])
+        self.assertEqual(fleet.move_requests["a0"], 1)
+        self.assertGreater(fleet.move_requests["a2"], 1)
 
     def test_with_no_app_to_move_the_mixed_checks_still_run_once(self):
         ran = []
