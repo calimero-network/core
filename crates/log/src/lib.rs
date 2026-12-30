@@ -64,8 +64,8 @@ pub use leases::SnapshotLease;
 pub use machine::hidden_state_row;
 pub use machine::replay::{Replay, ReplayError};
 pub use machine::{
-    filter_snapshot_file, read_snapshot_file, read_snapshot_rows, write_snapshot_file, Applied,
-    Machine, PortableRow, Shared, SNAPSHOT_FORMAT,
+    filter_snapshot_file, portable_rows, read_snapshot_file, read_snapshot_rows,
+    write_snapshot_file, Applied, Machine, PortableRow, Shared, SNAPSHOT_FORMAT,
 };
 use network::Batcher;
 pub use network::{

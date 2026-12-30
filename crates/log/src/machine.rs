@@ -1950,13 +1950,23 @@ pub fn read_snapshot_rows(
     file: impl Read,
     mut f: impl FnMut(PortableRow) -> eyre::Result<()>,
 ) -> eyre::Result<()> {
+    let portable = portable_rows(storage_key, group);
+    read_snapshot(storage_key, group, snapshot_id, file, |k, plain| {
+        f(portable(k, plain))
+    })
+}
+
+/// What a row of `group`'s state, as [`read_snapshot_file`] and a full copy hold it, is as a
+/// [`PortableRow`].
+pub fn portable_rows(
+    storage_key: &[u8; 32],
+    group: GroupId,
+) -> impl Fn(&[u8], &[u8]) -> PortableRow {
     let hider = ring::hmac::Key::new(
         ring::hmac::HMAC_SHA256,
         &crate::store::derive(storage_key, HIDDEN_KEYS_LABEL),
     );
-    read_snapshot(storage_key, group, snapshot_id, file, |k, plain| {
-        f(portable_row(&hider, group, k, plain))
-    })
+    move |key, plain| portable_row(&hider, group, key, plain)
 }
 
 /// The label the hider key is derived under (`Db::open`).

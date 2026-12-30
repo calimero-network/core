@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * An app whose leader has not compared its state with each other voter's since it leads, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind).
+ * An app whose leader's last comparison of its replicas' states lacked one of its other voters, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind).
  *
  * @param app 
  * @param group 

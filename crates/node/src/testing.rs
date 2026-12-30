@@ -819,6 +819,59 @@ pub fn orphaned_after(data_dir: &std::path::Path, after: Duration) {
     ORPHANED_AFTER.set(data_dir, after);
 }
 
+/// Per node: how much more time passed for its clean-up of uploaded packs and full copies, and by how
+/// many seconds its wall clock was set besides.
+static CLEAN_UP_CLOCKS: PerNode<(Duration, i64)> = PerNode::new();
+/// Per node: when [`clean_up_ahead`] was last called, Unix seconds.
+static CLEAN_UPS_AHEAD: PerNode<u64> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` clean its uploaded packs and full copies up as if
+/// `more` time had passed. What comes into its backup directory from this second on comes after that.
+pub fn clean_up_ahead(data_dir: &std::path::Path, more: Duration) {
+    let (ahead, set_by) = clean_up_clock_of(data_dir);
+    CLEAN_UP_CLOCKS.set(data_dir, (ahead + more, set_by));
+    CLEAN_UPS_AHEAD.set(data_dir, crate::types::now_secs());
+}
+
+/// When a file that came into the node's backup directory `at` came for its clean-up.
+pub(crate) fn clean_up_arrival(data_dir: &std::path::Path, at: u64) -> u64 {
+    let is_before = CLEAN_UPS_AHEAD.get(data_dir).is_none_or(|since| at < since);
+    let (ahead, set_by) = clean_up_clock_of(data_dir);
+    if is_before {
+        at
+    } else {
+        (at + ahead.as_secs()).saturating_add_signed(set_by)
+    }
+}
+
+/// Set the wall clock that clean-up goes by `by` seconds ahead, or back.
+pub fn set_clean_up_clock(data_dir: &std::path::Path, by: i64) {
+    CLEAN_UP_CLOCKS.set(data_dir, (clean_up_clock_of(data_dir).0, by));
+}
+
+pub(crate) fn clean_up_clock_of(data_dir: &std::path::Path) -> (Duration, i64) {
+    CLEAN_UP_CLOCKS.get(data_dir).unwrap_or_default()
+}
+
+/// Per step of [`hold_clean_ups`] and node: whether its clean-ups wait there, and how many do.
+static CLEAN_UPS: [PerNode<(bool, u32)>; 2] = [const { PerNode::new() }; 2];
+
+/// Make the node whose data directory is `data_dir` hold every clean-up that found something to
+/// delete at `step` (0: before it judges that again, 1: after, and before it deletes any), until
+/// `hold` is `false`.
+pub fn hold_clean_ups(data_dir: &std::path::Path, step: usize, hold: bool) {
+    CLEAN_UPS[step].set(data_dir, (hold, 0));
+}
+
+/// How many clean-ups of the node wait at `step` under [`hold_clean_ups`].
+pub fn parked_clean_ups(data_dir: &std::path::Path, step: usize) -> u32 {
+    CLEAN_UPS[step].get(data_dir).map_or(0, |(_, n)| n)
+}
+
+pub(crate) async fn park_clean_up(data_dir: &std::path::Path, step: usize) {
+    park(&CLEAN_UPS[step], data_dir).await;
+}
+
 /// How long a stopped restore waits before its group's leader takes it up again, by node.
 pub(crate) static RESTORE_RESUME: PerNode<Duration> = PerNode::new();
 
@@ -1337,6 +1390,7 @@ pub(crate) fn backup_renamed(dir: &std::path::Path) -> std::io::Result<()> {
 /// URL.
 static HIDDEN_DIGESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OTHER_DIGESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static OTHER_KIND_OF_DIGESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn list_url(list: &Mutex<Vec<String>>, url: &str, on: bool) {
     if let Ok(mut l) = list.lock() {
@@ -1411,6 +1465,11 @@ pub fn tell_other_digests(public_url: &str, on: bool) {
     list_url(&OTHER_DIGESTS, public_url, on);
 }
 
+/// Have the node at `public_url` tell digests of another version, or its own again.
+pub fn tell_digests_of_another_kind(public_url: &str, on: bool) {
+    list_url(&OTHER_KIND_OF_DIGESTS, public_url, on);
+}
+
 /// What the node at `public_url` tells of a group it has `heard` of here.
 pub(crate) fn told_digests(
     public_url: &str,
@@ -1419,6 +1478,9 @@ pub(crate) fn told_digests(
     let listed = |l: &Mutex<Vec<String>>| l.lock().is_ok_and(|l| l.iter().any(|u| u == public_url));
     if listed(&HIDDEN_DIGESTS) {
         return None;
+    }
+    if listed(&OTHER_KIND_OF_DIGESTS) {
+        heard.digests.version += 1;
     }
     if listed(&OTHER_DIGESTS) {
         let other = calimero_log::StateDigest::of_row(b"another", b"state");

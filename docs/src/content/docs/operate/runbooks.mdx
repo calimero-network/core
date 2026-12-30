@@ -323,7 +323,8 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   ([the rule](/protocol/operator/#backups)). So look for an older backup where the uploader
   put it, not on the node. When its `parts.at` stands still, `keptBefore` does
   too: what was written since stays, and the directory grows. After 7 days no segment is deleted
-  at all, and the log says `counts no file bytes as uploaded` with `kind="tooOld"`. Backups go on, and
+  at all, and the log says `counts no file bytes as uploaded` with `kind="tooOld"`. When `answeredAt`
+  is over an hour old, neither a segment nor a backup is deleted (`kind="noAnswer"`). Backups go on, and
   copying does until the disk is low. Look at the file with `jq .parts`, and get the
   uploader going again; the next passes then clean up. If you stop using an uploader for good, start the
   node without `--backup-upload-state`: it then drops a segment as soon as no backup may need it, and
@@ -335,6 +336,13 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   final once that is there: copy a manifest only then, and the two together.
 
 ### Packs of entries
+
+The node keeps what it wrote in the last 7 days, and deletes older uploaded packs and full copies of the apps it backs up once a newer full copy replaces them ([the clean-up](/protocol/operator/#pieces)).
+A minute of the last 7 days is built on the node that backed the app up then, without any other file.
+To take an app back to an earlier minute, bring its files back from where the uploader put them: they stay for 24 hours at least.
+For its disk, plan two full copies of every app, a third while one is written and uploaded, and 15 days of packs, with 20 % left free: with less free it keeps no 7 days.
+An app that writes so much that it gets [full copies sooner than weekly](/protocol/limits/) needs room for each of the last 7 days' copies and one more.
+Where the directory grows though the files are uploaded, see whether `ops differences` names the app: a difference that waits for your decision, or a voter that is not compared, holds them.
 
 With `--backup-upload-state` and `--backup-upload-url` a node writes each app's log entries every
 minute instead of its state ([Pieces](/protocol/operator/#pieces)). `backup.reason` of an app in `ops
@@ -1372,7 +1380,8 @@ recorded difference goes only with your decision, or when the app is deleted.
 `calimero_apps_not_compared` above `0`: the node leads apps whose state it could not
 compare with every other voter's for over an hour. Until it did, nobody can say
 that their replicas do not differ. `meroctl ops differences` names each app under
-`notCompared`, with its leader, since when, and the missing node and why:
+`notCompared`, with its leader, since when, and the missing node and why.
+Until every voter is compared the app's leader also deletes none of its uploaded backups.
 
 - `noDigests`: the node is down, cannot be reached, or has no whole copy of the
   app. Bring it back, or move the app off it ([Move an app's

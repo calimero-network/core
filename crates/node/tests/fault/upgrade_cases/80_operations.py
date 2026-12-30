@@ -16,7 +16,7 @@ from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, host
                           scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
 from rv2 import CliError, HttpError, items, next_page
-from upgrade_path import case
+from upgrade_path import Failed, case
 
 
 def _keyed(rows, key):
@@ -220,6 +220,7 @@ def _packs(w):
 @case
 class BackupReport(DeepCase):
     name = "ops-backup-report"
+    group = "backup-uploads"
     area = "Ops"
     since = "1.0.0-rc.43"
     seeds = ("an app, then a backup of every group on each node (`POST /ops/backup?all=true`), whose answer names "
@@ -269,6 +270,7 @@ class BackupReport(DeepCase):
 @case
 class BackupStatus(DeepCase):
     name = "ops-backup-status"
+    group = "backup-uploads"
     area = "Ops"
     since = "1.0.0-rc.49"
     seeds = "an app, then a backup of every group on each node (`POST /ops/backup?all=true`)"
@@ -312,6 +314,7 @@ class BackupStatus(DeepCase):
 @case
 class BackupFiles(BackupStatus):
     name = "ops-backup-files"
+    group = "backup-uploads"
     seeds = "an app that keeps a file, then a backup of every group on each node"
     verifies = ("the backup directory holds the bytes of each file the app keeps, beside its backups, every newest "
                 "backup of the app is good, and the app still answers the file's bytes")
@@ -345,9 +348,15 @@ class BackupFiles(BackupStatus):
         self.check(w, s)
 
 
+def _is_full_copy(name):
+    """Whether a backup file's name is a full copy's (`<index>.<group>.<index>-<32 hex digits>.snap`)."""
+    return re.search(r"\.\d+-[0-9a-f]{32}\.snap$", name) is not None
+
+
 @case
 class SessionBackups(DeepCase):
     name = "ops-session-backups"
+    group = "backup-uploads"
     area = "Ops"
     since = "1.0.0-rc.42"
     until = "1.0.0-rc.50"
@@ -390,14 +399,16 @@ class SessionBackups(DeepCase):
 @case
 class UploadedBackups(DeepCase):
     name = "ops-uploaded-backups"
-    # `ops-backup-pieces` writes the one state file of the uploader too.
+    # `ops-backup-pieces` writes the one state file of the uploader too, and a backup of every group, which other
+    # cases ask for, writes a whole state of the app and deletes the uploaded ones before it.
     group = "backup-uploads"
     area = "Ops"
     since = "1.0.0-rc.49"
     seeds = ("an app and its owner's organization backed up twice on every node, then an uploader's state file "
-             "(`MEROD_BACKUP_UPLOAD_STATE`) that names their backups written until then as uploaded")
-    verifies = ("a later backup deletes the organization's uploaded backups and keeps the newest one, and those of "
-                "the app too while no node writes packs, and the app answers as before")
+             "(`MEROD_BACKUP_UPLOAD_STATE`) that names the organization's backups written until then as uploaded")
+    verifies = ("a later backup deletes the organization's uploaded backups and keeps the newest one, on the rolled "
+                "cluster the app's whole states, full copies and packs of the last 7 days stay though they are uploaded "
+                "and a full copy replaces them, unless less than 20 % of the disk is free, and the app answers as before")
 
     def _files(self, w, node, subject):
         """The backups of `subject` and their manifests in `node`'s directory."""
@@ -405,10 +416,6 @@ class UploadedBackups(DeepCase):
 
     def _backups(self, w, node, subject):
         return {f.name for f in self._files(w, node, subject) if f.name.endswith(".snap")}
-
-    def _cleaned(self, w, s):
-        """Whose uploaded backups a node deletes: an app's only while no node writes packs."""
-        return [f"tenant-{s['org']}", *([] if _packs(w) else [s["app"]])]
 
     def _set_and_back_up(self, w, s):
         """One more backup of both on every node, told apart from the last by the second it was written in: the
@@ -420,38 +427,86 @@ class UploadedBackups(DeepCase):
         time.sleep(1.1)
         return {node: _backup_answer(w, node, every=True).get("backedUp", []) for node in w.members()}
 
-    def _clean_up(self, w, s):
-        """Uploads the backups of both as they are now, and waits until they went."""
-        backed = self._set_and_back_up(w, s)
-        subjects = self._cleaned(w, s)
-        old = {(node, subject): self._backups(w, node, subject)
-               for node in backed for subject in subjects if subject in backed[node]}
-        check(all(old.values()) and {subject for _, subject in old} == set(subjects),
-              f"no backup of one was written: {old}")
+    def _says(self, w, files):
+        """Has the uploader's state file name `files` as they are now. No segment counts as uploaded: the other
+        cases' stay."""
         now = int(time.time())
-        done = {f"{f.parent.name}/{f.name}": [f.stat().st_size, f.stat().st_mtime_ns, now]
-                for held in old for f in self._files(w, *held)}
-        # No segment counts as uploaded: the other cases' stay.
-        state = {"format": 1, "parts": {"keptBefore": 1, "at": now}, "done": done}
+        done = {f"{f.parent.name}/{f.name}": [f.stat().st_size, f.stat().st_mtime_ns, now] for f in files}
         path = w.fleet.upload_state
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state))
+        tmp.write_text(json.dumps({"format": 1, "url": "https://manager.test", "answeredAt": now,
+                                   "parts": {"keptBefore": 1, "at": now}, "done": done}))
         tmp.rename(path)
+
+    def _clean_up(self, w, s):
+        """Uploads the organization's backups as they are now, and waits until they went."""
+        backed = self._set_and_back_up(w, s)
+        subject = f"tenant-{s['org']}"
+        old = {node: self._backups(w, node, subject) for node in backed if subject in backed[node]}
+        check(old and all(old.values()), f"no backup of {subject} was written: {old}")
+        self._says(w, [f for node in old for f in self._files(w, node, subject)])
 
         def gone():
             backed = self._set_and_back_up(w, s)
-            held = [(node, subject) for node, subject in old if subject in backed.get(node, [])]
-            check({subject for _, subject in held} == set(subjects), f"not each of {subjects} is backed up: {backed}")
-            for node, subject in held:
-                left, was = self._backups(w, node, subject), old[node, subject]
-                check(left and not left & was,
-                      f"node {node}: uploaded backups of {subject} left: {sorted(left & was)} of {sorted(left)}")
+            held = [node for node in old if subject in backed.get(node, [])]
+            check(held, f"{subject} is not backed up: {backed}")
+            for node in held:
+                left = self._backups(w, node, subject)
+                check(left and not left & old[node],
+                      f"node {node}: uploaded backups of {subject} left: {sorted(left & old[node])} of {sorted(left)}")
 
         try:
             until("the uploaded backups are deleted", gone, 60, 1)
         finally:
             # Still answering, for the case of the pieces.
-            path.write_text(json.dumps({**state, "url": "https://manager.test", "answeredAt": int(time.time()), "done": {}}))
+            self._says(w, [])
+
+    def _copied(self, w, s):
+        """The node that backs the app up in pieces, and the index of its full copy, once that is proven."""
+        for node in w.members():
+            more = None
+            while True:
+                page = ops(w, "GET", "ops/status" + (f"?{more}" if more else ""), node=node)
+                for g in page["items"]:
+                    copy = ((g.get("backup") or {}).get("pieces") or {}).get("copy")
+                    if g["app"] == s["app"] and g["status"]["is_leader"] and copy is not None:
+                        proven = any((w.fleet.backup_dir(node) / s["app"]).glob("[!.]*.proof"))
+                        check(proven, f"node {node}'s full copy of the app has no proof")
+                        return node, copy
+                more = next_page(page, "cursor")
+                if more is None:
+                    break
+        raise Failed("no node has a full copy of the app")
+
+    def _keep_the_week(self, w, s):
+        """Uploads what the app's leader has of it and its packs, and checks that all is left after a clean-up,
+        though its full copy replaces the whole states. With less than 20 % of the disk free those go."""
+        node, copy = until("the app has a full copy", lambda: self._copied(w, s), 300, 2)
+        old = [name for name in self._backups(w, node, s["app"])
+               if not _is_full_copy(name) and int(name.split(".")[0]) <= copy]
+        check(old, f"node {node}, the app's leader, has no whole state that its copy at {copy} replaces")
+        packs = {p for p in _packs(w) if p.parent.parent == w.fleet.backup_dir(node)}
+        files = {*self._files(w, node, s["app"]), *packs}
+        short = self._disk_is_short(w)
+        self._says(w, files)
+
+        def looked():
+            # So that the next minute has a pack.
+            person(w, "ulrike").call(s["app"], "set", {"key": "k", "value": str(s["n"])})
+            new = {p.name.split(".")[0] for p in _packs(w)
+                   if p.parent.parent == w.fleet.backup_dir(node) and p not in packs}
+            # A node looks after a minute's pack, and at the first uploaded file at once: by the next it did.
+            check(len(new) > 2, f"node {node} wrote packs of {len(new)} minutes since")
+
+        until("the node looks for backups to delete", looked, 300, 5)
+        gone = {f.name for f in files if not f.exists()}
+        if short or self._disk_is_short(w):
+            gone = {name for name in gone if not name.startswith(tuple(old))}
+        check(not gone, f"node {node} deleted uploaded backups of the last 7 days: {sorted(gone)} of {len(files)}")
+
+    def _disk_is_short(self, w):
+        disk = shutil.disk_usage(w.fleet.workdir)
+        return disk.free * 5 < disk.total
 
     def populate(self, w):
         ulrike = person(w, "ulrike")
@@ -468,6 +523,8 @@ class UploadedBackups(DeepCase):
             check(any(left), f"no backup of {subject} is left")
 
     def exercise(self, w, s):
+        # First: a node's first look at what is uploaded comes at once.
+        self._keep_the_week(w, s)
         self._clean_up(w, s)
         self.check(w, s)
 
@@ -558,6 +615,7 @@ class BackupPieces(DeepCase):
 @case
 class CompressedSystemBackup(DeepCase):
     name = "ops-compressed-system-backup"
+    group = "backup-uploads"
     area = "Ops"
     since = "1.0.0-rc.50"
     seeds = "an account, then a backup of every group on each node (`POST /ops/backup?all=true`)"
@@ -1212,6 +1270,7 @@ class SignUpInvites(DeepCase):
 @case
 class RestoreBackup(DeepCase):
     name = "restore-backup"
+    group = "backup-uploads"
     area = "Ops"
     since = "1.0.0-rc.42"
     seeds = ("an app with a key and a file (a call's byte body), backed up on every node (`POST /ops/backup?all=true`), then given another "
@@ -1238,7 +1297,7 @@ class RestoreBackup(DeepCase):
         """The newest whole state of `app` in the nodes' backup directories (`<dir>/<app>/<name>`). A full copy
         (`<index>.<group>.<index>-<32 hex digits>.snap`) is for `ops build`: a restore by name refuses it."""
         files = [f.name for node in w.members() for f in (w.fleet.backup_dir(node) / app).glob("[!.]*.snap")
-                 if not re.search(r"\.\d+-[0-9a-f]{32}\.snap$", f.name)]
+                 if not _is_full_copy(f.name)]
         check(files, f"no backup of {app} was written")
         return max(files)
 
@@ -1408,9 +1467,10 @@ not_covered("Operations", "Peers attest each other with a quote over their own n
             "`a_peer_is_attested_with_a_quote_over_its_own_nonce` (`attest.rs`) and "
             "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster/attestation.rs`) cover it on one build")
 
-not_covered("Ops", "Deleting an app's uploaded backups once nodes write packs",
-            "a node does not delete uploaded packs and full copies yet, nor an app's whole states beside them. "
-            "`ops-uploaded-backups` checks the backups of an organization there, and an app's own before the packs begin")
+not_covered("Ops", "Deleting an app's uploaded packs and older full copies",
+            "a node keeps all of the last 7 days, and a script cannot make a file older: the clean-up reads when it was "
+            "written from its manifest, which the cluster's key seals, and when it came from its `ctime`. "
+            "`pieces/clean_up.rs` covers it on one build, `ops-uploaded-backups` that all of the last 7 days stays")
 
 not_covered("Ops", "A replica move with steps (`MoveStep`) after a roll of three nodes",
             "it needs a fourth node, which only the path with five has: `replica-moves` moves its app there. "

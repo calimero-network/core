@@ -379,11 +379,14 @@ go a day after the directory last changed.
 **With an uploader** (a program that copies the directory elsewhere, and whose state file, format 1,
 `--backup-upload-state` names) a segment goes only once it is uploaded too (`backup::uploads`). The file
 says so for all of them at once, in Unix seconds:
-`{ "format": 1, "parts": { "keptBefore": …, "at": … } }`. A segment counts as uploaded when it was
+`{ "format": 1, "answeredAt": …, "parts": { "keptBefore": …, "at": … } }`. A segment counts as uploaded when it was
 last written (the later of its `ctime` and `mtime`) before `keptBefore`, or before `at` if that is earlier. What the node wrote since
 its process started counts only once `at` is later than that start. No segment counts while `at` is
 over 7 days old or in the future, while either time is 0 or missing, or while the file is not there, does not
-read, is over 64 MiB or of another format. The node reads it again before each clean-up, so its
+read, is over 64 MiB or of another format.
+Nor does any file count, segment or not, unless `answeredAt`, when the uploader's server last answered it, is at most an hour old and not in the future: without an answer the uploader cannot know where the files go now.
+None counts either while the file's `url` is not `--backup-upload-url`, where that is set.
+The node reads it again before each clean-up, so its
 times may go back. A segment copied while `at` is in the future, as the node's clock is behind, gets `at` as
 its `mtime`, so that it waits for the uploader's next look. One dated later than the node's clock once `at` is not in the future any more is dated anew, to that clock, and waits for the next look. Without `--backup-upload-state` there is no uploader, and the rule above stands alone.
 
@@ -395,7 +398,7 @@ complete one before it stays too. A backup before it goes once both of its files
 segments follow in a later pass, by the rule above. A file counts as uploaded only by its entry in the
 state file's `done`, by its path in the directory: `"{app}/{name}": [size, mtime_ns, uploaded_at]`,
 where the size and the modification time in nanoseconds are those of the file now, and `uploaded_at`,
-Unix seconds, is at most 7 days old, not in the future and not before the file's `ctime`: one brought
+Unix seconds, is at most 9 days old, not in the future and not before the file's `ctime`: one brought
 back for a restore stays until it is uploaded again. The uploader has to upload a file
 again once its entry is that old, or the backup stays for good. `parts` says nothing of it, but where the state
 file does not read, or a time in `parts` is 0 or missing, no backup counts either. None goes while it is
@@ -404,7 +407,7 @@ is complete, or while the app is being restored or moved, from the moment the no
 one another node leads now, stays. Without an uploader the node deletes no backup.
 
 The log says once when no segment counts as uploaded (`counts no file bytes as uploaded`, with the
-`kind`: `unreadable`, `noParts`, `nothingYet`, `inTheFuture` or `tooOld`).
+`kind`: `unreadable`, `noParts`, `nothingYet`, `inTheFuture`, `tooOld`, `noAnswer` or `otherUrl`).
 
 A segment waits from just before the first backup that lists it is written until it is copied, over restarts too
 (`.waiting`, sealed), also once the app deleted the file or another node backs the app up.
@@ -437,7 +440,7 @@ cannot read, as those of a later release, are named beside it (`unreadBackups`),
   copied into another node's directory, whose own they would replace.
 - `cluster-key/` and `code/` files are sealed with a fresh nonce, so two nodes' files of
   one name differ, and either serves. A segment is the same bytes on every node.
-- The node deletes segments and, with an uploader, uploaded backups, as above, and nothing else in
+- The node deletes segments and, with an uploader, uploaded backups, as above and under [Pieces](#pieces), and nothing else in
   the directory. It moves no
   directory that holds segments, only single files into place.
 - The uploader's state file is not in the directory. The node reads it and never writes it: write it
@@ -561,6 +564,7 @@ Later ones are refused.
 **The other replicas keep the log too**, for the first packs of whoever leads next.
 With its comparison of digests each minute the leader tells them, for each app, the last entry up to which its packs are safe (`Node::packed`).
 Where an uploader is set (`--backup-upload-state`), only packs its state file names as uploaded count, and none after one that is not.
+They count also after the clean-up deleted them, and while the bucket does not answer.
 One that is gone from the directory without having been uploaded counts again once a full copy holds all it held.
 Where none is set, a pack counts once it is written and read back.
 Nothing is told while no full copy is one the packs go on from, or by an earlier release.
@@ -582,6 +586,40 @@ The node counts it by its cause (`calimero_backup_pack_gaps_total`).
 Its status is `gap` (or `differs`, which is said first) until a full copy holds the entry the pieces go on after, and so is that of an app of which the node has no full copy yet: no minute can be built from its files before.
 A node that wrote whole states of an app goes on with them beside the pieces until that first copy is written. A group that the node drops while it writes for it, after a restore, an undo
 or a move, gets a last piece first, for 30 seconds at most.
+
+**The clean-up** (`backup::clean_up`, `Node::clean_up_backups`) deletes the uploaded files of an app that a newer full copy replaces.
+The node looks every 10 minutes, and only at the apps it backs up now: the files of an app that another node leads, or that was deleted, all stay.
+It keeps all it wrote in the last 7 days, so that its own directory gives back every minute of them that it backed the app up in (`KEPT_SECS`).
+An app's *base* is its newest full copy older than that, of its present group and founding, that is proven, reads back whole and is uploaded with its manifest, its proof and the bytes of every file it lists.
+These go, each only once it is uploaded itself:
+
+- the app's older full copies and whole states, those of its earlier groups too;
+- a pack, once the base of every app with entries in it holds those entries.
+
+A pack stays for what it says, though its entries are not needed, when it has an app's newest row or newest proof, the lowest or the latest word on a difference, or the first proof of an entry the base does not hold.
+What a pack holds counts by its place in the app's log, not by the minute in the pack's name.
+A file that came into the directory more than 10 minutes after it was written, or before that as the clock is behind, may have been brought back for a restore, and stays for 24 hours.
+So does a pack without any entries, which only says that nothing was written.
+What does not read is never deleted.
+
+With less than 20 % of the directory's disk free (`SHORT_DISK_PERCENT`) the node does not wait for the 7 days: the newest good copy is the base whatever its age, as below 15 % it would write no pack at all.
+The log says so once (`the backup disk is nearly full`).
+
+Nothing with entries of an app goes while
+
+- it has no base;
+- its replicas differ in any group a file here is of, until the operator decided which was right, or the node cannot catch up with root's log to know (a copy from before that decision is a base only once a majority proves its state after it);
+- it is restored, moved or built here (while it is built, each pack that only names it stays too);
+- any of its voters did not tell the same digest as the node just before the deletion. One voter that is down holds its apps' files for as long: `GET /ops/differences` names the apps after an hour.
+
+What may go is judged twice, the second time from a new listing and with the app held against a restore, a move and a build, and only what both looks let go is deleted.
+When the node's clock was set by more than 5 minutes since the look before, or during a look, that look deletes nothing.
+For 24 hours after that no file counts as old, so nothing goes unless the disk is short.
+A restart forgets that, and a clock set while the node was stopped is not noticed.
+
+A node that backed an app up all week builds every minute of the last 7 days from its own directory.
+It also builds earlier ones from its base on, but not each in which the app wrote nothing: a pack that says so and nothing more goes with the 7 days.
+Any other minute needs the uploaded files of all nodes, and the build names the nearest minutes it can give.
 
 `GET /ops/status` tells `index` and `writtenAt` of the app's last piece, and in `backup.pieces` the
 last proven index (`proven`) and the last full copy (`copy`, `copyWrittenAt`). `backup.reason` is

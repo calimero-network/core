@@ -29,6 +29,7 @@ use crate::system::shard::{session_group, SESSION_SHARDS};
 pub mod build;
 pub mod chain;
 mod checked;
+pub(crate) mod clean_up;
 pub mod copy;
 mod found;
 mod manifest;
@@ -38,15 +39,16 @@ pub(crate) mod uploads;
 
 use checked::Opened;
 pub(crate) use checked::{
-    check_newest, reason, stamp, CheckedGroup, Covered, FileStamp, RELIST_AFTER,
+    check_newest, reason, stamp, CheckedGroup, Covered, FileStamp, SegmentsKept, RELIST_AFTER,
 };
 pub use checked::{BackupReport, BehindGroup, Checked, GroupBackup, KeyCopy, PiecesBackup};
 use found::backup_names;
 pub use found::{find, find_in, find_newest, find_unread, latest, Found, Row};
 pub(crate) use found::{instead_of, unread_after};
+pub(crate) use manifest::read_manifest;
 use manifest::{
     bad, check_release, manifest_aad, manifest_path, manifest_sealer, not_the_one, open_plain,
-    open_sealed, parse_name, read_manifest, ManifestHead, MANIFEST_MAGIC,
+    open_sealed, parse_name, ManifestHead, MANIFEST_MAGIC,
 };
 pub use manifest::{
     file_name, open_manifest, seal_manifest, stored_id, unproven_id, BackupError, Manifest, FORMAT,

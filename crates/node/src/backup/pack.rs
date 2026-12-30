@@ -128,7 +128,12 @@ pub struct Doubt {
 impl Doubt {
     /// Whether `proof` says nothing any more: the difference is open, or it was decided since.
     pub fn voids(&self, proof: &Proof) -> bool {
-        proof.at.index >= self.from && (self.open || proof.decided_at < self.decided_at)
+        self.voids_at(proof.at.index, proof.decided_at)
+    }
+
+    /// [`Self::voids`] a proof of entry `index` that counts after the decision of `decided_at`.
+    pub(crate) fn voids_at(&self, index: u64, decided_at: Option<u64>) -> bool {
+        index >= self.from && (self.open || decided_at < self.decided_at)
     }
 
     /// What this and `other`, of the same log, say together.

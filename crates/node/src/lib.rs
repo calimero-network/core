@@ -635,6 +635,13 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                     () = stop.cancelled() => return,
                     _failed = node.write_due_copies() => {}
                 }
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    done = node.clean_up_backups() => if let Err(e) = done {
+                        let error_kind = log_safe::kind(e.as_ref());
+                        warn!(%error_kind, "uploaded packs and full copies were not deleted");
+                    }
+                }
             }
         }));
     }

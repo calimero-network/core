@@ -91,8 +91,8 @@ pub enum OpsCmd {
         replicas: Vec<u64>,
     },
     /// The differences between instances' replicas that wait for the operator's decision, also
-    /// where the replicas agree again. `notCompared` names the instances whose leader could not
-    /// compare all replicas yet, since when, why and which node is missing. Asks each node.
+    /// where the replicas agree again. `notCompared` names the instances whose leader's last
+    /// comparison lacked a replica, since when, why and which node is missing. Asks each node.
     Differences,
     /// Decide which state was right where an instance's replicas differed (`ops differences`).
     /// Shows the index and which nodes agreed there, and asks before it signs. It proves nothing

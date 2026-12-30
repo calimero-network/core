@@ -351,6 +351,18 @@ impl Node {
         built.with_segments(self.segments_not_here(app, &found, go_on))
     }
 
+    /// Has this node seem to build a state of `app` until the answer is dropped.
+    #[cfg(feature = "testing")]
+    pub fn hold_build(&self, app: &str) -> build::Turn<'_> {
+        let asked = Asked {
+            app: app.to_owned(),
+            minute: 0,
+            since: 0,
+            searching: false,
+        };
+        self.builds.start(asked).expect("no other build")
+    }
+
     /// How the last build of `app` on this node went; `None`: none was asked for in the last day.
     pub(crate) fn build_status(&self, app: &str) -> eyre::Result<Option<BuildStatus>> {
         let now = self.builds.now();

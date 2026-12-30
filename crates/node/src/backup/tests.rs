@@ -605,6 +605,43 @@ fn a_segment_stays_for_a_backup_written_before_the_clock_went_back() {
     assert!(kept.contains(&segment_name(&key, &"a".repeat(64))));
 }
 
+/// The state may have dropped them long before the oldest copy, by a clock that was wrong.
+#[test]
+fn the_segments_of_the_copy_the_pieces_go_on_from_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = file_key(&[7; 32], "app");
+    let (listed, other) = (hash_of("listed"), hash_of("other"));
+    for hash in [listed, other] {
+        keep_segment(dir.path(), "app", &key, &hash.to_string(), b"x", None).unwrap();
+    }
+    let pass = |now, kept| {
+        let found = GroupBackup {
+            written_at: Some(now),
+            ..GroupBackup::default()
+        };
+        let mut group = CheckedGroup::of_pieces(3, found, [].into(), kept, now, None);
+        group.may_prune = true;
+        group.prune_segments(dir.path(), "app", &key, None).unwrap();
+        let names = kept_segments(dir.path(), "app").unwrap();
+        names.into_iter().filter(|n| !n.starts_with('.')).collect()
+    };
+    let names = |of: &[SegmentHash]| -> BTreeSet<String> {
+        of.iter()
+            .map(|h| segment_name(&key, &h.to_string()))
+            .collect()
+    };
+    // While no clean-up said what the copies list, any may be of one.
+    for now in [100, 200] {
+        let left: BTreeSet<String> = pass(now, None);
+        assert_eq!(left, names(&[listed, other]));
+    }
+    let kept = SegmentsKept {
+        oldest: 300,
+        segments: [listed].into(),
+    };
+    assert_eq!(pass(300, Some(kept)), names(&[listed]));
+}
+
 /// What an earlier note says of a segment is in question until a clean-up looked at it.
 #[test]
 fn what_the_newest_lists_counts_as_noted_only_after_a_clean_up() {

@@ -1208,7 +1208,7 @@ fn components() -> Vec<Component> {
         .of::<super::ops::BackupsStatus>(),
         component(
             "OpsDifferences",
-            "`GET /ops/differences`. `items`: the differences between apps' replicas that wait for the operator's decision; `fresh`: whether this node had caught up with root's log. `recorded`: whether the cluster version records them there (from 1.0.16 on); below it only the node that found one shows it. `notCompared`: the apps this node leads whose state it has not compared with each other voter's since it leads.",
+            "`GET /ops/differences`. `items`: the differences between apps' replicas that wait for the operator's decision; `fresh`: whether this node had caught up with root's log. `recorded`: whether the cluster version records them there (from 1.0.16 on); below it only the node that found one shows it. `notCompared`: the apps this node leads whose last comparison lacked one of their other voters.",
             "{ node: uint, fresh: bool, recorded: bool, items: #OpenDifference[], notCompared: #AppNotCompared[] }",
         )
         .of::<super::ops::OpsDifferences>(),
@@ -1226,7 +1226,7 @@ fn components() -> Vec<Component> {
         .of::<super::ops::DifferenceSighting>(),
         component(
             "AppNotCompared",
-            "An app whose leader has not compared its state with each other voter's since it leads, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind).",
+            "An app whose leader's last comparison of its replicas' states lacked one of its other voters, since when (RFC 3339), and the voters that are missing: `noDigests` (down, unreachable or without a whole copy) or `notComparable` (it lags too far, or its release makes digests of another kind).",
             "{ app: string, group: uint, since: string, missing: { node: uint, why: \"noDigests\" | \"notComparable\" }[] }",
         )
         .of::<super::ops::AppNotCompared>(),

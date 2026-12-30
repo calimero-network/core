@@ -283,8 +283,8 @@ same index hold the same digest exactly when they hold the same rows.
   moved off it.
 - **What nobody can know yet.** Only a leader compares, so a leader that has not
   compared itself with every other voter since it leads cannot say that there is no
-  difference. `GET /ops/differences` names such apps (`notCompared`), and
-  `calimero_apps_not_compared` counts those that wait for over an hour. A difference
+  difference. `GET /ops/differences` names such apps (`notCompared`), and those whose last
+  comparison lacked a voter again, and `calimero_apps_not_compared` counts those that wait for over an hour. A difference
   that only a node saw which was lost before its report was committed is not known.
 - **Below cluster version 1.0.16** root's log takes no difference: the node that
   found one keeps it in its own store and reports it once the version is raised.
