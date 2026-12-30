@@ -820,9 +820,16 @@ pub fn founding_warning(data_dir: &std::path::Path) -> Option<String> {
 pub(crate) static RESTORE_POINT_WAIT: PerNode<Duration> = PerNode::new();
 
 /// Make the node whose data directory is `data_dir` give up on a restore point after `wait`
-/// instead of what `node::RESTORE_POINT_WAIT` leaves it.
+/// instead of what `node::RESTORE_POINT_WAIT` leaves it. Zero ends the waits under way too.
 pub fn restore_point_wait(data_dir: &std::path::Path, wait: Duration) {
     RESTORE_POINT_WAIT.set(data_dir, wait);
+}
+
+/// Returns once [`restore_point_wait`] set the node's wait to zero.
+pub(crate) async fn restore_point_given_up(data_dir: &std::path::Path) {
+    while RESTORE_POINT_WAIT.get(data_dir) != Some(Duration::ZERO) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// How long a restore point somebody waits for may take, by node.

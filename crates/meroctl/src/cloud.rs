@@ -230,7 +230,9 @@ async fn request(
     if !base.starts_with("https://") && !crate::make::is_loopback(base) {
         bail!("the Cloud URL must be https:// (a credential is never sent in the clear)");
     }
-    let mut req = reqwest::Client::new()
+    let mut req = reqwest::Client::builder()
+        .connect_timeout(calimero_client::CONNECT_TIMEOUT)
+        .build()?
         .request(method, format!("{base}/api/{path}"))
         .bearer_auth(token);
     if let Some(body) = body {

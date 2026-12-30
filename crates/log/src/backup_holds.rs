@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cut::{Hold, Reason};
 use crate::types::{GroupId, StorageError};
@@ -70,6 +70,12 @@ struct Held {
     bytes: u64,
     let_go: bool,
     counting: bool,
+    /// Whether its reader was told that the log fills up, once for one place of the hold.
+    told: bool,
+    /// Told, and not taken yet ([`BackupHolds::take_filling`]).
+    fills: bool,
+    /// A cut went past it.
+    broken: bool,
 }
 
 #[derive(Default)]
@@ -78,6 +84,9 @@ pub(crate) struct BackupHolds {
     disk_low: AtomicBool,
     /// Held by the one count that runs ([`BackupHolds::count`]).
     turn: tokio::sync::Mutex<()>,
+    filling: Arc<tokio::sync::Notify>,
+    #[cfg(feature = "testing")]
+    group_most: std::sync::OnceLock<u64>,
 }
 
 impl BackupHolds {
@@ -88,7 +97,60 @@ impl BackupHolds {
     pub(crate) fn set(&self, group: GroupId, after: u64) {
         let mut groups = self.groups();
         // One let go stays so: a reader moves its hold faster than the cut check runs.
-        groups.entry(group).or_default().after = after;
+        let held = groups.entry(group).or_default();
+        if held.after != after {
+            held.after = after;
+            (held.told, held.fills, held.broken) = (false, false, false);
+        }
+    }
+
+    fn group_most(&self) -> u64 {
+        #[cfg(feature = "testing")]
+        if let Some(most) = self.group_most.get() {
+            return *most;
+        }
+        GROUP_MOST
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn keep_at_most(&self, bytes: u64) {
+        let _first = self.group_most.set(bytes);
+    }
+
+    /// `bytes` of `group`'s log lie after `hold`: past half of what it may keep, the reader is told.
+    pub(crate) fn grew(&self, group: GroupId, hold: Hold, bytes: u64) {
+        if hold.most == 0 || bytes <= hold.most / 2 {
+            return;
+        }
+        let mut groups = self.groups();
+        if let Some(held) =
+            (groups.get_mut(&group)).filter(|held| held.after == hold.after && !held.told)
+        {
+            (held.told, held.fills) = (true, true);
+            self.filling.notify_one();
+        }
+    }
+
+    pub(crate) fn filling(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.filling)
+    }
+
+    pub(crate) fn take_filling(&self) -> Vec<GroupId> {
+        let mut groups = self.groups();
+        let filling = groups
+            .iter_mut()
+            .filter_map(|(group, held)| std::mem::take(&mut held.fills).then_some(*group));
+        filling.collect()
+    }
+
+    pub(crate) fn broke(&self, group: GroupId, hold: Hold) {
+        if let Some(held) = self.groups().get_mut(&group) {
+            held.broken |= held.after == hold.after;
+        }
+    }
+
+    pub(crate) fn is_broken(&self, group: GroupId) -> bool {
+        self.groups().get(&group).is_some_and(|held| held.broken)
     }
 
     pub(crate) fn release(&self, group: GroupId) {
@@ -107,7 +169,11 @@ impl BackupHolds {
         Some(Hold {
             after: held.after,
             fixed: false,
-            most: if off { 0 } else { followers.max(GROUP_MOST) },
+            most: if off {
+                0
+            } else {
+                followers.max(self.group_most())
+            },
             reason: Reason::Backup,
         })
     }
@@ -251,6 +317,48 @@ mod tests {
         holds.set(1, 7);
         assert_eq!(most(&holds, 1), 256 << 20);
         assert_eq!(holds.of(1, 512 << 20).unwrap().most, 512 << 20);
+    }
+
+    #[tokio::test]
+    async fn a_reader_is_told_once_that_the_log_it_keeps_fills_up() {
+        let holds = BackupHolds::default();
+        let grew = |bytes| holds.grew(1, holds.of(1, 0).unwrap(), bytes);
+        let told = || async {
+            let within = Duration::from_millis(20);
+            (tokio::time::timeout(within, holds.filling().notified()).await).is_ok()
+        };
+        holds.set(1, 7);
+        grew(GROUP_MOST / 2);
+        assert!(!told().await, "half is not over it");
+        grew(GROUP_MOST / 2 + 1);
+        assert!(told().await);
+        assert_eq!(holds.take_filling(), [1]);
+        // It is being read: not again, however much comes.
+        grew(GROUP_MOST);
+        holds.set(1, 7);
+        grew(GROUP_MOST);
+        assert!(!told().await);
+        assert!(holds.take_filling().is_empty());
+        holds.set(1, 9);
+        grew(GROUP_MOST);
+        let judged = holds.of(1, 0).unwrap();
+        holds.broke(1, judged);
+        assert!(holds.is_broken(1));
+        holds.set(1, 11);
+        assert!(
+            !holds.is_broken(1) && holds.take_filling().is_empty(),
+            "moved since"
+        );
+        // What was found of the place before says nothing of this one.
+        holds.broke(1, judged);
+        holds.grew(1, judged, GROUP_MOST);
+        assert!(!holds.is_broken(1) && holds.take_filling().is_empty());
+        // One that was let go keeps nothing that could fill up.
+        holds.limit(0);
+        holds.note(1, 5);
+        holds.limit(1);
+        grew(GROUP_MOST);
+        assert!(holds.take_filling().is_empty());
     }
 
     /// What the last checks kept is over any disk's limit here.

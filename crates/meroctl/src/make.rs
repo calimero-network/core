@@ -1323,7 +1323,10 @@ pub async fn publish(a: &PublishArgs, home: &Home) -> eyre::Result<Value> {
             "give --api-key or CALIMERO_REGISTRY_API_KEY, or sign in with `meroctl registry login`"
         )
     })?;
-    let http = reqwest::Client::new();
+    // No total limit: a large package on a slow link must still upload.
+    let http = reqwest::Client::builder()
+        .connect_timeout(calimero_client::CONNECT_TIMEOUT)
+        .build()?;
     let token = match &a.org {
         Some(org) => {
             let cloud = home.cloud_url(a.cloud.as_deref());

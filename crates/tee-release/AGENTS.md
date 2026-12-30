@@ -86,6 +86,8 @@ The fetch sorts every failure into one of two errors, because a caller treats th
 | the Sigstore trust root cannot be fetched | `ReleaseUnreachable` | no |
 | any verification failure | refused | no: a bad signature does not become good |
 
+`CONNECT_TIMEOUT` is split across a host's addresses, so one that never answers is passed over for the next; when none answers, the error says which hosts to allow.
+
 ### What the signature check proves
 
 `verify_signed_asset` runs these in order; any failure refuses the asset.

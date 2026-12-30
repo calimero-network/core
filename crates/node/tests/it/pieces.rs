@@ -131,6 +131,16 @@ async fn metric(w: &World, node: &Arc<Node>, name: &str) -> String {
     values.next().unwrap().to_owned()
 }
 
+/// How often the node's packs of an app did not go on from its last one: `began`, `limit`, `other`.
+async fn gaps(w: &World, node: &Arc<Node>) -> [String; 3] {
+    let name = |cause| format!("calimero_backup_pack_gaps_total{{cause=\"{cause}\"}}");
+    [
+        metric(w, node, &name("began")).await,
+        metric(w, node, &name("limit")).await,
+        metric(w, node, &name("other")).await,
+    ]
+}
+
 async fn deploy(cl: &Client, name: &str) -> String {
     let bundle = cl.packages().bundle_put(kv_wasm()).await.unwrap().hash;
     let body = typed(json!({ "name": name, "bundle": bundle }));
@@ -204,13 +214,17 @@ fn pieces(node: &Node, app: &str) -> Vec<(u64, u64, u64)> {
     let rows = packs
         .iter()
         .flat_map(|p| p.rows.iter().map(|r| (p.minute, r)));
-    rows.filter(|(_, r)| r.of.app == app)
+    let of_app = rows.filter(|(_, r)| r.of.app == app);
+    let mut all: Vec<_> = of_app
         .flat_map(|(minute, r)| {
             let of =
                 move |p: &calimero_node::backup::pack::Piece| (minute, p.first.index, p.last.index);
             r.pieces.iter().map(of)
         })
-        .collect()
+        .collect();
+    // The names do not tell which of one minute came first.
+    all.sort_unstable();
+    all
 }
 
 /// That the pieces hold every entry of the app's log once, up to the last applied one.
@@ -535,6 +549,7 @@ async fn after_a_gap_a_copy_is_due_at_once_and_what_follows_is_built() {
     g.purge_log_through(cut, EVENTUALLY).await.unwrap();
     pass(&node, START + 1).await.unwrap();
     assert_eq!(status(&w, &node).await.reason.as_deref(), Some("gap"));
+    assert_eq!(gaps(&w, &node).await, ["0", "0", "1"]);
     // One that fails is still due.
     let dir = node.config.backup_dir.as_ref().unwrap();
     std::fs::rename(dir.join(&w.app), dir.join("aside")).unwrap();
@@ -1645,24 +1660,24 @@ async fn a_copy_of_a_busy_app_is_proven_at_its_own_entry() {
     let w = World::new().await;
     let node = w.leader().await;
     w.write(0).await;
-    pass(&node, START).await.unwrap();
-    let done = CancellationToken::new();
+    // On its own clock: with a test's, an app counts as quiet after 100 ms without an entry.
+    answered(&node, calimero_node::types::now_ms() / 1000);
+    node.backup().await.unwrap();
+    let g = node.hosted(&w.app).unwrap();
+    let at_digest = || {
+        let at = g.read_local(|_, applied| applied);
+        at.is_multiple_of(calimero_log::digest::DIGEST_EVERY)
+    };
+    while at_digest() {
+        w.write(0).await;
+    }
+    // The copy looks first, then the app is written to until it stands at such an entry.
     let writes = async {
-        let mut value = 1;
-        while !done.is_cancelled() {
-            w.write(value).await;
-            value += 1;
+        while !at_digest() {
+            w.write(1).await;
         }
     };
-    let g = node.hosted(&w.app).unwrap();
-    let before = g.applied();
-    let copy = async {
-        until(EVENTUALLY, "it is written to", || g.applied() > before).await;
-        let failed = node.write_due_copies().await;
-        done.cancel();
-        failed
-    };
-    let ((), failed) = tokio::join!(writes, copy);
+    let (failed, ()) = tokio::join!(biased; node.write_due_copies(), writes);
     assert!(failed.is_empty(), "{failed:?}");
     let made = copies(&node, &w.app).remove(0);
     assert_eq!(made.last.index % calimero_log::digest::DIGEST_EVERY, 0);
@@ -1783,6 +1798,39 @@ async fn packs_stop_below_fifteen_percent_of_free_disk_and_copies_below_five() {
     assert_eq!(status(&w, &node).await.reason, None);
     assert_eq!(metric(&w, &node, stopped).await, "0");
     assert_eq!(metric(&w, &node, not_good).await, "0");
+}
+
+/// A node that let its logs go for want of room, or started again, has written for the app before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_gap_after_a_pause_or_a_start_is_not_told_as_a_new_writers() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let dir = node.config.backup_dir.clone().unwrap();
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    let write_and_cut = async || {
+        for value in 2..8 {
+            w.write(value).await;
+        }
+        let g = node.hosted(&w.app).unwrap();
+        let cut = g.applied() - 1;
+        g.snapshot_through(cut, EVENTUALLY).await.unwrap();
+        g.purge_log_through(cut, EVENTUALLY).await.unwrap();
+    };
+    testing::disk_free(&dir, 6);
+    pass(&node, START + 1).await.unwrap();
+    write_and_cut().await;
+    testing::disk_free(&dir, 100);
+    pass(&node, START + 2).await.unwrap();
+    assert_eq!(gaps(&w, &node).await, ["0", "0", "1"]);
+    // As after a start in a pause; the count begins at zero.
+    node.forget_pieces();
+    testing::disk_free(&dir, 6);
+    pass(&node, START + 3).await.unwrap();
+    write_and_cut().await;
+    testing::disk_free(&dir, 100);
+    pass(&node, START + 4).await.unwrap();
+    assert_eq!(gaps(&w, &node).await, ["0", "0", "1"]);
 }
 
 /// Whole states of the old format go by the same limit as full copies.
@@ -2087,6 +2135,7 @@ async fn a_new_leader_whose_log_was_cut_is_not_good_before_its_own_copy() {
     let node = Arc::clone(&node.unwrap().node);
     w.write(1).await;
     pass_and_copies(&first, START).await;
+    pass(&node, START).await.unwrap();
     for value in 2..8 {
         w.write(value).await;
     }
@@ -2102,6 +2151,7 @@ async fn a_new_leader_whose_log_was_cut_is_not_good_before_its_own_copy() {
     assert!(!is_good(&w, &node, START + 1).await);
     let from = pieces(&node, &w.app)[0].1;
     assert_eq!(from, cut + 1, "the start is there");
+    assert_eq!(gaps(&w, &node).await, ["1", "0", "0"]);
     // A pass that writes nothing leaves it so.
     pass(&node, START + 2).await.unwrap();
     assert!(!is_good(&w, &node, START + 2).await);
@@ -2247,4 +2297,150 @@ async fn a_piece_after_a_start_or_a_gap_lists_every_part_of_the_files() {
     let expected = expected.into_iter().zip(START..);
     let expected: Vec<_> = expected.map(|((n, whole), at)| (at, n, 0, whole)).collect();
     assert_eq!(of, expected);
+}
+
+/// What a node may keep of an app's log for its packs in the tests of a busy app.
+const KEPT: u64 = 8 << 20;
+
+/// Has the app log about 1.5 MiB, in calls of 64 KB.
+async fn write_much(w: &World) {
+    for _ in 0..2 {
+        let calls = (0..6).map(|i| {
+            let (apps, app) = (w.alice.apps(), w.app.clone());
+            async move {
+                let value: String = (0..32)
+                    .map(|_| hex::encode(calimero_identity::random::<1000>()))
+                    .collect();
+                let args = json!({ "key": format!("big{i}"), "value": value });
+                let _done = (apps.call(&app, "put", Some(args), None, None, None).await).unwrap();
+            }
+        });
+        let _all = futures_util::future::join_all(calls).await;
+    }
+}
+
+async fn broken_holds(w: &World, node: &Arc<Node>) -> String {
+    let group = node.hosted(&w.app).unwrap().id();
+    let name = "calimero_group_log_holds_broken_total";
+    metric(
+        w,
+        node,
+        &format!("{name}{{group=\"{group}\",reason=\"backup\"}}"),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_writes_more_in_a_minute_than_the_log_keeps_has_no_hole() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    node.engine.keep_for_backup_at_most(KEPT);
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    // Well over what is kept.
+    for _ in 0..8 {
+        write_much(&w).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(broken_holds(&w, &node).await, "0");
+    let early = pieces(&node, &w.app).len() - 1;
+    assert!((2..=12).contains(&early), "{early} early packs");
+    pass(&node, START + 1).await.unwrap();
+    assert_whole(&node, &w.app);
+    assert_eq!(status(&w, &node).await.reason, None);
+    assert_eq!(gaps(&w, &node).await, ["0", "0", "0"]);
+    let _started = build_as(&node, &w.app, START, true).unwrap();
+    let (_, got) = build_as(&node, &w.app, START + 1, true).unwrap();
+    assert!(got == live_rows(&node, &w.app));
+    // As after a start, it finds its mark among the packs of one minute.
+    node.forget_pieces();
+    w.write(2).await;
+    pass(&node, START + 2).await.unwrap();
+    assert_whole(&node, &w.app);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_early_pack_that_fails_ends_in_a_gap_that_is_told_and_a_full_copy() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    node.engine.keep_for_backup_at_most(KEPT);
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    testing::fail_piece(&w.app, true);
+    let mut rounds = 0;
+    while broken_holds(&w, &node).await == "0" {
+        rounds += 1;
+        assert!(rounds < 60, "the log is kept without a limit");
+        write_much(&w).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(pieces(&node, &w.app).len(), 1);
+    // The minute's pack fails as well, and the cause is still known after it.
+    let _failed = pass(&node, START + 1).await;
+    assert_eq!(status(&w, &node).await.reason.as_deref(), Some("failed"));
+    assert_eq!(gaps(&w, &node).await, ["0", "0", "0"]);
+    testing::fail_piece(&w.app, false);
+    pass(&node, START + 2).await.unwrap();
+    assert_eq!(status(&w, &node).await.reason.as_deref(), Some("gap"));
+    assert_eq!(gaps(&w, &node).await, ["0", "1", "0"]);
+    let lost = build_as(&node, &w.app, START + 2, true).unwrap_err();
+    assert_eq!(lost.code(), "BACKUP_GAP");
+    assert!(node.write_due_copies().await.is_empty());
+    w.write(2).await;
+    pass(&node, START + 3).await.unwrap();
+    assert_eq!(status(&w, &node).await.reason, None);
+    assert_eq!(gaps(&w, &node).await, ["0", "1", "0"], "told once");
+    let (_, got) = build_as(&node, &w.app, START + 3, true).unwrap();
+    assert!(got == live_rows(&node, &w.app));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn no_early_pack_is_written_to_a_disk_that_is_nearly_full() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let dir = node.config.backup_dir.clone().unwrap();
+    node.engine.keep_for_backup_at_most(KEPT);
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    testing::disk_free(&dir, 6);
+    // Over half of what is kept, and not all of it.
+    for _ in 0..4 {
+        write_much(&w).await;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(pieces(&node, &w.app).len(), 1);
+    assert_eq!(broken_holds(&w, &node).await, "0");
+    testing::disk_free(&dir, 100);
+    pass(&node, START + 1).await.unwrap();
+    assert_whole(&node, &w.app);
+}
+
+/// Of an app a node leads again, and whose log it has whole, a later gap is not of its beginning.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_gap_after_a_whole_beginning_is_not_told_as_a_new_writers() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let other = others(&w, &node).remove(0);
+    let mut nodes = w.c.nodes.iter().flatten();
+    let other = nodes.find(|r| r.node.config.public_url == other).unwrap();
+    let other = Arc::clone(&other.node);
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    hand_lead(&w, &node, &other).await;
+    pass(&node, START + 1).await.unwrap();
+    w.write(2).await;
+    hand_lead(&w, &other, &node).await;
+    // It finds no gap, though the pack fails.
+    testing::fail_piece(&w.app, true);
+    let _failed = pass(&node, START + 2).await;
+    testing::fail_piece(&w.app, false);
+    for value in 3..8 {
+        w.write(value).await;
+    }
+    let g = node.hosted(&w.app).unwrap();
+    let cut = g.applied() - 1;
+    g.snapshot_through(cut, EVENTUALLY).await.unwrap();
+    g.purge_log_through(cut, EVENTUALLY).await.unwrap();
+    pass(&node, START + 3).await.unwrap();
+    assert_eq!(gaps(&w, &node).await, ["0", "0", "1"]);
 }

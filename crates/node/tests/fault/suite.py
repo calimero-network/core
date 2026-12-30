@@ -33,17 +33,27 @@ import threading
 import time
 import traceback
 import uuid
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import power  # noqa: E402
+import rollout  # noqa: E402
 import rv2  # noqa: E402
 import soak  # noqa: E402
 from rv2 import ORIGIN, ROOT, CliError, Cluster, HttpError, PackageRegistry, items  # noqa: E402
+from users import Users  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
 FORWARD_TIMEOUT_S = 5  # node.rs FORWARD_TIMEOUT: a call forwarded to a frozen leader is retried after this
 ELECTION_MAX_S = 2.4  # calimero-log Config election_max_ms
+FOUNDERS = 16  # who found organizations at once
+ORGS_EACH = 18  # an account may own 20
+CHANGES_S = 10
+FULL_SHARE = 0.4  # of the empty cluster's rate, that a full one keeps
+SUITE_RELEASE = "suite"  # what a fleet's nodes attest
 FROZEN_LEADER_BUDGET_S = 2 * FORWARD_TIMEOUT_S + ELECTION_MAX_S + 2  # two stale forwards, one election, 2 s slack
 
 
@@ -213,9 +223,11 @@ def ops_status(cl):
 TESTS = {}
 
 
-def test(name, port, replaces, smoke=False, pr=True):
+def test(name, port, replaces, smoke=False, pr=True, starts=False, fleet=False):
+    """`starts`: the test starts its cluster itself. `fleet`: nodes join and leave (`rollout.Fleet`)."""
     def register(f):
         TESTS[name] = {"f": f, "port": port, "replaces": replaces, "smoke": smoke, "pr": pr,
+                       "starts": starts, "fleet": fleet,
                        "doc": (f.__doc__ or "").strip().splitlines()[0]}
         return f
     return register
@@ -481,7 +493,145 @@ def kv_soak(ctx, cl):
           f"{summary['pass_rate']:.1f}% of {summary['operations_total']} operations passed, under {threshold}%")
 
 
-@test("rooms-fault", 7610, "(core) rooms_fault.py: randomized nemesis, linearizability, idempotency", pr=False)
+CUTS = 3  # each on the state the one before left
+
+
+def cut_and_recover(ctx, cl, cut):
+    """`cut()` takes every node down at once while people write, and answers what brings the disks
+    back. After each cut every acknowledged write is there."""
+    alice = ctx.accounts(cl, "alice")[0]
+    apps = [alice.deploy(ctx.kv_wasm, f"kv{i}") for i in range(4)]
+    # Each person keeps to one node: the nodes go together, so no other one would answer.
+    users = Users(apps, 12,
+                  lambda who, app, key, value: alice.call(app, "set", {"key": key, "value": value}, node=who % 3 + 1),
+                  lambda who, app, key: alice.view(app, "get", {"key": key}, node=who % 3 + 1)["result"])
+    for n in range(CUTS):
+        with users:
+            users.progress(600)
+            back = cut()
+        back()
+        for i in cl.ids:
+            cl.start_node(i, wait=False)
+        for i in cl.ids:
+            cl.wait_healthy(i, timeout=60)
+        for app in apps:
+            find_leader(cl, app, timeout=60)
+        lost = users.verify(lambda app, key: alice.view(app, "get", {"key": key}, node=1)["result"])
+        ctx.note(f"cut {n + 1}: {users.answered} answers so far, {len(users.acked)} keys read back")
+        check(not lost, f"acknowledged writes lost: {lost[:5]}")
+
+
+@test("all-killed", 7600, "(core's own)")
+def all_killed(ctx, cl):
+    """Every node killed at the same moment (SIGKILL) under writes, three times over; nothing lost."""
+    def cut():
+        cl.stop()
+        return lambda: None
+
+    cut_and_recover(ctx, cl, cut)
+
+
+@test("power-cut", 7604, "(core's own)", pr=False, starts=True)
+def power_cut(ctx, cl):
+    """Every node's volume loses what was not synced (Linux, root), three times over; nothing lost."""
+    volumes = []
+    try:
+        for i in cl.ids:
+            volumes.append(power.Volume(cl.workdir / f"volume{i}.img", cl.dir(i)))
+        cl.start()
+
+        def cut():
+            for v in volumes:
+                v.stop()
+            for i in cl.ids:  # before the devices take anything again
+                cl.procs[i].kill()
+            for v in volumes:
+                v.drop()
+            cl.stop()
+            return lambda: [v.restore() for v in volumes]
+
+        cut_and_recover(ctx, cl, cut)
+    finally:
+        cl.stop()
+        for v in volumes:
+            v.close()
+
+
+@test("lost-server", 7655, "(core's own)", pr=False, fleet=True)
+def lost_server(ctx, cl):
+    """A node is gone for good under load and another takes its place; every app is back on three nodes."""
+    alice = ctx.accounts(cl, "alice")[0]
+    apps = [alice.deploy(ctx.kv_wasm, f"kv{i}") for i in range(9)]
+    lost, new = 3, 4
+    led = [a for a in apps if cl.app_leader(a) == lost]
+    check(led, f"node {lost} leads none of {len(apps)} apps: its loss would prove little")
+    users = Users(apps, 12,
+                  lambda who, app, key, value: alice.call(app, "set", {"key": key, "value": value}, node=who % 2 + 1),
+                  lambda who, app, key: alice.view(app, "get", {"key": key}, node=who % 2 + 1)["result"])
+    with users:
+        users.progress(500)
+        cl.kill(lost)
+        users.progress(1000)
+        cl.join(new, rv2.MEROD, SUITE_RELEASE)
+        rollout.move_apps(cl, {lost}, [1, 2, new], ctx.note)
+        cl.removed.add(lost)
+        rollout._remove_draining(cl, lost)
+        users.progress(500)
+    ctx.note(f"{users.answered} answers, {len(users.failures)} failures, the slowest {users.slowest:.1f} s; "
+             f"node {lost} led {len(led)} of {len(apps)} apps")
+    failed = Counter(who for _, who, _ in users.failures)
+    check(max(failed.values(), default=0) <= 1, f"a person's requests failed more than once: {users.failures[:5]}")
+    placed = {a["app"]: a for a in cl.placement()["apps"]}
+    for app in apps:
+        check(sorted(placed[app]["replicas"]) == [1, 2, new], f"{app} is on {placed[app]}")
+        voters = cl.app_status(new, app)["voters"]
+        check(sorted(voters) == [1, 2, new], f"the voters of {app} are {voters}")
+    left = [n["id"] for n in cl.placement()["nodes"]]
+    check(lost not in left, f"node {lost} is still in the cluster: {left}")
+    missing = users.verify(lambda app, key: alice.view(app, "get", {"key": key}, node=new)["result"])
+    check(not missing, f"acknowledged writes lost: {missing[:5]}")
+
+
+@test("filling-cluster", 7608, "(core's own)", pr=False)
+def filling_cluster(ctx, cl):
+    """Many organizations made at once are all made; the changes a second to one do not fall far once they are there."""
+    founders = ctx.accounts(cl, *(f"founder{i}" for i in range(FOUNDERS)))
+    first = [f.cli("org", "create", "First")["orgId"] for f in founders]
+
+    def changes_a_second():
+        """Changes of its first organization's metadata, back to back by every founder."""
+        until, done = time.monotonic() + CHANGES_S, []
+
+        def change(who):
+            while time.monotonic() < until:
+                rv2.http("POST", f"{cl.url(who % 3 + 1)}orgs/{first[who]}/metadata", {"metadata": {"n": len(done)}},
+                         {"authorization": f"Bearer {founders[who].key}"})
+                done.append(who)
+
+        with ThreadPoolExecutor(FOUNDERS) as pool:
+            list(pool.map(change, range(FOUNDERS)))
+        return len(done) / CHANGES_S
+
+    def fill(founder):
+        for n in range(ORGS_EACH):
+            org = founder.cli("org", "create", f"Org {n}")["orgId"]
+            founder.deploy(ctx.kv_wasm, f"kv{n}", org=org)
+
+    for founder in founders[:3]:  # each node compiles the component once, before all ask for it
+        founder.deploy(ctx.kv_wasm)
+    changes_a_second()  # connections and caches
+    empty = changes_a_second()
+    t0 = time.monotonic()
+    with ThreadPoolExecutor(FOUNDERS) as pool:
+        list(pool.map(fill, founders))  # raises the first refusal
+    took = time.monotonic() - t0
+    full = changes_a_second()
+    ctx.note(f"{FOUNDERS * ORGS_EACH} organizations with an app each in {took:.0f} s; "
+             f"organization changes a second: {empty:.0f} before, {full:.0f} after")
+    check(full >= empty * FULL_SHARE, f"{full:.0f} organization changes a second on the full cluster, {empty:.0f} on the empty one")
+
+
+@test("rooms-fault", 7610, "(core) rooms_fault.py: randomized nemesis, linearizability, idempotency", pr=False, starts=True)
 def rooms_fault(ctx, cl):
     """Rooms under random kills and freezes of leader and followers (rooms_fault.py)."""
     cl.stop()  # the fault test starts its own cluster on this test's ports
@@ -561,12 +711,16 @@ def run_one(ctx, name, iteration):
     shutil.rmtree(wd, ignore_errors=True)
     wd.mkdir(parents=True)
     registry = PackageRegistry(wd / "registry") if name == "packages" else None
-    cl = Cluster(wd, base_port=base, cluster=f"suite-{name}", binary=rv2.MEROD, registry=registry)
+    if spec["fleet"]:
+        cl = rollout.Fleet(wd, base_port=base, cluster=f"suite-{name}", binary=rv2.MEROD, meroctl=rv2.CLI,
+                           release=SUITE_RELEASE)
+    else:
+        cl = Cluster(wd, base_port=base, cluster=f"suite-{name}", binary=rv2.MEROD, registry=registry)
     ctx.notes = []
     t0 = time.time()
     status, error = "pass", None
     try:
-        if name != "rooms-fault":
+        if not spec["starts"]:
             cl.start()
         spec["f"](ctx, cl)
     except Exception as e:  # noqa: BLE001

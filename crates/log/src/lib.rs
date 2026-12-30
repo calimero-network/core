@@ -902,6 +902,10 @@ impl<M: Machine> Group<M> {
         let log = cut::Extent::of(&m, self.applied(), bytes.unwrap_or(0));
         let most = budget.held(state_bytes.unwrap_or(0));
         let backup = self.reopen.backup_holds.of(self.id, most);
+        if let Some(hold) = backup.filter(|h| h.after >= purged) {
+            let held = log.applied_after(hold.after);
+            self.reopen.backup_holds.grew(self.id, hold, held);
+        }
         let (true, Some(state_bytes)) = (bytes.is_some(), state_bytes) else {
             // Being counted, which takes hours for a large state and starts over with the node.
             fresh_from.set(0, within);
@@ -3104,6 +3108,9 @@ impl<M: Machine> RpcTarget for Group<M> {
             return Box::pin(std::future::ready(()));
         };
         for hold in cut.broken {
+            if hold.reason == cut::Reason::Backup {
+                holds.broke(self.id, hold);
+            }
             if self.reopen.broken_holds[hold.reason as usize].note(purged, cut.through) {
                 tracing::warn!(
                     group = self.id,
@@ -3543,6 +3550,31 @@ impl Engine {
     /// [`LogRead::Cut`]. One let go for the others' sake is kept again only once it was released.
     pub fn hold_log(&self, group: GroupId, after: u64) {
         self.backup_holds.set(group, after);
+    }
+
+    /// Told when a log kept by [`Engine::hold_log`] takes over half of what it may: once for each
+    /// place of the hold, and [`Engine::take_filling`] names it.
+    #[must_use]
+    pub fn log_fills(&self) -> Arc<tokio::sync::Notify> {
+        self.backup_holds.filling()
+    }
+
+    /// The groups whose kept log fills up, each named once.
+    #[must_use]
+    pub fn take_filling(&self) -> Vec<GroupId> {
+        self.backup_holds.take_filling()
+    }
+
+    /// Whether the log was cut past the place of `group`'s hold.
+    #[must_use]
+    pub fn hold_was_broken(&self, group: GroupId) -> bool {
+        self.backup_holds.is_broken(group)
+    }
+
+    /// Keep at most `bytes` of one group's log for a backup. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn keep_for_backup_at_most(&self, bytes: u64) {
+        self.backup_holds.keep_at_most(bytes);
     }
 
     /// End [`Engine::hold_log`].
