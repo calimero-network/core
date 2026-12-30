@@ -59,6 +59,7 @@ pub use approvals::{
 pub use apps::{Apps, CHANGED_WHILE_MOVING, MOVE_ENDED, MOVE_REPLACED, MOVE_WAITS};
 pub use byte_caps::ByteCaps;
 pub use compute::Compute;
+pub use deployments::holds_secret_values;
 pub use deployments::DeploymentTables;
 pub use deployments::{
     check_deployment_sign_up, check_operator_secret, deployment_sign_up_args,

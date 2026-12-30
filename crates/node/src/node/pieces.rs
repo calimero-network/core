@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use calimero_log::digest::DIGEST_EVERY;
-use calimero_log::state_copy::COPY_FORMAT;
+use calimero_log::state_copy::{CopyWriter, COPY_FORMAT};
 use calimero_log::types::{Entry, EntryPayload, LogId};
 use calimero_log::{
     DigestAt, Digests, Group, GroupId, LogRead, NodeId, StateDigest, SteadyFile, DIGEST_VERSION,
@@ -90,6 +90,8 @@ pub(crate) struct Pieces {
 
 #[derive(Default)]
 struct State {
+    /// Whether what a crash left unfinished was looked for since the start.
+    tidied: bool,
     /// Whether the marks were read from the directory since the start.
     read: bool,
     chains: BTreeMap<History, Chain>,
@@ -208,10 +210,10 @@ struct Chain {
 
 /// When an entry was applied, Unix seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Applied {
-    at: u64,
+pub(super) struct Applied {
+    pub(super) at: u64,
     /// Not known: by `at` at the latest.
-    guessed: bool,
+    pub(super) guessed: bool,
 }
 
 impl Applied {
@@ -952,7 +954,11 @@ impl Node {
     }
 
     /// The id of the applied entry of `g` at `index`.
-    fn id_at(&self, g: &AppGroup, index: u64) -> Option<LogId> {
+    pub(super) fn id_at<M: calimero_log::Machine>(
+        &self,
+        g: &Group<M>,
+        index: u64,
+    ) -> Option<LogId> {
         let m = g.metrics();
         let known = [m.last_applied, m.snapshot, m.purged];
         let known = known.into_iter().flatten().find(|l| l.index == index);
@@ -1055,6 +1061,10 @@ impl Node {
     ) -> Vec<(String, eyre::Report)> {
         let mode = self.begin_mode(dir);
         let place = self.packs_in(dir);
+        // In every mode: the system group's full copies are not of the pieces.
+        if !std::mem::replace(&mut self.pieces.state().tidied, true) {
+            off_workers(|| drop_unfinished(&place));
+        }
         let holds = Holds {
             node: self,
             done: false,
@@ -1293,7 +1303,6 @@ impl Node {
     /// Reads the marks from the directory, once since the start.
     fn know_marks(&self, place: &Place<'_>, apps: &[(History, Arc<AppGroup>)]) -> eyre::Result<()> {
         if !self.pieces.state().read {
-            off_workers(|| drop_unfinished(place));
             let chains = off_workers(|| read_chains(place))?;
             let mut state = self.pieces.state();
             (state.chains, state.read) = (chains, true);
@@ -1945,50 +1954,69 @@ impl Node {
         let last = last.ok_or_else(|| eyre::eyre!("the state's last entry is not in the log"))?;
         let chain = self.pieces.state().chains.get(of).cloned();
         let applied_at = self.applied_at(g, last, &chain.unwrap_or_default());
-        let copied = off_workers(|| {
+        let confirmed_at = end.filter(|end| *end <= last).map(|_| asked_at);
+        let copied: eyre::Result<_> = off_workers(|| {
             let key = &self.cluster_key;
-            // Twice through one sealed file: a copy is named by the digest of its rows.
-            let rows = |each: &mut EachRow<'_>| {
-                calimero_log::read_snapshot_file(key, g.id(), &id, &file, each)
-            };
-            let mut digest = StateDigest::default();
-            rows(&mut |k, v| {
-                digest = digest.plus(StateDigest::of_row(k, v));
-                Ok(())
-            })?;
-            let kept = self.engine.kept_digest(g.id(), &id)?;
-            eyre::ensure!(
-                kept.is_none_or(|k| k == digest),
-                "the rows of the state are not those its digest was kept of"
-            );
-            let manifest = CopyManifest {
-                format: COPY_FORMAT,
-                merod: crate::RELEASE_VERSION.to_owned(),
-                release: self.own_release(),
-                node: self.config.node_id,
-                of: of.clone(),
-                last,
-                digest,
-                digest_version: DIGEST_VERSION,
-                state_bytes: 0,
-                state_rows: 0,
-                at: applied_at.at,
-                guessed: applied_at.guessed,
-                confirmed_at: end.filter(|end| *end <= last).map(|_| asked_at),
-                file_bytes: 0,
-                sha256: String::new(),
-                needed_to_read: Vec::new(),
-            };
-            let name = copy::write(dir, key, manifest, |out| rows(&mut |k, v| out.row(k, v)))?;
+            let (name, _new, as_kept) =
+                self.copy_sealed(dir, of, (&id, &file), last, &applied_at, confirmed_at)?;
             let own = crate::RELEASE_VERSION;
             let wrote = Copy::look(dir, key, &of.app, &name, own)?;
             let wrote = wrote.ok_or_else(|| eyre::eyre!("a full copy is another file"))?;
             Ok(Copied {
-                as_kept: kept.is_some(),
+                as_kept,
                 ..Copied::of(dir, key, name, wrote)?
             })
         });
         Ok((copied?, proof))
+    }
+
+    /// Writes the state of `of` at `last` into `dir` as a full copy, from its sealed file: its name,
+    /// whether it is a new file, and whether its digest is the one kept of that entry.
+    pub(super) fn copy_sealed(
+        &self,
+        dir: &Path,
+        of: &History,
+        (id, file): (&str, &Path),
+        last: LogId,
+        applied_at: &Applied,
+        confirmed_at: Option<u64>,
+    ) -> eyre::Result<(String, bool, bool)> {
+        let key = &self.cluster_key;
+        // Twice through one sealed file: a copy is named by the digest of its rows.
+        let rows = |each: &mut EachRow<'_>| {
+            calimero_log::read_snapshot_file(key, of.group, id, file, each)
+        };
+        let mut digest = StateDigest::default();
+        rows(&mut |k, v| {
+            digest = digest.plus(StateDigest::of_row(k, v));
+            Ok(())
+        })?;
+        let kept = self.engine.kept_digest(of.group, id)?;
+        eyre::ensure!(
+            kept.is_none_or(|k| k == digest),
+            "the rows of the state are not those its digest was kept of"
+        );
+        let manifest = CopyManifest {
+            format: COPY_FORMAT,
+            merod: crate::RELEASE_VERSION.to_owned(),
+            release: self.own_release(),
+            node: self.config.node_id,
+            of: of.clone(),
+            last,
+            digest,
+            digest_version: DIGEST_VERSION,
+            state_bytes: 0,
+            state_rows: 0,
+            at: applied_at.at,
+            guessed: applied_at.guessed,
+            confirmed_at,
+            file_bytes: 0,
+            sha256: String::new(),
+            needed_to_read: Vec::new(),
+        };
+        let write = |out: &mut CopyWriter<_>| rows(&mut |k, v| out.row(k, v));
+        let (name, new) = copy::write_new(dir, key, manifest, write)?;
+        Ok((name, new, kept.is_some()))
     }
 
     /// Forgets what this node knows of its packs, as a start does.

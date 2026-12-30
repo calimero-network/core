@@ -250,7 +250,8 @@ backup --all` backs up every group the node holds, leader or not.
 Either answers once the states are written. `filesWaiting` is how many pieces of apps'
 files the node's backups still lack: its own pass, once a minute, copies them. Ask again until it is 0.
 
-- Snapshots are the Raft snapshot files as written, sealed frame by frame under
+- Snapshots are the Raft snapshot files as written, and the system group's a compressed
+  full copy of its state, sealed frame by frame under
   the cluster key K_c. The manifest names the app, group, log index, the
   file's SHA-256, the backup format and the `merod` version and mero-tee
   release that wrote it, sealed under a key derived from K_c and bound to the

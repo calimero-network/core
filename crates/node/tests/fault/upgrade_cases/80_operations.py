@@ -9,6 +9,7 @@ import random
 import re
 import shutil
 import time
+from pathlib import Path
 
 from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, host, hosts, install, join, kv_wasm,
                           new_org, ops, ops_text, person, refused, release_key, rolled_from, same_decisions, same_read,
@@ -509,6 +510,39 @@ class BackupPieces(DeepCase):
 
     def exercise(self, w, s):
         self._write(w, s)
+        self.check(w, s)
+
+
+@case
+class CompressedSystemBackup(DeepCase):
+    name = "ops-compressed-system-backup"
+    area = "Ops"
+    since = "1.0.0-rc.50"
+    seeds = "an account, then a backup of every group on each node (`POST /ops/backup?all=true`)"
+    verifies = ("once every node is upgraded the newest backup of the system group is a compressed full copy "
+                "(backup format 2), and `GET /ops/groups` says it is good")
+
+    def populate(self, w):
+        s = {"account": person(w, "birgit").a.name}
+        self.check(w, s)
+        return s
+
+    def check(self, w, s):
+        until("the system group's newest backup is a good full copy", lambda: self._copied(w))
+
+    def _copied(self, w):
+        for node in w.members():
+            _backup_answer(w, node, every=True)
+            root = next(g for g in _ops_groups(w, node) if g["family"] == "root")
+            if root.get("backup"):
+                check(root["backup"]["good"], f"node {node}'s system backup: {root['backup']}")
+        files = [f for f in Path(w.fleet.workdir).rglob("system/*.snap") if not f.name.startswith(".")]
+        check(files, "no system backup")
+        newest = max(files, key=lambda f: f.name)
+        with newest.open("rb") as f:
+            check(f.read(12) == b"CALIBKUP" + (2).to_bytes(4, "big"), f"{newest.name} is not a full copy")
+
+    def exercise(self, w, s):
         self.check(w, s)
 
 

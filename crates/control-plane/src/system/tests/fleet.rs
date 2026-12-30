@@ -396,7 +396,8 @@ fn a_cluster_founded_again_takes_no_stand_in_for_metadata() {
 
 /// A new table does not compile here until it is said whether a founding needs it: one that only an
 /// organization's group holds is lost with the cluster unless its backup takes it
-/// (`founding_rows`) and `Node::keep_tenant_restores` puts it back.
+/// (`founding_rows`) and `Node::keep_tenant_restores` puts it back. Say too whether it holds secret
+/// values: `holds_secret_values` keeps their rows out of a compressed frame.
 #[test]
 fn every_table_says_where_a_founding_takes_it_from() {
     let SystemState {

@@ -120,7 +120,7 @@ fn only_a_damaged_backup_is_written_again_and_from_a_snapshot_that_opens() {
 
     // One of a later format is not damaged, though this release does not open it.
     let mut later = m.clone();
-    later.format = FORMAT + 1;
+    later.format = calimero_log::state_copy::COPY_FORMAT + 1;
     let sealed = seal_manifest(&key, &name, &later).unwrap();
     let beside = manifest_path(&dir.path().join(SYSTEM), &name);
     std::fs::write(&beside, &sealed).unwrap();

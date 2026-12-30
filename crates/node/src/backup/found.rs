@@ -246,7 +246,11 @@ pub(super) fn newest(
                     written = None;
                     continue;
                 }
-                Err(e @ BackupError::UnknownFormat { .. }) if wanted => return (now, None, Err(e)),
+                Err(e @ (BackupError::UnknownFormat { .. } | BackupError::NewerRelease { .. }))
+                    if wanted =>
+                {
+                    return (now, None, Err(e));
+                }
                 Ok(Some(m)) => Ok(m.written_at),
                 Ok(None) => Err(format!(
                     "{subject}/{name}: it has no manifest, so nothing proves which index it is \

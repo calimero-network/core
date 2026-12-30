@@ -199,7 +199,7 @@ pub(super) fn manifest_path(app_dir: &Path, name: &str) -> PathBuf {
 }
 
 /// The manifest of `app_id`'s backup file `name` in `app_dir`, which must name that file
-/// (`None`: it has none).
+/// (`None`: it has none). The system group's may be a full copy's, told as one of a snapshot file.
 pub(super) fn read_manifest(
     app_dir: &Path,
     cluster_key: &[u8; 32],
@@ -213,7 +213,19 @@ pub(super) fn read_manifest(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(bad(&file, format_args!("its manifest does not read: {e}"))),
     };
-    let m = open_manifest(cluster_key, app_id, name, &bytes)?;
+    let m = match open_manifest(cluster_key, app_id, name, &bytes) {
+        Err(BackupError::UnknownFormat { format, merod, .. })
+            if app_id == SYSTEM && format == COPY_FORMAT =>
+        {
+            let copy = super::copy::open_manifest(cluster_key, app_id, name, &bytes, None);
+            if copy.is_err() {
+                // Not damaged: a later release may say more in it.
+                check_release(&file, &merod, crate::RELEASE_VERSION)?;
+            }
+            return Ok(copy?.map(|m| m.of_backup(name)));
+        }
+        opened => opened?,
+    };
     if m.app != app_id || parse_name(name) != Some((m.index, m.group, m.snapshot_id.as_str())) {
         return Err(not_the_one(&file));
     }

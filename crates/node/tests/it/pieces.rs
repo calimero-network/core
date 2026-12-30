@@ -24,6 +24,7 @@ use calimero_node::{testing, Config, Node, Running};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+use crate::backup_dropped_groups::{nodes, tenant_leaders_back_up};
 use crate::common::egress;
 use crate::harness::poll::{found, until, EVENTUALLY};
 use crate::harness::{kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
@@ -1715,6 +1716,56 @@ async fn a_start_deletes_a_copy_a_crash_left_unfinished_and_another_is_written()
     w.write(2).await;
     pass_and_copies(&node, START + 13).await;
     assert_eq!(copies(&node, &w.app).len(), 1);
+}
+
+/// A crash between the system group's full copy and its manifest, on a node that writes whole states
+/// of its apps: what it left would keep every older backup of the group from going.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_system_copy_a_crash_left_unfinished_goes_and_uploaded_older_backups_do() {
+    let c = Cluster::start_dense_with(1, |config| {
+        config.backup_upload_state = Some(config.data_dir.join("uploaded.json"));
+        testing::advertise_cluster_version(&config.public_url, Some("1.0.18"));
+    })
+    .await;
+    let node = Arc::clone(&c.nodes[0].as_ref().unwrap().node);
+    let dir = node.config.backup_dir.clone().unwrap().join("system");
+    let _account = signed_up(&c, 0, "alice").await;
+    pass(&node, START).await.unwrap();
+    let snapshot = copy::names(&dir).unwrap().remove(0);
+
+    testing::advertise_cluster_version(&c.urls[0], None);
+    tenant_leaders_back_up(&nodes(&c)).await;
+    testing::stop_pieces(&dir, Some(Step::Renamed));
+    assert!(pass(&node, START + 1).await.is_err());
+    testing::stop_pieces(&dir, None);
+    let left = copy::names(&dir).unwrap().pop().unwrap();
+    assert!(!dir.join(format!("{left}.manifest")).exists());
+
+    let nanos = |t: std::time::SystemTime| {
+        let since = t.duration_since(std::time::UNIX_EPOCH).unwrap();
+        u64::try_from(since.as_nanos()).unwrap()
+    };
+    let now = nanos(std::time::SystemTime::now()) / 1_000_000_000;
+    let done = |name: String| {
+        let m = dir.join(&name).metadata().unwrap();
+        let written = nanos(m.modified().unwrap());
+        (format!("system/{name}"), json!([m.len(), written, now]))
+    };
+    let files = [snapshot.clone(), format!("{snapshot}.manifest")];
+    let done: serde_json::Map<_, _> = files.map(done).into_iter().collect();
+    let said = json!({ "format": 1, "done": done, "parts": { "keptBefore": now, "at": now } });
+    let state = node.config.backup_upload_state.as_ref().unwrap();
+    std::fs::write(state, said.to_string()).unwrap();
+    let _account = signed_up(&c, 0, "bob").await;
+    node.forget_pieces();
+    // Backups are told apart by the second they were written in.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    pass(&node, START + 2).await.unwrap();
+    pass(&node, START + 3).await.unwrap();
+    let names = copy::names(&dir).unwrap();
+    assert!(!names.contains(&left), "{names:?}");
+    assert!(!names.contains(&snapshot), "{names:?}");
+    assert!(!names.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
