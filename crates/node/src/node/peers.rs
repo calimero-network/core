@@ -759,14 +759,15 @@ impl Node {
         self.identify(key, claimed, Self::is_peer).await
     }
 
-    /// [`Node::identify_peer`] for a Raft message, whose sender may also be a node on its way out
-    /// of the system group ([`Node::is_raft_sender`]).
+    /// [`Node::identify_peer`] for a Raft message, whose sender may also be leaving the system group
+    /// ([`Node::is_raft_sender`]) or have left it leading (`Node::is_last_leader`).
     pub async fn identify_raft_sender(
         &self,
         key: [u8; 32],
         claimed: NodeId,
     ) -> Result<PeerIdentity, Unidentified> {
-        self.identify(key, claimed, Self::is_raft_sender).await
+        let sender = |n: &Self, id| n.is_raft_sender(id) || n.is_last_leader(id);
+        self.identify(key, claimed, sender).await
     }
 
     async fn identify(
@@ -860,6 +861,11 @@ impl Node {
     pub fn is_raft_sender(&self, id: NodeId) -> bool {
         id != self.config.node_id
             && (self.is_peer(id) || self.system.committed_member_addr(id).is_some())
+    }
+
+    /// Whether this node follows `id` still as the system group's leader, in the group or not.
+    pub(crate) fn is_last_leader(&self, id: NodeId) -> bool {
+        self.system.status().leader == Some(id) && id != self.config.node_id
     }
 
     /// Where node `id`, a job node or not, is reached ([`Node::replica_addr`]).

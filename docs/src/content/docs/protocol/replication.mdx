@@ -754,6 +754,7 @@ Tenant and session groups are placed across the fleet once the cluster version b
   the old leader's lease so they can vote for it. Without it the group has no leader until an
   election timeout. A node turns it on as it reconciles (`Engine::set_transfer_leader`, from
   `Node::reconcile`).
+  A leader that left the system group is no node of the cluster any more by then: a node that still follows it takes this one message from it and refuses every other (`still_sends`).
 
 Tests: `system_placement::new_groups_vote_on_nodes_across_the_fleet`,
 `system_placement::a_node_is_drained_of_its_votes_before_it_is_removed`,
