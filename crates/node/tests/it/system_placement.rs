@@ -1831,6 +1831,9 @@ async fn made_a_voter_as_it_drops_its_copy(then: Then) {
         let now = learner.tenant_copy(&org).unwrap();
         let leaderless = || now.status().leader.is_none();
         let elsewhere = || learner.reads_org_remotely_for_test(&org);
+        // Behind its leader, no pass in the background confirms its copy, which it would read again.
+        let missed = json!({ "at": "the leader" });
+        let _ok = alice.orgs().metadata(&org, missed).await.unwrap();
         harness::poll::until(FOUNDED, "its copy has had no leader for a while", elsewhere).await;
         let passed_on = learner.relayed_requests();
         let told = json!({ "at": "a holder" });
