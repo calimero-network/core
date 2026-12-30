@@ -504,7 +504,9 @@ the latest published one, against this tree:
    Every decision is signed with the operator key. Once the first app has moved,
    apps sit on both releases and everything is read back (**mixed**).
    Four people read and write two apps throughout (`users.py`): no write acknowledged to them is lost, and
-   none of them has a request refused more than once.
+   this tree's nodes refuse none of them more than once.
+   They are sent to the old nodes while there are any; what those refuse is printed, not failed, since the
+   release rolled from is published.
 4. **Verify, extend, restart.** With this tree's `meroctl`, every value is read
    back on the new nodes, the saved sessions included (issued by a node that is
    gone, refreshed by the client); then new data is written: an account, a key,
