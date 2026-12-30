@@ -211,9 +211,10 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
         
         // Only clean editor if it's truly empty (no content at all)
         if (cleanedHtml === '' && html !== '') {
-          // Use setTimeout to avoid interfering with current operation
+          // Use setTimeout to avoid interfering with current operation. The
+          // person may have typed by the time it runs: then nothing is cleared.
           setTimeout(() => {
-            if (editor && editor.getHTML() !== '') {
+            if (!editor.isDestroyed && cleanEmptyContent(editor.getHTML()) === '') {
               editor.commands.setContent('');
             }
           }, 0);

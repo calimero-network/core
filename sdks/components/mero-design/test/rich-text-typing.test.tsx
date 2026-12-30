@@ -92,4 +92,15 @@ describe('RichTextEditor controlled by its own onChange', () => {
     await act(async () => type('ok'));
     expect(parentValue).toBe('<p>ok</p>');
   });
+
+  it('keeps text typed before the cleanup of an emptied editor runs', async () => {
+    await act(async () => {
+      type('ok');
+      editor().commands.setContent('');
+      type('hi');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(editor().getText()).toBe('hi');
+    expect(parentValue).toBe('<p>hi</p>');
+  });
 });
