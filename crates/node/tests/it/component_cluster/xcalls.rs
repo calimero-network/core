@@ -750,6 +750,15 @@ async fn an_app_calls_another_as_the_person_only_with_their_grant() {
         listed["items"],
         json!([{ "target": target, "methods": ["recordWho", "whoView"] }])
     );
+    // It is not another app's key's to take back, nor a read-only one's.
+    for scope in [
+        json!({ "package": "com.test.d-cal" }),
+        json!({ "package": "com.test.d-plugin", "readOnly": true }),
+    ] {
+        let key = common::with_key(p.c.client(1), &p.alice, &mut p.pk, scope.clone()).await;
+        let e = key.apps().undelegate(&source, &target).await.unwrap_err();
+        assert_eq!(e.code(), Some("FORBIDDEN"), "{scope}: {e}");
+    }
     crate::common::paging::refuses_bad_input(|cursor, limit| {
         let (apps, app) = (p.alice.apps(), source.clone());
         async move {

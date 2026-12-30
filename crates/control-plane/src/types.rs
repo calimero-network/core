@@ -1293,9 +1293,16 @@ pub struct ApiKeyRecord {
     pub key_id: String,
     pub account: AccountId,
     pub label: String,
-    /// `None` = every app the account can reach.
+    /// `None` = every app the account can reach, within [`Self::package`] and [`Self::org`].
     #[serde(default)]
     pub apps: Option<Vec<AppId>>,
+    /// A package key: every instance of this package the account reaches, those made later
+    /// included, and the making of more of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    /// A package key's organization: only the package's instances in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<OrgId>,
     /// `None` = every method, or no method on a key with [`Self::legacy_pipelines`].
     #[serde(default)]
     pub methods: Option<Vec<String>>,
@@ -1326,6 +1333,19 @@ impl ApiKeyRecord {
         })
     }
 
+    /// Whether the key's app limits go together: an organization only narrows a package, and
+    /// a package is not mixed with a list of apps or an upgrade scope.
+    ///
+    /// # Errors
+    /// They do not, so one of them would be ignored.
+    pub const fn app_limits_fit(&self) -> Result<(), &'static str> {
+        app_limits_fit(
+            self.package.is_some(),
+            self.org.is_some(),
+            self.apps.is_some() || self.upgrades.is_some(),
+        )
+    }
+
     /// Whether the key carries a pipeline scope ([`Self::legacy_pipelines`]): it reaches
     /// an app's calls of its `methods` and nothing else.
     #[must_use]
@@ -1338,6 +1358,25 @@ impl ApiKeyRecord {
     #[must_use]
     pub const fn method_scoped(&self) -> bool {
         self.methods.is_some() || self.pipeline_scoped()
+    }
+}
+
+/// [`ApiKeyRecord::app_limits_fit`], of the limits a key would have: whether it names a
+/// `package`, an `org`, and `apps` or `upgrades`.
+///
+/// # Errors
+/// The limits do not go together, so one of them would be ignored.
+pub const fn app_limits_fit(
+    package: bool,
+    org: bool,
+    apps_or_upgrades: bool,
+) -> Result<(), &'static str> {
+    match (package, org) {
+        (false, true) => Err("an API key held to an organization names its app's `package`"),
+        (true, _) if apps_or_upgrades => {
+            Err("an API key held to a `package` takes neither `apps` nor `upgrades`")
+        }
+        _ => Ok(()),
     }
 }
 

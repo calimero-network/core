@@ -976,3 +976,32 @@ fn an_expired_key_reaches_nothing() {
         assert_eq!(key_reaches(&s, &person, "dst", "send", false), reaches);
     }
 }
+
+/// Called through another app, a key reaches the target its own package and organization admit,
+/// as in a direct call.
+#[test]
+fn a_package_key_reaches_through_another_app_only_what_its_limits_admit() {
+    let mut s = calling_state(Value::Null);
+    let person = Caller::ApiKey {
+        key: "k".into(),
+        account: "alice".into(),
+    };
+    for (package, org, reaches) in [
+        ("dst", None, true),
+        ("src", None, false),
+        ("dst", Some("o1"), true),
+        ("dst", Some("o2"), false),
+    ] {
+        let key: crate::types::ApiKeyRecord = serde_json::from_value(json!({
+            "keyId": "k", "account": "alice", "label": "", "expiresAt": u64::MAX,
+            "package": package, "org": org,
+        }))
+        .unwrap();
+        let _prev = s.accounts.api_keys.insert("k".into(), key);
+        assert_eq!(
+            key_reaches(&s, &person, "dst", "send", false),
+            reaches,
+            "{package} in {org:?}"
+        );
+    }
+}

@@ -245,7 +245,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
 }
 
 /// The app, the caller and its account when the caller is the owner or a member of the organization, judged once its state is caught up.
-/// A non-member and a session on the app's own page, where the release's code runs, get `404`.
+/// A non-member, a session on the app's own page, where the release's code runs, and a package key
+/// get `404`.
 async fn exporter(
     node: &Node,
     headers: &HeaderMap,
@@ -258,7 +259,7 @@ async fn exporter(
     };
     crate::types::require_files_app(&app)?;
     require_caught_up(node.org_fresh(&app.org).await)?;
-    if p.bound_app().is_some() || !may_handle_files(node, &app, Some(&account)) {
+    if p.only_package().is_some() || !may_handle_files(node, &app, Some(&account)) {
         return Err(ApiError::not_found("no such app"));
     }
     Ok((app, account))
