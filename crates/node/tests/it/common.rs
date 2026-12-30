@@ -384,20 +384,28 @@ impl Cluster {
         }
     }
 
-    /// Deletes `segments` on every node until none holds one: a node fetches a listed segment it
-    /// lacks from one that still has it.
+    /// Deletes `segments` on every node, which store none they are given until
+    /// [`Cluster::keep_segments`]: an upload's late push or an entry's fetch would bring one back.
     #[allow(
         clippy::disallowed_methods,
         reason = "a test drops the nodes' stored bytes directly, off any runtime path"
     )]
     pub fn forget_segments(&self, segments: &[String]) {
         let nodes = || self.nodes.iter().flatten().map(|n| &n.node);
-        while nodes().any(|n| segments.iter().any(|h| n.engine.has_segment(h).unwrap())) {
-            for n in nodes() {
-                for h in segments {
-                    n.engine.delete_segment(h).unwrap();
-                }
+        for n in nodes() {
+            calimero_node::testing::keep_no_segments(&n.config.data_dir, true);
+        }
+        for n in nodes() {
+            for h in segments {
+                n.engine.delete_segment(h).unwrap();
             }
+        }
+    }
+
+    /// The nodes store the segments they are given again.
+    pub fn keep_segments(&self) {
+        for n in self.nodes.iter().flatten() {
+            calimero_node::testing::keep_no_segments(&n.node.config.data_dir, false);
         }
     }
 

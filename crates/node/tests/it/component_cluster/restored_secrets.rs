@@ -689,6 +689,7 @@ async fn an_undo_says_to_try_again_while_no_majority_answers() {
         calimero_node::testing::hold_raft(url, group, true);
     }
     w.c.stop(leader).await;
+    calimero_node::testing::secrets_wait(&w.data(w.at), Duration::from_secs(1));
     for (without_state, code) in [
         (None, "NEWEST_STATE_NOT_KEPT"),
         (Some(true), "PRESENT_SECRETS_UNREACHABLE"),

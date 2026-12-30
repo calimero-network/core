@@ -3,6 +3,8 @@
 
 use calimero_identity::testing::SoftAuthenticator;
 
+use calimero_client::testing::once;
+
 use super::*;
 
 const SITE: &str = "https://flags.acme.example";
@@ -151,7 +153,7 @@ async fn a_node_behind_on_root_does_not_judge_a_guest_inside() {
     let dir = w.c.configs[behind].data_dir.clone();
     calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
     let _other = w.alice.orgs().create("Other", None, None).await.unwrap();
-    let got = stream(&w, &client).await;
+    let got = once(stream(&w, &client)).await;
     calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
     let e = got.expect_err("a stream on a node behind on root");
     assert_eq!(code(&e), (503, "UNAVAILABLE".to_owned()), "{e}");

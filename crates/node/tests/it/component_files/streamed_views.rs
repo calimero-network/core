@@ -3,6 +3,7 @@
 
 use super::*;
 
+use calimero_client::testing::once;
 use calimero_client::{Request, StreamedView};
 use calimero_node::node::ViewRequest;
 use reqwest::Method;
@@ -241,12 +242,12 @@ async fn a_segment_no_node_can_supply_cuts_the_stream_after_the_authentic_prefix
 async fn min_index_ahead_of_the_node_is_not_caught_up_and_one_it_has_applied_streams() {
     let f = start().await;
     let (id, index) = f.kept_body(5000, 31).await;
-    let (got, out) = streamed(
+    let (got, out) = once(streamed(
         &f.clients[1],
         &f.app,
         json!([whole(&id)]),
         Some(index + 1_000),
-    )
+    ))
     .await;
     is_error(&got.unwrap_err(), 503, "NOT_CAUGHT_UP");
     assert!(out.is_empty());

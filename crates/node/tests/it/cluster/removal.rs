@@ -293,7 +293,11 @@ async fn a_removed_leader_refuses_requests_at_once() {
     refuses_a_write_at_once(&c, gone).await;
     let refused = there.auth().me().await.unwrap_err();
     assert_eq!(refused.code(), Some("NODE_REMOVED"), "{refused}");
+}
 
+/// So does one that goes on leading, as it hears nothing from the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_on_its_way_out_that_hears_nothing_refuses_writes_at_once() {
     let (c, gone, _) = a_leader_on_its_way_out(None).await;
     // It hears nothing from the others, answers included, so it goes on leading.
     testing::silence_raft(&at(&c, gone).config.public_url, SYSTEM_GROUP, true);
@@ -1785,6 +1789,7 @@ async fn a_learner_that_caught_up_votes_while_a_removal_waits_for_another() {
         .join_with(|cfg| testing::silence_raft(&cfg.public_url, SYSTEM_GROUP, true))
         .await;
     assert_eq!(behind, 3, "node 4");
+    testing::leave_wait(&at(&c, leader).config.public_url, Duration::from_secs(2));
     drain(&c, leader, gone).await;
     let _ = strike(&c, leader, gone).await;
     let caught_up = c.join().await as u64 + 1;

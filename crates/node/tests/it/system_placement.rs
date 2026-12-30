@@ -1768,7 +1768,7 @@ enum Then {
 }
 
 async fn made_a_voter_as_it_drops_its_copy(then: Then) {
-    let c = Cluster::start(5).await;
+    let c = Cluster::start_with(5, |cfg| cfg.tenant_drop_grace = Duration::from_secs(1)).await;
     let node = |id: u64| {
         let mut running = c.nodes.iter().flatten();
         let found = running.find(|r| r.node.config.node_id == id);

@@ -439,6 +439,13 @@ async fn a_half_finished_upgrade_is_repaired_by_upgrading_to_what_the_group_runs
     use calimero_node::node::CallRequest;
     use calimero_node::types::Caller;
     let c = Cluster::start(3).await;
+    // No upgrade records the switch, so the repair waits for that record in vain.
+    for r in c.nodes.iter().flatten() {
+        calimero_node::testing::record_wait(
+            &r.node.config.data_dir,
+            std::time::Duration::from_secs(1),
+        );
+    }
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let org = s(&alice
         .orgs()

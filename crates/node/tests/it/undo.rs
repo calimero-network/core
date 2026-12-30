@@ -1587,6 +1587,9 @@ async fn an_undos_check_goes_past_a_node_that_does_not_answer() {
     for hash in &segments {
         node(&w, holder).engine.delete_segment(hash).unwrap();
     }
+    for i in 0..3 {
+        calimero_node::testing::segment_wait(&data_dir(&w, i), Duration::from_secs(1));
+    }
     let replicas = node(&w, 0).sys(|s| s.apps.records[&w.app].replicas.clone());
     let mut others = replicas.iter().filter(|r| **r != point.node);
     let mut next = || {

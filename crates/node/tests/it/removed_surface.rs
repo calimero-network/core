@@ -245,51 +245,59 @@ async fn through_an_app(w: &World, caller: &str, who: &Client, view: &str, metho
 /// the calling app no bytes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn another_apps_xcall_view_gets_no_file_bytes() {
-    for declared in [false, true] {
-        let w = open(declared).await;
-        let bundle = w
-            .alice
-            .packages()
-            .bundle_put(crate::harness::kv_wasm())
-            .await
-            .map(|b| b.hash)
-            .unwrap();
-        let caller = w
-            .alice
-            .apps()
-            .create(typed(json!({
-                "name": "caller", "org": w.org, "bundle": bundle,
-                "grants": [{ "kind": "anyone" }]
-            })))
-            .await
-            .unwrap()
-            .app_id;
-        let bytes = file_bytes();
-        for (who, name) in [(&w.carol[0], "a non-member"), (&w.bob, "a member")] {
-            let read = through_an_app(&w, &caller, who, "xviewId", "appReadFile").await;
-            assert_eq!(read["status"], 422, "{name}, declared {declared}: {read}");
-            let said = read["error"].as_str().unwrap();
-            assert!(
-                said.contains("XcallFailed") && said.contains("EGRESS_OFF"),
-                "{name}, declared {declared}: {read}"
-            );
-            let streamed = through_an_app(&w, &caller, who, "xviewParts", "appStreamParts").await;
-            assert!(
-                !streamed.to_string().contains(&hex::encode(&bytes[..16])),
-                "{name}, declared {declared}: the calling app got the bytes: {streamed}"
-            );
-            assert_eq!(
-                streamed["status"], 422,
-                "{name}, declared {declared}: {streamed}"
-            );
-            assert!(
-                streamed["error"]
-                    .as_str()
-                    .unwrap()
-                    .contains("STREAM_NOT_SERVED"),
-                "{name}, declared {declared}: {streamed}"
-            );
-        }
+    an_xcall_view_gets_no_file_bytes(true).await;
+}
+
+/// Nor where the app never declared that its bytes may leave.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn another_apps_xcall_view_gets_no_undeclared_file_bytes() {
+    an_xcall_view_gets_no_file_bytes(false).await;
+}
+
+async fn an_xcall_view_gets_no_file_bytes(declared: bool) {
+    let w = open(declared).await;
+    let bundle = w
+        .alice
+        .packages()
+        .bundle_put(crate::harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let caller = w
+        .alice
+        .apps()
+        .create(typed(json!({
+            "name": "caller", "org": w.org, "bundle": bundle,
+            "grants": [{ "kind": "anyone" }]
+        })))
+        .await
+        .unwrap()
+        .app_id;
+    let bytes = file_bytes();
+    for (who, name) in [(&w.carol[0], "a non-member"), (&w.bob, "a member")] {
+        let read = through_an_app(&w, &caller, who, "xviewId", "appReadFile").await;
+        assert_eq!(read["status"], 422, "{name}, declared {declared}: {read}");
+        let said = read["error"].as_str().unwrap();
+        assert!(
+            said.contains("XcallFailed") && said.contains("EGRESS_OFF"),
+            "{name}, declared {declared}: {read}"
+        );
+        let streamed = through_an_app(&w, &caller, who, "xviewParts", "appStreamParts").await;
+        assert!(
+            !streamed.to_string().contains(&hex::encode(&bytes[..16])),
+            "{name}, declared {declared}: the calling app got the bytes: {streamed}"
+        );
+        assert_eq!(
+            streamed["status"], 422,
+            "{name}, declared {declared}: {streamed}"
+        );
+        assert!(
+            streamed["error"]
+                .as_str()
+                .unwrap()
+                .contains("STREAM_NOT_SERVED"),
+            "{name}, declared {declared}: {streamed}"
+        );
     }
 }
 

@@ -40,6 +40,7 @@ async fn an_apps_state_is_proven_after_writes_while_a_majority_answers() {
     let leader = c.app_leader(&app).unwrap();
     let written = node(&c, leader).hosted(&app).unwrap();
     let (group, last) = (written.id(), written.status().last_log.unwrap());
+    drop(written); // a node's stop waits for whoever still holds its store
     let [asker, other] = [1, 2].map(|n| (leader + n) % 3);
     let asks = node(&c, asker);
 
@@ -68,7 +69,12 @@ async fn an_apps_state_is_proven_after_writes_while_a_majority_answers() {
     c.stop(leader).await;
     let alone = asks.prove_groups(&[(group, Some(proof.at.index))]).await;
     assert_eq!(alone[&group], Outcome::NotYet);
-    assert_eq!(asks.ends_of(&[group]).await[&group], None);
+    // The leader may hand it the lead as it stops, which a majority confirmed until its lease ends.
+    let what = "it says no end alone";
+    harness::poll::eventually(harness::poll::EVENTUALLY, what, || async {
+        asks.ends_of(&[group]).await[&group].map_or(Ok(()), Err)
+    })
+    .await;
 }
 
 /// The learner of the system group is not among those that prove its state, and proves none itself.
