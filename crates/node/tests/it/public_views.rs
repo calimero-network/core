@@ -5,7 +5,7 @@
 //! Builds the files fixture `apps/fixture-files` from this checkout.
 
 use calimero_client::Request;
-use calimero_node::proof::{OperatorProof, Statement};
+use calimero_node::proof::OperatorProof;
 use calimero_node::system::cluster_version::Feature;
 use calimero_node::system::{MoveStep, SystemCmd};
 use futures_util::StreamExt;
@@ -958,14 +958,15 @@ async fn an_app_leader_without_the_organization_does_not_judge_the_switch_in(lag
     calimero_node::testing::keep_app_groups(&at.config.data_dir, true);
     let id = at.config.node_id;
     let others: Vec<u64> = (1..=3).filter(|other| *other != id).collect();
-    let args_signed = json!({ "replicas": others });
-    let statement = Statement::new(&w.app, "__set_replicas", &args_signed);
+    let args_signed = at.sys(|s| s.app_statement(&w.app, json!({ "replicas": others })));
+    let statement = common::operator_statement(&w.app, "__set_replicas", &args_signed);
     let signature = hex::encode(common::operator_sign(
         &statement.operator_message(&at.config.cluster),
     ));
     let signed = OperatorProof {
         statement,
         signature,
+        at: 0,
     };
     let begins = at.sys(|s| MoveStep::Begin {
         org: w.org.clone(),

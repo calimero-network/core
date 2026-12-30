@@ -1184,7 +1184,7 @@ async fn forged_bindings_deadlines_and_publisher_runs_are_refused() {
     assert!(append(&c, &deadline(Some(1), Value::Null)).await.is_err());
     let operator = ed25519_dalek::SigningKey::from_bytes(&harness::OPERATOR_SEED);
     let signed = |after: Option<u64>| {
-        let statement = calimero_node::proof::Statement::new(
+        let statement = harness::operator_statement(
             "cluster",
             "__release_deadline",
             &json!({ "version": "2.0.0", "after": after }),

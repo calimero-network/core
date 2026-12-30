@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MeroAPI
 import MeroKitTestSupport
@@ -510,6 +511,17 @@ final class CalimeroClientTests: XCTestCase {
             XCTAssertEqual(node.requests.count, 2)
             let retry = try XCTUnwrap(node.requests[1].json)
             XCTAssertEqual(retry["version"], expected.map { JSONValue.number($0) })
+
+            let nonce = try XCTUnwrap(retry["operatorProof"]?["nonce"]?.stringValue)
+            let bytes = try fromB64url(nonce)
+            XCTAssertEqual(bytes.count, 24)
+            let expires = bytes.suffix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+            let day = Date().timeIntervalSince1970 + 86400
+            XCTAssertEqual(Double(expires), day, accuracy: 60)
+            let signed = Data("calimero.operator.v1\0c\0cluster\0m\0\(args)\0\(nonce)\0".utf8)
+            let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 9, count: 32)).publicKey
+            let signature = try XCTUnwrap(retry["operatorProof"]?["signature"]?.stringValue)
+            XCTAssertTrue(key.isValidSignature(try Hex.decode(signature, label: "signature", bytes: 64), for: signed))
         }
     }
 

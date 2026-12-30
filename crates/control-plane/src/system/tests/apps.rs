@@ -1890,7 +1890,11 @@ fn begins(m: &SystemMachine) -> MoveStep {
 fn a_move_another_took_the_place_of_never_ends() {
     let mut m = cluster_with_move_steps();
     let _ok = m.run_unproven(raw_bundle("alice", "b1", 5)).unwrap();
-    let to = |n: u64| signed("app", "__set_replicas", &json!({ "replicas": [n] }));
+    let org = m.state.apps.records["app"].org.clone();
+    let to = |n: u64| {
+        let args = json!({ "org": org, "replicas": [n] });
+        signed("app", "__set_replicas", &args)
+    };
     let (old, new) = (to(2), to(4));
     let app = |m: &SystemMachine| m.state.apps.records["app"].clone();
 
@@ -1938,7 +1942,11 @@ fn a_move_begins_only_on_the_record_it_read() {
     let mut m = cluster_with_move_steps();
     let _ok = m.run_unproven(raw_bundle("alice", "b1", 5)).unwrap();
     *m.state.apps.next_group = m.state.apps.records["app"].group;
-    let to = |ids: &[u64]| signed("app", "__set_replicas", &json!({ "replicas": ids }));
+    let org = m.state.apps.records["app"].org.clone();
+    let to = |ids: &[u64]| {
+        let args = json!({ "org": org, "replicas": ids });
+        signed("app", "__set_replicas", &args)
+    };
     let all = [1, 2, 3, 4];
 
     let read = begins(&m);
@@ -1993,7 +2001,11 @@ fn a_move_begins_only_in_the_organization_it_read_the_app_in() {
             org: org.into(),
             epoch,
         }),
-        proof: signed("oa", "__set_replicas", &json!({ "replicas": [2] })),
+        proof: signed(
+            "oa",
+            "__set_replicas",
+            &json!({ "org": "new", "replicas": [2] }),
+        ),
     };
     let mut s = shards();
     let judged = judge(&s.source, &mut s.target, VISIT).unwrap();
@@ -2043,7 +2055,11 @@ fn a_move_without_its_step_is_refused_once_the_cluster_has_them() {
 fn a_group_behind_the_cluster_version_mixes_no_moves_with_and_without_steps() {
     let mut m = cluster_with_move_steps();
     let version = m.state.cluster_version.clone();
-    let to = |n: u64| signed("app", "__set_replicas", &json!({ "replicas": [n] }));
+    let org = m.state.apps.records["app"].org.clone();
+    let to = |n: u64| {
+        let args = json!({ "org": org, "replicas": [n] });
+        signed("app", "__set_replicas", &args)
+    };
     let (old, new) = (to(2), to(4));
     let begin = step(&[1, 2, 3, 4], begins(&m), &new);
 
@@ -2271,7 +2287,7 @@ fn a_restore_and_an_undo_state_the_backups_secret_values_only_where_used() {
         crate::proof::Statement::new(subject, method, args).args
     };
     let restore = |app: &str, chosen| {
-        let args = m.state.restore_args(app, &source, ("b1", None), chosen);
+        let args = (m.state).restore_args(app, &source, ("b1", None), (2, &[1]), chosen);
         text(app, "__restore_app", &args)
     };
     assert_eq!(
@@ -2297,6 +2313,150 @@ fn a_restore_and_an_undo_state_the_backups_secret_values_only_where_used() {
     let apps = r#"{"apps":{"free":{"to":null,"bundle":"b1","from":null,"restorePoint":"cd"}}"#;
     assert_eq!(undo(false), format!("{apps}}}"));
     assert_eq!(undo(true), format!(r#"{apps},"useBackupSecrets":true}}"#));
+}
+
+/// Every part of a restore a statement names, and one statement for one group: from the cluster
+/// version that brings it, a restore that differs in any of them from what was signed is refused.
+#[test]
+fn a_restore_does_only_what_its_statement_names() {
+    use crate::system::cluster_version::Feature;
+    use crate::types::LeftGroup;
+    let (mut m, ..) = proven_cluster();
+    bring(&mut m, Feature::OperatorStatements);
+    let group = m.state.apps.records["app"].group;
+    *m.state.apps.next_group = group;
+    for bundle in ["b0", "b1"] {
+        let record = json!({ "hash": bundle, "size": 1, "uploadedBy": "alice" });
+        let record = serde_json::from_value(record).unwrap();
+        let _prev = m.state.packages.bundles.insert(bundle.into(), record);
+    }
+    let org = m.state.apps.records["app"].org.clone();
+    let args = json!({ "org": org, "backup": "7.2.x-unproven.snap", "sha256": "ab", "index": 7, "unproven": true,
+        "group": group, "replicas": [2, 1, 3], "bundle": "b0", "computeBundle": null,
+        "useBackupSecrets": false });
+    let command = |change: &dyn Fn(&mut SystemCmd), args: &Value| {
+        let mut cmd = signed_restore("b0", None, &Value::Null);
+        if let SystemCmd::RestoreApp {
+            source,
+            left,
+            proof,
+            ..
+        } = &mut cmd
+        {
+            source.name = "7.2.x-unproven.snap".into();
+            *left = Some(LeftGroup {
+                group,
+                secrets_as_of: Some(5),
+            });
+            *proof = signed("app", "__restore_app", args);
+        }
+        change(&mut cmd);
+        cmd
+    };
+    type Change = fn(&mut SystemCmd);
+    let changes: [(&str, Change); 8] = [
+        ("backup", |c| {
+            if let SystemCmd::RestoreApp { source, .. } = c {
+                source.name = "8.snap".into()
+            }
+        }),
+        ("sha256", |c| {
+            if let SystemCmd::RestoreApp { source, .. } = c {
+                source.sha256 = "cd".into()
+            }
+        }),
+        ("index", |c| {
+            if let SystemCmd::RestoreApp { source, .. } = c {
+                source.index = 8
+            }
+        }),
+        ("group", |c| {
+            if let SystemCmd::RestoreApp {
+                left: Some(left), ..
+            } = c
+            {
+                left.group += 1
+            }
+        }),
+        ("replicas", |c| {
+            if let SystemCmd::RestoreApp { replicas, .. } = c {
+                replicas.swap(0, 1)
+            }
+        }),
+        ("bundle", |c| {
+            if let SystemCmd::RestoreApp { bundle, .. } = c {
+                *bundle = "b1".into()
+            }
+        }),
+        ("computeBundle", |c| {
+            if let SystemCmd::RestoreApp { compute_bundle, .. } = c {
+                *compute_bundle = Some("c0".into())
+            }
+        }),
+        ("useBackupSecrets", |c| {
+            if let SystemCmd::RestoreApp {
+                use_backup_secrets, ..
+            } = c
+            {
+                *use_backup_secrets = true
+            }
+        }),
+    ];
+    for (part, change) in changes {
+        assert_eq!(
+            m.run(command(&change, &args)).unwrap_err(),
+            "the consent is for another change",
+            "{part}"
+        );
+    }
+    let before = json!({ "backup": "7.2.x-unproven.snap", "sha256": "ab" });
+    let mut proven = args.clone();
+    proven["unproven"] = json!(false);
+    let mut elsewhere = args.clone();
+    elsewhere["org"] = json!("other");
+    for stated in [&before, &proven, &elsewhere] {
+        let refused = m.run(command(&|_| (), stated)).unwrap_err();
+        assert_eq!(refused, "the consent is for another change", "{stated}");
+    }
+    let _ok = m.run(command(&|_| (), &args)).unwrap();
+    // The app is in another group now: a second statement over the first one does nothing.
+    let refused = m.run(command(&|_| (), &args)).unwrap_err();
+    assert_eq!(refused, crate::system::APP_GROUP_CHANGED);
+}
+
+/// A new app's id has the form a node gives one, from the cluster version that brings the rule.
+#[test]
+fn a_new_app_has_an_id_of_the_form_a_node_gives() {
+    use crate::system::cluster_version::Feature;
+    // Of releases 1.0.0-rc.47 to rc.49: base64url of 16 bytes, starting with no `-`.
+    let given = ["AAECAwQFBgcICQoLDA0ODw", "_-AAAAAAAAAAAAAAAAAAAA"];
+    let others = [
+        "kv",
+        "",
+        "-AECAwQFBgcICQoLDA0ODw",
+        "AAECAwQFBgcICQoLDA0ODw==",
+        "AAECAwQFBgcICQoLDA0O",
+        "AAECAwQFBgcICQoLDA0ODxA",
+        "AAECAwQFBgcICQoLDA0OD/",
+        "AAECAwQFBgcICQoLDA0ODx",
+        "../AwQFBgcICQoLDA0ODw",
+    ];
+    let refused = |brought: bool, id: &str| {
+        let (mut m, ..) = proven_cluster();
+        if brought {
+            bring(&mut m, Feature::OperatorStatements);
+        }
+        let mut app = m.state.apps.records["app"].clone();
+        app.app_id = id.into();
+        crate::system::apps::check_new_app_id(&m.state, &app).is_err()
+    };
+    for id in given {
+        assert!(!refused(true, id), "{id}");
+    }
+    for id in others {
+        assert!(refused(true, id), "{id}");
+        assert!(!refused(false, id), "{id}: below the version");
+    }
 }
 
 /// The command and the statement agree on whose secret values are used, or it is refused.
@@ -5902,4 +6062,119 @@ fn a_restore_names_a_release_only_where_every_node_does_and_never_another_packag
         super::super::apps::release_restored(&m.state, &m.state.apps.records["inst"], "b1"),
         None
     );
+}
+
+/// What the operator signs about an app is good in one organization: used there, or expired by that
+/// organization's time, it applies nowhere the app moves to.
+#[test]
+fn a_statement_about_an_app_is_good_in_one_organization_only() {
+    let mut s = shards();
+    for m in [&mut s.root, &mut s.source, &mut s.target] {
+        *m.state.fleet.operator_key = Some(operator_signer().1);
+        *m.state.governance = Some(all(Authority::Operator));
+        for id in 1..=4 {
+            if m.state.replica_node(&id).is_none() {
+                register(m, id, "replica");
+            }
+        }
+        let record = json!({ "hash": "b2", "size": 1, "uploadedBy": "alice" });
+        let record = serde_json::from_value(record).unwrap();
+        let _prev = m.state.packages.bundles.insert("b2".into(), record);
+        if let Some(app) = m.state.apps.records.get_mut("oa") {
+            app.replicas = vec![1, 2, 3];
+        }
+    }
+    let begin = |m: &SystemMachine, replicas: &[u64], proof: &Value| {
+        let app = &m.state.apps.records["oa"];
+        SystemCmd::SetReplicas {
+            app_id: "oa".into(),
+            replicas: replicas.to_vec(),
+            step: Some(MoveStep::Begin {
+                org: app.org.clone(),
+                epoch: app.replicas_epoch,
+            }),
+            proof: proof.clone(),
+        }
+    };
+    let finish = |replicas: &[u64], proof: &Value| SystemCmd::SetReplicas {
+        app_id: "oa".into(),
+        replicas: replicas.to_vec(),
+        step: Some(MoveStep::Finish),
+        proof: proof.clone(),
+    };
+    let upgrade = |bundle: &str, proof: &Value| SystemCmd::UpgradeApp {
+        compute_bundle: None,
+        app_id: "oa".into(),
+        bundle: bundle.into(),
+        by_operator: true,
+        actor: "operator".into(),
+        at: 0,
+        run: None,
+        consent: proof.clone(),
+        release: None,
+        class: None,
+        auto: false,
+        restore_point: None,
+        group: None,
+    };
+    let sign = |org: &str, method: &str, mut args: Value, at: u64| {
+        args["org"] = json!(org);
+        signed_until(("oa", method, &args), at + DAY, at)
+    };
+    let moved =
+        |org: &str, to: [u64; 3], at| sign(org, "__set_replicas", json!({ "replicas": to }), at);
+    let upgraded = |org: &str, bundle: &str, at| {
+        let args = json!({ "bundle": bundle, "migrate": null });
+        sign(org, "__upgrade", args, at)
+    };
+    let app = s.source.state.apps.records["oa"].clone();
+    let (group, now) = (app.group, app.bundle.as_str());
+    let args = json!({ "backup": "7.2.x.snap", "sha256": "ab", "index": 7, "unproven": false,
+        "group": group, "replicas": [2, 1, 3], "bundle": "b1", "computeBundle": null,
+        "useBackupSecrets": false });
+    let unused = sign("org", "__restore_app", args, TAKEN);
+    let mut restore = signed_restore("b1", None, &Value::Null);
+    if let SystemCmd::RestoreApp { app_id, proof, .. } = &mut restore {
+        (*app_id, *proof) = ("oa".into(), unused);
+    }
+
+    let later = TAKEN + 2 * DAY;
+    let (first, second) = (
+        moved("org", [1, 2, 4], TAKEN),
+        moved("org", [1, 2, 3], later),
+    );
+    let (to_b2, to_now) = (upgraded("org", "b2", TAKEN), upgraded("org", now, later));
+    let m = &mut s.source;
+    let begins = begin(m, &[1, 2, 3, 4], &first);
+    let _ok = m.run(begins).unwrap();
+    let _ok = m.run(finish(&[1, 2, 4], &first)).unwrap();
+    let _ok = m.run(upgrade("b2", &to_b2)).unwrap();
+    let begins = begin(m, &[1, 2, 4, 3], &second);
+    let _ok = m.run(begins).unwrap();
+    let _ok = m.run(finish(&[1, 2, 3], &second)).unwrap();
+    let _ok = m.run(upgrade(now, &to_now)).unwrap();
+    let begins = begin(m, &[1, 2, 3, 4], &first);
+    for used in [begins, upgrade("b2", &to_b2), restore.clone()] {
+        let refused = m.run(used).unwrap_err();
+        assert_eq!(refused, crate::system::OPERATOR_STATEMENT_EXPIRED);
+    }
+
+    // One begun here ends where the app moves to.
+    let third = moved("org", [1, 2, 4], later);
+    let begins = begin(m, &[1, 2, 3, 4], &third);
+    let _ok = m.run(begins).unwrap();
+    s.move_there();
+    let m = &mut s.target;
+    let _ok = m.run(finish(&[1, 2, 4], &third)).unwrap();
+    let begins = begin(m, &[1, 2, 4], &first);
+    for old in [begins, upgrade("b2", &to_b2), restore] {
+        let refused = m.run(old.clone()).map_err(|e| e.to_string());
+        let another = Err("the consent is for another change".to_owned());
+        assert_eq!(refused, another, "{old:?}");
+    }
+    // One that names the organization it is in now applies.
+    let here = moved("new", [1, 2, 3], TAKEN);
+    let begins = begin(m, &[1, 2, 3, 4], &here);
+    let _ok = m.run(begins).unwrap();
+    let _ok = m.run(upgrade("b2", &upgraded("new", "b2", TAKEN))).unwrap();
 }

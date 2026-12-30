@@ -484,10 +484,12 @@ async fn ops_restore_recovery(
         "__restore_app",
         &node.sys(|s| {
             let code = (bundle.as_str(), compute_bundle.as_deref());
-            s.restore_args(&app_id, &source, code, use_backup_secrets)
+            let place = (app.group, replicas.as_slice());
+            s.restore_args(&app_id, &source, code, place, use_backup_secrets)
         }),
         signed,
     )?;
+    let expected = (node.feature_logged(Feature::OperatorStatements)).then_some(app.group);
     let moving = claim(&node, &app_id)?;
     node.load_recovery_segments(&at, &app_id, &opened, &key)?;
     let index = h.index;
@@ -509,7 +511,7 @@ async fn ops_restore_recovery(
             left: None,
             proof,
         };
-        let group = logged_restore(&node, &app_id, restore, &file, None).await?;
+        let group = logged_restore(&node, &app_id, restore, &file, expected).await?;
         node.seed_with(
             (&app_id, group),
             index,
@@ -753,16 +755,25 @@ pub(super) async fn ops_restore(
         sha256: found.sha256.clone(),
         index: found.index,
     };
+    // One sent again leaves the group the first try is filling, not the one the caller named.
+    let fills = filling.and_then(|r| r.source.as_ref()) == Some(&source);
+    let group = b.group.filter(|_| !fills).unwrap_or(app.group);
     let proof = operator_proof(
         &node,
         &app_id,
         "__restore_app",
         &node.sys(|s| {
             let code = (bundle.as_str(), compute_bundle.as_deref());
-            s.restore_args(&app_id, &source, code, b.use_backup_secrets)
+            let place = (group, replicas.as_slice());
+            s.restore_args(&app_id, &source, code, place, b.use_backup_secrets)
         }),
         b.operator_proof,
     )?;
+    let expected = if node.feature_logged(Feature::OperatorStatements) {
+        Some(group)
+    } else {
+        b.group
+    };
     let moving = claim(&node, &app_id)?;
     // The restore runs to the end in a task of its own, which holds the
     // guard: a caller that disconnects does not leave it half done.
@@ -780,7 +791,7 @@ pub(super) async fn ops_restore(
             left: None,
             proof,
         };
-        let group = logged_restore(&node, &app_id, restore, &found.path, b.group).await?;
+        let group = logged_restore(&node, &app_id, restore, &found.path, expected).await?;
         node.seed_restore(&app_id, group, &found, &moving, None)
             .await
             .map(|r| {

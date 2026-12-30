@@ -463,7 +463,7 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
 
    The answer names the backup taken. A restore
    is an operator decision: the node answers `428 OPERATOR_SIGNATURE_REQUIRED`
-   over `<app> / __restore_app / { backup, sha256 }` and meroctl signs it.
+   over [all that the restore does](/protocol/operator/#restore) and meroctl signs it.
 
 3. The node checks everything before it asks for the signature: the backup
    opens under this cluster's key for this app (`400 BAD_BACKUP` otherwise:

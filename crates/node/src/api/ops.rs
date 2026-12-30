@@ -972,7 +972,7 @@ async fn ops_set_replicas(
         &node,
         &app_id,
         "__set_replicas",
-        &json!({ "replicas": target }),
+        &node.sys(|s| s.app_statement(&app_id, json!({ "replicas": target }))),
         b.operator_proof,
     )?;
     let app = node.app(&app_id).await?;

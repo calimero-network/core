@@ -180,6 +180,10 @@ pub const MOVE_ENDED: Rejection = Rejection::new(
 const UNKNOWN_BUNDLE: Rejection = Rejection::new(RejectionKind::Rejected, "unknown bundle");
 /// An app of that id exists already.
 pub(super) const APP_EXISTS: Rejection = Rejection::new(RejectionKind::Rejected, "app exists");
+const BAD_APP_ID: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an app's id is base64url of 16 bytes and starts with no `-`",
+);
 /// An app from a deployment would run a release the deployment does not offer.
 const NOT_OFFERED: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -594,7 +598,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             proof,
             ..
         } => {
-            let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+            let (statement, used) = proofs.fresh_operator(proof)?;
             let args = differences::difference_args(*group, *index, seen, right.as_deref());
             proofs.states(&statement, app_id, "__digest_difference", &|a| *a == args)?;
             Ok(Some(used))
@@ -606,13 +610,17 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             bundle,
             compute_bundle,
             use_backup_secrets,
-            ..
+            replicas,
+            left,
         } => {
-            let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+            let (statement, used) = proofs.fresh_operator(proof)?;
             let code = (bundle.as_str(), compute_bundle.as_deref());
+            let now = proofs.s.apps.records.get(app_id).map(|a| a.group);
+            let group = left.map(|l| l.group).or(now).ok_or(NO_SUCH_APP)?;
+            let place = (group, replicas.as_slice());
             let args = proofs
                 .s
-                .restore_args(app_id, source, code, *use_backup_secrets);
+                .restore_args(app_id, source, code, place, *use_backup_secrets);
             proofs.states(&statement, app_id, "__restore_app", &|a| *a == args)?;
             Ok(Some(used))
         }
@@ -660,7 +668,7 @@ fn authorize_upgrade(
         return Ok(Some(used));
     }
     let (statement, used) = if by_operator {
-        proofs.fresh(proofs.operator(consent)?)?
+        proofs.fresh_operator(consent)?
     } else {
         proofs.fresh(proofs.consent_of(actor, consent)?)?
     };
@@ -672,8 +680,10 @@ fn authorize_upgrade(
     }
     let says_release =
         |a: &Value| whole || (a["release"] == json!(release) && a["compute"] == json!(compute));
+    let org = by_operator.then(|| state.statement_org(app_id)).flatten();
+    let says_org = |a: &Value| org.is_none_or(|org| a["org"] == org);
     proofs.states(&statement, app_id, "__upgrade", &|a| {
-        a["bundle"] == json!(bundle) && says_move(a) && says_release(a)
+        a["bundle"] == json!(bundle) && says_org(a) && says_move(a) && says_release(a)
     })?;
     Ok(Some(used))
 }
@@ -732,7 +742,7 @@ fn authorize_start_upgrade_run(
 ) -> Result<Option<String>, Rejection> {
     let state = proofs.s;
     let (statement, used) = if run.by == OPERATOR {
-        proofs.fresh(proofs.operator(consent)?)?
+        proofs.fresh_operator(consent)?
     } else {
         proofs.fresh(proofs.consent_of(&run.by, consent)?)?
     };
@@ -821,16 +831,16 @@ fn authorize_replicas(
     if step.is_none() && (steps || app.moving.is_some()) {
         return Err(MOVE_NAMES_NO_STEP);
     }
-    let (statement, id) = proofs.operator(proof)?;
+    let (signed, id) = proofs.operator(proof)?;
     // The move under way goes on with the signature it spent; nothing else does.
     let under_way = step.is_some() && app.moving.as_ref() == Some(&id);
     if step == Some(&MoveStep::Finish) && !under_way {
         return Err(MOVE_REPLACED);
     }
     let (statement, used) = if under_way {
-        (statement, id)
+        (signed.statement, id)
     } else {
-        proofs.fresh((statement, id))?
+        proofs.fresh_operator(proof)?
     };
     if let Some(MoveStep::Begin { org, epoch }) = step {
         if !under_way && (app.org != *org || app.replicas_epoch != *epoch) {
@@ -839,8 +849,11 @@ fn authorize_replicas(
     }
     let target: BTreeSet<u64> = serde_json::from_value(statement.args()["replicas"].clone())
         .map_err(|_| CONSENT_FOR_ANOTHER_CHANGE)?;
-    let args = json!({ "replicas": target });
-    proofs.states(&statement, app_id, "__set_replicas", &|a| *a == args)?;
+    let args = state.app_statement(app_id, json!({ "replicas": target }));
+    // The move under way was judged as it began, maybe in another organization.
+    proofs.states(&statement, app_id, "__set_replicas", &|a| {
+        under_way || *a == args
+    })?;
     let wanted: BTreeSet<u64> = replicas.iter().copied().collect();
     if wanted.len() != replicas.len() {
         return Err(NODE_NAMED_TWICE);
@@ -1397,8 +1410,17 @@ fn check_quota(state: &SystemState, app: &AppRecord) -> Result<(), Rejection> {
     Ok(())
 }
 
-/// No app has the new app's id.
-fn check_new_app_id(state: &SystemState, app: &AppRecord) -> Result<(), Rejection> {
+/// No app has the new app's id, and it has the form a node gives one.
+pub(super) fn check_new_app_id(state: &SystemState, app: &AppRecord) -> Result<(), Rejection> {
+    let given = || {
+        let bytes = calimero_identity::from_b64url(&app.app_id);
+        !app.app_id.starts_with('-')
+            && !app.app_id.contains('=')
+            && bytes.is_ok_and(|b| b.len() == 16)
+    };
+    if state.cluster_brings(cluster_version::Feature::OperatorStatements) && !given() {
+        return Err(BAD_APP_ID);
+    }
     if state.apps.records.contains_key(&app.app_id) {
         return Err(APP_EXISTS);
     }
@@ -2078,7 +2100,7 @@ fn set_replicas(
     proof: &Value,
 ) -> Result<Value, Rejection> {
     let begins = match step {
-        Some(MoveStep::Begin { .. }) => Some(Proofs { s: state }.operator(proof)?.1),
+        Some(MoveStep::Begin { .. }) => Some(Proofs::over(state).operator(proof)?.1),
         Some(MoveStep::Finish) | None => None,
     };
     let counts = state.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);

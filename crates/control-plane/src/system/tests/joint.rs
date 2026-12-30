@@ -1244,6 +1244,7 @@ fn no_invite_adds_anyone_to_an_organization_a_joint_account_owns() {
         org: "org".into(),
         invites: [(key.clone(), serde_json::from_value(invite).unwrap())].into(),
         used_proofs: Default::default(),
+        operator_time: 0,
     };
     let _ok = r.m.run(restored).unwrap();
     let redeemed = r.m.run(SystemCmd::RedeemInvite {

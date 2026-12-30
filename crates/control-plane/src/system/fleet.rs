@@ -248,7 +248,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         // The removal's own signature, judged as `RemoveNode` judges it but not spent: the
         // `RemoveNode` that ends this removal spends it, so the operator signs once.
         SystemCmd::DrainNode { id, proof, .. } => {
-            let (statement, _unspent) = proofs.fresh(proofs.operator(proof)?)?;
+            let (statement, _unspent) = proofs.fresh_operator(proof)?;
             proofs.states(&statement, "cluster", "__remove_node", &|args| {
                 args == &json!({ "id": id })
             })?;

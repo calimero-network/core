@@ -763,7 +763,7 @@ async fn nobody_makes_an_app_that_takes_a_joint_accounts_app_as_its_member() {
     let node = &w.c.nodes[0].as_ref().unwrap().node;
     let whole = s(&made["appId"]);
     let mut forged = node.sys(|s| s.apps.records[&whole].clone());
-    forged.app_id = format!("{whole}-forged");
+    forged.app_id = "forgedAAAAAAAAAAAAAAAA".to_owned();
     forged.name = "forged".to_owned();
     forged.group = 0;
     forged.links = [("x".to_owned(), w.app.clone())].into();

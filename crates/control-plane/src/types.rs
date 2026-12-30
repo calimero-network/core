@@ -696,6 +696,19 @@ pub struct RestoreSource {
     pub index: u64,
 }
 
+/// What the snapshot id of a state that nothing proves ends with, so that its name says it to
+/// whoever signs a restore of it.
+pub const UNPROVEN: &str = "-unproven";
+
+impl RestoreSource {
+    /// Whether it is a state built from backups that nothing proves, as its name says.
+    #[must_use]
+    pub fn is_unproven(&self) -> bool {
+        let id = self.name.strip_suffix(".snap");
+        id.is_some_and(|id| id.ends_with(UNPROVEN))
+    }
+}
+
 /// A restore under way: `seed` (the first of the app's replicas) holds the
 /// backup and seeds the app's new group from it, then adds the other replicas.
 /// Without a seed, the app waits for one: the cluster was founded again from

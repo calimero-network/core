@@ -21,7 +21,7 @@ use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Passkey, Policy, Request};
 use calimero_control_plane::system::cluster_version::Feature;
 use calimero_control_plane::system::shard::{SYSTEM_GROUP, TENANT_GROUP_BASE};
-use calimero_control_plane::system::{MoveStep, SystemCmd};
+use calimero_control_plane::system::{MoveStep, SystemCmd, SystemState};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_log::testing::{hold_build, release_build, BuildPoint};
 use calimero_node::cluster_key::Founding;
@@ -195,6 +195,19 @@ async fn an_app_is_restored_from_its_backup_on_every_replica_and_takes_writes() 
     // `args` is the exact JSON text the operator signs.
     let args: Value = serde_json::from_str(details["args"].as_str().unwrap()).unwrap();
     assert_eq!(args["backup"], json!(name));
+    assert_eq!(args["group"], json!(before));
+    assert_eq!(args["replicas"][0], json!(at + 1), "the node that seeds it");
+
+    // A signature over a nonce that names no expiry is no operator's proof.
+    let statement = calimero_node::proof::Statement::new(&kv, "__restore_app", &args);
+    let signature = harness::operator_sign(&statement.operator_message(&c.name));
+    let proof = json!({ "nonce": statement.nonce, "signature": hex::encode(signature) });
+    let request = Request::new(Method::POST, format!("ops/apps/{kv}/restore"))
+        .json(json!({ "backup": name, "operatorProof": proof }));
+    let ops = ops_at(&c, at).await;
+    let e = ops.transport().json(request).await.unwrap_err();
+    assert_eq!(e.code(), Some("BAD_OPERATOR_SIGNATURE"), "{e}");
+    assert!(e.to_string().contains("nonce"), "{e}");
 
     let out = restore(&c, at, &kv, json!({ "backup": name }))
         .await
@@ -2078,6 +2091,17 @@ struct HeldRestore {
     used: SystemCmd,
     /// An invite to the organization made before the backup.
     invite: String,
+    org: String,
+    /// When its last operator's statement was taken.
+    time: u64,
+}
+
+/// `org`'s state in its own group, as `node` holds it.
+fn tenant_state(node: &calimero_node::node::Node, org: &str) -> SystemState {
+    let name = format!("tenant:{org}");
+    let states = node.system_family_states();
+    let held = states.into_iter().find(|(n, _)| *n == name);
+    held.map(|(_, state)| state).unwrap_or_default()
 }
 
 async fn held_before_its_restore() -> HeldRestore {
@@ -2120,6 +2144,17 @@ async fn held_before_its_restore() -> HeldRestore {
     };
     let node = old.nodes[0].as_ref().unwrap().node.clone();
     let _set = node.sys_write(&used).await.unwrap();
+    // An operator's statement about an app moves its organization's time.
+    let app = deploy(&alice, "kv").await;
+    let args = node.sys(|s| s.app_statement(&app, json!({ "replicas": [1] })));
+    let proof = signed(&node, &app, "__set_replicas", &args);
+    let begins = MoveStep::Begin {
+        org: org.clone(),
+        epoch: 0,
+    };
+    move_write(&node, &app, &[1], begins, &proof).await;
+    let time = tenant_state(&node, &org).operator_time;
+    assert!(*time > 0);
     let store = tempfile::tempdir().unwrap();
     let _n = node.backup().await.unwrap();
     drop(node);
@@ -2157,6 +2192,8 @@ async fn held_before_its_restore() -> HeldRestore {
         others,
         used,
         invite,
+        org,
+        time: *time,
     }
 }
 
@@ -2194,6 +2231,8 @@ async fn a_founder_stopped_before_an_organizations_restore_ends_it_without_the_b
         others: _others,
         used,
         invite,
+        org,
+        time,
     } = held_before_its_restore().await;
     founder.stop().await;
     std::fs::remove_dir_all(store.path()).unwrap();
@@ -2203,6 +2242,16 @@ async fn a_founder_stopped_before_an_organizations_restore_ends_it_without_the_b
     let pause = calimero_node::node::SYSTEM_WRITE_TIMEOUT * 3 / 5;
     testing::slow_tenant_restore(dirs[0].path(), pause);
     let founder = calimero_node::run(config).await.unwrap();
+    // The organization's group holds the cluster version before anything of the organization.
+    let version = founder.node.sys(|s| (*s.cluster_version).clone());
+    assert!(version.is_some());
+    let first = harness::poll::found(EVENTUALLY, "its restore begins", || {
+        let state = tenant_state(&founder.node, &org);
+        (!state.orgs.invites.is_empty()).then_some(state)
+    })
+    .await;
+    assert!(!first.orgs.records.contains_key(&org));
+    assert_eq!(*first.cluster_version, version);
     let policy = calimero_client::Policy {
         allow_mock: true,
         ..calimero_client::Policy::default()
@@ -2225,6 +2274,8 @@ async fn a_founder_stopped_before_an_organizations_restore_ends_it_without_the_b
     joined.expect("bob signs up with the invite made before the backup");
     let e = founder.node.sys_write(&used).await.unwrap_err();
     assert!(e.message.contains("used already"), "{e:?}");
+    // What the operator signed before the backup has expired by the time it had there.
+    assert_eq!(*tenant_state(&founder.node, &org).operator_time, time);
 }
 
 /// A node behind the system backups in its directory writes nothing there, and backs up once it
@@ -3974,11 +4025,12 @@ async fn a_cluster_founded_again_forms_every_group_on_its_own_nodes() {
 
 /// `method` of `app` with `args`, signed by the operator of `node`'s cluster.
 fn signed(node: &calimero_node::node::Node, app: &str, method: &str, args: &Value) -> Value {
-    let statement = calimero_node::proof::Statement::new(app, method, args);
+    let statement = harness::operator_statement(app, method, args);
     let signature = harness::operator_sign(&statement.operator_message(&node.config.cluster));
     json!(calimero_node::proof::OperatorProof {
         statement,
         signature: hex::encode(signature),
+        at: calimero_node::types::now_secs(),
     })
 }
 
@@ -4082,7 +4134,7 @@ async fn move_but_its_last_write(
         .filter(|id| !union.contains(id))
         .collect();
     union.extend(joining);
-    let args = json!({ "replicas": target });
+    let args = node.sys(|s| s.app_statement(&w.app, json!({ "replicas": target })));
     let proof = signed(node, &w.app, "__set_replicas", &args);
     let begins = node.sys(|s| MoveStep::Begin {
         org: s.apps.records[&w.app].org.clone(),
@@ -4227,7 +4279,7 @@ async fn where_an_app_is_is_not_recorded_while_its_restore_is_under_way() {
     let named = *record().replicas.iter().find(|id| **id != seed).unwrap();
     let third = (1..=4).find(|id| ![seed, named].contains(id)).unwrap();
     let target = vec![seed, named, third];
-    let args = json!({ "replicas": [named] });
+    let args = json!({ "replicas": [named], "org": record().org });
     let proof = signed(node(at), &w.app, "__set_replicas", &args);
     let begins = MoveStep::Begin {
         org: record().org,
@@ -4331,7 +4383,15 @@ async fn a_move_waits_until_a_restores_seed_holds_the_backup() {
         sha256: backup.sha256,
         index: backup.index,
     };
-    let args = node.sys(|s| s.restore_args(&kv, &source, (&app.bundle, None), false));
+    let args = node.sys(|s| {
+        s.restore_args(
+            &kv,
+            &source,
+            (&app.bundle, None),
+            (app.group, &replicas),
+            false,
+        )
+    });
     // Logged as a restore logs it, by a seed that stops there.
     let _group = node
         .hold_secrets_for_test(&kv, &source.sha256)
@@ -4402,11 +4462,14 @@ enum Leaves {
 /// Hold a replica move at `point`, one that adds a node and takes `leaves` out, and let its app go
 /// to another organization with the record from before the move: the node that joins keeps its
 /// copy, and the move ends on its target. A cluster held at 1.0.13 is raised between the two writes of
-/// the app's move; one at this build's version (`None`) refuses such a record, and the app stays.
+/// the app's move, to `raised_to` or this build's version, where the operator's statement names the
+/// organization the app left and the move is sent again; one at this build's version all along (`None`)
+/// refuses such a record, and the app stays.
 async fn a_move_whose_app_leaves_ends(
     point: &'static str,
     leaves: Leaves,
     version: Option<&'static str>,
+    raised_to: Option<&'static str>,
 ) {
     use crate::common::egress::{lands_before_root_knows, raise_between_the_writes};
     use calimero_node::testing::{advertise_cluster_version, hold_org_moves, parked_org_moves};
@@ -4480,7 +4543,7 @@ async fn a_move_whose_app_leaves_ends(
     }
     if raised {
         let nodes: Vec<_> = (0..4).map(|i| Arc::clone(node(i))).collect();
-        raise_between_the_writes(&nodes).await;
+        raise_between_the_writes(&nodes, raised_to).await;
     }
     let left = leaving.await.unwrap();
     let leaves = version.is_some();
@@ -4505,7 +4568,17 @@ async fn a_move_whose_app_leaves_ends(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     node(at).stop_move_at(None, false);
-    let _moved = moving.await.unwrap().unwrap();
+    let moved = moving.await.unwrap();
+    if raised && raised_to.is_none() {
+        let e = moved.unwrap_err();
+        assert_eq!(e.code(), Some("REJECTED"), "{e}");
+        let ops = ops_at(&c, at).await;
+        let ops = ops.ops();
+        let again = ops.set_replicas(&kv, target.clone(), Some(&harness::operator_sign));
+        let _moved = again.await.unwrap();
+    } else {
+        let _moved = moved.unwrap();
+    }
     let both = (sorted(target.clone()), sorted(target.clone()));
     until(
         EVENTUALLY,
@@ -4524,41 +4597,51 @@ async fn a_move_whose_app_leaves_ends(
     }
 }
 
+/// The newest cluster version whose operator statements name no organization.
+const UNNAMED_ORG: Option<&str> = Some(Feature::CompressedSystemBackups.since());
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_ends_though_its_app_went_to_another_organization_after_its_voter_change() {
-    a_move_whose_app_leaves_ends("voted", Leaves::AFollower, Some("1.0.13")).await;
+    a_move_whose_app_leaves_ends("voted", Leaves::AFollower, Some("1.0.13"), UNNAMED_ORG).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_ends_though_its_app_went_to_another_organization_before_its_voter_change() {
-    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, Some("1.0.13")).await;
+    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, Some("1.0.13"), UNNAMED_ORG).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_that_adds_a_node_ends_though_its_app_went_to_another_organization() {
-    a_move_whose_app_leaves_ends("voted", Leaves::Nobody, Some("1.0.13")).await;
+    a_move_whose_app_leaves_ends("voted", Leaves::Nobody, Some("1.0.13"), UNNAMED_ORG).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_that_votes_its_leader_out_ends_though_its_app_went_to_another_organization() {
-    a_move_whose_app_leaves_ends("voted", Leaves::ItsLeader, Some("1.0.13")).await;
+    a_move_whose_app_leaves_ends("voted", Leaves::ItsLeader, Some("1.0.13"), UNNAMED_ORG).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_move_signed_for_the_organization_its_app_left_ends_when_sent_again() {
+    let version = Some("1.0.13");
+    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, version, None).await;
+    a_move_whose_app_leaves_ends("voted", Leaves::AFollower, version, None).await;
 }
 
 /// Below the cluster version that names moves too, where such a move writes the record once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_move_without_steps_that_adds_a_node_ends_though_its_app_went_to_another_organization() {
-    a_move_whose_app_leaves_ends("voted", Leaves::Nobody, Some("1.0.0")).await;
+    a_move_whose_app_leaves_ends("voted", Leaves::Nobody, Some("1.0.0"), None).await;
 }
 
 /// At this build's version the older record does not go along, wherever the replica move is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_stays_when_its_replicas_move_before_its_organization_lets_go() {
-    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, None).await;
+    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, None, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_stays_when_its_leader_is_voted_out_before_its_organization_lets_go() {
-    a_move_whose_app_leaves_ends("voted", Leaves::ItsLeader, None).await;
+    a_move_whose_app_leaves_ends("voted", Leaves::ItsLeader, None, None).await;
 }
 
 /// A replica added to an app restored on one node starts from the snapshot its group serves,

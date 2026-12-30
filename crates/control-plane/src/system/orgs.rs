@@ -853,9 +853,16 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             org,
             invites,
             used_proofs,
+            operator_time,
         } => {
             if *m.role == crate::system::shard::ShardId::Root {
                 return Err("a tenant's records are restored only on its tenant group".into());
+            }
+            // A founding writes it before the seed: none changes an organization that is there.
+            if state.cluster_brings(super::cluster_version::Feature::OperatorStatements)
+                && state.orgs.records.contains_key(&org)
+            {
+                return Err("a tenant's records are restored only before it is seeded".into());
             }
             for (key, invite) in invites.into_iter().filter(|(_, i)| i.org == org) {
                 let _kept = state.orgs.invites.entry(key).or_insert(invite);
@@ -863,6 +870,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             state
                 .used_proofs
                 .extend(used_proofs.into_iter().map(|p| (p, None)));
+            *state.operator_time = operator_time.max(*state.operator_time);
             Ok(Value::Null)
         }
         SystemCmd::SeedTenant {

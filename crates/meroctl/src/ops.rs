@@ -672,7 +672,7 @@ fn write_secret(file: &std::path::Path, text: &str) -> eyre::Result<()> {
 
 /// The operator's key, from `--operator-key-file` (32-byte seed, hex): it
 /// signs the decisions the node asks the operator to sign (`428
-/// OPERATOR_SIGNATURE_REQUIRED`, naming the bytes).
+/// OPERATOR_SIGNATURE_REQUIRED`, naming the statement).
 fn operator_key(env: &Env) -> eyre::Result<Option<SigningKey>> {
     let Some(file) = env.operator_key_file.as_ref() else {
         return Ok(None);

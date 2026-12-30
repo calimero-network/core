@@ -452,12 +452,14 @@ fn refuse_unsharded(state: &SystemState) -> eyre::Result<()> {
     Ok(())
 }
 
-/// What a tenant group's backup holds that root's mirror does not: its pending invites (by key)
-/// and the proofs it used.
+/// What a tenant group's backup holds that root's mirror does not: its pending invites (by key),
+/// the proofs it used and its operator time.
 #[derive(Debug, Serialize, Deserialize)]
 struct TenantRestore {
     invites: Vec<(String, Invite)>,
     used_proofs: Vec<String>,
+    #[serde(default)]
+    operator_time: u64, // moved only by proofs used, so never without any
 }
 
 impl TenantRestore {
@@ -468,6 +470,7 @@ impl TenantRestore {
                 .filter(|(_, i)| i.org == org)
                 .collect(),
             used_proofs: tenant.used_proofs.keys().collect(),
+            operator_time: *tenant.operator_time,
         }
     }
 
@@ -477,6 +480,7 @@ impl TenantRestore {
             org: org.to_owned(),
             invites: invites.to_vec(),
             used_proofs: used_proofs.to_vec(),
+            operator_time: self.operator_time,
         };
         let invites = self.invites.chunks(RESTORED_INVITES).map(|i| cmd(i, &[]));
         let proofs = self.used_proofs.chunks(RESTORED_PROOFS);
@@ -1745,6 +1749,7 @@ mod tenant_restore_tests {
                 .map(|i| (format!("{i:064}"), invite.clone()))
                 .collect(),
             used_proofs: (0..proofs).map(|i| format!("{i:064}")).collect(),
+            operator_time: 7,
         }
     }
 
@@ -1761,11 +1766,12 @@ mod tenant_restore_tests {
                 org,
                 invites: i,
                 used_proofs: p,
+                operator_time,
             } = cmd
             else {
                 panic!("{cmd:?}");
             };
-            assert_eq!(org, "acme");
+            assert_eq!((org.as_str(), operator_time), ("acme", 7));
             invites.extend(i.into_iter().map(|(key, _)| key));
             proofs.extend(p);
         }

@@ -11,7 +11,7 @@ use std::future::Future;
 
 use calimero_client::Request;
 use calimero_node::node::SYSTEM_GROUP;
-use calimero_node::proof::{OperatorProof, Statement};
+use calimero_node::proof::OperatorProof;
 use calimero_node::system::cluster_version::Feature;
 use calimero_node::system::{MoveStep, SystemCmd};
 
@@ -44,12 +44,14 @@ fn moved<'a>(
 /// The operator's signature over the app's move onto `target`, one per move.
 fn move_proof(f: &Fixture, target: &[usize]) -> OperatorProof {
     let body = json!({ "replicas": ids(target) });
-    let statement = Statement::new(&f.app, "__set_replicas", &body);
+    let body = f.node(0).sys(|s| s.app_statement(&f.app, body));
+    let statement = common::operator_statement(&f.app, "__set_replicas", &body);
     let cluster = (f.node(0)).sys(|s| s.fleet.operator_key.as_ref().unwrap().cluster.clone());
     let signature = hex::encode(common::operator_sign(&statement.operator_message(&cluster)));
     OperatorProof {
         statement,
         signature,
+        at: 0,
     }
 }
 
@@ -2087,11 +2089,13 @@ async fn a_move_a_restore_replaced_is_refused(step: &'static str, version: Optio
         let (bundle, compute_bundle, args, cluster) = f.node(on[0]).sys(|s| {
             let a = &s.apps.records[&f.app];
             let (bundle, compute) = (a.bundle.clone(), a.compute_bundle.clone());
-            let args = s.restore_args(&f.app, &source, (&bundle, compute.as_deref()), false);
+            let onto: Vec<u64> = ids(&target).into_iter().collect();
+            let code = (bundle.as_str(), compute.as_deref());
+            let args = s.restore_args(&f.app, &source, code, (a.group, &onto), false);
             let cluster = s.fleet.operator_key.as_ref().unwrap().cluster.clone();
             (bundle, compute, args, cluster)
         });
-        let statement = Statement::new(&f.app, "__restore_app", &args);
+        let statement = common::operator_statement(&f.app, "__restore_app", &args);
         let signature = hex::encode(common::operator_sign(&statement.operator_message(&cluster)));
         let cmd = SystemCmd::RestoreApp {
             left: None,
@@ -2103,7 +2107,8 @@ async fn a_move_a_restore_replaced_is_refused(step: &'static str, version: Optio
             use_backup_secrets: false,
             proof: json!(OperatorProof {
                 statement,
-                signature
+                signature,
+                at: 0,
             }),
         };
         let _written = f.node(on[0]).sys_write(&cmd).await.unwrap();
@@ -2213,7 +2218,7 @@ async fn a_move_the_record_does_not_show_ends_when_sent_again(gets: Gets) {
             hold_org_moves(dir, 1, true);
         }
         hold(false);
-        raise_between_the_writes(&egress::nodes_of(&f.c)).await;
+        raise_between_the_writes(&egress::nodes_of(&f.c), None).await;
         id
     };
     let (left, id) = tokio::join!(leaves, meanwhile);

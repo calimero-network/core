@@ -200,6 +200,12 @@ pub enum Feature {
     /// An app restored to another release of its package names that release in its record
     /// (`RestoreApp`), where an older node leaves it to be told from the bundle. An apply rule.
     RestoredReleases,
+    /// What an operator's statement must say: when it expires, for a change of an app its
+    /// organization ([`SystemState::statement_org`]), and for a restore the group the app leaves, its
+    /// replicas and its code ([`SystemState::restore_args`]). And a new app's id has the form a node
+    /// gives one. Apply rules, judged at the entry's position; no command is refused for it
+    /// ([Operator statements](https://calimero-network.github.io/core/protocol/operator/#operator-statements)).
+    OperatorStatements,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -251,6 +257,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::CompressedSystemBackups,
     Feature::DrainBeforeMoves,
     Feature::RestoredReleases,
+    Feature::OperatorStatements,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -308,6 +315,7 @@ impl Feature {
             Self::CompressedSystemBackups => "compressedSystemBackups",
             Self::DrainBeforeMoves => "drainBeforeMoves",
             Self::RestoredReleases => "restoredReleases",
+            Self::OperatorStatements => "operatorStatements",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -369,6 +377,7 @@ impl Feature {
             Self::CompressedSystemBackups => "1.0.20",
             Self::DrainBeforeMoves => "1.0.21",
             Self::RestoredReleases => "1.0.22",
+            Self::OperatorStatements => "1.0.23",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

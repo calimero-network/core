@@ -967,9 +967,25 @@ async fn a_built_minute_is_restored_on_every_replica() {
     assert_eq!(said(&e), (428, "OPERATOR_SIGNATURE_REQUIRED"), "{e}");
     let signs = e.details().unwrap()["args"].as_str().unwrap().to_owned();
     let signs: Value = serde_json::from_str(&signs).unwrap();
+    let app = w.c.nodes[0]
+        .as_ref()
+        .unwrap()
+        .node
+        .sys(|s| s.apps.records[&w.app].clone());
     assert_eq!(
         signs,
-        json!({ "backup": built["name"], "sha256": built["sha256"] })
+        json!({
+            "org": app.org,
+            "backup": built["name"],
+            "sha256": built["sha256"],
+            "index": signs["index"].as_u64().unwrap(),
+            "unproven": false,
+            "group": app.group,
+            "replicas": [1, 2, 3],
+            "bundle": app.bundle,
+            "computeBundle": null,
+            "useBackupSecrets": false,
+        })
     );
 
     let body = json!({ "built": built["name"] });
