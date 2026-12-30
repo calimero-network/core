@@ -424,9 +424,9 @@ async fn a_replica_left_alone_judges_no_one(leads: bool, code: &str) {
     if leads {
         lead_on(&f, old, via).await;
     } else {
-        // Else it may be elected between the two crashes, and lead without a majority.
-        let raft = f.node(via).hosted(&f.app).unwrap().raft();
-        raft.runtime_config().elect(false);
+        // Else it may be elected between the two crashes, and lead without a majority: a quiet group
+        // that wakes would undo `elect(false)`.
+        f.node(via).engine.take_no_lead();
     }
     let runs = f.node(via).logged_runs();
     for i in (0..3).filter(|i| *i != via) {
