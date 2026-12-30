@@ -21,7 +21,7 @@ use calimero_log::digest::DIGEST_EVERY;
 use calimero_log::state_copy::COPY_FORMAT;
 use calimero_log::types::{Entry, EntryPayload, LogId};
 use calimero_log::{
-    DigestAt, Digests, Group, GroupId, LogRead, NodeId, StateDigest, DIGEST_VERSION,
+    DigestAt, Digests, Group, GroupId, LogRead, NodeId, StateDigest, SteadyFile, DIGEST_VERSION,
 };
 use tracing::{error, warn};
 
@@ -307,7 +307,7 @@ struct Place<'a> {
 
 /// A pack's file, which remembers that a write to it failed: no app's fault.
 struct Out {
-    file: BufWriter<std::fs::File>,
+    file: BufWriter<SteadyFile>,
     failed: Rc<Cell<bool>>,
 }
 
@@ -1522,7 +1522,7 @@ impl Node {
     fn fill(&self, place: &Place<'_>, name: &str, tmp: &Path, ready: &[Ready]) -> Result<(), Void> {
         let failed = Rc::new(Cell::new(false));
         let out = Out {
-            file: BufWriter::new(std::fs::File::create_new(tmp)?),
+            file: BufWriter::new(SteadyFile::after(std::fs::File::create_new(tmp)?, 0)),
             failed: Rc::clone(&failed),
         };
         let (minute, node) = (place.minute, place.node);

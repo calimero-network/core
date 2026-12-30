@@ -33,6 +33,7 @@ use crate::leases::{SnapshotLease, SEAL_RESERVE_BYTES};
 use crate::sizes::{
     row_bytes, settle_state, stage_state_bytes, StateBytesAt, Tally, STATE_BYTES_META,
 };
+use crate::steady_file::SteadyFile;
 use crate::store::{
     load_generation, off_workers, wait_off_workers, Column, Db, GroupState, StateTx, Transaction,
 };
@@ -417,7 +418,7 @@ struct FrameWriter<'a> {
     frames: &'a crate::store::Sealer,
     group: GroupId,
     id: String,
-    out: BufWriter<std::fs::File>,
+    out: BufWriter<SteadyFile>,
     buf: Vec<u8>,
     rows: u32,
     n: u64,
@@ -972,7 +973,7 @@ impl<M: Machine> StateMachine<M> {
         let generation = self.state.generation.load(Ordering::Acquire);
         let mut record = self.stand(&st, generation)?;
         let file = self.db.leases.create(self.snapshot_path(&record.file));
-        let mut out = BufWriter::new(std::fs::File::create(&file)?);
+        let mut out = BufWriter::new(SteadyFile::create(&file)?);
         out.write_all(&first_line())?;
         let mut w = FrameWriter {
             frames: &self.db.snapshot_sealer,
@@ -1814,7 +1815,7 @@ pub fn filter_snapshot_file(
         ring::hmac::HMAC_SHA256,
         &crate::store::derive(storage_key, HIDDEN_KEYS_LABEL),
     );
-    let mut out = BufWriter::new(std::fs::File::create(dst)?);
+    let mut out = BufWriter::new(SteadyFile::create(dst)?);
     out.write_all(&first_line())?;
     let mut w = FrameWriter {
         frames: &keys.frames,
@@ -1851,7 +1852,7 @@ pub fn write_snapshot_file(
     rows: &[(Vec<u8>, Vec<u8>)],
 ) -> eyre::Result<()> {
     let keys = crate::store::SnapshotKeys::new(storage_key);
-    let mut out = BufWriter::new(std::fs::File::create(path)?);
+    let mut out = BufWriter::new(SteadyFile::create(path)?);
     out.write_all(&first_line())?;
     let mut w = FrameWriter {
         frames: &keys.frames,
@@ -2330,7 +2331,7 @@ mod large_rows {
             frames: &db.snapshot_sealer,
             group: 4,
             id: "src".into(),
-            out: BufWriter::new(std::fs::File::create(&path).unwrap()),
+            out: BufWriter::new(SteadyFile::create(&path).unwrap()),
             buf: Vec::new(),
             rows: 0,
             n: 0,

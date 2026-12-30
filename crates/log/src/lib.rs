@@ -44,6 +44,7 @@ pub mod sealed_file;
 mod sizes;
 mod squeeze;
 pub mod state_copy;
+mod steady_file;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -69,6 +70,7 @@ pub use network::{
     MAX_HEARTBEATS_PER_BATCH, MAX_OPEN_APPEND_BYTES, MAX_OPEN_SMALL_APPEND_BYTES,
 };
 pub use openraft::async_runtime::WatchReceiver;
+pub use steady_file::SteadyFile;
 use store::{Db, LogStore};
 pub use store::{GroupState, LogRead, StateTx};
 pub use types::{Bytes, GroupId, Metrics, NodeId, Raft};
@@ -3163,7 +3165,8 @@ async fn receive_snapshot<M: Machine>(
         eyre::bail!("group {group}: a snapshot piece out of order; send it again from its start");
     };
     // A write to the disk: on the blocking pool.
-    let (path, first, data) = (r.path.clone(), chunk.offset == 0, chunk.data.0);
+    let (path, offset, data) = (r.path.clone(), chunk.offset, chunk.data.0);
+    let first = offset == 0;
     let len = data.len() as u64;
     #[cfg(feature = "testing")]
     let db = Arc::clone(db);
@@ -3171,13 +3174,13 @@ async fn receive_snapshot<M: Machine>(
         use std::io::Write;
         #[cfg(feature = "testing")]
         db.pause_build(group, testing::BuildPoint::Receive);
-        let mut file = std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .create(first)
             .truncate(first)
             .append(!first)
             .write(true)
             .open(&path)?;
-        file.write_all(&data)
+        SteadyFile::after(file, offset).write_all(&data)
     })
     .await??;
     r.next += len;

@@ -2754,6 +2754,27 @@ mod append_size {
         (db, log)
     }
 
+    /// Read back from the file RocksDB keeps its options in.
+    #[test]
+    fn table_files_reach_the_disk_as_they_are_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let _db = Db::open(dir.path(), &[7; 32]).unwrap();
+        let options = std::fs::read_dir(store_path(dir.path()))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .find(|f| {
+                f.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("OPTIONS-")
+            })
+            .unwrap();
+        let options = std::fs::read_to_string(options).unwrap();
+        let set = |line: &str| options.lines().any(|l| l.trim() == line);
+        assert!(set("bytes_per_sync=8388608"));
+        assert!(set("strict_bytes_per_sync=true"), "a bound, not a hint");
+    }
+
     #[tokio::test]
     async fn a_new_groups_log_is_read_from_its_first_entry_until_that_is_cut() {
         let dir = tempfile::tempdir().unwrap();
