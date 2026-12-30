@@ -1225,6 +1225,47 @@ async fn what_a_node_not_attested_yet_passes_on_is_answered_once_it_is() {
     assert_eq!(read.result, json!("v"));
 }
 
+/// A call that a node without the app has under way while the app moves to other nodes, all of
+/// them, is passed on to those, not to the nodes that held it when the call began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_call_under_way_while_its_app_moves_away_goes_to_the_new_replicas() {
+    let (c, clients, _pk) = signed_in(7).await;
+    let app = create(&clients[0], json!({})).await;
+    let caller = account(&clients[0]).await;
+    let old = node(&c, 0).sys(|s| s.apps.records[&app].replicas.clone());
+    let mut without = (1..=7).filter(|id| !old.contains(id));
+    let new: Vec<u64> = without.by_ref().take(3).collect();
+    let outside = without.next().unwrap() as usize - 1;
+    let leader = c.app_leader(&app).unwrap();
+    let asked = shared_node(&c, outside);
+    let view = ViewRequest::new(
+        app.clone(),
+        "get".into(),
+        json!({ "key": "k" }),
+        caller.clone(),
+    );
+    // It has the app's component from here on.
+    let _read = asked.view(&view).await.unwrap();
+
+    // Longer than a try lasts: none of the call's reaches a replica before the app has moved.
+    calimero_node::testing::slow_channels(&c.urls[outside], Duration::from_secs(30));
+    let args = json!({ "key": "k", "value": "v" });
+    let call = CallRequest::new(app.clone(), "set".into(), args, caller);
+    let answered = tokio::spawn(async move { asked.call_component(&call).await });
+    let ops = c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let sign = Some(&common::operator_sign as &calimero_client::OperatorSigner<'_>);
+    let _moved = (ops.ops().set_replicas(&app, typed(json!(new)), sign).await).unwrap();
+    poll::until(EVENTUALLY, "the former replicas dropped the app", || {
+        old.iter()
+            .all(|id| node(&c, *id as usize - 1).hosted_even_empty(&app).is_none())
+    })
+    .await;
+    assert!(!answered.is_finished(), "{:?}", answered.await);
+    calimero_node::testing::slow_channels(&c.urls[outside], Duration::ZERO);
+    assert_eq!(answered.await.unwrap().unwrap().status, Status::Ok);
+}
+
 /// A write that names no file is proposed while an apply holds the app's state, as it is built on
 /// the state ahead of the log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

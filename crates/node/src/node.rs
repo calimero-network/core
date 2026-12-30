@@ -4535,14 +4535,17 @@ impl Node {
     }
 
     /// The address of the replica to pass a request on to: none of `tried`, until all of them
-    /// were. The leader this node knows comes first, then the group's voters.
+    /// were. The leader this node knows comes first, then the group's voters. The replicas are those
+    /// of now: `app` is the record as the request began, and the app may have moved since.
     pub(crate) fn next_replica(&self, app: &AppRecord, tried: &mut Vec<NodeId>) -> Option<String> {
+        let now = self.app_here(&app.app_id);
+        let on = now.as_ref().map_or(&app.replicas, |a| &a.replicas);
         let (leader, voters) = self
             .replica_group_even_empty(app)
             .map(|g| g.status())
             .map_or((None, Vec::new()), |s| (s.leader, s.voters));
         let replicas: Vec<(NodeId, String)> =
-            pass_on_order(&app.replicas, self.config.node_id, leader, &voters)
+            pass_on_order(on, self.config.node_id, leader, &voters)
                 .into_iter()
                 .filter_map(|r| Some((r, self.addr_of(r)?)))
                 .collect();
