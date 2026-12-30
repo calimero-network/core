@@ -639,6 +639,13 @@ class Holders(unittest.TestCase):
         self.assertEqual(upgrade_relay.since(before, after), (3, {3: 2}))
 
 
+class RunningNodes(unittest.TestCase):
+    def test_a_node_added_while_a_person_asks_which_run_is_no_error(self):
+        fleet = object.__new__(rollout.Fleet)
+        fleet.procs = {1: SimpleNamespace(poll=lambda: fleet.procs.setdefault(2, None))}
+        self.assertEqual(fleet.running(), [1])
+
+
 class DrainingRemoval(unittest.TestCase):
     """Removing an old node waits while its drain makes progress, and fails once it stalls."""
 
