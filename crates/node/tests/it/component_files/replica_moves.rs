@@ -1536,11 +1536,16 @@ fn leads_neither(f: &Fixture, on: &[usize]) -> usize {
 /// Hands the lead of the app's group to node `to`, a voter of it.
 async fn led_by(f: &Fixture, to: usize) {
     let asked = std::time::Instant::now();
-    while f.c.app_leader(&f.app) != Some(to) {
+    loop {
         assert!(asked.elapsed() < Duration::from_secs(10), "it never led");
-        if let Some(from) = f.c.app_leader(&f.app) {
-            let g = f.node(from).hosted(&f.app).unwrap();
-            let _asked = g.hand_lead_to(to as u64 + 1).await;
+        if let Some(leader) = f.c.app_leader(&f.app) {
+            let g = f.node(leader).hosted(&f.app).unwrap();
+            if leader != to {
+                let _asked = g.hand_lead_to(to as u64 + 1).await;
+            // Confirmed: it changes no members before the first entry of its term commits.
+            } else if g.read_strong(|_, _| ()).await.is_ok() {
+                return;
+            }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
