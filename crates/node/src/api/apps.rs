@@ -464,7 +464,12 @@ async fn app_create(
         }
     }
     match app_create_here(&node, &headers, body.clone(), chosen).await {
-        Err(e) if e.details["heldElsewhere"].is_string() => {
+        // One relayed here is answered as it is: a place may have been reserved for the app by now,
+        // so the relaying node must not take it for a refusal before anything ran.
+        Err(e)
+            if e.details["heldElsewhere"].is_string()
+                && !headers.contains_key(super::relay::RELAYED_HEADER) =>
+        {
             let org = e.details["heldElsewhere"]
                 .as_str()
                 .unwrap_or_default()

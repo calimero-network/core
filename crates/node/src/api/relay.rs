@@ -27,7 +27,8 @@
 //! next; any other request tries the next only past a holder it never reached (no channel, a
 //! refused connection), so a write that may have applied is never sent twice. A relayed request
 //! carries [`RELAYED_HEADER`], and a node that receives one for an organization it holds no copy
-//! of answers `503` rather than relaying it on.
+//! of answers `503` rather than relaying it on, marked with the same header while nothing ran, so
+//! the relaying node reads the holders again and asks the next, whatever the request.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,7 +43,7 @@ use futures_util::StreamExt;
 use crate::error::ApiError;
 use crate::node::Node;
 
-/// Marks a request one node relayed to another.
+/// Marks a request one node relayed to another, and the refusal of a node that holds no copy.
 pub const RELAYED_HEADER: &str = "x-calimero-relayed";
 
 /// On a relayed request, the organization the relaying node already chose for it (`POST /apps`
@@ -450,12 +451,16 @@ pub(super) async fn relay(
             app = Some(value.to_owned());
         }
     }
-    let Some(mut holders) = placed_holders_for(&node, org.as_deref(), app.as_deref()).await else {
+    let subject = Subject {
+        org: org.as_deref(),
+        app: app.as_deref(),
+        ops,
+    };
+    let Some(holders) = placed_holders_for(&node, subject).await else {
         return next.run(req).await;
     };
     if req.headers().contains_key(RELAYED_HEADER) {
-        return ApiError::unavailable("relayed to a node that holds no copy of the organization")
-            .into_response();
+        return no_copy_here();
     }
     // The operator is judged here, against this node's own token; a request this node would
     // refuse is refused by its handler, never passed on.
@@ -463,20 +468,17 @@ pub(super) async fn relay(
     if ops && !vouch {
         return next.run(req).await;
     }
-    // The record of a moved app can name only nodes that are gone: its organization's voters
-    // take the operator's request too.
-    if let Some(app) = app.filter(|_| ops && org.is_none()) {
-        let of = node.sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()));
-        for id in of.map(|org| node.org_holders(&org)).unwrap_or_default() {
-            if !holders.contains(&id) {
-                holders.push(id);
-            }
-        }
-    }
-    match pass_on(&node, &holders, &route, req, vouch).await {
+    match pass_on(&node, subject, holders, &route, req, vouch).await {
         Ok(resp) => resp,
         Err(e) => e.into_response(),
     }
+}
+
+/// The refusal of a relayed request for an organization this node holds no copy of, marked so the
+/// relaying node knows nothing ran.
+fn no_copy_here() -> Response {
+    let refusal = ApiError::unavailable("relayed to a node that holds no copy of the organization");
+    ([(RELAYED_HEADER, "1")], refusal).into_response()
 }
 
 /// Whether the route layer lets route `path` (its template) with `method` (lower case) through
@@ -545,11 +547,20 @@ pub(crate) fn operator_vouched(headers: &HeaderMap) -> bool {
         .is_some_and(|v| super::ct_eq(v.as_bytes(), vouch_secret().as_bytes()))
 }
 
+/// What a request names, which decides who holds it.
+#[derive(Clone, Copy)]
+struct Subject<'a> {
+    org: Option<&'a str>,
+    app: Option<&'a str>,
+    /// An operator's request (`/ops/*`).
+    ops: bool,
+}
+
 /// [`holders_for`] once root names the voters of the organization's tenant group
 /// (`Node::await_org_placed`), so a request made right after its organization is not answered
 /// here and then judged as held elsewhere.
-async fn placed_holders_for(node: &Node, org: Option<&str>, app: Option<&str>) -> Option<Vec<u64>> {
-    let named = match (org, app) {
+async fn placed_holders_for(node: &Node, subject: Subject<'_>) -> Option<Vec<u64>> {
+    let named = match (subject.org, subject.app) {
         (Some(org), _) => Some(org.to_owned()),
         (None, Some(app)) => node.sys(|s| s.apps.records.get(app).map(|a| a.org.clone())),
         (None, None) => None,
@@ -557,32 +568,52 @@ async fn placed_holders_for(node: &Node, org: Option<&str>, app: Option<&str>) -
     if let Some(org) = named {
         node.await_org_placed(&org).await;
     }
-    holders_for(node, org, app)
+    holders_for(node, subject)
 }
 
 /// The nodes to pass a request on to, in order, when this node reads the organization it names
 /// remotely; `None` when it answers the request itself.
-fn holders_for(node: &Node, org: Option<&str>, app: Option<&str>) -> Option<Vec<u64>> {
-    if let Some(org) = org {
-        return node
-            .reads_org_remotely(org)
-            .then(|| node.org_holders(org))
-            .filter(|h| !h.is_empty());
+fn holders_for(node: &Node, subject: Subject<'_>) -> Option<Vec<u64>> {
+    let remote = match (subject.org, subject.app) {
+        (Some(org), _) => node.reads_org_remotely(org),
+        (None, Some(app)) => {
+            let org = node.sys(|s| s.apps.records.get(app).map(|a| a.org.clone()))?;
+            node.reads_org_remotely(&org)
+        }
+        (None, None) => false,
+    };
+    remote
+        .then(|| holders_now(node, subject))
+        .filter(|h| !h.is_empty())
+}
+
+/// The other nodes that hold what a request names, in the order it goes to them.
+fn holders_now(node: &Node, subject: Subject<'_>) -> Vec<u64> {
+    if let Some(org) = subject.org {
+        return node.org_holders(org);
     }
-    let app = app?;
-    let org = node.sys(|s| s.apps.records.get(app).map(|a| a.org.clone()))?;
-    if !node.reads_org_remotely(&org) {
-        return None;
+    let of = |app| {
+        node.sys(|s| {
+            s.apps
+                .records
+                .get(app)
+                .map(|a| (a.org.clone(), a.replicas.clone()))
+        })
+    };
+    let Some((org, mut holders)) = subject.app.and_then(of) else {
+        return Vec::new();
+    };
+    holders.retain(|r| *r != node.config.node_id);
+    // The record of a moved app can name only nodes that are gone: its organization's voters
+    // take the operator's request too.
+    if subject.ops && !holders.is_empty() {
+        for id in node.org_holders(&org) {
+            if !holders.contains(&id) {
+                holders.push(id);
+            }
+        }
     }
-    let me = node.config.node_id;
-    let replicas: Vec<u64> = node.sys(|s| {
-        s.apps
-            .records
-            .get(app)
-            .map(|a| a.replicas.iter().copied().filter(|r| *r != me).collect())
-            .unwrap_or_default()
-    });
-    Some(replicas).filter(|h| !h.is_empty())
+    holders
 }
 
 /// From a handler that found what its request is about in the body (a consent request,
@@ -605,12 +636,14 @@ pub(crate) async fn for_subject(
     body: axum::body::Bytes,
     chosen: bool,
 ) -> Option<Response> {
-    let holders = placed_holders_for(node, org, app).await?;
+    let subject = Subject {
+        org,
+        app,
+        ops: false,
+    };
+    let holders = placed_holders_for(node, subject).await?;
     if headers.contains_key(RELAYED_HEADER) {
-        return Some(
-            ApiError::unavailable("relayed to a node that holds no copy of the organization")
-                .into_response(),
-        );
+        return Some(no_copy_here());
     }
     let mut out = relayed_headers(headers);
     if let Some(org) = org.filter(|_| chosen) {
@@ -624,7 +657,7 @@ pub(crate) async fn for_subject(
     Some(
         // Its callers' routes (`POST /apps`, a consent request) take no path parameter, so the
         // path is the route template.
-        send(node, &holders, uri.path(), method, uri, out, body)
+        send(node, subject, holders, uri.path(), method, uri, out, body)
             .await
             .unwrap_or_else(IntoResponse::into_response),
     )
@@ -650,7 +683,8 @@ pub(crate) async fn chosen_org(
 /// [`OPERATOR_HEADER`].
 async fn pass_on(
     node: &Node,
-    holders: &[u64],
+    subject: Subject<'_>,
+    holders: Vec<u64>,
     route: &str,
     req: Request,
     vouch: bool,
@@ -669,6 +703,7 @@ async fn pass_on(
     }
     send(
         node,
+        subject,
         holders,
         route,
         &parts.method,
@@ -682,15 +717,17 @@ async fn pass_on(
 /// Send a request to the first of `holders` that answers, and answer what it answered: a read
 /// (`GET`, `HEAD`, a `POST` of [`READ_ONLY_POSTS`]) tries the next holder, any other request
 /// only the next past holders it never reached (`NotDelivered`: no channel, a refused
-/// connection), so a write that may have applied is never sent twice. Each relay is counted under `route`, the request's
-/// route template (`calimero_relayed_requests_total`).
+/// connection), so a write that may have applied is never sent twice. A holder that answers it has
+/// no copy ran nothing: `subject`'s holders are read again, as it may have moved. Each relay is
+/// counted under `route`, the request's route template (`calimero_relayed_requests_total`).
 #[allow(
     clippy::too_many_arguments,
     reason = "a request's parts, where it goes and how it is counted"
 )]
 async fn send(
     node: &Node,
-    holders: &[u64],
+    subject: Subject<'_>,
+    mut holders: Vec<u64>,
     route: &str,
     method: &Method,
     uri: &axum::http::Uri,
@@ -711,8 +748,10 @@ async fn send(
     #[cfg(feature = "testing")]
     let wait = crate::testing::relay_timeout_override(&node.config.public_url).unwrap_or(wait);
     let mut last = None;
-    for id in holders {
-        let Some(addr) = node.sys(|s| s.fleet.nodes.get(id).map(|n| n.addr.clone())) else {
+    let mut tried = Vec::new();
+    while let Some(id) = holders.iter().copied().find(|h| !tried.contains(h)) {
+        tried.push(id);
+        let Some(addr) = node.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone())) else {
             continue;
         };
         let sent = tokio::time::timeout(
@@ -721,6 +760,13 @@ async fn send(
         )
         .await;
         match sent {
+            Ok(Ok(resp)) if resp.headers().contains_key(RELAYED_HEADER) => {
+                node.note_relayed();
+                crate::metrics::relayed(route);
+                last = Some(format!("node {id} holds no copy of it"));
+                let _caught_up = node.sys_fresh().await;
+                holders = holders_now(node, subject);
+            }
             Ok(Ok(resp)) => {
                 node.note_relayed();
                 crate::metrics::relayed(route);
@@ -732,7 +778,7 @@ async fn send(
                     let _caught_up = node.sys_fresh().await;
                 }
                 let mut out = answer(resp);
-                if let Some(v) = holders_hint(node, *id, holders) {
+                if let Some(v) = holders_hint(node, id, &holders) {
                     let _prev = out.headers_mut().insert(HOLDERS_HEADER, v);
                 }
                 return Ok(out);
