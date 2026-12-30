@@ -380,6 +380,28 @@ async fn the_uploaded_files_of_a_deleted_app_go_after_seven_days() {
     assert_eq!(copies_of(&node, &w.app), [""; 0]);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_operator_changes_how_long_a_running_node_keeps_a_deleted_apps_files() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let _last = with_older_files(&w, &node).await;
+    uploaded(&node, now_secs());
+    set_quota(&w, &node, "deletedAppBackupKeptDays", 10).await;
+    let held = group(&w, &node);
+    let _deleted = w.alice.apps().delete(&w.app).await.unwrap();
+    until(EVENTUALLY, "its group is gone", || {
+        !node.holds_app_group(held)
+    })
+    .await;
+    assert_eq!(cleaned(&node).await, 0, "seen just now");
+    let nine = Duration::from_secs(9 * 86_400);
+    testing::clean_up_ahead(&node.config.data_dir, nine);
+    assert_eq!(cleaned(&node).await, 0, "9 days of 10");
+    set_quota(&w, &node, "deletedAppBackupKeptDays", 8).await;
+    assert!(cleaned(&node).await > 0, "of 8");
+    assert_eq!(copies_of(&node, &w.app), [""; 0]);
+}
+
 /// As after a restore of its organization brought it back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_that_is_there_again_is_not_deleted() {

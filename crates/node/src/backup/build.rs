@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use calimero_log::digest::DIGEST_EVERY;
 use calimero_log::machine::replay::REPLAY_MEMORY;
@@ -47,8 +47,6 @@ const CACHES: [u64; 3] = [256 * MIB, 128 * MIB, 64 * MIB];
 const NAMED: usize = 20; // files an answer names, of those not used
 /// How many minutes after the one wanted are looked at first, for the proof of its end.
 const PROVEN_WITHIN: u64 = 60;
-/// How long a build may take: no other begins on the node meanwhile.
-pub(crate) const MAX_BUILD_TIME: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// The directory a build of `app` works in.
 pub(crate) fn scratch_of(app: &str) -> String {
@@ -97,9 +95,8 @@ pub enum BuildError {
     #[error("the node stopped before the state was built; ask for it again once it runs")]
     Stopping,
     #[error(
-        "the state was not built within {} hours; build it on a faster node, or a minute sooner after \
-         a full copy",
-        MAX_BUILD_TIME.as_secs() / 3600
+        "the state was not built within the time a build may take (`maxRestoreBuildHours`); build it on \
+         a faster node, or a minute sooner after a full copy"
     )]
     TooLong,
     #[error("a state is not built into the backup directory it is built from")]
@@ -367,7 +364,7 @@ pub struct Build<'a> {
     /// A directory of its own, outside `dir`: what is built is no backup of the cluster's.
     pub to: &'a Path,
     pub stopping: &'a CancellationToken,
-    /// When it is given up: `MAX_BUILD_TIME` after it began.
+    /// When it is given up: no other begins on the node meanwhile.
     pub until: Instant,
     /// What the cluster itself knows of differences between the app's replicas.
     pub known: &'a [(History, pack::Doubt)],

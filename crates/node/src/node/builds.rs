@@ -11,7 +11,7 @@ use tracing::{debug, info, warn};
 
 use super::restore::MISSING_NAMED;
 use super::{backup_files, off_workers, Node};
-use crate::backup::build::{self, Asked, Build, BuildError, Built, Room, MAX_BUILD_TIME};
+use crate::backup::build::{self, Asked, Build, BuildError, Built, Room};
 use crate::backup::chain::{Near, Refusal, Unproven, Want};
 use crate::backup::{BackupError, Found};
 use crate::error::ApiError;
@@ -19,8 +19,6 @@ use crate::types::now_secs;
 
 /// Where built states go, under the node's data directory.
 pub const BUILT_DIR: &str = "built";
-/// How long one is kept.
-const BUILT_KEPT: Duration = Duration::from_secs(86_400);
 
 /// A state that was built: what to name in the restore, and what is known of it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -256,7 +254,8 @@ impl Node {
             off_workers(|| crate::backup::find(&self.built_dir(), &self.cluster_key, app_id, name));
         found.map_err(|e| match e {
             BackupError::NotFound(of) => BackupError::NotFound(format!(
-                "{of} among the states built on this node, which are kept for a day; build it again"
+                "{of} among the states built on this node, which are kept for {} hours; build it again",
+                self.backup_limits().restore_files_kept_secs / 3600
             )),
             e => e,
         })
@@ -283,7 +282,9 @@ impl Node {
         // One that this node does not live to end is found as one that runs, and does not.
         build::keep_last(&to, &self.cluster_key, app, &status).map_err(BuildError::from)?;
         let release = self.own_release();
-        let until = Instant::now() + MAX_BUILD_TIME;
+        let until = Instant::now() + Duration::from_secs(self.backup_limits().restore_build_secs);
+        #[cfg(feature = "testing")]
+        let until = crate::testing::build_until(&self.config.data_dir, until);
         let known = self.doubts_of(app);
         let built = build_from(dirs, want, |dir| {
             let build = Build {
@@ -363,7 +364,7 @@ impl Node {
         self.builds.start(asked).expect("no other build")
     }
 
-    /// How the last build of `app` on this node went; `None`: none was asked for in the last day.
+    /// How the last build of `app` on this node went; `None`: none is kept.
     pub(crate) fn build_status(&self, app: &str) -> eyre::Result<Option<BuildStatus>> {
         let now = self.builds.now();
         if let Some(asked) = now.as_ref().filter(|a| a.app == app) {
@@ -386,9 +387,10 @@ impl Node {
         (self.unkept_builds.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Removes what was built more than a day before `now`, but nothing of an app that is being
+    /// Removes what was built longer before `now` than the operator keeps it, but nothing of an app that is being
     /// built, restored or moved, and what a build left that this node did not live to end.
     pub fn sweep_built(&self, now: SystemTime) {
+        let kept = Duration::from_secs(self.backup_limits().restore_files_kept_secs);
         let running = self.builds.now();
         let Ok(found) = std::fs::read_dir(self.built_dir()) else {
             return;
@@ -417,7 +419,7 @@ impl Node {
             // file takes long, and others wait for this.
             let moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
             if !moving.contains(&name) && !self.is_moved_or_restored(&name) {
-                set_older_aside(&dir.path(), &aside, &name, now);
+                set_older_aside(&dir.path(), &aside, &name, (now, kept));
             }
             drop(moving);
             if let Err(e) = std::fs::remove_dir_all(&aside) {
@@ -437,9 +439,9 @@ impl Node {
     }
 }
 
-/// Moves the files in `dir`, of `app`, that are older than [`BUILT_KEPT`] to `aside`, and removes
-/// `dir` without any.
-fn set_older_aside(dir: &Path, aside: &Path, app: &str, now: SystemTime) {
+/// Moves the files in `dir`, of `app`, that are written longer than `kept` before `now` to `aside`,
+/// and removes `dir` without any.
+fn set_older_aside(dir: &Path, aside: &Path, app: &str, (now, kept): (SystemTime, Duration)) {
     let Ok(files) = std::fs::read_dir(dir) else {
         return;
     };
@@ -447,7 +449,7 @@ fn set_older_aside(dir: &Path, aside: &Path, app: &str, now: SystemTime) {
     for file in files.flatten() {
         let written = file.metadata().and_then(|m| m.modified()).ok();
         let age = written.and_then(|at| now.duration_since(at).ok());
-        if age.is_none_or(|age| age < BUILT_KEPT) {
+        if age.is_none_or(|age| age < kept) {
             left = true;
         } else if let Err(e) = std::fs::create_dir_all(aside)
             .and_then(|()| std::fs::rename(file.path(), aside.join(file.file_name())))

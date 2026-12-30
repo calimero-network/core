@@ -36,7 +36,12 @@ class OrgUsage:
                 `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a
                 node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and
                 a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not
-                proven to be a node or the operator), with the same `409`.
+                proven to be a node or the operator), with the same `409`. `backupKeptDays` and `deletedAppBackupKeptDays` (7 to
+                30: how long a node keeps every backup it wrote, and those of a deleted app), `restoreFilesKeptHours` (24 to
+                168: files brought back for a restore, and states built for one), `maxRestoreBuildHours` (1 to 24), and
+                `backupLogBytesPerApp` (64 MiB to 4 GiB) and `backupLogBytesPerNode` (1 GiB to 64 GiB, no less than one app's)
+                are the backup limits: a change applies at a node's next look, build or backup pass, and a shorter time lets go
+                of what is older then; with the same `409`.
     """
 
     apps: int

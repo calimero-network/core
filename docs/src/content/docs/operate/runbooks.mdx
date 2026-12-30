@@ -337,10 +337,14 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
 
 ### Packs of entries
 
-The node keeps what it wrote in the last 7 days, and deletes older uploaded packs and full copies once a newer full copy replaces them, its own or that of the node that backs the app up now, and those of a deleted app after 7 days ([the clean-up](/protocol/operator/#pieces)).
+The node keeps what it wrote in the last 7 days (the quota `backupKeptDays`), and deletes older uploaded packs and full copies once a newer full copy replaces them, its own or that of the node that backs the app up now, and those of a deleted app after 7 days (`deletedAppBackupKeptDays`; [the clean-up](/protocol/operator/#pieces)).
+You change these on the running cluster, without a restart, with `meroctl ops set-quotas '{ "backupKeptDays": 14 }'` ([backup limits](/protocol/limits/#backup-limits)).
+A shorter time deletes at the next look what is older than the new one, a longer one needs disk and [files for each day more](/protocol/limits/#backup-limits).
+Before you raise `backupKeptDays`, count the apps on a node that write every week: the uploader reports too many files past about 13 000 of them at 7 days and about 2500 at 30, and takes no new backups past about 29 700 and 8000.
 A minute of the last 7 days is built on the node that backed the app up then, without any other file ([after a change of leader](/protocol/operator/#pieces) one that backed it up only since has the later ones).
-To take an app back to an earlier minute, bring its files back from where the uploader put them: they stay for 24 hours at least.
+To take an app back to an earlier minute, bring its files back from where the uploader put them: they stay for 24 hours at least (`restoreFilesKeptHours`; raise it before you bring them back where the restore needs longer).
 For its disk, plan two full copies of every app, a third while one is written and uploaded, and 15 days of packs, with 20 % left free: with less free it keeps no 7 days.
+With a longer `backupKeptDays`, plan the packs of 8 days more than that, and one more full copy for each week more.
 An app that writes so much that it gets [full copies sooner than weekly](/protocol/limits/) needs room for each of the last 7 days' copies and one more.
 Where the directory grows though the files are uploaded, see whether `ops differences` names the app: a difference that waits for your decision, or a voter that is not compared, holds them.
 
@@ -591,7 +595,7 @@ once its uploader works ([Packs of entries](#packs-of-entries)). Without them a 
    Ask again after that, or take the nearest minute before, the last state the files show.
    On a lost cluster no later pack comes: take the minute before.
 
-3. Restore it on the same node, within 24 hours:
+3. Restore it on the same node, within 24 hours (`restoreFilesKeptHours`):
 
    ```bash
    meroctl --operator-key-file operator.key ops restore <app> --built <name>

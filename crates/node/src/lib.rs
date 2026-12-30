@@ -82,6 +82,12 @@ const _: () = assert!(
 );
 const _: () =
     assert!(calimero_control_plane::limits::MAX_ACTIVE_RUNS == calimero_app_host::MAX_ACTIVE_RUNS);
+// Until a node reads the quotas, its log engine goes by its own.
+const _: () = {
+    use calimero_control_plane::system::backup_limits as quotas;
+    assert!(quotas::DEFAULT_BACKUP_LOG_BYTES_PER_APP == calimero_log::GROUP_MOST);
+    assert!(quotas::DEFAULT_BACKUP_LOG_BYTES_PER_NODE == calimero_log::NODE_MOST);
+};
 
 /// The core release this build is: `[workspace.metadata.workspaces].version`
 /// (`build.rs`). Not `CARGO_PKG_VERSION`, which is the workspace placeholder
@@ -546,7 +552,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
     }));
 
     // Restore points no upgrade names any more, or past their undo window, and states built
-    // more than a day ago.
+    // longer ago than the operator keeps them.
     let weak = Arc::downgrade(&node);
     let stop = shutdown.clone();
     drop(tokio::spawn(async move {

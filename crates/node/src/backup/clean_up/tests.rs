@@ -1,6 +1,8 @@
 use super::*;
+use crate::system::Quotas;
 
 const NOW: u64 = 2_000_000_000;
+const KEPT_SECS: u64 = 7 * 86_400;
 const HOUR: u64 = 3_600;
 
 fn log_of(app: &str, group: u64, founding: &str) -> History {
@@ -96,6 +98,7 @@ fn listing(apps: &[&str]) -> Listing {
     };
     Listing {
         now: NOW,
+        limits: Quotas::default().backup_limits(),
         disk_is_short: false,
         built: None,
         founding: "f".to_owned(),

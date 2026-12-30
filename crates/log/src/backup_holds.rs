@@ -6,17 +6,17 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cut::{Hold, Reason};
 use crate::types::{GroupId, StorageError};
 
-/// The log kept for a backup in one group, unless its followers may have more.
-const GROUP_MOST: u64 = 256 << 20;
-/// The log kept for backups alone in all groups together, or a [`NODE_DISK_PARTS`]th of the disk
-/// if that is less.
-const NODE_MOST: u64 = 4 << 30;
+/// The log kept for a backup in one group, unless its followers may have more, until the node says.
+pub const GROUP_MOST: u64 = 256 << 20;
+/// The log kept for backups alone in all groups together, or `1 / NODE_DISK_PARTS` of the disk
+/// if that is less, until the node says.
+pub const NODE_MOST: u64 = 4 << 30;
 const NODE_DISK_PARTS: u64 = 20;
 /// Percent of the disk free: under the first nothing is kept, from the second on it is again.
 const FREE_LOW: u64 = 15;
@@ -58,9 +58,9 @@ fn low(was: bool, disk: Option<Space>) -> bool {
     })
 }
 
-/// What all groups may keep for backups.
-pub(crate) fn node_most(disk: Option<Space>) -> u64 {
-    disk.map_or(NODE_MOST, |d| NODE_MOST.min(d.total / NODE_DISK_PARTS))
+/// What all groups may keep for backups, of `most`.
+fn node_most(most: u64, disk: Option<Space>) -> u64 {
+    disk.map_or(most, |d| most.min(d.total / NODE_DISK_PARTS))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -78,17 +78,37 @@ struct Held {
     broken: bool,
 }
 
-#[derive(Default)]
 pub(crate) struct BackupHolds {
     groups: Mutex<HashMap<GroupId, Held>>,
     disk_low: AtomicBool,
     /// Held by the one count that runs ([`BackupHolds::count`]).
     turn: tokio::sync::Mutex<()>,
     filling: Arc<tokio::sync::Notify>,
+    /// What one group may keep, and all together ([`BackupHolds::allow`]).
+    group_most: AtomicU64,
+    all_most: AtomicU64,
+    /// What a test allows instead.
     #[cfg(feature = "testing")]
-    group_most: std::sync::OnceLock<u64>,
+    test_group_most: std::sync::OnceLock<u64>,
     #[cfg(feature = "testing")]
-    all_most: std::sync::OnceLock<u64>,
+    test_all_most: std::sync::OnceLock<u64>,
+}
+
+impl Default for BackupHolds {
+    fn default() -> Self {
+        Self {
+            groups: Mutex::default(),
+            disk_low: AtomicBool::default(),
+            turn: tokio::sync::Mutex::default(),
+            filling: Arc::default(),
+            group_most: AtomicU64::new(GROUP_MOST),
+            all_most: AtomicU64::new(NODE_MOST),
+            #[cfg(feature = "testing")]
+            test_group_most: std::sync::OnceLock::new(),
+            #[cfg(feature = "testing")]
+            test_all_most: std::sync::OnceLock::new(),
+        }
+    }
 }
 
 impl BackupHolds {
@@ -108,20 +128,37 @@ impl BackupHolds {
 
     fn group_most(&self) -> u64 {
         #[cfg(feature = "testing")]
-        if let Some(most) = self.group_most.get() {
+        if let Some(most) = self.test_group_most.get() {
             return *most;
         }
-        GROUP_MOST
+        self.group_most.load(Ordering::Relaxed)
+    }
+
+    /// From the next cut check on one group keeps at most `group` bytes, and all together `all`.
+    pub(crate) fn allow(&self, group: u64, all: u64) {
+        self.group_most.store(group, Ordering::Relaxed);
+        self.all_most.store(all, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn allowed(&self) -> (u64, u64) {
+        let [group, all] = [&self.group_most, &self.all_most].map(|n| n.load(Ordering::Relaxed));
+        (group, all)
+    }
+
+    /// [`Self::limit`] by what all groups may keep on a node with that `disk`.
+    pub(crate) fn limit_on(&self, disk: Option<Space>) {
+        self.limit(node_most(self.all_most.load(Ordering::Relaxed), disk));
     }
 
     #[cfg(feature = "testing")]
     pub(crate) fn keep_at_most(&self, bytes: u64) {
-        let _first = self.group_most.set(bytes);
+        let _first = self.test_group_most.set(bytes);
     }
 
     #[cfg(feature = "testing")]
     pub(crate) fn keep_all_at_most(&self, bytes: u64) {
-        let _first = self.all_most.set(bytes);
+        let _first = self.test_all_most.set(bytes);
     }
 
     /// `bytes` of `group`'s log lie after `hold`: past half of what it may keep, the reader is told.
@@ -256,7 +293,7 @@ impl BackupHolds {
     /// they keep more than it.
     pub(crate) fn limit(&self, most: u64) {
         #[cfg(feature = "testing")]
-        let most = self.all_most.get().copied().unwrap_or(most);
+        let most = self.test_all_most.get().copied().unwrap_or(most);
         let mut groups = self.groups();
         let mut sum = groups.values().map(|h| h.bytes).sum::<u64>();
         if sum <= most {
@@ -296,9 +333,35 @@ mod tests {
     #[test]
     fn all_groups_keep_4_gib_or_a_twentieth_of_the_disk() {
         let disk = |total| Some(Space { free: 0, total });
-        assert_eq!(node_most(None), 4 * GIB);
-        assert_eq!(node_most(disk(1000 * GIB)), 4 * GIB);
-        assert_eq!(node_most(disk(40 * GIB)), 2 * GIB);
+        assert_eq!(node_most(NODE_MOST, None), 4 * GIB);
+        assert_eq!(node_most(NODE_MOST, disk(1000 * GIB)), 4 * GIB);
+        assert_eq!(node_most(NODE_MOST, disk(40 * GIB)), 2 * GIB);
+        assert_eq!(node_most(64 * GIB, disk(1000 * GIB)), 50 * GIB);
+    }
+
+    #[test]
+    fn what_may_be_kept_changes_while_logs_are_held() {
+        let holds = BackupHolds::default();
+        for group in [1, 2] {
+            holds.set(group, 7);
+            holds.note(group, GIB);
+        }
+        assert_eq!(most(&holds, 1), GROUP_MOST);
+        holds.allow(2 * GIB, 2 * GIB);
+        assert_eq!(most(&holds, 1), 2 * GIB);
+        holds.limit_on(None);
+        assert_eq!([1, 2].map(|g| most(&holds, g) > 0), [true, true]);
+        holds.allow(64 << 20, 2 * GIB - 1);
+        assert_eq!(most(&holds, 1), 64 << 20);
+        holds.limit_on(None);
+        assert_eq!(
+            [1, 2]
+                .map(|g| most(&holds, g) > 0)
+                .iter()
+                .filter(|on| **on)
+                .count(),
+            1
+        );
     }
 
     #[test]

@@ -301,7 +301,7 @@ alike: their state is rows too ([The system group's tables](/protocol/storage/#t
 | Regular snapshot | on the leader, after 1000 applied entries, more for a state over 16 MiB, and once the log since the last takes over twice its budget (`cut::is_long_after`) |
 | Log kept (its budget) | a fifth of the state, from 4 to 256 MiB (`cut::STATE_PER_LOG`, `LOG_BUDGET_MIN`, `LOG_BUDGET_MAX`); on the leader up to the state's size while no newer snapshot is due |
 | Log kept for a follower that needs it | at most twice the budget, so 8 to 512 MiB (`cut::HELD_BUDGETS`) |
-| Log kept for a backup that reads it | up to 256 MiB, or what a follower may have if that is more (`backup_holds::GROUP_MOST`); on a node, 4 GiB or 5 % of its disk if that is less |
+| Log kept for a backup that reads it | up to the quota `backupLogBytesPerApp` (256 MiB by default), or what a follower may have if that is more; on a node, `backupLogBytesPerNode` (4 GiB by default) or 5 % of its disk if that is less ([backup limits](/protocol/limits/#backup-limits)) |
 | Snapshot chunk on the wire | 1 MiB (`SNAPSHOT_CHUNK_BYTES`) |
 | Snapshot install timeout | 10 s per chunk RPC |
 
@@ -406,9 +406,10 @@ Both hold the log only until it takes twice its budget.
 Then the leader cuts it all the same, logs that once with the group and the reason, counts it in `calimero_group_log_holds_broken_total`, and the follower gets a new snapshot.
 Any replica keeps entries longer for a third reason: a backup that reads the log (`Engine::hold_log`) and has not read them yet.
 That hold has limits of its own, and one hold that is broken leaves the others as they are.
-It lasts until the log takes 256 MiB, or what a follower may have if that is more.
+It lasts until the log takes `backupLogBytesPerApp` (256 MiB by default), or what a follower may have if that is more.
 Past half of that its reader is told, so that it can read before the log is cut (`Engine::log_fills`).
-Once a node keeps more than 4 GiB of log for backups alone, or 5 % of its disk if that is less, the groups that keep the most let go first, until less than three quarters of that is left.
+Once a node keeps more than `backupLogBytesPerNode` (4 GiB by default) of log for backups alone, or 5 % of its disk if that is less, the groups that keep the most let go first, until less than three quarters of that is left.
+Each backup pass gives the engine the two quotas as they are then (`Engine::allow_held_logs`).
 Such a group's log is kept again only once its reader has released it or asked for it anew (`Engine::hold_log_anew`).
 While less than 15 % of the disk is free nothing is kept for backups, until 20 % is free again.
 A backup whose entries are gone is told so when it reads them.

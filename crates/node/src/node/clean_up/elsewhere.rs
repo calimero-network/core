@@ -10,8 +10,9 @@ use tracing::warn;
 
 use super::super::Node;
 use super::lock;
-use crate::backup::clean_up::{Keeper, Listing, GONE_FOR_SECS};
+use crate::backup::clean_up::{Keeper, Listing};
 use crate::backup::pack::History;
+use crate::system::backup_limits::BackupLimits;
 use crate::types::AppRecord;
 
 /// The most apps one request asks another node's bases of.
@@ -68,7 +69,13 @@ impl Node {
         let groups = (apps.iter()).filter_map(|app| Some(self.standing_of(app)?.group));
         let agreed = self.agreed(&groups.collect()).await;
         let listing = match self
-            .judged(dir, &founding, Some(&apps), disk_is_short)
+            .judged(
+                dir,
+                &founding,
+                Some(&apps),
+                disk_is_short,
+                self.backup_limits(),
+            )
             .await
         {
             Ok(listing) => listing,
@@ -194,9 +201,10 @@ impl Node {
     }
 
     /// Has the next listing name the apps of this `founding` that were deleted long enough ago.
-    pub(super) fn find_gone(&self, founding: &str) -> eyre::Result<()> {
+    pub(super) fn find_gone(&self, founding: &str, limits: BackupLimits) -> eyre::Result<()> {
         let (_, now) = self.clean_up_clock();
-        let long_ago = |n: &Noted| (n.gone).is_some_and(|at| now >= at + GONE_FOR_SECS);
+        let kept = limits.deleted_app_kept_secs;
+        let long_ago = |n: &Noted| (n.gone).is_some_and(|at| now >= at + kept);
         let gone = self
             .notes()?
             .into_iter()

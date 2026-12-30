@@ -116,8 +116,8 @@ def sync_detailed(
     replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The
     app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET`
     then says how it went); one is built at a time on a node, another is refused `409
-    BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore {
-    built }`.
+    BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a
+    day by default), for `POST /ops/apps/{app}/restore { built }`.
 
     **Who:** the ops token.
 
@@ -161,8 +161,8 @@ def sync(
     replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The
     app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET`
     then says how it went); one is built at a time on a node, another is refused `409
-    BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore {
-    built }`.
+    BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a
+    day by default), for `POST /ops/apps/{app}/restore { built }`.
 
     **Who:** the ops token.
 
@@ -201,8 +201,8 @@ async def asyncio_detailed(
     replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The
     app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET`
     then says how it went); one is built at a time on a node, another is refused `409
-    BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore {
-    built }`.
+    BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a
+    day by default), for `POST /ops/apps/{app}/restore { built }`.
 
     **Who:** the ops token.
 
@@ -244,8 +244,8 @@ async def asyncio(
     replicas are not known to have agreed on is refused `409 NOT_PROVEN` unless `unproven` is sent. The
     app runs on meanwhile. Answers once the state is built, and goes on when the caller goes away (`GET`
     then says how it went); one is built at a time on a node, another is refused `409
-    BUILD_IN_PROGRESS`. The state is kept on that node for a day, for `POST /ops/apps/{app}/restore {
-    built }`.
+    BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a
+    day by default), for `POST /ops/apps/{app}/restore { built }`.
 
     **Who:** the ops token.
 

@@ -1479,12 +1479,20 @@ impl Node {
         }
     }
 
+    /// Has the engine keep as much log for the packs as the operator allows now.
+    pub(super) fn allow_held_logs(&self) {
+        let limits = self.backup_limits();
+        (self.engine).allow_held_logs(limits.log_bytes_per_app, limits.log_bytes_per_node);
+    }
+
     /// Keeps what there is of the log of `group`, which is about to start here: which of it is in no
     /// pack yet is not known again. Answers from after which entry on.
     pub(super) fn keep_log_over_start(&self, group: GroupId) -> eyre::Result<Option<u64>> {
         if self.config.backup_dir.is_none() {
             return Ok(None);
         }
+        // No pass came before it after a start.
+        self.allow_held_logs();
         off_workers(|| self.engine.hold_whole_log(group))
     }
 

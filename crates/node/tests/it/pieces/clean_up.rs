@@ -7,7 +7,7 @@ use calimero_node::types::{now_secs, AppRecord};
 
 use super::*;
 use crate::backup_files::delete_file;
-use crate::harness::poll::eventually;
+use crate::harness::{self, poll::eventually};
 
 mod elsewhere;
 
@@ -58,6 +58,18 @@ async fn uploading_pass(node: &Node, minute: u64) {
     pass(node, minute).await.unwrap();
 }
 
+/// The operator sets one quota, and `node` knows it.
+pub(super) async fn set_quota(w: &World, node: &Arc<Node>, name: &str, value: u64) {
+    let change = typed(json!({ name: value }));
+    let ops = ops_of(w, node).await;
+    let set = (ops.ops()).quotas_set(change, Some(&harness::operator_sign));
+    drop(set.await.unwrap());
+    until(EVENTUALLY, "the node knows it", || {
+        node.sys(|s| s.fleet.quotas.to_api_json()[name] == json!(value))
+    })
+    .await;
+}
+
 /// How many files the node's clean-up deletes, after it compared the states of the apps it leads.
 async fn cleaned(node: &Node) -> usize {
     let _compared = node.compare_digests().await;
@@ -92,6 +104,13 @@ async fn write_in(w: &World, node: &Node, value: u64, minute: u64) {
 /// From minute `first` on the app has a full copy, packs after it, another copy nine days later, and
 /// a pack after that, all by `node`. Answers the rows it had in each of these minutes.
 async fn with_two_copies(w: &World, node: &Node, first: u64) -> Vec<(u64, Rows)> {
+    let had = two_copies(w, node, first).await;
+    days_go_by(node).await;
+    had
+}
+
+/// [`with_two_copies`], all of which came just now.
+async fn two_copies(w: &World, node: &Node, first: u64) -> Vec<(u64, Rows)> {
     testing::orphaned_after(&node.config.data_dir, Duration::ZERO);
     let (mut had, before) = (Vec::new(), copies(node, &w.app).len());
     let minutes = [first, first + 10, first + 9 * DAY, first + 9 * DAY + 2];
@@ -100,7 +119,6 @@ async fn with_two_copies(w: &World, node: &Node, first: u64) -> Vec<(u64, Rows)>
         had.push((minute, live_rows(node, &w.app)));
     }
     assert_eq!(copies(node, &w.app).len(), before + 2);
-    days_go_by(node).await;
     had
 }
 
@@ -149,6 +167,72 @@ async fn what_a_full_copy_replaces_goes_once_all_is_uploaded() {
     assert_eq!(status(&w, &node).await.reason, None);
     let (_, rows) = build_as(&node, &w.app, last + 1, true).unwrap();
     assert_eq!(rows, live_rows(&node, &w.app));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_operator_changes_how_long_a_running_node_keeps_uploaded_files() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    // Nine days ago, as `days_go_by` has it.
+    let _last = with_older_files(&w, &node).await;
+    uploaded(&node, now_secs());
+    set_quota(&w, &node, "backupKeptDays", 10).await;
+    only_what_the_first_copy_holds_goes(&w, &node).await;
+    set_quota(&w, &node, "backupKeptDays", 8).await;
+    let first = files(&node).pop_first().unwrap();
+    not_uploaded(&node, &format!("pieces/{first}"));
+    assert!(cleaned(&node).await > 0, "kept for 8 days");
+    let left = files(&node);
+    assert!(left.len() == 2 && left.contains(&first), "{left:?}");
+    assert_eq!(copies(&node, &w.app).len(), 1);
+}
+
+/// It catches up while it looks, after the operator set a longer time than it knows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_is_behind_deletes_nothing_by_the_time_it_knew() {
+    let w = World::new().await;
+    let running = || w.c.nodes.iter().flatten().map(|r| &r.node);
+    let leads = |n: &&Arc<Node>| n.system.status().is_leader;
+    let root = Arc::clone(running().find(leads).unwrap());
+    let node = Arc::clone(running().find(|n| !leads(n)).unwrap());
+    hand_lead_among(&w, &node).await;
+    let _last = with_older_files(&w, &node).await;
+    uploaded(&node, now_secs());
+    let _compared = node.compare_digests().await;
+
+    let (dir, system) = (
+        node.config.data_dir.clone(),
+        calimero_node::node::SYSTEM_GROUP,
+    );
+    calimero_log::testing::hold_apply(&dir, system);
+    set_quota(&w, &root, "backupKeptDays", 10).await;
+    let cleaning = Arc::clone(&node);
+    let cleaning = tokio::spawn(async move { cleaning.clean_up_backups().await.unwrap() });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let known = node.sys(|s| s.fleet.quotas.to_api_json()["backupKeptDays"].clone());
+    assert_eq!(known, json!(7), "it is behind");
+    calimero_log::testing::release_apply(&dir, system);
+    let _gone = cleaning.await.unwrap();
+    assert_eq!(copies(&node, &w.app).len(), 2, "kept for 10 days");
+
+    set_quota(&w, &node, "backupKeptDays", 8).await;
+    assert!(cleaned(&node).await > 0);
+    assert_eq!(copies(&node, &w.app).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_operator_changes_how_long_a_running_node_keeps_files_brought_back() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    let _had = two_copies(&w, &node, now_secs() / 60 - 9 * DAY - 4).await;
+    // The times of files count in seconds.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    testing::clean_up_ahead(&node.config.data_dir, Duration::from_secs(30 * 3_600));
+    uploaded(&node, now_secs());
+    set_quota(&w, &node, "restoreFilesKeptHours", 31).await;
+    assert_eq!(cleaned(&node).await, 0, "here for 30 hours of 31");
+    set_quota(&w, &node, "restoreFilesKeptHours", 29).await;
+    assert!(cleaned(&node).await > 0, "of 29");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

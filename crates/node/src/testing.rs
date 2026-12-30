@@ -853,6 +853,22 @@ pub(crate) fn clean_up_clock_of(data_dir: &std::path::Path) -> (Duration, i64) {
     CLEAN_UP_CLOCKS.get(data_dir).unwrap_or_default()
 }
 
+/// Per node: how long its builds have run when they begin.
+static BUILDS_BEGUN: PerNode<Duration> = PerNode::new();
+
+/// Make each build of a state on the node whose data directory is `data_dir` begin as if it had run
+/// for `ago`.
+pub fn builds_begun(data_dir: &std::path::Path, ago: Duration) {
+    BUILDS_BEGUN.set(data_dir, ago);
+}
+
+pub(crate) fn build_until(
+    data_dir: &std::path::Path,
+    until: std::time::Instant,
+) -> std::time::Instant {
+    until - BUILDS_BEGUN.get(data_dir).unwrap_or_default()
+}
+
 /// Per step of [`hold_clean_ups`] and node: whether its clean-ups wait there, and how many do.
 static CLEAN_UPS: [PerNode<(bool, u32)>; 2] = [const { PerNode::new() }; 2];
 

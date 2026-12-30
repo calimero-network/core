@@ -8,22 +8,19 @@ use std::sync::Arc;
 
 use super::chain::latest_doubts;
 use super::pack::{Doubt, History};
+use crate::system::backup_limits::BackupLimits;
 
-/// How long a node keeps all it wrote, so that its own directory gives the minutes since.
-const KEPT_SECS: u64 = 7 * 86_400;
-/// How long a file that may have been brought back for a restore stays.
-pub(crate) const BROUGHT_BACK_SECS: u64 = 86_400;
 /// How long after a file was written it may come into the directory without having been brought back.
 const WRITTEN_WITHIN_SECS: u64 = 600;
-/// How long the files of a deleted app stay once this node saw that it is gone.
-pub(crate) const GONE_FOR_SECS: u64 = 7 * 86_400;
 
 /// The backup directory as one look finds it. A file that does not read, or is of a later format, is
 /// not listed, and so stays.
 pub(crate) struct Listing {
     /// Unix seconds; 0 while the clock says nothing of the files' ages.
     pub(crate) now: u64,
-    /// Whether the disk is so full that files go before [`KEPT_SECS`]: else it takes no new pack.
+    /// How long all stays that the node wrote, and what was brought back for a restore.
+    pub(crate) limits: BackupLimits,
+    /// Whether the disk is so full that files go before [`BackupLimits::kept_secs`]: else it takes no new pack.
     pub(crate) disk_is_short: bool,
     /// The app whose state is built here now: each file that names it stays.
     pub(crate) built: Option<String>,
@@ -55,7 +52,7 @@ pub(crate) enum Keeper {
     /// Another one, its leader: the last entry of its newest full copy of the app's present group that
     /// a restore may start from, as it just said.
     Leader(Option<u64>),
-    /// None, as it was deleted [`GONE_FOR_SECS`] ago: whether that was just confirmed again.
+    /// None, as it was deleted [`BackupLimits::deleted_app_kept_secs`] ago: whether that was just confirmed again.
     Nobody(bool),
 }
 
@@ -325,7 +322,7 @@ impl Listing {
     /// Whether `file` is not of the time this node keeps all of.
     fn is_past(&self, file: &File) -> bool {
         let ago = self.now.checked_sub(file.written);
-        self.disk_is_short || ago.is_some_and(|secs| secs >= KEPT_SECS)
+        self.disk_is_short || ago.is_some_and(|secs| secs >= self.limits.kept_secs)
     }
 
     /// Whether `file` was not brought back for a restore, as one that did not come when it was written
@@ -334,10 +331,10 @@ impl Listing {
         file.arrived.abs_diff(file.written) <= WRITTEN_WITHIN_SECS || self.is_old(file)
     }
 
-    /// Whether `file` has been here for a day.
+    /// Whether `file` has been here as long as one brought back for a restore stays.
     fn is_old(&self, file: &File) -> bool {
         let here_for = self.now.checked_sub(file.arrived);
-        here_for.is_some_and(|secs| secs >= BROUGHT_BACK_SECS)
+        here_for.is_some_and(|secs| secs >= self.limits.restore_files_kept_secs)
     }
 
     /// The packs that stay for what their rows say: those with an app's newest row and its newest

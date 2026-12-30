@@ -22,15 +22,14 @@ use super::difference::Found;
 use super::{off_workers, seal_wait, Listed, Node};
 use crate::backup::build::PIECES;
 use crate::backup::chain::proves;
-use crate::backup::clean_up::{
-    App, File, FullCopy, Keeper, Listing, Pack, Proven, Row, State, BROUGHT_BACK_SECS,
-};
+use crate::backup::clean_up::{App, File, FullCopy, Keeper, Listing, Pack, Proven, Row, State};
 use crate::backup::copy::{self, CopyManifest, PROOF_SUFFIX};
 use crate::backup::pack::{self, History, Proof};
 use crate::backup::uploads::{remove, Uploads};
 use crate::backup::{
     self, FileStamp, SegmentHash, SegmentsKept, MANIFEST_SUFFIX, RELIST_AFTER, SEGMENTS,
 };
+use crate::system::backup_limits::BackupLimits;
 use crate::types::now_secs;
 
 /// How long before the time it gives a full copy's state may have been taken, beside the time its
@@ -216,7 +215,7 @@ fn remove_all(dir: &Path, gone: &BTreeSet<String>) -> eyre::Result<()> {
 impl Node {
     /// Deletes this node's packs, full copies and whole states of apps that are uploaded and that a
     /// newer full copy, its own or that of the app's present leader, makes unnecessary, and those of
-    /// apps deleted a week ago. Looks every ten minutes. Answers how many went.
+    /// apps deleted long enough ago. Looks every ten minutes. Answers how many went.
     ///
     /// # Errors
     /// The directory does not list, or a file does not go.
@@ -235,8 +234,13 @@ impl Node {
         if !self.uploads().is_some_and(|u| u.has_any()) || !self.looks_again()? {
             return Ok(0);
         }
-        self.find_gone(&founding)?;
-        let gone = self.clean_up_in(dir, &founding).await?;
+        // A node that was down may know a shorter time than the operator set meanwhile.
+        if !self.sys_fresh().await {
+            return Ok(0);
+        }
+        let limits = self.backup_limits();
+        self.find_gone(&founding, limits)?;
+        let gone = self.clean_up_in(dir, &founding, limits).await?;
         self.note_gone(&self.apps_here(dir)?, &founding)?;
         Ok(gone)
     }
@@ -274,12 +278,17 @@ impl Node {
         Ok(steady)
     }
 
-    /// The wall clock's time, Unix seconds, or 0 for a day after it was set: until then it does not say
-    /// how long a file has been here.
-    fn now_for_ages(&self) -> u64 {
+    /// The backup limits the operator set, as this node knows them now.
+    pub(super) fn backup_limits(&self) -> BackupLimits {
+        self.sys(|s| s.fleet.quotas.backup_limits())
+    }
+
+    /// The wall clock's time, Unix seconds, or 0 for as long after it was set as a file that was brought
+    /// back stays: until then it does not say how long one has been here.
+    fn now_for_ages(&self, limits: BackupLimits) -> u64 {
         let (passed, wall) = self.clean_up_clock();
         let set = lock(&self.clean_up.clock).set;
-        let lately = |at| passed.saturating_sub(at).as_secs() < BROUGHT_BACK_SECS;
+        let lately = |at| passed.saturating_sub(at).as_secs() < limits.restore_files_kept_secs;
         if set.is_some_and(lately) {
             0
         } else {
@@ -300,13 +309,18 @@ impl Node {
     }
 
     /// Answers how many files went.
-    async fn clean_up_in(&self, dir: &Path, founding: &str) -> eyre::Result<usize> {
+    async fn clean_up_in(
+        &self,
+        dir: &Path,
+        founding: &str,
+        limits: BackupLimits,
+    ) -> eyre::Result<usize> {
         let is_short = off_workers(|| disk_is_short(dir));
         let is_told = (self.clean_up.disk_is_short).swap(is_short, Ordering::Relaxed);
         if is_short && !is_told {
-            warn!("the backup disk is nearly full: uploaded backups of the last 7 days go once a newer full copy replaces them");
+            warn!("the backup disk is nearly full: uploaded backups of the last days go once a newer full copy replaces them");
         }
-        let mut listing = self.judged(dir, founding, None, is_short).await?;
+        let mut listing = self.judged(dir, founding, None, is_short, limits).await?;
         let first: BTreeSet<String> = listing.may_go().into_iter().map(str::to_owned).collect();
         let mut gone = BTreeSet::new();
         if !first.is_empty() {
@@ -326,9 +340,10 @@ impl Node {
         founding: &str,
         of: Option<&[String]>,
         disk_is_short: bool,
+        limits: BackupLimits,
     ) -> eyre::Result<Listing> {
         loop {
-            let mut listing = off_workers(|| self.list_backups(dir, founding, of, true))?;
+            let mut listing = off_workers(|| self.list_backups(dir, founding, of, true, limits))?;
             listing.disk_is_short = disk_is_short;
             if of.is_none() {
                 self.ask_others(&mut listing).await;
@@ -367,7 +382,8 @@ impl Node {
         *lock(&self.clean_up.leaving) = apps.iter().filter(|a| !led(a)).cloned().collect();
         let groups = apps.iter().filter(led).map(|app| before.apps[app].group);
         let agreed = self.agreed(&groups.collect()).await;
-        let mut listing = off_workers(|| self.list_backups(dir, founding, None, false))?;
+        let mut listing =
+            off_workers(|| self.list_backups(dir, founding, None, false, before.limits))?;
         listing.disk_is_short = before.disk_is_short;
         self.ask_others(&mut listing).await;
         self.judge_groups(&mut listing).await;
@@ -508,13 +524,15 @@ impl Node {
         founding: &str,
         of: Option<&[String]>,
         unread_is_whole: bool,
+        limits: BackupLimits,
     ) -> eyre::Result<Listing> {
         let uploads = self.uploads();
         let uploads = uploads.ok_or_else(|| eyre::eyre!("the node is told of no uploader"))?;
         let mut seen = lock(&self.clean_up.seen);
         let seen = &mut *seen;
         let mut listing = Listing {
-            now: self.now_for_ages(),
+            now: self.now_for_ages(limits),
+            limits,
             disk_is_short: false,
             built: None,
             founding: founding.to_owned(),

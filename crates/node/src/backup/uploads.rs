@@ -690,7 +690,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("f");
         std::fs::write(&file, b"x").unwrap();
-        let made = crate::types::now_secs();
         let set = |secs| {
             let time = UNIX_EPOCH + Duration::from_secs(secs);
             let file = std::fs::File::options().write(true).open(&file).unwrap();
@@ -698,6 +697,8 @@ mod tests {
         };
         let has = |before| Uploads::of(Ok(before)).has_segment(&file).unwrap();
         set(100);
+        // By the file system's clock, which may lag this process's.
+        let made = u64::try_from(file.metadata().unwrap().ctime()).unwrap();
         assert!(!has(200), "its ctime is now");
         assert!(!has(made) && has(made + 60));
         set(made + 100);

@@ -126,8 +126,8 @@ pub enum OpsCmd {
         all: bool,
     },
     /// Build the state an instance had at the end of a minute, from the full copies and packs in
-    /// this node's `--backup-dir`, and wait for it. It stays on this node for a day, and the
-    /// instance is not changed: `ops restore INSTANCE --built NAME` restores it.
+    /// this node's `--backup-dir`, and wait for it. It stays on this node for a day unless the
+    /// quota `restoreFilesKeptHours` says longer, and the instance is not changed: `ops restore INSTANCE --built NAME` restores it.
     Build {
         #[arg(value_name = "INSTANCE")]
         context: String,

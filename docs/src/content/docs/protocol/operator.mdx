@@ -589,7 +589,9 @@ or a move, gets a last piece first, for 30 seconds at most.
 
 **The clean-up** (`backup::clean_up`, `Node::clean_up_backups`) deletes the uploaded files of an app that a newer full copy replaces.
 The node looks every 10 minutes.
-It keeps all it wrote in the last 7 days, so that its own directory gives back every minute of them that it backed the app up in (`KEPT_SECS`).
+It keeps all it wrote in the last days, 7 by default, so that its own directory gives back every minute of them that it backed the app up in.
+The operator sets how many with the quota `backupKeptDays`; that and the other times here are the [backup limits](/protocol/limits/#backup-limits), which each look reads once and uses throughout.
+A shorter time deletes at the next look what is older than the new one, with every check below as before.
 An app's *base* is its newest full copy older than that, of its present group and founding, that is proven, reads back whole and is uploaded with its manifest, its proof and the bytes of every file it lists.
 These go, each only once it is uploaded itself:
 
@@ -598,11 +600,11 @@ These go, each only once it is uploaded itself:
 
 A pack stays for what it says, though its entries are not needed, when it has an app's newest row or newest proof, the lowest or the latest word on a difference, or the first proof of an entry the base does not hold.
 What a pack holds counts by its place in the app's log, not by the minute in the pack's name.
-A file that came into the directory more than 10 minutes after it was written, or before that as the clock is behind, may have been brought back for a restore, and stays for 24 hours.
+A file that came into the directory more than 10 minutes after it was written, or before that as the clock is behind, may have been brought back for a restore, and stays for `restoreFilesKeptHours` (24 by default).
 So does a pack without any entries, which only says that nothing was written.
 What does not read is never deleted.
 
-With less than 20 % of the directory's disk free (`SHORT_DISK_PERCENT`) the node does not wait for the 7 days: the newest good copy is the base whatever its age, as below 15 % it would write no pack at all.
+With less than 20 % of the directory's disk free (`SHORT_DISK_PERCENT`) the node does not wait for `backupKeptDays`: the newest good copy is the base whatever its age, as below 15 % it would write no pack at all.
 The log says so once (`the backup disk is nearly full`).
 
 Nothing with entries of an app goes while
@@ -614,28 +616,28 @@ Nothing with entries of an app goes while
 
 What may go is judged twice, the second time from a new listing and with the app held against a restore, a move and a build, and only what both looks let go is deleted.
 When the node's clock was set by more than 5 minutes since the look before, or during a look, that look deletes nothing.
-For 24 hours after that no file counts as old, so nothing goes unless the disk is short.
+For `restoreFilesKeptHours` after that no file counts as old, so nothing goes unless the disk is short.
 A restart forgets that, and a clock set while the node was stopped is not noticed.
 
 *An app another node backs up now.*
 The node asks the app's replicas for the present leader's base (`POST /internal/backup-base`, `Node::told_bases`).
 The leader names one only while its files are there and uploaded, no difference is open, and every voter just told the digest it has.
-It is the leader's base by the same 7 days, or its newest good copy when the disk of the node that asks is short.
+It is the leader's base by the same `backupKeptDays`, or its newest good copy when the disk of the node that asks is short.
 It names none of an app whose files it is deleting because of another node's base, so of two nodes only one goes by the other's.
-Once that base holds everything the asking node has of the app, all of it goes, its own newest copy too, each file once it is older than the 7 days and was here for 24 hours.
+Once that base holds everything the asking node has of the app, all of it goes, its own newest copy too, each file once it is older than `backupKeptDays` and was here for `restoreFilesKeptHours`.
 Until then all of it stays, also what its own newest copy would replace.
 It stays too while this node cannot catch up with root's log, or knows of a difference that is open or that root's log does not have.
 The node asks again just before it deletes, and a leader on an older release names no base.
 A leader that waits for a voter that is down may answer too late, for its other apps in that request too: their files stay until that voter is back or replaced.
 
 *A deleted app.*
-Its uploaded files go 7 days after the node first saw that no record names it, and at the earliest a day after they came into the directory.
-The 7 days begin anew when the node's clock was set.
+Its uploaded files go `deletedAppBackupKeptDays` (7 by default) after the node first saw that no record names it, and at the earliest `restoreFilesKeptHours` after they came into the directory.
+The days begin anew when the node's clock was set.
 Before anything goes the node asks twice whether it is deleted: the system group, read fresh, has to name the app in no organization, and its last organization's own group, asked at its leader, has to hold it no more or be deleted too.
 It notes which organization an app is in before it writes the first pack with it (its own row `backed-up-apps`); the files of an app that was gone before that stay.
 
 *What one node can build alone.*
-A node that backed an app up all week builds every minute of the last 7 days from its own directory.
+With the default of 7 days, a node that backed an app up all week builds every minute of them from its own directory.
 It also builds earlier ones from its base on, but not each in which the app wrote nothing: a pack that says so and nothing more goes with the 7 days.
 Any other minute needs the uploaded files of all nodes, and the build names the nearest minutes it can give.
 After a change of leader no node has the whole week. For one change:
@@ -744,10 +746,11 @@ Compressed sizes can also give hints about content.
   `error` it ended with. Neither is relayed to another node.
 - **One at a time.** A second build on the node is refused `409 BUILD_IN_PROGRESS`, and
   `details.building` names the app.
-- **At most 6 hours.** A build that takes longer ends with `409 BUILD_TOO_LONG`. Every piece of the log
+- **At most 6 hours**, unless the quota `maxRestoreBuildHours` says otherwise when it begins. A build that takes longer ends with `409 BUILD_TOO_LONG`. Every piece of the log
   is read whole before the first is replayed, so a damaged one costs no replay.
 - **Where it lies.** In `{data}/built/{app}/` of that node, outside the backup directory, so it is not
-  copied elsewhere with it. It is removed 24 hours after it was built, but never while the app is
+  copied elsewhere with it. It is removed 24 hours after it was built, or later where
+  the quota `restoreFilesKeptHours` says so, but never while the app is
   being restored or moved. A restore of it takes the bytes of files from `{dir}/{app}/segments/`.
 - **A node that stops** ends a build that still reads (`503 NODE_STOPPING`); the last step, writing the
   file, is not cut short. After the node runs again, `GET` says how the build ended.
@@ -799,7 +802,7 @@ be had, where it looked for them:
 | `409 BACKUP_FROM_NEWER_RELEASE` | A file that is needed is of a newer release |
 | `400 BAD_BACKUP` | The files contradict each other, do not give the state they say, or a file lies where a directory belongs |
 | `409 BUILD_TOO_LARGE` | The node has too little memory free, or the build would leave less than 15 % of its data disk free: build it on a larger one |
-| `409 BUILD_TOO_LONG` | The state was not built within 6 hours: build it on a faster node, or a minute sooner after a full copy |
+| `409 BUILD_TOO_LONG` | The state was not built within `maxRestoreBuildHours` (6 by default): build it on a faster node, or a minute sooner after a full copy |
 
 ### The recovery disk
 
