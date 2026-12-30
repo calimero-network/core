@@ -68,6 +68,7 @@ import traceback
 import urllib.error
 import urllib.request
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -80,6 +81,7 @@ import suite  # noqa: E402
 import upgrade_relay  # noqa: E402
 from rollout import Fleet, wait  # noqa: E402
 from rv2 import ROOT, HttpError, PackageRegistry  # noqa: E402
+from users import Users  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
@@ -91,6 +93,7 @@ FROM_RELEASE = "2.3.1000"
 TO_RELEASE = "2.3.1001"
 UPLOAD_TRIES = 5
 BUILD_WAIT_S = 1800  # the most the roll waits for this tree's build
+ROLL_PEOPLE = 4  # who read and write while the cluster is rolled
 PHASES: dict[str, float] = {}  # seconds each phase took, in run order
 JOBS = 8  # case groups that run at once within a phase (UPGRADE_JOBS, --jobs; 1 runs them one by one)
 SEED_JOBS = 3  # ... while this tree builds beside the seed: the build is the longest step, so the seed leaves it CPU
@@ -508,6 +511,40 @@ def restart_from_disk(w, node):
         w.wait(f"node {node} back in {app}'s group", lambda a=app: w.fleet.app_status(node, a), 60)
 
 
+def people_at_work(w) -> Users:
+    """People who read and write two apps of their own on the old cluster, for a roll to happen under."""
+    owner = w.account("roll-owner")
+    package, version = w.registry.publish(w.fixtures["kv_from"])
+    owner.raw("post", "packages/install", {"package": package, "version": version})
+    apps = [owner.raw("post", "apps", {"name": f"roll-{i}", "package": package, "version": version})["appId"]
+            for i in range(2)]
+    old = w.members()
+
+    def near(who):
+        """The old nodes while there are any: a node that has just been added answers nobody yet."""
+        up = [i for i in w.members() if i in old] or w.members()
+        return up[who % len(up)]
+
+    return Users(apps, ROLL_PEOPLE,
+                 lambda who, app, key, value: owner.call(app, "set", {"key": key, "value": value}, node=near(who)),
+                 lambda who, app, key: owner.view(app, "get", {"key": key}, node=near(who))["result"])
+
+
+def people_served(w, people, results):
+    """What the roll cost the people working through it: no acknowledged write is lost and nobody is
+    refused twice. A connection cut as a removed node stops is not a refusal."""
+    t0 = time.time()
+    lost = people.verify(lambda app, key: w.account("roll-owner").view(app, "get", {"key": key})["result"])
+    say(f"   people at work: {people.answered} answers, {len(people.failures)} failures, "
+        f"the slowest {people.slowest:.1f} s; {people.failures[:5]}")
+    refused = Counter(who for _, who, what in people.failures if what.startswith("HttpError"))
+    error = f"acknowledged writes lost: {lost[:5]}" if lost else None
+    if max(refused.values(), default=0) > 1:
+        error = f"requests refused by person: {dict(refused)}"
+    results.append({"case": "people-at-work", "step": w.phase, "status": "fail" if error else "pass",
+                    "seconds": round(time.time() - t0, 1), "error": error})
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--from-dir", required=True,
@@ -602,8 +639,10 @@ def main(argv=None):
         w.this_tree()
         PHASES["build wait"] = round(time.time() - t, 1)
         w.phase = "rollout"
-        timings = rollout.roll_forward(fleet, new_merod, TO_RELEASE, new_ids, log=say, on_mixed=mixed,
-                                       approve=w.approve_release)
+        with people_at_work(w) as people:
+            timings = rollout.roll_forward(fleet, new_merod, TO_RELEASE, new_ids, log=say, on_mixed=mixed,
+                                           approve=w.approve_release)
+        people_served(w, people, results)
         # Clients move to this tree's meroctl; the job node is replaced as the replicas were.
         fleet.meroctl = new_meroctl
         # The pair a cloud roll has between its steps: new replicas, the old job node still registered.
