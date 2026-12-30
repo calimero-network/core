@@ -4028,6 +4028,13 @@ impl SystemState {
             .or_else(|| self.sole_release_of(&app.bundle))
     }
 
+    /// Whether `app` runs a release of `package` ([`Self::running_release`]).
+    #[must_use]
+    pub fn runs_package(&self, app: &AppRecord, package: &str) -> bool {
+        self.running_release(app)
+            .is_some_and(|r| r.package == package)
+    }
+
     /// The compute component `bundle` alone names: the one every release `who` sees ships with it,
     /// none if none does, an error if they differ.
     pub fn compute_of(&self, bundle: &str, who: &str) -> Result<Option<String>, &'static str> {
@@ -5708,7 +5715,7 @@ impl SystemState {
             && key
                 .package
                 .as_ref()
-                .is_none_or(|p| self.running_release(app).is_some_and(|r| r.package == *p))
+                .is_none_or(|p| self.runs_package(app, p))
     }
 
     /// Whether `record` may be made with upgrade scope `scope`: nothing

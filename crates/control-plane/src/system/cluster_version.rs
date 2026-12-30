@@ -188,8 +188,8 @@ pub enum Feature {
     /// A live refresh token is forgotten a day after its expiry (`Sessions::forget_expired`). An
     /// apply rule, judged by the version the session's own group logged; nothing is refused.
     ExpiredSignIns,
-    /// An API key held to a package (`ApiKeyRecord::package`): an older node would drop the
-    /// limit and read the key as its account's, held to nothing.
+    /// A [package key](https://calimero-network.github.io/core/protocol/identities/#package-keys):
+    /// an older node would drop its limit and read it as its account's, held to nothing.
     PackageKeys,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]

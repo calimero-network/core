@@ -1339,13 +1339,11 @@ impl ApiKeyRecord {
     /// # Errors
     /// They do not, so one of them would be ignored.
     pub const fn app_limits_fit(&self) -> Result<(), &'static str> {
-        match (&self.package, &self.org) {
-            (None, Some(_)) => Err("an API key held to an organization names its app's `package`"),
-            (Some(_), _) if self.apps.is_some() || self.upgrades.is_some() => {
-                Err("an API key held to a `package` takes neither `apps` nor `upgrades`")
-            }
-            _ => Ok(()),
-        }
+        app_limits_fit(
+            self.package.is_some(),
+            self.org.is_some(),
+            self.apps.is_some() || self.upgrades.is_some(),
+        )
     }
 
     /// Whether the key carries a pipeline scope ([`Self::legacy_pipelines`]): it reaches
@@ -1360,6 +1358,25 @@ impl ApiKeyRecord {
     #[must_use]
     pub const fn method_scoped(&self) -> bool {
         self.methods.is_some() || self.pipeline_scoped()
+    }
+}
+
+/// [`ApiKeyRecord::app_limits_fit`], of the limits a key would have: whether it names a
+/// `package`, an `org`, and `apps` or `upgrades`.
+///
+/// # Errors
+/// The limits do not go together, so one of them would be ignored.
+pub const fn app_limits_fit(
+    package: bool,
+    org: bool,
+    apps_or_upgrades: bool,
+) -> Result<(), &'static str> {
+    match (package, org) {
+        (false, true) => Err("an API key held to an organization names its app's `package`"),
+        (true, _) if apps_or_upgrades => {
+            Err("an API key held to a `package` takes neither `apps` nor `upgrades`")
+        }
+        _ => Ok(()),
     }
 }
 

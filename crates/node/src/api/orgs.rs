@@ -288,8 +288,7 @@ fn keep_upgrades_of(node: &Node, v: &mut Value, package: &str) {
         node.sys(|s| {
             of.retain(|app, _| {
                 let app = s.apps.records.get(app);
-                app.and_then(|a| s.running_release(a))
-                    .is_some_and(|r| r.package == package)
+                app.is_some_and(|a| s.runs_package(a, package))
             });
         });
     }
@@ -315,7 +314,7 @@ async fn org_get(
     // Teams a member does not see are left out, as if they did not exist,
     // and so are the people they do not see (`Org::sees_member`): in a shared
     // organization a member has the people of their apps, a guest always. A
-    // package-bound session sees its package's teams only (`Principal::reads_team`).
+    // package-bound session or a package key sees its package's teams only (`Principal::reads_team`).
     let mut v = shown(&o);
     if let Some(teams) = v.get_mut("teams").and_then(Value::as_object_mut) {
         teams.retain(|id, _| o.sees_team(&account, id) && p.reads_team(&o, id));
@@ -1572,8 +1571,8 @@ async fn invite_list(
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let now = command_time(&node);
     let org_rec = node.org_of(&org);
-    // A package-bound session reads an organization of its package only, and
-    // there only the invites naming its package's teams alone.
+    // A package-bound session or a package key reads an organization of its package
+    // only, and there only the invites naming its package's teams alone.
     let reads = node.sys(|s| org_rec.as_ref().is_some_and(|o| p.reads_org(s, o)));
     let names_own_teams = |o: &crate::types::Org, i: &Invite| {
         p.only_package().is_none()
@@ -1670,7 +1669,7 @@ async fn app_team_list(
         .sys(|s| {
             let o = s.orgs.records.get(&org)?;
             let role = o.role(&account)?;
-            // A package-bound session reads its own package's app team only.
+            // A package-bound session or a package key reads its own package's app team only.
             if !p.reads_org(s, o) {
                 return None;
             }

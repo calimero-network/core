@@ -952,12 +952,9 @@ impl Principal {
         site_of(self.session.as_ref()?)
     }
 
-    /// How this session reached the instance ([`Reach`]).
+    /// How this session or API key reached the instance ([`Reach`]).
     pub(crate) fn reach(&self) -> Reach {
-        Reach {
-            site: self.site(),
-            page: self.only_package().is_some(),
-        }
+        Reach::of(self.session.as_ref(), self.api_key.as_ref())
     }
 
     /// Whether the caller is an upgrade key ([`ApiKeyRecord::upgrades`]).
@@ -1108,9 +1105,10 @@ impl Principal {
             return true;
         };
         o.teams.values().any(|t| t.app_package() == Some(pkg))
-            || s.apps.records.values().any(|a| {
-                a.org == o.org_id && s.running_release(a).is_some_and(|r| r.package == pkg)
-            })
+            || s.apps
+                .records
+                .values()
+                .any(|a| a.org == o.org_id && s.runs_package(a, pkg))
     }
 
     /// Whether this principal reads `team` of `o`: a package-bound session or a package key only
@@ -2951,6 +2949,16 @@ fn may_handle_files(node: &Node, app: &crate::types::AppRecord, account: Option<
 pub(crate) struct Reach {
     pub site: Option<crate::origins::SiteSession>,
     pub page: bool,
+}
+
+impl Reach {
+    pub(crate) fn of(session: Option<&SessionClaims>, key: Option<&ApiKeyRecord>) -> Self {
+        Self {
+            site: session.and_then(site_of),
+            page: session.is_some_and(|s| s.app.is_some())
+                || key.is_some_and(|k| k.package.is_some()),
+        }
+    }
 }
 
 /// The origin registration `claims` were opened under, if a registered origin opened them.

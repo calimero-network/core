@@ -2788,16 +2788,13 @@ async fn apikey_create(
         .into_response()
 }
 
-/// Refuse a package key whose limits do not go together, or name a package its account cannot use
-/// or an organization it is not in: each reads as one that does not exist.
+/// Refuse a package key naming a package its account cannot use or an organization it is not in:
+/// each reads as one that does not exist.
 async fn package_key_usable(
     node: &Node,
     p: &Principal,
     record: &ApiKeyRecord,
 ) -> Result<(), ApiError> {
-    record
-        .app_limits_fit()
-        .map_err(|e| ApiError::bad_request("BAD_PACKAGE_KEY", e))?;
     let Some(package) = &record.package else {
         return Ok(());
     };
@@ -2827,6 +2824,14 @@ async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyB
     let (node, headers) = (Arc::clone(node), headers.clone());
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
+    // Before anything the limits name is looked up. Spec:
+    // [Package keys](https://calimero-network.github.io/core/protocol/identities/#package-keys)
+    crate::types::app_limits_fit(
+        body.package.is_some(),
+        body.org.is_some(),
+        body.apps.is_some() || body.upgrades.is_some(),
+    )
+    .map_err(|e| ApiError::bad_request("BAD_PACKAGE_KEY", e))?;
     let follow_ups = follow_ups(&node, &headers, &body).await?;
     let (key, hash) = calimero_identity::new_api_key();
     // An upgrade key is made, and used, only by an owner or admin of the app's

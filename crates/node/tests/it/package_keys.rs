@@ -1,6 +1,5 @@
-//! Package keys: an API key held to one package (`POST /auth/apikeys { package, org? }`). It reaches
-//! every instance of that package its account reaches, those made later included, and makes more
-//! of them; with `org`, only in that organization. It reaches no other app.
+//! Package keys: an API key held to one package, with `org` in one organization
+//! (`POST /auth/apikeys { package, org? }`).
 //!
 //! Builds the component kv fixture `apps/fixture-kv` from this checkout
 //! (see `harness/cluster.rs`).
@@ -18,7 +17,9 @@ use futures_util::StreamExt;
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::common::{mpk_with, with_key, PUBLISHER};
+use calimero_node::system::Deployers;
+
+use crate::common::{mpk_with, mpk_with_bytes_egress, ops_signed, with_key, PUBLISHER};
 use crate::harness;
 
 use harness::{kv_wasm, signed_up, typed, wire, Cluster};
@@ -67,6 +68,14 @@ impl World {
             chat: chat.unwrap(),
             docs: docs.unwrap(),
         }
+    }
+
+    /// Two people approve an update of `app`, unless it changes nothing they must see.
+    async fn two_approvers(&mut self, app: &str) {
+        let policy = Request::new(Method::POST, format!("apps/{app}/upgrade-policy"))
+            .json(json!({ "policy": { "secondApprover": true } }));
+        let set = self.alice.transport().confirmed(policy, &mut self.pk).await;
+        let _set: Value = set.unwrap();
     }
 
     /// The key `body` asks for, approved with Alice's passkey, on a client of another node.
@@ -126,9 +135,8 @@ fn refused<T: std::fmt::Debug>(answer: Result<T, Error>, code: &str, what: &str)
     assert_eq!(e.code(), Some(code), "{what}: {e}");
 }
 
-/// The key reads and writes every instance of its package, one made after it included, makes
-/// another, and reaches nothing of any other package: no read, call, listing or new instance,
-/// and no install.
+/// The key reads, writes and makes instances of its package, one made after it included, and
+/// reaches nothing of any other package.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_package_key_reaches_and_makes_its_packages_instances_only() {
     let mut w = World::start().await;
@@ -257,6 +265,10 @@ async fn a_package_key_held_to_an_organization_stays_in_it() {
     let counted = usage["fileBytes"].as_object().unwrap();
     assert!(counted.contains_key(&w.home), "{usage}");
     assert!(!counted.contains_key(&other), "{usage}");
+    let me = key.auth().me().await.map(wire).unwrap();
+    let orgs = me["orgs"].as_array().unwrap();
+    assert_eq!(orgs.len(), 1, "{me}");
+    assert_eq!(orgs[0]["orgId"], json!(w.home), "{me}");
 }
 
 /// In an organization that holds other apps too, the key reads the upgrades of its own package
@@ -266,17 +278,10 @@ async fn a_package_key_reads_its_own_packages_upgrades_only() {
     let mut w = World::start().await;
     let signer = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
     let mut runs = Vec::new();
-    for (package, app) in [(CHAT, &w.chat), (DOCS, &w.docs)] {
+    for (package, app) in [(CHAT, w.chat.clone()), (DOCS, w.docs.clone())] {
         let next = mpk_with(package, "2.0.0", &kv_wasm(), None, &signer);
         let _ok = w.alice.packages().upload(next, None).await.unwrap();
-        let policy = Request::new(Method::POST, format!("apps/{app}/upgrade-policy"))
-            .json(json!({ "policy": { "secondApprover": true } }));
-        let _set: Value = w
-            .alice
-            .transport()
-            .confirmed(policy, &mut w.pk)
-            .await
-            .unwrap();
+        w.two_approvers(&app).await;
         let to = typed(json!({ "package": package, "version": "2.0.0" }));
         let run = w.alice.orgs().upgrade(&w.home, to, Some(&mut w.pk)).await;
         runs.push(run.map(wire).unwrap()["runId"].as_str().unwrap().to_owned());
@@ -302,6 +307,135 @@ async fn a_package_key_reads_its_own_packages_upgrades_only() {
         "NOT_FOUND",
         "another package's run",
     );
+}
+
+/// An update of another package's instance that waits for its second approval is not shown to
+/// the key; its own package's is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_package_key_reads_its_own_packages_waiting_approvals_only() {
+    let mut w = World::start().await;
+    let signer = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    for (package, app) in [(CHAT, w.chat.clone()), (DOCS, w.docs.clone())] {
+        let next = mpk_with_bytes_egress(package, "2.0.0", &kv_wasm(), &signer);
+        let _ok = w.alice.packages().upload(next, None).await.unwrap();
+        w.two_approvers(&app).await;
+        let apps = w.alice.apps();
+        let approved = apps.approve_upgrade(&app, "2.0.0", None, None, Some(&mut w.pk));
+        let _waits = approved.await.unwrap();
+    }
+    let key = w.key(json!({ "package": CHAT })).await;
+
+    let waiting = |org: Value| -> Vec<String> {
+        let of = org["pendingUpgrades"].as_object().unwrap();
+        of.keys().cloned().collect()
+    };
+    let all = w.alice.orgs().get(&w.home, None, None).await.map(wire);
+    assert_eq!(waiting(all.unwrap()).len(), 2);
+    let own = key.orgs().get(&w.home, None, None).await.map(wire);
+    assert_eq!(waiting(own.unwrap()), [w.chat]);
+}
+
+/// Of an organization's app teams the key lists its own package's, and of its invites those
+/// naming that team alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_package_key_lists_its_own_packages_team_and_invites_only() {
+    let mut w = World::start().await;
+    let orgs = w.alice.orgs();
+    let both =
+        json!([{ "package": CHAT, "join": "invite" }, { "package": DOCS, "join": "invite" }]);
+    let scoped = orgs.app_teams_scope(&w.home, Some(typed(both)), None, Some(&mut w.pk));
+    let _scoped = scoped.await.unwrap();
+    let teams = w.alice.orgs().app_team_list(&w.home, None, None).await;
+    let teams = teams.map(wire).unwrap();
+    let team = |package: &str| {
+        let mut rows = teams["items"].as_array().unwrap().iter();
+        rows.find(|t| t["package"] == package).unwrap()["teamId"].clone()
+    };
+    let (chat, docs) = (team(CHAT), team(DOCS));
+    for named in [json!([chat]), json!([docs]), json!([chat, docs]), json!([])] {
+        let body = typed(json!({ "role": "member", "teams": named }));
+        let made = w.alice.orgs().invite_create(&w.home, body, Some(&mut w.pk));
+        let _made = made.await.unwrap();
+    }
+    let key = w.key(json!({ "package": CHAT })).await;
+
+    let listed = key.orgs().app_team_list(&w.home, None, None).await;
+    let listed = listed.map(wire).unwrap();
+    let invites = key.orgs().invite_list(&w.home, None, None).await;
+    let invites = invites.map(wire).unwrap();
+    let of = |page: &Value, field: &str| -> Vec<Value> {
+        let items = page["items"].as_array().unwrap().iter();
+        items.map(|i| i[field].clone()).collect()
+    };
+    assert_eq!(
+        (of(&listed, "teamId"), of(&invites, "teams")),
+        (vec![chat.clone()], vec![json!([chat])]),
+        "{listed} {invites}"
+    );
+}
+
+/// Made for confirm methods, the key calls its package's with a passkey, and with one still
+/// changes nothing of another app, its organization or the cluster.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_package_key_for_confirm_methods_confirms_its_packages_calls_only() {
+    let mut w = World::start().await;
+    let key = w
+        .key(json!({ "package": CHAT, "allowConfirm": true }))
+        .await;
+    set(&w.alice, &w.chat).await.unwrap();
+    let team = w
+        .alice
+        .orgs()
+        .team_create(&w.home, "t", typed(json!("invite")), None);
+    let team = team.await.map(wire).unwrap()["teamId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let me = w.alice.auth().me().await.unwrap().account_id;
+
+    let clear = |app: &str| {
+        let body = json!({ "method": "clear", "args": {} });
+        Request::new(Method::POST, format!("apps/{app}/intents")).json(body)
+    };
+    let cleared = key.transport().confirmed(clear(&w.chat), &mut w.pk).await;
+    let _cleared: Value = cleared.unwrap();
+    assert_eq!(get(&key, &w.chat).await.unwrap(), Value::Null);
+
+    let member = Request::new(
+        Method::POST,
+        format!("orgs/{}/teams/{team}/members", w.home),
+    )
+    .json(json!({ "account": me, "role": "member" }));
+    let deployer =
+        Request::new(Method::POST, "deployers").json(json!({ "deployer": { "account": me } }));
+    for (beyond, what) in [
+        (clear(&w.docs), "another app's confirm method"),
+        (member, "a team of its organization"),
+        (deployer, "the cluster's deployers"),
+    ] {
+        // Sent with no passkey: a step-up the node would take answers CONFIRM_REQUIRED.
+        refused(key.transport().json(beyond).await, "FORBIDDEN", what);
+    }
+}
+
+/// Of the cluster's owner, the key reads neither the deployers nor the sign-up invites, which
+/// are no app's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_package_key_of_the_clusters_owner_reads_nothing_of_the_cluster() {
+    let c = Cluster::start_with(3, |cfg| cfg.governance.deployers = Deployers::Owner).await;
+    let mut w = World::on(c).await;
+    let ops = w.c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let me = w.alice.auth().me().await.unwrap().account_id;
+    let owner = json!({ "owner": { "account": me } });
+    let _named = ops_signed(&ops, "ops/cluster-owner", owner).await.unwrap();
+    let key = w.key(json!({ "package": CHAT })).await;
+
+    for path in ["deployers", "sign-up/invites"] {
+        let read = || Request::new(Method::GET, path);
+        let _own = w.alice.transport().json(read()).await.unwrap();
+        refused(key.transport().json(read()).await, "FORBIDDEN", path);
+    }
 }
 
 /// The key names and forgets aliases of its own package's instances, and neither takes over nor
@@ -376,6 +510,10 @@ async fn a_package_key_that_cannot_be_is_refused_before_the_passkey() {
         ),
         (
             json!({ "package": CHAT, "upgrades": { "app": w.chat } }),
+            "BAD_PACKAGE_KEY",
+        ),
+        (
+            json!({ "package": CHAT, "upgrades": { "app": "missing" } }),
             "BAD_PACKAGE_KEY",
         ),
         (json!({ "org": w.home }), "BAD_PACKAGE_KEY"),
