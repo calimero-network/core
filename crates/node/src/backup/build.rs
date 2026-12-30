@@ -25,8 +25,8 @@ use super::chain::{Backups, CopyAt, Plan, Refusal, RowAt, Step, Want};
 use super::copy::{self, Copy};
 use super::pack::{self, Content, History, Pack, PACK_SUFFIX};
 use super::{
-    file_name, file_sha256, move_backup, open_file, put_file, read_note, stored_id, tag,
-    unproven_id, write_as, BackupError, Manifest, FORMAT,
+    brought_back, file_name, file_sha256, move_backup, open_file, put_file, read_note, stored_id,
+    tag, unproven_id, write_as, BackupError, Manifest, FORMAT,
 };
 use crate::app::AppMachine;
 use crate::log_safe;
@@ -227,8 +227,8 @@ fn not_the_state(index: u64, what: &'static str) -> BuildError {
     }
 }
 
-/// The state that is being built.
-#[derive(Clone, Debug)]
+/// The state that is being built, and what the caller asked for.
+#[derive(Clone, Debug, Default)]
 pub struct Asked {
     pub app: String,
     pub minute: u64,
@@ -236,6 +236,10 @@ pub struct Asked {
     pub since: u64,
     /// Its files are being looked through, and nothing is replayed yet.
     pub searching: bool,
+    pub founding: Option<String>,
+    pub unproven: bool,
+    /// The request whose uploaded backups it is built from.
+    pub brought_back: Option<String>,
 }
 
 /// One state is built at a time on a node: each takes as much memory as the app does.
@@ -901,35 +905,79 @@ impl Build<'_> {
     }
 
     fn copies(&self) -> Result<Copies, BuildError> {
-        let (mut copies, mut not) = (Vec::new(), Unreads::default());
-        let copied = copy::names(&self.dir.join(self.app)).unwrap_or_else(|e| {
-            not.push(unlisted(self.app, &e));
-            Vec::new()
-        });
-        for name in copied {
-            self.go_on()?;
-            let looked = Copy::look(self.dir, self.cluster_key, self.app, &name, self.own);
-            match looked {
-                Ok(Some(manifest)) => {
-                    let app_dir = self.dir.join(self.app);
-                    let proof = copy::proof_of(&app_dir, self.cluster_key, self.app, &name);
-                    // Without its proof the copy is still good, but proves nothing.
-                    let proof = proof.unwrap_or_else(|e| {
-                        let file = format!("{}/{name}{}", self.app, copy::PROOF_SUFFIX);
-                        not.push(unread(file, &e.into()));
-                        None
-                    });
-                    copies.push(CopyAt {
+        let (mut copies, mut not) = (Vec::<CopyAt>::new(), Unreads::default());
+        let (mut bad, mut bad_proofs) = (Vec::new(), Vec::new());
+        for dir in self.copy_dirs(&mut not) {
+            let app_dir = dir.join(self.app);
+            let copied = copy::names(&app_dir).unwrap_or_else(|e| {
+                not.push(unlisted(self.app, &e));
+                Vec::new()
+            });
+            for name in copied {
+                self.go_on()?;
+                let looked = Copy::look(&dir, self.cluster_key, self.app, &name, self.own);
+                let manifest = match looked {
+                    Ok(Some(manifest)) => manifest,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        bad.push((name, e));
+                        continue;
+                    }
+                };
+                let proof = copy::proof_of(&app_dir, self.cluster_key, self.app, &name);
+                // Without its proof the copy is still good, but proves nothing.
+                let proof = proof.unwrap_or_else(|e| {
+                    bad_proofs.push((name.clone(), e));
+                    None
+                });
+                match copies.iter_mut().find(|c| c.name == name) {
+                    Some(same) => {
+                        let both = same.proof.take().into_iter().chain(proof);
+                        same.proof = both.max_by_key(|p| (p.decided_at, p.at.index));
+                    }
+                    None => copies.push(CopyAt {
                         name,
                         manifest,
                         proof,
-                    });
+                    }),
                 }
-                Ok(None) => {}
-                Err(e) => not.push(unread(format!("{}/{name}", self.app), &e.into())),
             }
         }
+        // What another node's file of that name makes good is not missed.
+        let has = |name: &str| copies.iter().find(|c| c.name == name);
+        bad.retain(|(name, _)| has(name).is_none());
+        bad_proofs.retain(|(name, _)| has(name).is_none_or(|c| c.proof.is_none()));
+        for (name, e) in bad {
+            not.push(unread(format!("{}/{name}", self.app), &e.into()));
+        }
+        for (name, e) in bad_proofs {
+            let file = format!("{}/{name}{}", self.app, copy::PROOF_SUFFIX);
+            not.push(unread(file, &e.into()));
+        }
         Ok((copies, not))
+    }
+
+    fn copy_dirs(&self, not: &mut Unreads) -> Vec<PathBuf> {
+        brought_back::copy_dirs(self.dir).unwrap_or_else(|e| {
+            not.push(unlisted(self.app, &e));
+            Vec::new()
+        })
+    }
+
+    /// The full copy `name`, of the first directory in which its file is the one its manifest says.
+    fn find_copy(&self, name: &str) -> Result<Copy, BackupError> {
+        let mut found = Err(BackupError::NotFound(format!(
+            "of {} named {name}",
+            self.app
+        )));
+        for dir in self.copy_dirs(&mut Unreads::default()) {
+            let read = |p: &Path| self.read(p);
+            found = Copy::find_with(&dir, self.cluster_key, self.app, name, self.own, read);
+            if found.is_ok() {
+                break;
+            }
+        }
+        found
     }
 
     /// `copies` beside the app's rows of the packs `wanted` takes, by the minute in their names.
@@ -1085,9 +1133,7 @@ impl Build<'_> {
     /// Replays `plan` and answers the name and hash of the backup written at its end.
     fn replay(&self, plan: &Plan, memory: MemoryBudget) -> Result<(String, String), Failed> {
         let from = &plan.copy.manifest;
-        let (key, name) = (self.cluster_key, &plan.copy.name);
-        let copy = Copy::find_with(self.dir, key, self.app, name, self.own, |p| self.read(p))
-            .map_err(|e| Failed::Copy(e.into()))?;
+        let copy = (self.find_copy(&plan.copy.name)).map_err(|e| Failed::Copy(e.into()))?;
         std::fs::create_dir_all(self.to).map_err(eyre::Report::from)?;
         let scratch = Scratch(self.to.join(scratch_of(self.app)));
         if scratch.0.exists() {

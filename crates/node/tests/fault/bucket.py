@@ -26,8 +26,8 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PROGRAM_COMMIT = "987644928175331be55632e9df98f1587585c4f8"
-PROGRAM_SHA256 = "bd4b466722e478fd5215234e9c55182c52405029efa821aad115b5f6b2cacad3"
+PROGRAM_COMMIT = "4b058719e3f10a10763c0f07e18ac87807e005bb"
+PROGRAM_SHA256 = "007f402ae0a9a5dd39d2c7310128512120daa171dc399b635d9b07c7fe3653c2"
 PROGRAM_URL = ("https://raw.githubusercontent.com/calimero-network/mero-tee/{}/"
                "mero-tee/ansible/roles/merotee/files/calimero-backup-upload.py")
 KEPT_S = 45 * 86_400  # the bucket deletes an object this long after its upload or its last renewal
@@ -133,7 +133,7 @@ class Bucket:
             return 200, {"request": self.wanted.get(node)}
         if step == "fetch-links":
             names = [(n, self.root / self._offered[node][n]) for n in said["tars"]]
-            return 200, {"tars": [{"tar": n, "sha256": f.stem, "size": f.stat().st_size,
+            return 200, {"tars": [{"tar": n, "node": int(f.relative_to(self.root).parts[1]), "sha256": f.stem, "size": f.stat().st_size,
                                    "url": f"https://storage.googleapis.com/bucket/{f.relative_to(self.root)}?signed=1"}
                                   for n, f in names]}
         now = self._now[node] = said["issuedAt"] / 1000
@@ -183,6 +183,27 @@ class Bucket:
         names = [name for _, _, name, _ in self.objects if ("/parts/" in name) == (what == "files")]
         self._offered[node] = names
         self.wanted[node] = {"id": request, "app": app, "minute": minute, "what": what, "tars": len(names)}
+
+    def upload_false(self, node, app, minute):
+        """As if `node` had uploaded false copies of `app` under the names of the other nodes' real ones, from
+        just before the end of `minute`, and a tar that is not the one it said."""
+        names = set()
+        for _, of, name, _ in self.objects:
+            if of != node:
+                with tarfile.open(self.root / name) as tar:
+                    names.update(n for n in tar.getnames() if n.startswith(f"{app}/") and ".snap" in n)
+        body = b""
+        for name in sorted(names):
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime = 512, minute * 60 + 59
+            body += info.tobuf(tarfile.PAX_FORMAT) + b"x" * 512
+        body += bytes(1024)
+        for sha256 in (hashlib.sha256(body).hexdigest(), "0" * 64):
+            name = f"nodes/{node}/{sha256}.tar"
+            (self.root / name).write_bytes(body)
+            self._until[name] = float("inf")
+            self.objects.append((time.time(), node, name, len(body)))
+        return len(names)
 
     def names(self) -> set[str]:
         """Every file in a tar of the bucket."""

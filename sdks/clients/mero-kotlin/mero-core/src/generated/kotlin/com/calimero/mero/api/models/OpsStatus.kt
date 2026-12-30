@@ -37,7 +37,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. `foundedAgain` is as in `GET /health`.
+ * `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. `foundedAgain` is as in `GET /health`. `foundingError` is there while this node cannot found its cluster (again): a code and why, as `UNKNOWN_BACKUP_FORMAT: a backup is of a format this release does not read`; the node's log names the file.
  *
  * @param node 
  * @param system 
@@ -48,6 +48,7 @@ import kotlinx.serialization.Contextual
  * @param apps 
  * @param accounts 
  * @param rollback 
+ * @param foundingError 
  * @param outbound 
  * @param backups 
  * @param foundedAgain 
@@ -82,6 +83,9 @@ data class OpsStatus (
 
     @SerialName(value = "rollback")
     val rollback: RollbackStatus?,
+
+    @SerialName(value = "foundingError")
+    val foundingError: kotlin.String? = null,
 
     @SerialName(value = "outbound")
     val outbound: OpsStatusOutbound? = null,

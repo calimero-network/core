@@ -929,8 +929,8 @@ The jobs:
   one pack and without each node's uploads. What was acknowledged by the time a restored state names must be in
   it, and what is missing must be refused with a reason;
 - nightly job `older restores from the uploads (merod processes)` (`older_restores`): `older_restores.py` fills
-  the disk of three nodes' backups until they delete what they uploaded, then has the same program bring the
-  files of two earlier minutes back and restores the app from them, across two moves of its lead and with a file
+  the disk of the backups until an app's leader deletes what it uploaded, then has the same program bring the
+  files of two earlier minutes back and restores the app from them, across a move of its lead and with a file
   removed since. It kills the program and the node on the way, and checks that no other app changed;
 - nightly job `disk, bucket and memory per live byte` (`footprint`): `footprint.py` holds the bytes of one large
   app, many small ones and files, on disk, uploaded and in memory, to a limit per live byte

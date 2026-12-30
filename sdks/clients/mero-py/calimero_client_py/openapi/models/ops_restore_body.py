@@ -26,6 +26,7 @@ class OpsRestoreBody:
         use_backup_secrets (Union[Unset, bool]):
         built (Union[Unset, str]):
         unproven (Union[Unset, bool]):
+        group (Union[Unset, int]):
         operator_proof (Union[Unset, OperatorProof]): The operator key's Ed25519 signature (hex) over the statement a
             `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
     """
@@ -35,6 +36,7 @@ class OpsRestoreBody:
     use_backup_secrets: Union[Unset, bool] = UNSET
     built: Union[Unset, str] = UNSET
     unproven: Union[Unset, bool] = UNSET
+    group: Union[Unset, int] = UNSET
     operator_proof: Union[Unset, "OperatorProof"] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -53,6 +55,8 @@ class OpsRestoreBody:
 
         unproven = self.unproven
 
+        group = self.group
+
         operator_proof: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.operator_proof, Unset):
             operator_proof = self.operator_proof.to_dict()
@@ -70,6 +74,8 @@ class OpsRestoreBody:
             field_dict["built"] = built
         if unproven is not UNSET:
             field_dict["unproven"] = unproven
+        if group is not UNSET:
+            field_dict["group"] = group
         if operator_proof is not UNSET:
             field_dict["operatorProof"] = operator_proof
 
@@ -96,6 +102,8 @@ class OpsRestoreBody:
 
         unproven = d.pop("unproven", UNSET)
 
+        group = d.pop("group", UNSET)
+
         _operator_proof = d.pop("operatorProof", UNSET)
         operator_proof: Union[Unset, OperatorProof]
         if isinstance(_operator_proof, Unset):
@@ -109,6 +117,7 @@ class OpsRestoreBody:
             use_backup_secrets=use_backup_secrets,
             built=built,
             unproven=unproven,
+            group=group,
             operator_proof=operator_proof,
         )
 

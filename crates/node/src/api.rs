@@ -3572,6 +3572,7 @@ async fn scope_report(
             Some(o) => AppScope::Org {
                 org: o.to_owned(),
                 personal: None,
+                joint: None,
             },
             None => AppScope::Account,
         };
@@ -3611,6 +3612,8 @@ pub(crate) enum AppScope {
         org: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         personal: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joint: Option<bool>,
     },
     /// The account's own apps, wherever they are.
     Account,

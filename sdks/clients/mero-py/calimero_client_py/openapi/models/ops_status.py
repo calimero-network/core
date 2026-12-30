@@ -31,7 +31,9 @@ class OpsStatus:
     (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app
     declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left
     out without one), and an item's `backup` the app's newest backup there, while this node backs the app up.
-    `foundedAgain` is as in `GET /health`.
+    `foundedAgain` is as in `GET /health`. `foundingError` is there while this node cannot found its cluster (again): a
+    code and why, as `UNKNOWN_BACKUP_FORMAT: a backup is of a format this release does not read`; the node's log names
+    the file.
 
         Attributes:
             node (int):
@@ -46,6 +48,7 @@ class OpsStatus:
             apps (int):
             accounts (int):
             rollback (Union['RollbackStatus', None]):
+            founding_error (Union[Unset, str]):
             outbound (Union[Unset, OpsStatusOutbound]):
             backups (Union[Unset, BackupsStatus]): A node's `--backup-dir` as its last backup pass, which ended at
                 `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many
@@ -67,6 +70,7 @@ class OpsStatus:
     apps: int
     accounts: int
     rollback: Union["RollbackStatus", None]
+    founding_error: Union[Unset, str] = UNSET
     outbound: Union[Unset, "OpsStatusOutbound"] = UNSET
     backups: Union[Unset, "BackupsStatus"] = UNSET
     founded_again: Union[Unset, "OpsStatusFoundedAgain"] = UNSET
@@ -111,6 +115,8 @@ class OpsStatus:
         else:
             rollback = self.rollback
 
+        founding_error = self.founding_error
+
         outbound: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.outbound, Unset):
             outbound = self.outbound.to_dict()
@@ -138,6 +144,8 @@ class OpsStatus:
                 "rollback": rollback,
             }
         )
+        if founding_error is not UNSET:
+            field_dict["foundingError"] = founding_error
         if outbound is not UNSET:
             field_dict["outbound"] = outbound
         if backups is not UNSET:
@@ -205,6 +213,8 @@ class OpsStatus:
 
         rollback = _parse_rollback(d.pop("rollback"))
 
+        founding_error = d.pop("foundingError", UNSET)
+
         _outbound = d.pop("outbound", UNSET)
         outbound: Union[Unset, OpsStatusOutbound]
         if isinstance(_outbound, Unset):
@@ -236,6 +246,7 @@ class OpsStatus:
             apps=apps,
             accounts=accounts,
             rollback=rollback,
+            founding_error=founding_error,
             outbound=outbound,
             backups=backups,
             founded_again=founded_again,

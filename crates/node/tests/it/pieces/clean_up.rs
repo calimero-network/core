@@ -277,7 +277,8 @@ async fn what_was_brought_back_stays_and_gives_a_deleted_minute_back() {
     let dir = node.config.backup_dir.as_ref().unwrap();
     let said = json!(status(&w, &node).await);
     let brought = dir.with_file_name("brought");
-    copy_missing(dir, &brought.join("r-1"));
+    copy_missing(dir, &brought.join("r-1/1"));
+    std::fs::rename(brought.join("r-1/1/pieces"), brought.join("r-1/pieces")).unwrap();
     let ready = json!({ "id": "r-1", "app": w.app, "minute": minute, "what": "state" });
     std::fs::write(brought.join("r-1/state.json"), ready.to_string()).unwrap();
     std::fs::rename(&brought, dir.join(BROUGHT_BACK)).unwrap();

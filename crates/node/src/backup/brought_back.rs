@@ -3,10 +3,12 @@
 //!
 //! Spec: [Backups brought back](https://calimero-network.github.io/core/protocol/operator/#backups-brought-back)
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
+use calimero_log::NodeId;
 use rustix::fs::{openat, Mode, OFlags};
 use serde::Deserialize;
 
@@ -41,12 +43,24 @@ pub(crate) fn ready(dir: &Path, id: &str, app: &str, minute: u64) -> Option<Path
     is_it.then_some(folder)
 }
 
-/// `app`'s directory in each such folder of `dir`.
+/// The directories that hold the apps' directories of `dir`: itself, or in the folder of a request
+/// one for each node, as two nodes may have uploaded a file of one name, of which one is false.
+pub(super) fn copy_dirs(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    if dir.parent().and_then(Path::file_name) != Some(OsStr::new(BROUGHT_BACK)) {
+        return Ok(vec![dir.to_owned()]);
+    }
+    let is_node = |name: &String| name.parse::<NodeId>().is_ok_and(|n| n.to_string() == *name);
+    let nodes: BTreeSet<_> = names(dir)?.into_iter().filter(is_node).collect();
+    Ok(nodes.into_iter().map(|node| dir.join(node)).collect())
+}
+
+/// `app`'s directories in each such folder of `dir`.
 pub(crate) fn app_dirs(dir: &Path, app: &str) -> Vec<PathBuf> {
     let at = dir.join(BROUGHT_BACK);
     let ids = names(&at).unwrap_or_default().into_iter();
     ids.filter(|id| is_id(id))
-        .map(|id| at.join(id).join(app))
+        .flat_map(|id| copy_dirs(&at.join(id)).unwrap_or_default())
+        .map(|dir| dir.join(app))
         .collect()
 }
 
@@ -113,10 +127,23 @@ mod tests {
     }
 
     #[test]
+    fn each_node_has_a_directory_of_its_own_in_the_folder_of_a_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let (at, own) = (dir.path().join(BROUGHT_BACK), dir.path().join("app"));
+        for name in ["2", "10", "01", "+1", "pieces", ".unfinished", "app"] {
+            std::fs::create_dir_all(at.join("r-1").join(name)).unwrap();
+        }
+        let nodes = ["10", "2"].map(|node| at.join("r-1").join(node));
+        assert_eq!(copy_dirs(&at.join("r-1")).unwrap(), nodes);
+        assert_eq!(copy_dirs(&own).unwrap(), [own]);
+        assert_eq!(app_dirs(dir.path(), "app"), nodes.map(|n| n.join("app")));
+    }
+
+    #[test]
     fn no_link_is_followed_wherever_in_the_path_it_lies() {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("real");
-        let below = "r-1/app/segments";
+        let below = "r-1/1/app/segments";
         std::fs::create_dir_all(real.join(BROUGHT_BACK).join(below)).unwrap();
         std::fs::write(real.join(BROUGHT_BACK).join(below).join("f"), b"x").unwrap();
         // The backup directory itself may be one: the operator names it.

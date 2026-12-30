@@ -130,8 +130,15 @@ pub(crate) struct BuildStatus {
     running: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     searching: bool,
-    /// The minute asked for.
+    /// The minute asked for, and what else the caller named.
     minute: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    founding: Option<String>,
+    /// Always there, but in the answer of an earlier release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unproven: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    brought_back: Option<String>,
     started_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ended_at: Option<u64>,
@@ -147,6 +154,9 @@ impl From<&Asked> for BuildStatus {
             running: true,
             searching: asked.searching,
             minute: asked.minute,
+            founding: asked.founding.clone(),
+            unproven: Some(asked.unproven),
+            brought_back: asked.brought_back.clone(),
             started_at: asked.since,
             ended_at: None,
             built: None,
@@ -295,12 +305,16 @@ impl Node {
         dirs: &[PathBuf],
         app: &str,
         want: &Want,
+        brought_back: Option<String>,
     ) -> Result<StateBuilt, ApiError> {
         let asked = Asked {
             app: app.to_owned(),
             minute: want.minute,
             since: now_secs(),
             searching: false,
+            founding: want.founding.clone(),
+            unproven: want.unproven,
+            brought_back,
         };
         let mut status = BuildStatus::from(&asked);
         let turn = self.builds.start(asked)?;
@@ -383,9 +397,7 @@ impl Node {
     pub fn hold_build(&self, app: &str) -> build::Turn<'_> {
         let asked = Asked {
             app: app.to_owned(),
-            minute: 0,
-            since: 0,
-            searching: false,
+            ..Asked::default()
         };
         self.builds.start(asked).expect("no other build")
     }
@@ -591,6 +603,24 @@ mod tests {
                 (500, "INTERNAL", &none),
             ]
         );
+    }
+
+    #[test]
+    fn a_build_that_runs_says_all_that_was_asked_for() {
+        let mut asked = Asked {
+            minute: 7,
+            ..Asked::default()
+        };
+        let plain = json!({ "running": true, "minute": 7, "unproven": false, "startedAt": 0 });
+        assert_eq!(json!(BuildStatus::from(&asked)), plain);
+        asked.founding = Some("f".into());
+        asked.unproven = true;
+        asked.brought_back = Some("r-1".into());
+        let mut all = plain;
+        all["founding"] = json!("f");
+        all["unproven"] = json!(true);
+        all["broughtBack"] = json!("r-1");
+        assert_eq!(json!(BuildStatus::from(&asked)), all);
     }
 
     #[test]

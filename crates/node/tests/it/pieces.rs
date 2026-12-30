@@ -427,8 +427,7 @@ fn build_knowing(
     let asked = Asked {
         app: app.to_owned(),
         minute,
-        since: 0,
-        searching: false,
+        ..Asked::default()
     };
     let built = Build {
         dir: node.config.backup_dir.as_ref().unwrap(),

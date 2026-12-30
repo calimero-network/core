@@ -733,7 +733,7 @@ async fn one_state_is_built_at_a_time_and_goes_on_without_its_caller() {
     let _aborted = asked.await;
 
     let running = status(&ops, &w.app).await.unwrap();
-    let expected = json!({ "running": true, "minute": FIRST, "startedAt": running["startedAt"] });
+    let expected = json!({ "running": true, "minute": FIRST, "unproven": false, "startedAt": running["startedAt"] });
     assert_eq!(running, expected);
     for app in [&other, &w.app] {
         let e = build(&ops, app, json!({ "minute": FIRST }))
@@ -1183,7 +1183,7 @@ async fn the_files_of_a_built_state_come_from_what_was_brought_back() {
     let (at, _log) = with_a_file(&w).await;
     let (dir, ops) = (backups(&w.c, at), ops_at(&w.c, at).await);
     let own = dir.join(&w.app).join("segments");
-    let brought = dir.join(BROUGHT_BACK).join("r-1").join(&w.app);
+    let brought = dir.join(BROUGHT_BACK).join("r-1/2").join(&w.app);
     std::fs::create_dir_all(&brought).unwrap();
     let brought = brought.join("segments");
     std::fs::rename(&own, &brought).unwrap();
@@ -1208,6 +1208,11 @@ async fn the_files_of_a_built_state_come_from_what_was_brought_back() {
     assert_eq!(missing().await, json!([name.to_str()]), "it is a link");
     std::fs::remove_file(&segment).unwrap();
     std::fs::write(&segment, &whole).unwrap();
+    // One that another node uploaded does not stand in the way.
+    let others = dir.join(BROUGHT_BACK).join("r-1/1").join(&w.app);
+    std::fs::create_dir_all(others.join("segments")).unwrap();
+    std::fs::write(others.join("segments").join(&name), b"x").unwrap();
+    assert_eq!(missing().await, json!([]));
     // One of its own that is damaged does not stand in the way.
     std::fs::create_dir(&own).unwrap();
     std::fs::write(own.join(&name), b"x").unwrap();
@@ -1258,7 +1263,7 @@ async fn a_minute_is_built_from_what_was_brought_back_alone() {
         let _why = refused(&body, 400, "BAD_REQUEST").await;
     }
     let _why = refused(&asked, 409, "NOT_BROUGHT_BACK").await;
-    let _name = w.log.copy(&folder, COPY_AT);
+    let name = w.log.copy(&folder.join("1"), COPY_AT);
     w.first(&folder, Says::default());
     w.second(&folder, Says::default());
     let _why = refused(&asked, 409, "NOT_BROUGHT_BACK").await;
@@ -1279,6 +1284,34 @@ async fn a_minute_is_built_from_what_was_brought_back_alone() {
     let built = build(&ops, &w.app, asked.clone()).await.unwrap();
     assert_eq!(built["proven"], true, "{built}");
     assert!(built_rows(&w.c, 0, &w.app, &built) == w.rows[1]);
+    let how = status(&ops, &w.app).await.unwrap();
+    assert_eq!(how["broughtBack"], "r-1", "{how}");
+
+    // Files of the same names that another node uploaded take nothing away.
+    let others = folder.join("0").join(&w.app);
+    std::fs::create_dir_all(&others).unwrap();
+    let real = folder.join("1").join(&w.app);
+    let (manifest, proof) = (format!("{name}.manifest"), format!("{name}.proof"));
+    let read = |name: &str| std::fs::read(real.join(name)).unwrap();
+    let mut as_long = read(&name);
+    as_long[0] ^= 1;
+    for (copy, said, proves) in [
+        (&as_long[..], read(&manifest), None),
+        (b"x", read(&manifest), Some(b"x")),
+        (&as_long[..], b"x".to_vec(), Some(b"x")),
+    ] {
+        std::fs::write(others.join(&name), copy).unwrap();
+        std::fs::write(others.join(&manifest), said).unwrap();
+        if let Some(proves) = proves {
+            std::fs::write(others.join(&proof), proves).unwrap();
+        }
+        let built = build(&ops, &w.app, asked.clone()).await.unwrap();
+        assert_eq!(
+            (&built["proven"], &built["unread"]),
+            (&json!(true), &json!([]))
+        );
+        assert!(built_rows(&w.c, 0, &w.app, &built) == w.rows[1]);
+    }
 
     // The node's own directory has each of these whole.
     let pack = |minute: u64| format!("{PIECES}/{minute}.1.0000000000000000.pack");
@@ -1329,6 +1362,26 @@ async fn a_minute_is_built_from_what_was_brought_back_alone() {
     let rows = rows_on(&w.c, 0, &w.app, index).await;
     assert!(given_back(&rows) == given_back(&w.rows[1]));
     assert!(all_files(&folder) == before);
+}
+
+/// A restore that names the group it replaces changes nothing once the app is in another one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_of_another_group_than_the_one_named_is_refused() {
+    let w = backed_up(1).await;
+    let ops = ops_at(&w.c, 0).await;
+    let built = build(&ops, &w.app, json!({ "minute": SECOND }))
+        .await
+        .unwrap();
+    let node = &w.c.nodes[0].as_ref().unwrap().node;
+    let group = || node.sys(|s| s.apps.records[&w.app].group);
+    let first = group();
+    let body = json!({ "built": built["name"], "group": first });
+    let _restored = restore(&w.c, 0, &w.app, body.clone()).await.unwrap();
+    let second = group();
+    assert_ne!(first, second);
+    let e = restore(&w.c, 0, &w.app, body).await.unwrap_err();
+    assert_eq!(said(&e), (409, "APP_GROUP_CHANGED"), "{e}");
+    assert_eq!(group(), second, "nothing changed");
 }
 
 /// Neither route answers anyone but the operator, nor one who only says that a node vouches for it.

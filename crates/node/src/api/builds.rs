@@ -63,7 +63,7 @@ pub(super) async fn ops_build(
         unproven: b.unproven,
     };
     // On a thread of its own: a caller that disconnects, or waits no longer, does not end it.
-    tokio::task::spawn_blocking(move || node.build_state(&dirs, &app_id, &want))
+    tokio::task::spawn_blocking(move || node.build_state(&dirs, &app_id, &want, b.brought_back))
         .await
         .map_err(|e| ApiError::internal(&e.to_string()))?
         .map(|built| Json(json!(built)))

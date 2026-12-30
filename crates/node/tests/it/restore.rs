@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
-use calimero_client::{Client, Passkey, Request};
+use calimero_client::{Client, Passkey, Policy, Request};
 use calimero_control_plane::system::cluster_version::Feature;
 use calimero_control_plane::system::shard::{SYSTEM_GROUP, TENANT_GROUP_BASE};
 use calimero_control_plane::system::{MoveStep, SystemCmd};
@@ -1724,6 +1724,22 @@ async fn a_cluster_is_not_founded_again_while_a_backup_is_not_good() {
         Vec::<String>::new(),
         "nothing was founded"
     );
+    let told = async || {
+        let url = format!("http://{}/", founder.addr);
+        let ops = Client::connect(
+            &url,
+            Policy {
+                allow_mock: true,
+                ..Policy::default()
+            },
+        )
+        .unwrap();
+        ops.use_api_key("ops-secret").await;
+        let status = wire(ops.ops().status(None, None).await.unwrap());
+        status.get("foundingError").cloned()
+    };
+    let why = "BAD_BACKUP: a backup is not good, or it is not clear which is the newest";
+    assert_eq!(told().await, Some(json!(why)));
     let e = founder.node.backup().await.unwrap_err();
     assert!(e.to_string().contains("holds no cluster yet"), "{e:#}");
 
@@ -1740,6 +1756,8 @@ async fn a_cluster_is_not_founded_again_while_a_backup_is_not_good() {
         || founder.node.founding().unwrap() == Some(Founding::Founded),
     )
     .await;
+    founder.node.reconcile().await;
+    assert_eq!(told().await, None);
     assert_eq!(
         account_names(&founder.node),
         ["alice", "bob"],

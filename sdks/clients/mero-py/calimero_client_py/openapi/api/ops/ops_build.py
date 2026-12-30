@@ -118,9 +118,8 @@ def sync_detailed(
     back/{id}/`: the state is built from those alone, once they are all there for this app and minute,
     else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on
     when the caller goes away (`GET` then says how it went); one is built at a time on a node, another
-    is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a
-    day by default), for `POST
-    /ops/apps/{app}/restore { built }`.
+    is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET
+    /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
 
     **Who:** the ops token.
 
@@ -166,9 +165,8 @@ def sync(
     back/{id}/`: the state is built from those alone, once they are all there for this app and minute,
     else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on
     when the caller goes away (`GET` then says how it went); one is built at a time on a node, another
-    is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a
-    day by default), for `POST
-    /ops/apps/{app}/restore { built }`.
+    is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET
+    /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
 
     **Who:** the ops token.
 
@@ -209,9 +207,8 @@ async def asyncio_detailed(
     back/{id}/`: the state is built from those alone, once they are all there for this app and minute,
     else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on
     when the caller goes away (`GET` then says how it went); one is built at a time on a node, another
-    is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a
-    day by default), for `POST
-    /ops/apps/{app}/restore { built }`.
+    is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET
+    /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
 
     **Who:** the ops token.
 
@@ -255,9 +252,8 @@ async def asyncio(
     back/{id}/`: the state is built from those alone, once they are all there for this app and minute,
     else `409 NOT_BROUGHT_BACK`. The app runs on meanwhile. Answers once the state is built, and goes on
     when the caller goes away (`GET` then says how it went); one is built at a time on a node, another
-    is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET /ops/quotas`; a
-    day by default), for `POST
-    /ops/apps/{app}/restore { built }`.
+    is refused `409 BUILD_IN_PROGRESS`. The state is kept on that node for `restoreFilesKeptHours` (`GET
+    /ops/quotas`; a day by default), for `POST /ops/apps/{app}/restore { built }`.
 
     **Who:** the ops token.
 

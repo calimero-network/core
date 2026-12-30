@@ -662,7 +662,8 @@ cluster (the cluster identity and every app's keys derive from K_c).
    forms the system group alone, seeds it with the newest backups of the system
    and tenant groups and loads the code. While one of those is not good the
    founder seeds nothing, logs `the cluster is not founded yet`
-   with a code (`BAD_BACKUP` where none is named here) and the file, and tries again:
+   with a code (`BAD_BACKUP` where none is named here) and the file, and tries again
+   (`GET /ops/status` answers the code in `foundingError`, never the file):
 
    - the backup at the highest index has no manifest, or does not open: copy it, or
      its manifest, again, or move it away to accept the one before it;
