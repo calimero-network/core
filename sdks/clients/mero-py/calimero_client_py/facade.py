@@ -134,6 +134,7 @@ from .openapi.api.ops import ops_deployment as _ops_deployment
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
 from .openapi.api.ops import ops_differences as _ops_differences
 from .openapi.api.ops import ops_digest_difference as _ops_digest_difference
+from .openapi.api.ops import ops_drain_node as _ops_drain_node
 from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_instance_cap_get as _ops_instance_cap_get
 from .openapi.api.ops import ops_instance_cap_set as _ops_instance_cap_set
@@ -3884,6 +3885,9 @@ _OPS_DIGEST_DIFFERENCE = Operation(
     answer="json",
     operator=True,
 )
+_OPS_DRAIN_NODE = Operation(
+    _ops_drain_node, "ops_drain_node", body=ProofOnly, answer="json", operator=True
+)
 _OPS_GROUPS = Operation(
     _ops_groups,
     "ops_groups",
@@ -4463,6 +4467,21 @@ class Ops(Group):
             {"group": group, "index": index, "seen": seen, "right": right},
             operator_proof=operator_proof,
         )
+
+    def drain_node(self, *, id, operator_proof=None):
+        """Drain a node before its apps move (`POST /ops/nodes/{id}/drain`, `ops_drain_node`).
+
+        Marks a node that apps still keep replicas on as on its way out, to leave the cluster fewer than 3 replica nodes: nothing new is placed on it, tenant and session groups move their votes off it, and an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then `DELETE /ops/nodes/{id}`, which refuses as ever while an app is on the node. Signed as the removal is, over `cluster / __remove_node / { id }`, without spending it. Refused `400` where no other replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.19. Again: changes nothing. Registering the node again ends the drain.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            id: path
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OpsDrainNodeResponse200
+        """
+        return self._run(_OPS_DRAIN_NODE, (id,), {}, {}, operator_proof=operator_proof)
 
     def groups(self, *, cursor=UNSET, limit=UNSET):
         """The control-plane groups on this node (`GET /ops/groups`, `ops_groups`).
@@ -5417,7 +5436,7 @@ class Ops(Group):
     def set_replicas(self, *, app, replicas, operator_proof=None):
         """Move an app's replicas (`POST /ops/apps/{app}/replicas`, `ops_set_replicas`).
 
-        Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
+        Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes, a node being drained not counted (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 

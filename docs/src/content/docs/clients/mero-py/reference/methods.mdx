@@ -193,6 +193,7 @@ Generated from core's `docs/public/openapi.json`.
 | `deployments_granted(operator_proof=None)` | `POST /ops/deployments/granted` | Require deployer grants. **operator**. *Refusals:* `409 CONFLICT` |
 | `differences()` | `GET /ops/differences` | The differences between apps' replicas |
 | `digest_difference(app, group, index=…, seen, right=…, operator_proof=None)` | `POST /ops/apps/{app}/digest-difference` | Decide which state was right where an app's replicas differed. **operator**. *Refusals:* `409 DIFFERENCE_CHANGED`, `409 FEATURE_NOT_ACTIVE`, `409 NO_DIFFERENCE`, `409 RIGHT_SIDE_LEFT`, `409 STILL_IN_GROUP`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `drain_node(id, operator_proof=None)` | `POST /ops/nodes/{id}/drain` | Drain a node before its apps move. **operator**. *Refusals:* `409 FEATURE_NOT_ACTIVE` |
 | `groups(cursor=…, limit=…)` | `GET /ops/groups` | The control-plane groups on this node. *Refusals:* `400 BAD_CURSOR` |
 | `instance_cap_get(id)` | `GET /ops/deployments/{id}/instance-cap` | A deployment's instance cap |
 | `instance_cap_set(id, total=…, per_minute=…, operator_proof=None)` | `PUT /ops/deployments/{id}/instance-cap` | Cap the instances made from a deployment. **operator**. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
