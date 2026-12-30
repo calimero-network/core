@@ -1660,6 +1660,7 @@ impl Node {
                 timeout: CALL_FETCH_TIMEOUT,
                 deadline,
                 ahead: extras.ahead.clone(),
+                cut: Arc::default(),
             })
         });
         // Whom this run serves, for the apps it calls (each call runs as them only with
@@ -1682,6 +1683,7 @@ impl Node {
                 deadline,
                 ahead: extras.ahead.clone(),
                 of_action: false,
+                cut: Arc::default(),
             }) as Arc<dyn calimero_app_host::XcallHost>)
         });
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
@@ -4332,6 +4334,8 @@ impl Node {
         };
         // The action's wall clock, which its host calls keep too (`HostCore::with_deadline`).
         let deadline = Instant::now() + budget.wall_clock;
+        let cut = Arc::<AtomicBool>::default();
+        let _cut_with_this = CutOnDrop(Arc::clone(&cut));
         let runner = Arc::new(NodeAction {
             node: Arc::clone(self),
             app_id: app_id.to_owned(),
@@ -4339,6 +4343,7 @@ impl Node {
             key: record.id.clone(),
             handle: tokio::runtime::Handle::current(),
             deadline,
+            cut: Arc::clone(&cut),
         });
         let xcalls = Arc::new(NodeXcall {
             node: Arc::clone(self),
@@ -4352,6 +4357,7 @@ impl Node {
             deadline,
             ahead: None,
             of_action: true,
+            cut: Arc::clone(&cut),
         });
         let meter = self.meter(app_id, &prepared.hash);
         // What the action reports counts toward the operator's limited secrets its requests
@@ -4385,6 +4391,7 @@ impl Node {
             timeout: budget.wall_clock,
             deadline,
             ahead: None,
+            cut: Arc::clone(&cut),
         });
         let invocation = Invocation {
             kind: InvocationKind::Action,
@@ -4412,15 +4419,17 @@ impl Node {
                 ) {
                     Ok(host) => {
                         let host = host.with_units(units);
-                        let out = wasm.invoke(
+                        let out = wasm.invoke_cancellable(
                             &prepared,
                             host.with_deadline(deadline)
+                                .with_cut(Arc::clone(&cut))
                                 .with_mac_key(crate::backup::app_mac_key(&cluster_key, &app))
                                 .with_action(runner)
                                 .with_http(http)
                                 .with_xcall_host(xcalls)
                                 .with_logs(keep_logs),
                             budget,
+                            cut,
                         );
                         print_app_logs(&app, InvocationKind::Action, &method, &out.logs);
                         Outcome::from_host(out)
@@ -5055,6 +5064,40 @@ struct NodeAction {
     handle: tokio::runtime::Handle,
     /// When the action's wall clock ends: no view or call is waited for past it.
     deadline: Instant,
+    /// Set once the node stops: nothing is waited for any more.
+    cut: Arc<AtomicBool>,
+}
+
+/// How often a run's wait for an answer looks whether the run was cut.
+const CUT_LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// What `rx` answers by `deadline`; `Disconnected` once `cut` is set, as when its sender is gone.
+fn answer_by<T>(
+    rx: &std::sync::mpsc::Receiver<T>,
+    deadline: Instant,
+    cut: &AtomicBool,
+) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+    use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+    loop {
+        if cut.load(Ordering::Acquire) {
+            return Err(Disconnected);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left.min(CUT_LOOK_EVERY)) {
+            Err(Timeout) if left > CUT_LOOK_EVERY => {}
+            answer => return answer,
+        }
+    }
+}
+
+/// Sets its flag as it drops: an action's attempt that is dropped, as the node stops, logs no end,
+/// so its run is cut rather than left to hold the node.
+struct CutOnDrop(Arc<AtomicBool>);
+
+impl Drop for CutOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 impl NodeAction {
@@ -5068,8 +5111,7 @@ impl NodeAction {
         drop(self.handle.spawn(async move {
             let _sent = tx.send(fut.await);
         }));
-        rx.recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
-            .ok()
+        answer_by(&rx, self.deadline, &self.cut).ok()
     }
 }
 
@@ -5556,6 +5598,8 @@ struct TimedHttp {
     deadline: Instant,
     /// A run built ahead of the log ([`RunExtras::ahead`]): a send sets it and fails.
     ahead: Option<Arc<AtomicBool>>,
+    /// As [`NodeAction::cut`]; never set for a run of the log or a view.
+    cut: Arc<AtomicBool>,
 }
 
 /// Why a run built ahead of the log reaches no other app and sends no request: it is built
@@ -5580,7 +5624,7 @@ impl calimero_app_host::HttpHost for TimedHttp {
             })
             .map_err(|e| e.to_string())?;
         let wait = (self.timeout).min(self.deadline.saturating_duration_since(Instant::now()));
-        rx.recv_timeout(wait)
+        answer_by(&rx, Instant::now() + wait, &self.cut)
             .unwrap_or_else(|_| Err(format!("no response within {wait:?}")))
     }
 }
@@ -5617,6 +5661,8 @@ struct NodeXcall {
     ahead: Option<Arc<AtomicBool>>,
     /// The run is an action, which may last hours.
     of_action: bool,
+    /// As [`TimedHttp::cut`].
+    cut: Arc<AtomicBool>,
 }
 
 /// A pending action a worker may take now (`Node::due_actions`).
@@ -5774,8 +5820,7 @@ impl NodeXcall {
         waiting
             .into_iter()
             .map(|rx| {
-                let left = deadline.saturating_duration_since(Instant::now());
-                rx?.recv_timeout(left).unwrap_or_else(|e| match e {
+                answer_by(&rx?, deadline, &self.cut).unwrap_or_else(|e| match e {
                     std::sync::mpsc::RecvTimeoutError::Timeout => {
                         Err(xcall_failure("the xcall timed out"))
                     }

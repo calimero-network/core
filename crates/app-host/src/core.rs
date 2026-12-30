@@ -25,6 +25,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -148,7 +149,9 @@ pub struct HostCore {
     /// When the run's wall clock ends (`with_deadline`); `None`: host calls wait as long as
     /// their hosts do.
     deadline: Option<Instant>,
-    /// Whether a host call met the deadline: `finish` answers `Timeout`.
+    /// Set once nobody waits for the run any more (`with_cut`).
+    cut: Option<Arc<AtomicBool>>,
+    /// Whether a host call met the deadline or the cut: `finish` answers `Timeout`.
     timed_out: bool,
     /// When an attempt stops making host calls (`with_attempt`); `None`: a run in full.
     attempt: Option<Instant>,
@@ -234,6 +237,7 @@ impl HostCore {
             active: None,
             host_fuel: Cell::new(0),
             deadline: None,
+            cut: None,
             timed_out: false,
             attempt: None,
             read_set: RefCell::new(None),
@@ -353,6 +357,14 @@ impl HostCore {
     #[must_use]
     pub fn with_deadline(mut self, deadline: Instant) -> Self {
         self.deadline = Some(deadline);
+        self
+    }
+
+    /// Has the run's deadline pass as soon as `cut` is set: a host call that waited meanwhile
+    /// ends the run, so the guest never acts on an answer that is missing only because of it.
+    #[must_use]
+    pub fn with_cut(mut self, cut: Arc<AtomicBool>) -> Self {
+        self.cut = Some(cut);
         self
     }
 
@@ -537,9 +549,10 @@ impl HostCore {
 
     // --- the deadline ------------------------------------------------------------------
 
-    /// `HostDenied` once the deadline has passed, and the run marked timed out.
+    /// `HostDenied` once the deadline has passed or the run is cut, and the run marked timed out.
     fn within_deadline(&mut self) -> Result<(), HostDenied> {
-        if self.deadline.is_some_and(|d| Instant::now() >= d) {
+        let cut = (self.cut.as_ref()).is_some_and(|c| c.load(Ordering::Acquire));
+        if cut || self.deadline.is_some_and(|d| Instant::now() >= d) {
             self.timed_out = true;
             return Err(HostDenied::new(WALL_CLOCK_EXCEEDED));
         }

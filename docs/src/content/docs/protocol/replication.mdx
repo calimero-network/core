@@ -812,6 +812,8 @@ tasks, drain the server (2 s), stop the groups, end the messages still on their 
 (`PeerTransport`), then wait (up to `STOP_WAIT`, 10 s) until the store is closed
 (`Engine::store_watch`): a task still running holds the RocksDB lock that `inspect` or a restart in
 the same process needs.
+An action's run is ended for that: it logs no end once the node stops, so the next leader makes it
+again under the same key ([Actions](/protocol/execution/#a-runs-deadline-covers-its-host-calls)).
 
 ### State digests
 

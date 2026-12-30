@@ -175,10 +175,15 @@ impl Node {
             if since.elapsed() < LEFT_FOR && self.under_restore(&app_id) {
                 continue;
             }
-            let left = self.left().waiting.remove(&app_id);
-            if let Some(left) = left {
-                self.drop_left(left.group.id(), Some(left.group)).await;
-            }
+            self.stop_read_group(&app_id).await;
+        }
+    }
+
+    /// Stop the group `app_id` left, if it waits here for a seed.
+    pub(super) async fn stop_read_group(&self, app_id: &str) {
+        let left = self.left().waiting.remove(app_id);
+        if let Some(left) = left {
+            self.drop_left(left.group.id(), Some(left.group)).await;
         }
     }
 

@@ -350,6 +350,14 @@ impl Node {
         })
     }
 
+    /// Whether this node seeds the restore `app_id` is under and needs no more of the group it left.
+    pub(super) fn seed_has_read(&self, app_id: &str) -> bool {
+        let all = self.kept().unwrap_or_default();
+        let app = self.sys(|s| s.apps.records.get(app_id).cloned());
+        let kept = app.and_then(|a| needed(all.get(app_id)?, &a, self.config.node_id));
+        kept.is_some_and(|k| k.as_of.is_none())
+    }
+
     /// Since when a change of the secret values kept for the restore `app` is under may be missing
     /// from them; `None` once the group the app left confirmed them. A node that keeps none for it
     /// cannot say.
