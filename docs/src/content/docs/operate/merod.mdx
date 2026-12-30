@@ -59,7 +59,8 @@ merod [--node NAME] run [NODE FLAGS] [--accept-rollback]
 
 Starts the node and serves until SIGINT (`Ctrl-C`) or SIGTERM (systemd, Docker),
 which let open requests finish and close the store; a second signal ends the
-process at once. The configuration is the node's file
+process at once. A node still starting 2 seconds after the first signal ends without a
+clean stop. The configuration is the node's file
 (if `--node` is given and the file exists) with every flag and `MEROD_*`
 variable given here overriding it for this run. A container can therefore run
 with flags or environment variables only, no `init` and no `--node`, as long as

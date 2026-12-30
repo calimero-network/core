@@ -7,8 +7,10 @@
 //! Crate guide: [`crates/merod/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/merod/AGENTS.md).
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use calimero_client::Measurements;
 use calimero_node::attest::Mode;
@@ -17,6 +19,7 @@ use calimero_node::{kms, run, run_job, Config};
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{signal, Signal, SignalKind};
+use tokio::sync::oneshot;
 
 mod node_config;
 
@@ -177,6 +180,35 @@ impl StopSignals {
             std::process::exit(128 + self.next().await)
         }));
     }
+}
+
+/// How long a start asked to stop may still take: a node answers a moment before its start is over.
+const START_GRACE: Duration = Duration::from_secs(2);
+
+/// Runs `start` and answers what it started once a signal asks for a stop, listening from before
+/// the start. A start still under way [`START_GRACE`] after the first signal ends the process, as
+/// a second signal always does.
+async fn until_stopped<T>(start: impl Future<Output = eyre::Result<T>>) -> eyre::Result<T> {
+    let mut signals = StopSignals::new()?;
+    let (up, is_up) = oneshot::channel::<()>();
+    let (ask, asked) = oneshot::channel::<()>();
+    // A task of its own: a start may hold its thread, opening the store for instance.
+    drop(tokio::spawn(async move {
+        let first = signals.next().await;
+        let _asked = ask.send(());
+        let code = tokio::select! {
+            second = signals.next() => second,
+            up = tokio::time::timeout(START_GRACE, is_up) => match up {
+                Ok(_) => signals.next().await,
+                Err(_) => first,
+            },
+        };
+        std::process::exit(128 + code)
+    }));
+    let started = start.await?;
+    let _up = up.send(());
+    let _asked = asked.await;
+    Ok(started)
 }
 
 async fn attest(home: Option<&PathBuf>, args: AttestArgs) -> eyre::Result<()> {
@@ -385,28 +417,30 @@ async fn local(args: LocalArgs) -> eyre::Result<()> {
         .clone()
         .unwrap_or_else(|| hex::encode(calimero_identity::random::<16>()));
     let seed = local_operator_seed(&args, kept > 0)?;
-    let cluster =
-        calimero_node::local::start_on(&args.dir, &token, local_options(&args, seed)).await?;
-    println!(
-        "Local cluster \"{}\" (development: mock attestation, dev storage key)",
-        calimero_node::local::CLUSTER
-    );
-    for (i, url) in cluster.urls.iter().enumerate() {
-        println!("  node {}  {url}", i + 1);
-    }
-    for j in &cluster.job_nodes {
-        println!("  job node  http://127.0.0.1:{}/", j.addr.port());
-    }
-    println!("  state     {}", args.dir.display());
-    if seed.is_some() {
-        println!("  operator  {}", args.dir.join(OPERATOR_KEY_FILE).display());
-    }
-    println!("  ops token {token}");
-    println!();
-    println!("  meroctl node add local {} --allow-mock", cluster.urls[0]);
-    println!("  meroctl --node local login --dev-passkey ./dev-passkey.json");
-    StopSignals::new()?.first().await;
-    cluster.stop().await;
+    let start = async {
+        let cluster =
+            calimero_node::local::start_on(&args.dir, &token, local_options(&args, seed)).await?;
+        println!(
+            "Local cluster \"{}\" (development: mock attestation, dev storage key)",
+            calimero_node::local::CLUSTER
+        );
+        for (i, url) in cluster.urls.iter().enumerate() {
+            println!("  node {}  {url}", i + 1);
+        }
+        for j in &cluster.job_nodes {
+            println!("  job node  http://127.0.0.1:{}/", j.addr.port());
+        }
+        println!("  state     {}", args.dir.display());
+        if seed.is_some() {
+            println!("  operator  {}", args.dir.join(OPERATOR_KEY_FILE).display());
+        }
+        println!("  ops token {token}");
+        println!();
+        println!("  meroctl node add local {} --allow-mock", cluster.urls[0]);
+        println!("  meroctl --node local login --dev-passkey ./dev-passkey.json");
+        Ok(cluster)
+    };
+    until_stopped(start).await?.stop().await;
     Ok(())
 }
 
@@ -667,9 +701,7 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
         disk,
         seal_scratch: true,
     };
-    let running = run_job(config).await?;
-    StopSignals::new()?.first().await;
-    running.stop().await;
+    until_stopped(run_job(config)).await?.stop().await;
     Ok(())
 }
 
@@ -827,9 +859,7 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         rollback,
         accept_rollback,
     };
-    let running = run(config).await?;
-    StopSignals::new()?.first().await;
-    running.stop().await;
+    until_stopped(run(config)).await?.stop().await;
     Ok(())
 }
 
