@@ -5887,10 +5887,14 @@ impl Node {
                 .founding_warning
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if warning.due(tokio::time::Instant::now(), wait) {
+            let due = warning.due(tokio::time::Instant::now(), wait);
+            // What may pass by itself is told once the log says it, anything else at once.
+            if due || wait.is_zero() {
+                *self.last_founding_error() = Some(restore::why_not_founded(e));
+            }
+            if due {
                 let error = format!("{e:#}");
                 warn!(%error, "the cluster is not founded yet");
-                *self.last_founding_error() = Some(restore::why_not_founded(e));
                 #[cfg(feature = "testing")]
                 crate::testing::FOUNDING_WARNING.set(&self.config.data_dir, error);
             }

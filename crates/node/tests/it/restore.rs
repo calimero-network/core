@@ -1743,6 +1743,14 @@ async fn a_cluster_is_not_founded_again_while_a_backup_is_not_good() {
     let e = founder.node.backup().await.unwrap_err();
     assert!(e.to_string().contains("holds no cluster yet"), "{e:#}");
 
+    // It says what is wrong now, however lately the log warned.
+    let away = data.path().join("away");
+    std::fs::rename(&system, &away).unwrap();
+    founder.node.reconcile().await;
+    let why = "BACKUP_NOT_FOUND: a backup is missing";
+    assert_eq!(told().await, Some(json!(why)));
+    std::fs::rename(&away, &system).unwrap();
+
     std::fs::remove_file(&unsealed).unwrap();
     founder.node.reconcile().await;
     assert_eq!(account_names(&founder.node), Vec::<String>::new());

@@ -378,13 +378,17 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     assert_eq!(e.code(), Some("APP_RESTORING"), "{e}");
 
     copy_dir(other_disk.path(), &disk_at);
+    let mut asked = json!({ "recovery": opened(&disk_at, &app_file, &secret), "group": 1 });
+    let refused = op.ops().restore(&kv, typed(asked.clone()), None).await;
+    assert_eq!(
+        refused.unwrap_err().code(),
+        Some("BAD_REQUEST"),
+        "it names no group"
+    );
+    let _group = asked.as_object_mut().unwrap().remove("group");
     let restored = op
         .ops()
-        .restore(
-            &kv,
-            typed(json!({ "recovery": opened(&disk_at, &app_file, &secret) })),
-            Some(&operator_sign),
-        )
+        .restore(&kv, typed(asked), Some(&operator_sign))
         .await
         .map(wire)
         .unwrap();
