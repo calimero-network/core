@@ -511,36 +511,56 @@ def restart_from_disk(w, node):
         w.wait(f"node {node} back in {app}'s group", lambda a=app: w.fleet.app_status(node, a), 60)
 
 
-def people_at_work(w) -> Users:
-    """People who read and write two apps of their own on the old cluster, for a roll to happen under."""
+def people_at_work(w) -> tuple[Users, Counter]:
+    """People who read and write two apps of their own on the old cluster, for a roll to happen under,
+    and how often each was refused by which node: `(person, node)`."""
     owner = w.account("roll-owner")
     package, version = w.registry.publish(w.fixtures["kv_from"])
     owner.raw("post", "packages/install", {"package": package, "version": version})
     apps = [owner.raw("post", "apps", {"name": f"roll-{i}", "package": package, "version": version})["appId"]
             for i in range(2)]
-    old = w.members()
+    old, refused = w.members(), Counter()
 
     def near(who):
         """The old nodes while there are any: a node that has just been added answers nobody yet."""
         up = [i for i in w.members() if i in old] or w.members()
         return up[who % len(up)]
 
-    return Users(apps, ROLL_PEOPLE,
-                 lambda who, app, key, value: owner.call(app, "set", {"key": key, "value": value}, node=near(who)),
-                 lambda who, app, key: owner.view(app, "get", {"key": key}, node=near(who))["result"])
+    def ask(who, request):
+        node = near(who)
+        try:
+            return request(node)
+        except HttpError:
+            refused[who, node] += 1
+            raise
+
+    def write(who, app, key, value):
+        ask(who, lambda node: owner.call(app, "set", {"key": key, "value": value}, node=node))
+
+    def read(who, app, key):
+        return ask(who, lambda node: owner.view(app, "get", {"key": key}, node=node))["result"]
+
+    return Users(apps, ROLL_PEOPLE, write, read), refused
 
 
-def people_served(w, people, results):
-    """What the roll cost the people working through it: no acknowledged write is lost and nobody is
-    refused twice. A connection cut as a removed node stops is not a refusal."""
+def people_served(w, people, refused, results):
+    """What the roll cost the people working through it: no acknowledged write is lost, whichever
+    release took it, and this tree's nodes refuse nobody twice. The release rolled from is published
+    and cannot change, so what its nodes answered is reported, not failed. A connection cut as the
+    test kills a removed node is not a refusal."""
     t0 = time.time()
     lost = people.verify(lambda app, key: w.account("roll-owner").view(app, "get", {"key": key})["result"])
     say(f"   people at work: {people.answered} answers, {len(people.failures)} failures, "
         f"the slowest {people.slowest:.1f} s; {people.failures[:5]}")
-    refused = Counter(who for _, who, what in people.failures if what.startswith("HttpError"))
+    ours, theirs = Counter(), Counter()
+    for (who, node), n in refused.items():
+        (ours if w.fleet.release.get(node) == TO_RELEASE else theirs)[who] += n
+    if theirs:
+        say(f"   people at work: refused by nodes of {w.fixtures['from_version']}, by person: {dict(theirs)} "
+            "(that release's, reported)")
     error = f"acknowledged writes lost: {lost[:5]}" if lost else None
-    if max(refused.values(), default=0) > 1:
-        error = f"requests refused by person: {dict(refused)}"
+    if max(ours.values(), default=0) > 1:
+        error = f"requests refused by this tree's nodes, by person: {dict(ours)}"
     results.append({"case": "people-at-work", "step": w.phase, "status": "fail" if error else "pass",
                     "seconds": round(time.time() - t0, 1), "error": error})
 
@@ -639,10 +659,11 @@ def main(argv=None):
         w.this_tree()
         PHASES["build wait"] = round(time.time() - t, 1)
         w.phase = "rollout"
-        with people_at_work(w) as people:
+        people, refused = people_at_work(w)
+        with people:
             timings = rollout.roll_forward(fleet, new_merod, TO_RELEASE, new_ids, log=say, on_mixed=mixed,
                                            approve=w.approve_release)
-        people_served(w, people, results)
+        people_served(w, people, refused, results)
         # Clients move to this tree's meroctl; the job node is replaced as the replicas were.
         fleet.meroctl = new_meroctl
         # The pair a cloud roll has between its steps: new replicas, the old job node still registered.
