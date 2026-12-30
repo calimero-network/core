@@ -541,6 +541,9 @@ once its uploader works ([Packs of entries](#packs-of-entries)). Without them a 
 1. Put the app's directory with `segments/`, and `pieces/`, into the `--backup-dir` of a node that holds
    app replicas and has memory free for about twice the app's state. Leave out what in `segments/`
    starts with a dot: those are the notes of the node that wrote them.
+   A founder needs no copy of what lies in the `--restore-from` it was founded from.
+   Once its own `--backup-dir` has files of the app, name the old cluster's `--founding` to build from
+   there: the answer of an earlier build names it.
 
 2. Build it on that node. The app runs on meanwhile:
 
@@ -680,9 +683,9 @@ cluster (the cluster identity and every app's keys derive from K_c).
    done
    ```
 
-   An app with a full copy is refused there (`409 UNKNOWN_BACKUP_FORMAT`). A build reads only the node's
-   own `--backup-dir`, so copy the app's directory and `pieces/` from `/backups` into the founder's, then
-   [build the state of its last minute and restore it](#restore-the-state-of-a-minute).
+   An app with a full copy is refused there (`409 UNKNOWN_BACKUP_FORMAT`):
+   [build the state of its last minute and restore it](#restore-the-state-of-a-minute), on the founder,
+   which reads the full copies and packs in `--restore-from` too.
 
    Compare `backup.name` in each answer with the backups you collected: the first
    number is the log index, the second the group.
