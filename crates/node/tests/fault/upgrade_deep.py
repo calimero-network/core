@@ -327,9 +327,10 @@ def until(what, f, timeout=30.0, every=0.25):
 
 
 # Fields that move on their own between two reads: a sign-in counts, sessions age,
-# writes stamp times, replicas move to the new nodes, the operator approves releases.
+# writes stamp times, replicas move to the new nodes, which `replicasEpoch` counts
+# (`replica-moves` checks by how much), the operator approves releases.
 VOLATILE = frozenset({"signCount", "lastSignInAt", "lastActiveAt", "lastActiveDay", "sessions", "replicas",
-                      "lastWriteAt", "clusterReleases", "approvedReleases", "current", "fresh"})
+                      "replicasEpoch", "lastWriteAt", "clusterReleases", "approvedReleases", "current", "fresh"})
 
 
 def scrub(v, drop=VOLATILE):

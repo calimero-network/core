@@ -512,7 +512,8 @@ the latest published one, against this tree:
 **Snapshots between releases.** The roll never leaves an old node behind a new leader's log cut, so the three-node job then runs `crates/node/tests/fault/upgrade_snapshots.py`.
 It starts a cluster of both releases, stops one replica of an app until the others have cut the log past it, and starts it again: once with a leader on this tree and a follower on the pinned release, once the other way round.
 The returning node takes no snapshot of its own, so `calimero_group_snapshot_index` past what it had applied proves that the leader's arrived.
-In between, a node on this tree that has cut its log and keeps no snapshot file goes back to the pinned release, which makes its own snapshot and goes on.
+In between, a node on this tree that has cut its log and keeps no snapshot file goes back to the pinned release, which starts on what it finds and goes on.
+A release before 1.0.0-rc.49 makes a snapshot of its own first.
 
 **A stop beside the release.** The same job runs `crates/node/tests/fault/upgrade_stops.py`: a node on this tree leads an app whose other replicas run the pinned release, and stops on SIGTERM.
 One of them must lead the app within 2 seconds, sooner than an election would have it.

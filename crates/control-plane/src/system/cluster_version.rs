@@ -806,10 +806,11 @@ mod tests {
     const V1_0: &str = "1.0.0";
     const V1_1: &str = "1.1.0";
     const V1_2: &str = "1.2.0";
-    const NEWEST_RELEASE: &str = "1.0.0-rc.48";
-    const NEWEST_SHIPPED: &str = "1.0.13"; // what it advertises as `clusterVersion`
+    const NEWEST_RELEASE: &str = "1.0.0-rc.49";
+    const NEWEST_SHIPPED: &str = "1.0.18"; // what it advertises as `clusterVersion`
     const BEFORE_1_0_2: &str = "1.0.1"; // refuses the features 1.0.2 brings
     const BEFORE_1_0_13: &str = "1.0.12"; // refuses the features 1.0.13 brings
+    const BEFORE_1_0_14: &str = "1.0.13"; // refuses the features 1.0.14 brings
 
     /// `cmd` uses exactly `feature`: refused `409 FEATURE_NOT_ACTIVE` naming it at the
     /// cluster version before 1.0.2, and let through at the one this build supports.
@@ -1275,7 +1276,7 @@ mod tests {
             entry["args"][field] = value;
             let chosen: SystemCmd = serde_json::from_value(entry).unwrap();
             let at = |version| admit(Some(version), Some(version), &chosen.features());
-            let Admission::Refused(refused) = at(NEWEST_SHIPPED) else {
+            let Admission::Refused(refused) = at(BEFORE_1_0_14) else {
                 panic!("{op} is let through below its version");
             };
             assert_eq!(refused.feature, Feature::PresentSecrets, "{op}");
@@ -1541,7 +1542,7 @@ mod tests {
     /// otherwise.
     #[test]
     fn features_outside_the_shipped_list_need_more_than_it_advertises() {
-        const SHIPPED: [&str; 26] = [
+        const SHIPPED: [&str; 40] = [
             "clusterVersion",
             "foundingUntilVoters",
             "operatorSecretLimits",
@@ -1568,6 +1569,20 @@ mod tests {
             "secretLimitsPerOrg",
             "embedPages",
             "embedSites",
+            "eventByteBudget",
+            "callUnits",
+            "repeatedRemovals",
+            "replicaMoveSteps",
+            "tenantLeaderBackups",
+            "carriedStandings",
+            "waitingMoves",
+            "wholeUndos",
+            "presentSecrets",
+            "sessionMoves",
+            "namedRestorePoints",
+            "provenHistory",
+            "backupPieces",
+            "expiredSignIns",
         ];
         for &f in FEATURES {
             let above = check(Some(NEWEST_SHIPPED), &[f]).is_err();
