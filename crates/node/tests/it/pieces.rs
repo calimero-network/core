@@ -2857,7 +2857,12 @@ async fn minutes_after(change: Change) -> Vec<Result<(), &'static str>> {
     testing::fail_piece(&w.app, true);
     let dir = &new.config.data_dir;
     testing::hold_proofs(dir, true);
+    let into = new.config.backup_dir.as_ref().unwrap();
+    testing::hold_backups(into);
     let slow = async {
+        until(EVENTUALLY, "it begins", || testing::backup_held(into)).await;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        testing::release_backups(into);
         until(EVENTUALLY, "it asks", || testing::holds_proofs(dir)).await;
         tokio::time::sleep(Duration::from_millis(1_500)).await;
         testing::hold_proofs(dir, false);
@@ -2968,6 +2973,56 @@ async fn followers_keep_the_log_after_what_the_leader_has_uploaded() {
     assert_eq!(keeps_after(&w, &leader), Some(last));
     pass(&leader, START + 11).await.unwrap();
     assert_eq!(keeps_after(&w, &leader), Some(last));
+}
+
+/// The passes of a node may be more than ten minutes apart, when one takes long.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_leader_keeps_its_log_until_its_first_pass_however_late_that_is() {
+    let w = World::new().await;
+    let leader = w.leader().await;
+    let follower = followers(&w, &leader).remove(0);
+    let packed = tell_of_a_pack(&w, &leader, &follower, START).await;
+    w.write(2).await;
+    hand_lead(&w, &leader, &follower).await;
+    let into = follower.config.backup_dir.as_ref().unwrap();
+    testing::hold_backups(into);
+    let kept = async {
+        until(EVENTUALLY, "it begins", || testing::backup_held(into)).await;
+        let kept = keeps_after(&w, &follower);
+        testing::release_backups(into);
+        kept
+    };
+    let (done, kept) = tokio::join!(pass(&follower, START + 11), kept);
+    done.unwrap();
+    assert_eq!(kept, Some(packed));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_follower_whose_clock_goes_back_counts_the_ten_minutes_from_there() {
+    let w = World::new().await;
+    let leader = w.leader().await;
+    let follower = followers(&w, &leader).remove(0);
+    let packed = tell_of_a_pack(&w, &leader, &follower, START + 5).await;
+    for minute in [START, START + 9] {
+        pass(&follower, minute).await.unwrap();
+        assert_eq!(keeps_after(&w, &follower), Some(packed));
+    }
+    pass(&follower, START + 10).await.unwrap();
+    assert_eq!(keeps_after(&w, &follower), None);
+}
+
+/// Has `leader` upload a pack and say so to `follower`, whose clock says `minute`. Answers the last
+/// entry in it.
+async fn tell_of_a_pack(w: &World, leader: &Node, follower: &Node, minute: u64) -> u64 {
+    w.write(1).await;
+    pass_and_copies(leader, START).await;
+    applied_everywhere(w).await;
+    uploaded(leader, &files(leader));
+    testing::backup_clock(&follower.config.data_dir, minute * 60);
+    let _compared = leader.compare_digests().await;
+    let packed = pieces(leader, &w.app).last().unwrap().2;
+    assert_eq!(keeps_after(w, follower), Some(packed));
+    packed
 }
 
 /// As in a rolling upgrade, which moves leads to nodes that have just started.

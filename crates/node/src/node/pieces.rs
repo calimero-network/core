@@ -1492,12 +1492,13 @@ impl Node {
     }
 
     /// Lets go of the logs whose leader has said nothing for [`TOLD_FOR`]. While there is none, this
-    /// node may be the next.
+    /// node may be the next. A clock that went back begins the time anew.
     pub(super) fn forget_silent_leaders(&self) {
         let now = self.backup_clock();
         self.pieces.told().retain(|group, (_, at)| {
             let g = self.app_group(*group);
-            if g.as_ref().is_some_and(|g| g.status().leader.is_none()) {
+            let unled = g.as_ref().is_some_and(|g| g.status().leader.is_none());
+            if unled || *at > now {
                 *at = now;
             }
             let keeps = g.is_some() && !is_old(*at, TOLD_FOR, now);
