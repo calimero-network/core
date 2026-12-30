@@ -194,6 +194,10 @@ pub enum Feature {
     /// The system group's backup is a compressed full copy, which an older node does not read.
     /// Nothing is refused for it.
     CompressedSystemBackups,
+    /// The operator restores an app of an organization a joint account owns while a founding left
+    /// it without its data ([Under a joint owner](https://calimero-network.github.io/core/protocol/identities/#under-a-joint-owner)).
+    /// An apply rule, judged at the entry's position; below it such a restore is refused.
+    JointRestores,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -243,6 +247,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::ExpiredSignIns,
     Feature::PackageKeys,
     Feature::CompressedSystemBackups,
+    Feature::JointRestores,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -298,6 +303,7 @@ impl Feature {
             Self::ExpiredSignIns => "expiredSignIns",
             Self::PackageKeys => "packageKeys",
             Self::CompressedSystemBackups => "compressedSystemBackups",
+            Self::JointRestores => "jointRestores",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -357,6 +363,8 @@ impl Feature {
             // Above 1.0.18, which rc.49 already advertises.
             Self::PackageKeys => "1.0.19",
             Self::CompressedSystemBackups => "1.0.20",
+            // Above 1.0.23, which a feature built beside it takes.
+            Self::JointRestores => "1.0.24",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

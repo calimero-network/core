@@ -803,6 +803,7 @@ async fn create_instance(
                 attached: BTreeMap::new(),
                 restore_point: None,
                 moved_with: None,
+                unrestored: false,
                 egress_off: false,
                 lineage: None,
                 moving: None,
@@ -1123,6 +1124,7 @@ fn candidate_record(
         restore: None,
         restore_point: None,
         moved_with: None,
+        unrestored: false,
         lineage: None,
         // The instance's owner named websites for its own pages, not for a member's.
         embed_sites: Vec::new(),
@@ -1535,7 +1537,7 @@ async fn app_get(
 }
 
 /// The fields of an app's record no answer holds, kept out of `#App` too.
-pub(super) const INTERNAL_APP_FIELDS: &[&str] = &["movedWith"];
+pub(super) const INTERNAL_APP_FIELDS: &[&str] = &["movedWith", "unrestored"];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

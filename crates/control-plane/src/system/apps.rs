@@ -2113,9 +2113,9 @@ fn restore_app(
         return Err(RESTORE_REPLICAS_DISTINCT);
     }
     let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
-    if state.joint_owns(state.orgs.records.get(&app.org)) {
-        return Err(joint::JOINT_NOT_RESTORED);
-    }
+    state.operator_may_restore(app)?;
+    let brought = state.cluster_brings(cluster_version::Feature::JointRestores);
+    let unrestored = brought && app.lacks_its_data();
     state.ships_on_lineage(app, &bundle, compute_bundle.as_deref())?;
     // A pinned store is not rolled back, whoever signs it: an undo is the owner's way back.
     if state.restores_older(app, &bundle, compute_bundle.as_deref()) {
@@ -2146,6 +2146,7 @@ fn restore_app(
     // The operator's restore replaces the state an undo would go back from.
     app.set_restore_point(None, None);
     app.restore = Some(restore);
+    app.unrestored = unrestored;
     state.forget_moved_app_origins(&app_id);
     Ok(json!({ "group": group }))
 }
@@ -2163,6 +2164,7 @@ fn finish_restore(
     // An undo's restore is done: its restore point is spent. Only an app an
     // `UndoUpgrade` reverted has one marked undone, so earlier logs replay alike.
     let restore = app.restore.take();
+    app.unrestored = false;
     if let Some(r) = &restore {
         let unsure = r.secrets_as_of.filter(|_| !secrets_confirmed);
         // One of an earlier restore stays, unless the backup's values took their place.

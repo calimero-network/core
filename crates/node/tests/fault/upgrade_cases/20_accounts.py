@@ -426,7 +426,7 @@ class JointAccounts(DeepCase):
              "on each app (`ApproveJointAction`)")
     verifies = ("the account's name, members and threshold; each waiting action with who approved it, as every node "
                 "lists them; the apps' owner and data; on the new release a second member's approval carries one "
-                "action out, once")
+                "action out, once, and the operator alone restores no app that has its data (`jointRestores`)")
 
     def populate(self, w):
         jill, jack, june = people(w, "jill", "jack", "june")
@@ -488,10 +488,22 @@ class JointAccounts(DeepCase):
         jill.raw("post", f"apps/{room}/transfer", {"to": s["joint"]})
         s["owners"][room] = s["joint"]
         self._half(s, jack, room)
+        for app in s["apps"]:
+            refused("REJECTED", lambda app=app: signed_ops(w, "POST", f"ops/apps/{app}/restore", {}),
+                    "the operator restores an app that has its data")
         self.check(w, s)
 
 
 # What no case in this file seeds yet, and why (the matrix lists it as not covered).
+
+not_covered("Accounts", "The operator's restore of a joint account's app in a cluster founded again (`jointRestores`, "
+            "`AppRecord::unrestored`)",
+            "it needs the whole cluster gone and founded again from its backups, and a founder refuses to start while a "
+            "node of the old one answers, so no case can do it beside the others. The refusal for an app that has its data "
+            "is `joint-accounts`'s. `the_apps_of_a_joint_account_come_back_after_a_founding_and_only_then` "
+            "(`joint_accounts.rs`) covers the restore, and "
+            "`below_its_version_the_operator_restores_no_app_of_a_joint_account` (`system/tests/joint.rs`) the state a "
+            "cluster below that version left, on one build")
 
 not_covered("Keys", "An API key made with follow-ups (`POST /auth/apikeys { then }`): confirm calls approved by the "
             "key's one passkey prompt",

@@ -1047,6 +1047,7 @@ the cluster's system log; the other nodes go on.
 | `expiredSignIns` | a session group forgets a live refresh token a day after its expiry, a bounded number a command; below it such a token stays (an apply rule, judged by the version the group itself logged; nothing refused) | 1.0.18 |
 | `packageKeys` | an API key held to an app by its package ([package keys](/protocol/identities/#package-keys)): refused below it, since a node that drops the limit would read the key as its whole account's | 1.0.19 |
 | `compressedSystemBackups` | the system group's leader backs that group up as a compressed [full copy](/protocol/operator/#backups), which an older node does not read; below it, as a snapshot file (no command; nothing refused) | 1.0.20 |
+| `jointRestores` | the operator's restore of an app of an organization that a joint account owns, while a founding left the app without its data ([Under a joint owner](/protocol/identities/#under-a-joint-owner)); below it such a restore is refused, and the app goes on waiting for its backup (an apply rule). The app's record notes a restore that began so (`unrestored`), until it is done | 1.0.24 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
 non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged

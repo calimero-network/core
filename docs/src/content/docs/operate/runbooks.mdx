@@ -680,8 +680,7 @@ cluster (the cluster identity and every app's keys derive from K_c).
    Found a cluster with every node on one release: finish an upgrade first.
 
 5. Every app waits for its own backup (`409 APP_RESTORING`, hosted nowhere).
-   An app of an organization that a joint account owns cannot be restored, so it does not come back ([Under a joint owner](/protocol/identities/#under-a-joint-owner)).
-   Restore each other one as in [Restore an app](#restore-an-app), on the founder, which
+   Restore each one as in [Restore an app](#restore-an-app), on the founder, which
    finds its backup in `--restore-from`, or on any node holding it in its `--backup-dir`:
 
    ```bash
@@ -700,6 +699,11 @@ cluster (the cluster identity and every app's keys derive from K_c).
    the nodes that wrote the backups.
    Where those clocks differ, or a node that was behind wrote the last one, that may be an
    earlier group: if another holds the state you want, restore again with its name.
+
+   For an app of an organization that a joint account owns this choice is final ([Under a joint owner](/protocol/identities/#under-a-joint-owner)).
+   Once its restore is done you cannot restore it again, so look at which backup or minute is its last one first.
+   Its state must be a proven one: where the last minute is not (`409 NOT_PROVEN`), build the nearest earlier one that is.
+   `409 FEATURE_NOT_ACTIVE` means that a registered node runs a release below cluster version 1.0.24: upgrade it, then restore the app.
 
    Each app is restored or refused on its own. One refused `409
    RECOVERY_SEGMENTS_MISSING` lacks bytes of its files in that backup, and nothing was

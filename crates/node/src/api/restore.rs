@@ -24,7 +24,7 @@ use crate::node::restore::{backup_code, AppRestored};
 use crate::node::{off_workers, Node};
 use crate::system::cluster_version::Feature;
 use crate::system::SystemCmd;
-use crate::types::{PendingRestore, RestoreSource};
+use crate::types::{AppRecord, PendingRestore, RestoreSource};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -420,6 +420,7 @@ async fn ops_restore_recovery(
         ));
     };
     let app = node.app(&app_id).await?;
+    let _joint = refuse_joint_living(&node, &app).await?;
     let me = node.config.node_id;
     if node.sys(|s| s.replica_node(&me).is_none()) {
         return Err(ApiError::bad_request(
@@ -555,7 +556,7 @@ fn refused(e: &BackupError) -> ApiError {
 /// a release the app's owner approved, as a move's does.
 pub(super) async fn restored_replicas(
     node: &Node,
-    app: &crate::types::AppRecord,
+    app: &AppRecord,
     seed: u64,
 ) -> Result<Vec<u64>, ApiError> {
     let mut replicas = vec![seed];
@@ -585,7 +586,7 @@ pub(super) async fn restored_replicas(
 /// older than its floor; judged before the operator signs, and again at apply.
 fn refuse_off_lineage(
     node: &Node,
-    app: &crate::types::AppRecord,
+    app: &AppRecord,
     bundle: &str,
     compute: Option<&str>,
 ) -> Result<(), ApiError> {
@@ -597,6 +598,18 @@ fn refuse_off_lineage(
         Ok(())
     })
     .map_err(crate::node::rejected)
+}
+
+/// Whether a joint account owns the organization of `app`, which the operator then restores only
+/// after a founding left it without its data; judged before they sign, and again at apply.
+async fn refuse_joint_living(node: &Node, app: &AppRecord) -> Result<bool, ApiError> {
+    let joint = node.sys(|s| s.joint_owns(s.orgs.records.get(&app.org)));
+    if joint && app.lacks_its_data() {
+        node.require_features(&[Feature::JointRestores]).await?;
+    }
+    node.sys(|s| s.operator_may_restore(app))
+        .map_err(crate::node::rejected)?;
+    Ok(joint)
 }
 
 /// Restore `app` from a backup this node holds; this node seeds it. Answers
@@ -625,6 +638,7 @@ pub(super) async fn ops_restore(
         return ops_restore_recovery(node, app_id, r, signed).await;
     }
     let app = node.app(&app_id).await?;
+    let joint = refuse_joint_living(&node, &app).await?;
     let mut dirs = node.backup_dirs(&app);
     let kept = (b.backup.as_deref()).and_then(|name| node.kept_state(&app_id, name));
     let built = (b.built.as_deref()).map(|name| node.built_state(&app_id, name));
@@ -701,6 +715,14 @@ pub(super) async fn ops_restore(
             409,
             "NOT_PROVEN",
             "nothing proves that this is the state the app had; send unproven to restore it all the same",
+        ));
+    }
+    if joint && found.is_unproven() {
+        return Err(ApiError::new(
+            409,
+            "NOT_PROVEN",
+            "nothing proves that this is the state the app had, and the operator alone does not \
+             take such a state for the members of a joint account",
         ));
     }
     found

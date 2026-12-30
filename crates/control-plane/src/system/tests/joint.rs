@@ -853,6 +853,134 @@ fn no_policy_or_operator_moves_an_app_of_a_joint_account() {
     assert_eq!(e, Err(JOINT_NOT_RESTORED));
 }
 
+/// An app whose organization a joint account owns, or an ordinary one, on a cluster at `version`.
+fn app_at(version: &str, joint: bool) -> SystemMachine {
+    let mut m = auto_fixture();
+    *m.state.cluster_version = Some(version.into());
+    let record = Account::joint(
+        "both".into(),
+        "Eve & Pam".into(),
+        NOW,
+        rule(&["eve", "pam"], 2, ""),
+    );
+    let _prev = m.state.accounts.records.insert("both".into(), record);
+    let org = m.state.orgs.records.get("cust").unwrap().clone();
+    let mut jointly = org;
+    jointly.org_id = "jointly".into();
+    jointly.members = [("both".to_owned(), OrgRole::Owner)].into();
+    let _prev = m.state.orgs.records.insert("jointly".into(), jointly);
+    if joint {
+        put_in(&mut m, "jointly");
+    }
+    m
+}
+
+fn put_in(m: &mut SystemMachine, org: &str) {
+    m.state.apps.records.get_mut("inst").unwrap().org = org.into();
+}
+
+/// The operator alone restores `inst` from the backup `name`: the group it fills.
+fn restore_from(m: &mut SystemMachine, name: &str) -> Result<u64, Rejection> {
+    let restore = SystemCmd::RestoreApp {
+        left: None,
+        app_id: "inst".into(),
+        replicas: vec![1],
+        bundle: "b1".into(),
+        compute_bundle: None,
+        source: crate::types::RestoreSource {
+            name: name.into(),
+            sha256: format!("of {name}"),
+            index: 7,
+        },
+        use_backup_secrets: false,
+        proof: Value::Null,
+    };
+    let out = m.run_unproven(restore)?;
+    Ok(out["group"].as_u64().unwrap())
+}
+
+fn end_restore(m: &mut SystemMachine, group: u64) {
+    let end = SystemCmd::FinishRestore {
+        app_id: "inst".into(),
+        group,
+        secrets_confirmed: false,
+    };
+    let _ok = m.run(end).unwrap();
+}
+
+fn found_again(m: &mut SystemMachine) {
+    let nodes: Vec<_> = m.state.replica_nodes().cloned().collect();
+    super::super::refound(&mut m.state, &nodes, 1, "second".into());
+}
+
+const RESTORES: &str = Feature::JointRestores.since();
+/// The newest version without them.
+const NO_RESTORES: &str = Feature::CompressedSystemBackups.since();
+
+#[test]
+fn the_operator_restores_a_joint_accounts_app_only_while_a_founding_left_it_without_its_data() {
+    use super::super::joint::JOINT_NOT_RESTORED;
+    let mut m = app_at(RESTORES, true);
+    assert_eq!(restore_from(&mut m, "a"), Err(JOINT_NOT_RESTORED), "living");
+    found_again(&mut m);
+    // Not done, it may start over, from another backup too: its people had nothing of it yet.
+    let first = restore_from(&mut m, "a").unwrap();
+    let again = restore_from(&mut m, "b").unwrap();
+    assert!(again > first);
+    let last = restore_from(&mut m, "b").unwrap();
+    end_restore(&mut m, last);
+    for name in ["a", "b"] {
+        let e = restore_from(&mut m, name);
+        assert_eq!(e, Err(JOINT_NOT_RESTORED), "{name}: it lives again");
+    }
+    found_again(&mut m);
+    let _ok = restore_from(&mut m, "c").unwrap();
+}
+
+#[test]
+fn below_its_version_the_operator_restores_no_app_of_a_joint_account() {
+    use super::super::joint::JOINT_NOT_RESTORED;
+    let mut m = app_at(NO_RESTORES, true);
+    found_again(&mut m);
+    assert_eq!(restore_from(&mut m, "a"), Err(JOINT_NOT_RESTORED));
+    let mut ordinary = app_at(NO_RESTORES, false);
+    found_again(&mut ordinary);
+    let _ok = restore_from(&mut ordinary, "a").unwrap();
+    let record = serde_json::to_value(&ordinary.state.apps.records["inst"]).unwrap();
+    assert!(record.get("unrestored").is_none(), "as before: {record}");
+    *m.state.cluster_version = Some(RESTORES.into());
+    let _ok = restore_from(&mut m, "a").unwrap();
+}
+
+/// What counts is who owns the organization the app is in as the restore applies, and whether the
+/// app ran since the founding, wherever it was then.
+#[test]
+fn an_app_moved_into_or_out_of_a_joint_accounts_organization_is_restored_by_where_it_is() {
+    use super::super::joint::JOINT_NOT_RESTORED;
+    let mut living = app_at(RESTORES, false);
+    put_in(&mut living, "jointly");
+    assert_eq!(restore_from(&mut living, "a"), Err(JOINT_NOT_RESTORED));
+    put_in(&mut living, "cust");
+    let _filling = restore_from(&mut living, "a").unwrap();
+    put_in(&mut living, "jointly");
+    let e = restore_from(&mut living, "b");
+    assert_eq!(e, Err(JOINT_NOT_RESTORED), "that restore took living data");
+
+    let mut waiting = app_at(RESTORES, false);
+    found_again(&mut waiting);
+    put_in(&mut waiting, "jointly");
+    let _ok = restore_from(&mut waiting, "a").unwrap();
+    let mut filling = app_at(RESTORES, false);
+    found_again(&mut filling);
+    let _filling = restore_from(&mut filling, "a").unwrap();
+    put_in(&mut filling, "jointly");
+    let last = restore_from(&mut filling, "a").unwrap();
+    end_restore(&mut filling, last);
+    assert_eq!(restore_from(&mut filling, "a"), Err(JOINT_NOT_RESTORED));
+    put_in(&mut filling, "cust");
+    let _ok = restore_from(&mut filling, "a").unwrap();
+}
+
 fn export(to: &str, reference: Option<&str>, actor: &str, consent: Value) -> SystemCmd {
     SystemCmd::SpendJointExport {
         app_id: "room".into(),
