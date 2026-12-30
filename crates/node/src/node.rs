@@ -6095,7 +6095,8 @@ impl Node {
                 continue;
             }
             if let Some(g) = self.app_group(group) {
-                self.write_last_piece(&g, pieces::LAST_PIECE_WITHIN).await;
+                self.write_last_pieces(&[g], self.last_pieces_within())
+                    .await;
             }
             let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
             self.drop_left(group, stopped).await;

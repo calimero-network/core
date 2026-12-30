@@ -32,6 +32,7 @@ use crate::common::egress;
 use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use crate::harness::{kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
 use crate::tenant_shards::raise_cluster_version;
+use crate::undo;
 
 mod clean_up;
 
@@ -1999,7 +2000,8 @@ async fn a_group_that_goes_leaves_its_last_entries_in_a_pack() {
     let (group, last) = (old.id(), old.applied());
     // Given up at once, it says so, and the group can go.
     let packs = files(&node).len();
-    node.write_last_piece(&old, Duration::ZERO).await;
+    node.write_last_pieces(&[Arc::clone(&old)], Duration::ZERO)
+        .await;
     assert_eq!(files(&node).len(), packs);
     pass_and_copies(&node, START).await;
     w.write(3).await;
@@ -2034,6 +2036,319 @@ async fn a_group_that_goes_leaves_its_last_entries_in_a_pack() {
     let of = copies(&writer, &w.app);
     let new = node.hosted(&w.app).unwrap().id();
     assert_eq!(of.last().unwrap().of.group, new);
+}
+
+/// Restores the app to a state from before its last writes, and answers the node that led the group
+/// it left, that group, and its last entry.
+async fn restored_with_late_writes(w: &World, packs_fail: bool) -> (Arc<Node>, u64, u64) {
+    let node = w.leader().await;
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    let _states = node.backup_everything().await.unwrap();
+    let state = snapshot(&node, &w.app);
+    w.write(2).await;
+    w.write(3).await;
+    let old = node.hosted(&w.app).unwrap();
+    let (group, last) = (old.id(), old.applied());
+    drop(old);
+    let ours = |r: &Option<Running>| Arc::ptr_eq(&r.as_ref().unwrap().node, &node);
+    let at = w.c.nodes.iter().position(ours).unwrap();
+    testing::fail_piece(&w.app, packs_fail);
+    let body = json!({ "backup": state });
+    let _done = crate::restore::restore(&w.c, at, &w.app, body)
+        .await
+        .unwrap();
+    gone_everywhere(&w.c.nodes, group).await;
+    (node, group, last)
+}
+
+/// The last entry of `group` in the node's packs.
+fn ends_at(node: &Node, group: u64) -> Option<u64> {
+    let rows = read(node).into_iter().flat_map(|p| p.rows);
+    let of = rows.filter(|r| r.of.group == group);
+    of.flat_map(|r| r.pieces).map(|p| p.last.index).max()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn what_was_written_last_before_a_restore_is_in_a_pack() {
+    let w = World::new().await;
+    let (node, group, last) = restored_with_late_writes(&w, false).await;
+    let ends = ends_at(&node, group);
+    assert!(ends >= Some(last), "{ends:?}, last write {last}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_ends_though_the_last_pack_of_the_group_left_fails() {
+    let w = World::new().await;
+    let (node, group, last) = restored_with_late_writes(&w, true).await;
+    assert!(ends_at(&node, group) < Some(last));
+    testing::fail_piece(&w.app, false);
+    w.write(4).await;
+}
+
+/// Waits until no node holds `group`.
+async fn gone_everywhere(nodes: &[Option<Running>], group: u64) {
+    until(EVENTUALLY, "the group left is gone from every node", || {
+        let mut nodes = nodes.iter().flatten();
+        nodes.all(|r| !r.node.engine.hosts(group))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn what_was_written_last_before_an_undo_is_in_a_pack() {
+    let (mut w, _node) = with_a_file().await;
+    undo::release(&w, "1.1.0").await;
+    let on = undo::alice_on(&w, 0).await;
+    let _up = undo::upgrade(&mut w, &on).await.unwrap();
+    let node = found(EVENTUALLY, "the app has a leader", || {
+        let mut nodes = w.c.nodes.iter().flatten();
+        let leads = |r: &&Running| r.node.hosted(&w.app).is_some_and(|g| g.status().is_leader);
+        nodes.find(leads).map(|r| Arc::clone(&r.node))
+    })
+    .await;
+    pass_and_copies(&node, START).await;
+    let none = json!({});
+    let put = (w.alice).call_with_body(&w.app, "putBody", &none, None, vec![1; 100]);
+    let last = put.await.unwrap().index;
+    let group = node.hosted(&w.app).unwrap().id();
+    let undone = w.alice.apps();
+    let undone = undone.undo(&w.app, None, None, Some(&mut w.alice_pk)).await;
+    assert_eq!(undone.map(wire).unwrap()["restored"], true);
+    gone_everywhere(&w.c.nodes, group).await;
+    let ends = ends_at(&node, group);
+    assert!(ends >= Some(last), "{ends:?}, last write {last}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn what_was_written_last_before_an_app_is_deleted_is_in_a_pack() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    pass_and_copies(&node, START).await;
+    w.write(1).await;
+    let old = node.hosted(&w.app).unwrap();
+    let (group, last) = (old.id(), old.applied());
+    drop(old);
+    let _gone = w.alice.apps().delete(&w.app).await.unwrap();
+    gone_everywhere(&w.c.nodes, group).await;
+    let ends = ends_at(&node, group);
+    assert!(ends >= Some(last), "{ends:?}, last write {last}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn what_was_written_last_before_an_app_moves_off_its_leader_is_in_a_pack() {
+    let w = World::on_nodes(4).await;
+    let node = w.leader().await;
+    pass_and_copies(&node, START).await;
+    w.write(1).await;
+    let old = node.hosted(&w.app).unwrap();
+    let (group, last) = (old.id(), old.applied());
+    drop(old);
+    let me = node.config.node_id;
+    let others: Vec<u64> = (1..=4).filter(|id| *id != me).collect();
+    let ops = ops_of(&w, &node).await;
+    let moved = (ops.ops()).set_replicas(&w.app, others, Some(&crate::harness::operator_sign));
+    let _moved = moved.await.unwrap();
+    until(EVENTUALLY, "the node dropped the group", || {
+        !node.engine.hosts(group)
+    })
+    .await;
+    let ends = ends_at(&node, group);
+    assert!(ends >= Some(last), "{ends:?}, last write {last}");
+}
+
+/// The group left waits for a seed that fills nothing, and goes at last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pass_while_the_group_left_waits_for_the_seed_keeps_its_log_for_the_last_pack() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    let _states = node.backup_everything().await.unwrap();
+    let state = snapshot(&node, &w.app);
+    w.write(2).await;
+    let old = node.hosted(&w.app).unwrap();
+    let (group, last) = (old.id(), old.applied());
+    drop(old);
+    let ours = |r: &Option<Running>| Arc::ptr_eq(&r.as_ref().unwrap().node, &node);
+    let at = w.c.nodes.iter().position(ours).unwrap();
+    testing::hold_seeds(&node.config.data_dir, true);
+    let sent = crate::restore::restore(&w.c, at, &w.app, json!({ "backup": state }));
+    let gone = async {
+        let waits = || node.left_group(&w.app).is_some();
+        until(EVENTUALLY, "the group left waits", waits).await;
+        pass(&node, START + 1).await.unwrap();
+        assert!(waits(), "the pass came while it waits");
+        until(EVENTUALLY * 3, "it is gone", || !node.engine.hosts(group)).await;
+    };
+    tokio::select! {
+        answer = sent => panic!("the seed is held: {answer:?}"),
+        () = gone => {}
+    }
+    testing::hold_seeds(&node.config.data_dir, false);
+    let ends = ends_at(&node, group);
+    assert!(ends >= Some(last), "{ends:?}, last write {last}");
+}
+
+/// A second restore on another node, while the group the first one left still waits for its seed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_second_restore_leaves_the_last_pack_of_the_group_the_first_one_left() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START).await;
+    let ours = |r: &Option<Running>| Arc::ptr_eq(&r.as_ref().unwrap().node, &node);
+    let at = w.c.nodes.iter().position(ours).unwrap();
+    let next = (at + 1) % 3;
+    let other = Arc::clone(&w.c.nodes[next].as_ref().unwrap().node);
+    for n in [&node, &other] {
+        let _states = n.backup_everything().await.unwrap();
+    }
+    let body = |n: &Node| json!({ "backup": snapshot(n, &w.app), "useBackupSecrets": true });
+    let (first, second) = (body(&node), body(&other));
+    w.write(2).await;
+    let old = node.hosted(&w.app).unwrap();
+    let (group, last) = (old.id(), old.applied());
+    drop(old);
+    testing::hold_seeds(&node.config.data_dir, true);
+    let both = async {
+        let waits = || node.left_group(&w.app).is_some_and(|g| g.id() == group);
+        until(EVENTUALLY, "the group left waits", waits).await;
+        let again = crate::restore::restore(&w.c, next, &w.app, second);
+        let _done = again.await.unwrap();
+    };
+    tokio::select! {
+        answer = crate::restore::restore(&w.c, at, &w.app, first) => panic!("held: {answer:?}"),
+        () = both => {}
+    }
+    gone_everywhere(&w.c.nodes, group).await;
+    testing::hold_seeds(&node.config.data_dir, false);
+    let ends = ends_at(&node, group);
+    assert!(ends >= Some(last), "{ends:?}, last write {last}");
+}
+
+/// The group a first restore left is stopped while a backup runs, and a second restore leaves another
+/// one meanwhile: that one still waits for its own seed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_group_left_while_the_one_before_it_is_stopped_goes_on_waiting() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    applied_everywhere(&w).await;
+    pass_and_copies(&node, START).await;
+    let ours = |r: &Option<Running>| Arc::ptr_eq(&r.as_ref().unwrap().node, &node);
+    let at = w.c.nodes.iter().position(ours).unwrap();
+    let next = (at + 1) % 3;
+    let other = Arc::clone(&w.c.nodes[next].as_ref().unwrap().node);
+    for n in [&node, &other] {
+        let _states = n.backup_everything().await.unwrap();
+        testing::hold_seeds(&n.config.data_dir, true);
+    }
+    let body = |n: &Node| json!({ "backup": snapshot(n, &w.app), "useBackupSecrets": true });
+    let (first, second) = (body(&node), body(&other));
+    let group = node.hosted(&w.app).unwrap().id();
+    let left = || node.left_group(&w.app).map(|g| g.id());
+    let dir = node.config.backup_dir.clone().unwrap();
+    let stopped = async {
+        until(EVENTUALLY, "the first group waits", || {
+            left() == Some(group)
+        })
+        .await;
+        testing::hold_backups(&dir);
+        let running = Arc::clone(&node);
+        let backup = tokio::spawn(async move { running.backup_everything().await });
+        until(EVENTUALLY, "a backup runs", || testing::backup_held(&dir)).await;
+        let again = async {
+            until(EVENTUALLY, "the second group waits", || {
+                left().is_some_and(|id| id != group)
+            })
+            .await;
+            testing::release_backups(&dir);
+        };
+        let both = async { tokio::join!(node.stop_left_group(&w.app), again) };
+        tokio::select! {
+            answer = crate::restore::restore(&w.c, next, &w.app, second) => panic!("held: {answer:?}"),
+            _stopped = both => {}
+        }
+        assert!(left().is_some_and(|id| id != group), "{:?}", left());
+        let _report = backup.await.unwrap();
+    };
+    tokio::select! {
+        answer = crate::restore::restore(&w.c, at, &w.app, first) => panic!("held: {answer:?}"),
+        () = stopped => {}
+    }
+    for n in [&node, &other] {
+        testing::hold_seeds(&n.config.data_dir, false);
+    }
+}
+
+/// The groups many restores left share one time for their last pack: the pass that writes it also
+/// starts apps and tends every other group.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn many_groups_that_go_while_a_backup_runs_hold_the_pass_up_only_once() {
+    const APPS: usize = 6;
+    const WITHIN: Duration = Duration::from_secs(4);
+    let w = World::on_nodes(1).await;
+    let node = w.leader().await;
+    let (dir, data) = (
+        node.config.backup_dir.clone().unwrap(),
+        &node.config.data_dir,
+    );
+    testing::last_pieces_within(data, WITHIN);
+    let mut apps = Vec::new();
+    for n in 0..APPS {
+        apps.push(deploy(&w.alice, &format!("kv{n}")).await);
+    }
+    for backup_runs in [true, false] {
+        for app in &apps {
+            set(&w.alice, app, 1).await;
+        }
+        pass_and_copies(&node, START + u64::from(!backup_runs)).await;
+        let _states = node.backup_everything().await.unwrap();
+        let states: Vec<_> = apps.iter().map(|app| snapshot(&node, app)).collect();
+        let mut left = Vec::new();
+        for app in &apps {
+            set(&w.alice, app, 2).await;
+            let g = node.hosted(app).unwrap();
+            left.push((g.id(), g.applied()));
+        }
+        let running = Arc::clone(&node);
+        let backup = backup_runs.then(|| {
+            testing::hold_backups(&dir);
+            tokio::spawn(async move { running.backup_everything().await })
+        });
+        if backup.is_some() {
+            until(EVENTUALLY, "a backup runs", || testing::backup_held(&dir)).await;
+        }
+        testing::hold_seeds(data, true);
+        let restores = apps
+            .iter()
+            .zip(states)
+            .map(|(app, state)| crate::restore::restore(&w.c, 0, app, json!({ "backup": state })));
+        let restores = futures_util::future::join_all(restores);
+        let gone = async {
+            let all_wait = || apps.iter().all(|app| node.left_group(app).is_some());
+            until(EVENTUALLY, "every group left waits", all_wait).await;
+            testing::hold_seeds(data, false);
+            let began = Instant::now();
+            let none = || left.iter().all(|(group, _)| !node.engine.hosts(*group));
+            until(EVENTUALLY * 4, "all are gone", none).await;
+            began.elapsed()
+        };
+        let (done, took) = tokio::join!(restores, gone);
+        let _done: Vec<_> = done.into_iter().map(Result::unwrap).collect();
+        if let Some(backup) = backup {
+            assert!(took < WITHIN * 3, "{took:?}");
+            testing::release_backups(&dir);
+            let _report = backup.await.unwrap().unwrap();
+            continue;
+        }
+        for (group, last) in left {
+            let ends = ends_at(&node, group);
+            assert!(ends >= Some(last), "{ends:?}, last write {last}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

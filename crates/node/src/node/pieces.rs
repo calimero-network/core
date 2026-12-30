@@ -72,8 +72,8 @@ const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
 /// How long an app's newest states may stay unproven before its backup is not good, in seconds.
 const PROVEN_WITHIN: u64 = 10 * 60;
-/// How long a group that goes waits for its last piece.
-pub(super) const LAST_PIECE_WITHIN: Duration = Duration::from_secs(30);
+/// How long the groups that go at once wait for their last pieces, all together.
+const LAST_PIECE_WITHIN: Duration = Duration::from_secs(30);
 
 /// How long a log is kept that its leader told of once: some of its minutes may not get here.
 const TOLD_FOR: u64 = 10 * 60;
@@ -1211,26 +1211,36 @@ impl Node {
         }
     }
 
-    /// Writes what `g` applied since the last pack, if this node writes for it: it is about to drop
-    /// the group. It gives up after `within`.
-    pub async fn write_last_piece(&self, g: &Arc<AppGroup>, within: Duration) {
-        let writes = self.pieces.held().contains_key(&g.id());
-        let Some(dir) = self.config.backup_dir.as_ref().filter(|_| writes) else {
+    /// Writes what `groups` applied since the last pack, those this node writes for: it is about to
+    /// drop them. It gives up on all that is left after `within`.
+    pub async fn write_last_pieces(&self, groups: &[Arc<AppGroup>], within: Duration) {
+        let mut going = groups.to_vec();
+        going.retain(|g| self.pieces.held().contains_key(&g.id()));
+        let Some(dir) = (self.config.backup_dir.as_ref()).filter(|_| !going.is_empty()) else {
             return;
         };
         let place = Place {
             until: Some(Instant::now() + within),
             ..self.packs_in(dir)
         };
-        let app = g.read_local(|m, _| m.app_id.clone());
+        let app_of = |g: &Arc<AppGroup>| g.read_local(|m, _| m.app_id.clone());
         let last = tokio::time::timeout(within, async {
             let _one = self.backing_up.lock().await;
-            self.write_pack_of(&place, &app, g).await
+            let of = |g: &Arc<AppGroup>| Some((self.history(&app_of(g), g)?, Arc::clone(g)));
+            let apps: Option<Vec<_>> = going.iter().map(of).collect();
+            let mut failed = Vec::new();
+            let ready = self.ready(apps?, false, &mut failed).await;
+            let wrote = off_workers(|| self.write_packs(&place, ready, &mut failed));
+            wrote.ok().map(|_| failed)
         });
-        if !matches!(last.await, Ok(Ok(_))) {
-            warn!(app = %app, group = g.id(), "the last entries of a group that goes are in no pack");
+        let failed = last.await.ok().flatten();
+        for g in &going {
+            let app = app_of(g);
+            if (failed.as_ref()).is_none_or(|failed| failed.iter().any(|(of, _)| *of == app)) {
+                warn!(app = %app, group = g.id(), "the last entries of a group that goes are in no pack");
+            }
+            self.release_log(g.id());
         }
-        self.release_log(g.id());
     }
 
     /// Writes what `g`, the group of `app`, applied since the last pack. Answers whether it wrote.
@@ -1349,6 +1359,16 @@ impl Node {
         COPY_QUIET
     }
 
+    /// [`LAST_PIECE_WITHIN`].
+    #[allow(clippy::unused_self, reason = "a test sets a node's own")]
+    pub(super) fn last_pieces_within(&self) -> Duration {
+        #[cfg(feature = "testing")]
+        if let Some(within) = crate::testing::LAST_PIECES.get(&self.config.data_dir) {
+            return within;
+        }
+        LAST_PIECE_WITHIN
+    }
+
     /// The backups' clock, Unix seconds.
     #[allow(clippy::unused_self, reason = "a test sets a node's own")]
     fn backup_clock(&self) -> u64 {
@@ -1375,7 +1395,7 @@ impl Node {
         let held: BTreeSet<GroupId> = self.pieces.held().keys().copied().collect();
         let waits = |id: GroupId| {
             let g = self.app_group(id).filter(|g| g.status().is_leader);
-            g.is_some_and(|g| !self.serves_app(&g))
+            (g.is_some_and(|g| !self.serves_app(&g)) || self.waits_for_seed(id))
                 && self.pieces.state().mode == Some(Mode::Pieces)
         };
         for group in held.difference(&ours).filter(|g| !waits(**g)) {
