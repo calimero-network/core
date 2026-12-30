@@ -1878,7 +1878,7 @@ pub struct GroupBackupPieces {
     pub extra: Map<String, Value>,
 }
 
-/// A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index), `keyCopy`, or, of an app whose log entries are backed up, `gap` (entries are in no pack, and no full copy is after them), `differs` (its replicas have different states), `notProven` (no majority of its voters confirmed a state for 10 minutes) or `lowDisk` (the disk has no room for more). An idle group's backup stays the newest while `index` is what the group applied. `pieces` is there while the app's log entries are backed up every minute: `index` and `writtenAt` are then its last piece's, `proven` the index of the newest state a majority of its voters confirmed, `copy` the index of the node's newest full copy and `copyWrittenAt` when that was written (Unix seconds).
+/// A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied, or a system, session or organization group no leader confirmed as current), `unreadable`, `files` (some bytes of the app's files are not in the directory yet), `unclear` (the backup written last is not the one at the highest log index), `keyCopy`, or, of an app whose log entries are backed up, `gap` (entries are in no pack this node wrote, and no full copy of its own is after them; another node's packs may hold them), `differs` (its replicas have different states), `notProven` (no majority of its voters confirmed a state for 10 minutes) or `lowDisk` (the disk has no room for more). An idle group's backup stays the newest while `index` is what the group applied; an organization's is written once what it holds changed, and once a day, so its `index` may be lower. `pieces` is there while the app's log entries are backed up every minute: `index` and `writtenAt` are then its last piece's, `proven` the index of the newest state a majority of its voters confirmed, `copy` the index of the node's newest full copy and `copyWrittenAt` when that was written (Unix seconds).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GroupBackup {
     pub index: Option<u64>,
@@ -7241,7 +7241,7 @@ pub struct ApiKeyUpgrades {
     pub extra: Map<String, Value>,
 }
 
-/// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
+/// An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `package` makes it a package key, held to that package's instances, and `org` to those in one organization; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApiKey {
     #[serde(rename = "keyId")]
@@ -7249,6 +7249,10 @@ pub struct ApiKey {
     pub account: String,
     pub label: String,
     pub apps: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
     pub methods: Option<Vec<String>>,
     #[serde(rename = "readOnly")]
     pub read_only: bool,
@@ -8641,6 +8645,10 @@ pub struct ApikeyCreateRequest {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apps: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub methods: Option<Vec<String>>,
     #[serde(rename = "readOnly")]

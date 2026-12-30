@@ -1372,6 +1372,31 @@ async fn a_node_the_app_comes_back_to_while_the_dropped_are_taken_out_stays() {
     assert!(holds_all(&f, back, &id));
 }
 
+/// A move whose caller gives up half way, the app on four nodes, runs to its end: another one is
+/// refused until then, and the app is on the three nodes asked for with nothing sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_ends_though_its_caller_left() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let (leader, target) = (on[0], [on[0], on[1], off[0]]);
+    f.node(leader).stop_move_at(Some("joining"), false);
+    tokio::select! {
+        done = moved(&f, leader, &target) => panic!("it answered while held: {done:?}"),
+        () = until_held(&f, leader, "joining") => {}
+    }
+    assert_eq!(placed(&f, leader).len(), 4);
+    let e = moved(&f, leader, &on).await.unwrap_err();
+    assert_eq!(e.code(), Some("MOVE_IN_PROGRESS"), "{e}");
+    f.node(leader).stop_move_at(None, false);
+    f.until("the move ends", || {
+        placed(&f, leader) == ids(&target) && voters(&f, leader) == ids(&target)
+    })
+    .await;
+    assert!(!moving(&f, leader).await, "it is shown as under way");
+    let (id, ..) = f.put(150_000, 68).await;
+    assert!(holds_all(&f, off[0], &id));
+}
+
 /// A move that fails while it holds the app's writes lets them go on, those that waited too, with
 /// the voters as they were.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

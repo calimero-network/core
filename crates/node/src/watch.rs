@@ -93,12 +93,9 @@ pub struct Holder {
 }
 
 impl Holder {
-    /// How the session reached the instance ([`crate::api::Reach`]).
+    /// How the session or API key reached the instance ([`crate::api::Reach`]).
     pub(crate) fn reach(&self) -> crate::api::Reach {
-        crate::api::Reach {
-            site: self.session.as_ref().and_then(crate::api::site_of),
-            page: self.session.as_ref().is_some_and(|s| s.app.is_some()),
-        }
+        crate::api::Reach::of(self.session.as_ref(), self.api_key.as_ref())
     }
 
     /// Whether `other` holds the same credential: the same caller through the same session

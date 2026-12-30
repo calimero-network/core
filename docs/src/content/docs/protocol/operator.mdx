@@ -264,8 +264,8 @@ while a majority of its replicas run.
 ## Backups
 
 With `--backup-dir`, every node writes, every 60 seconds (and on
-`POST /ops/backup`), a copy of a snapshot file of each app group and
-each organization's tenant group it leads.
+`POST /ops/backup`), a copy of a snapshot file of each app group it leads, and
+some rows of each organization's tenant group it leads (below).
 A group is left alone, nothing sealed or written, while the last backup this process wrote of it, or found good, is at exactly the index the node has applied, and its file and manifest still have the size and time they had.
 When a pass finds that the group's newest backup does not open, or cannot tell which it is, it opens the last one this process wrote; if that one does not open, the next pass writes the group again, though it has not moved.
 It does not where the snapshot it would copy does not open either: the backup fails and names the group, and the status goes on saying `unreadable`, until the group has a newer one.
@@ -281,6 +281,18 @@ backup format and the `merod` and mero-tee release that wrote it, sealed under
 `HMAC-SHA256(K_c, "calimero.backup.manifest.v1")` and bound to the app and the
 file name. Only a node holding the cluster's K_c can open either
 (`backup::find`, `backup::find_newest`). The directory stands in for object storage.
+
+The system group's backup is a compressed full copy of its state (backup format 2, `backup::copy`) once the cluster version brings [`compressedSystemBackups`](/protocol/upgrades/#the-cluster-version), and a snapshot file (format 1) before.
+It has the same place, name and `.manifest`, and a founding takes the newest of both kinds.
+A copy without its proof: a founding trusts the node that sealed it, as it does with a snapshot file.
+The rows with the operator's and the deployments' secret values (`system::holds_secret_values`) are in frames of their own, which are not compressed, so that their size says nothing of them.
+
+An organization's backup is not its whole state (`Node::back_up_organization`).
+It holds the rows a founding reads of it (`SystemMachine::founding_rows`), as the system group's backup has the rest: the organization's own record, for its metadata, its pending invites and the proofs it used.
+It is written once one of these rows changed, else once a day (`ORGANIZATION_EVERY`), and after the group's leader changed.
+While the pass before found it `unclear` which backup is the newest, it is written as soon as the group moved on: a node that shares the directory may have written one further on.
+So its index may be behind what the group has applied, and the backup is still the newest and good.
+A used proof of a signed decision is kept for good, so this file grows by about 90 bytes with each.
 
 A backup lists the groups it takes, then backs each up in turn, and answers
 what it did with each (`backup::BackupReport`): `backedUp`, the groups whose
@@ -331,7 +343,8 @@ again once the directory changed, after a restart, and otherwise every 10 minute
   control-plane group in `GET /ops/groups`, left out while this node does not
   back the group up.
 
-A group is `good` only when the pass backed it up at what the node had applied,
+A group is `good` only when the pass backed it up at what the node had applied
+(an organization: once the rows its backup holds changed),
 and only while the key copy is: without it no new node could open the backup. The
 system group, a session group or an organization's group is also brought up to its
 leader first, and is `behind` when none answered: the copy may be an old one.
@@ -340,7 +353,8 @@ on this node), `behind`, `unreadable`, `files` (some bytes of the app's files ar
 not in the directory yet), `unclear` (below), `keyCopy`, or one of an app in [pieces](#pieces). `good` does not read again
 the segments and the code kept there before. A group that is idle is not written again while the backup this
 node wrote of it opens, so its backup is current
-while its `index` is what the group applied, however old `writtenAt` is. Each
+while its `index` is what the group applied, however old `writtenAt` is. An organization's is
+current below that too, and at most a day old. Each
 node reports its own directory and the groups it leads, so read every node, and
 take a group no node reports as not backed up.
 
@@ -414,8 +428,9 @@ cannot read, as those of a later release, are named beside it (`unreadBackups`),
 
 - A name ending in `.tmp` is being written. Every other file is whole: it is written
   under such a name, synced and renamed.
-- `X.snap.manifest` is final once `X.snap` is there. A crash between the two leaves a
-  manifest alone, which a later pass may write again.
+- `X.snap` is a backup only beside its `X.snap.manifest`, and both are final once both are there.
+  A crash between the two leaves one alone: a snapshot file's manifest, which a later pass may write
+  again, or a full copy, which the node deletes after its next start.
 - No other file is changed after that, but the time of a segment that is dated in the future may be.
 - Names starting with `.` are the node's own notes: not part of a backup, and not to be
   copied into another node's directory, whose own they would replace.
@@ -469,6 +484,11 @@ Once there is room it goes on from the last entry its packs hold. A minute of th
 app wrote is not one to build. The feature is switched on only together with the clean-up of uploaded packs, since the
 program stops at too many files ([Limits](/protocol/limits/)).
 
+An app that logs much does not wait for the minute: once the log kept for its next pack takes more than half of what it may ([State, restarts and snapshots](/protocol/replication/#state-restarts-and-snapshots)), the node writes a pack of that app alone.
+It writes one at a time, after a pack that is being written, and none where packs stop for want of room.
+One that fails is not tried again before the minute's pack, and if the log is cut meanwhile the app has a gap.
+That all groups together reach the node's limit starts none.
+
 **A pack** is `pieces/{unix-minute}.{node}.{random}.pack` (`backup::pack`), with 16 random hex digits, and opens under
 that name alone. No name is ever used again, so a node may write several packs for one minute, as after a
 restart, and a build takes them all. The node writes it under a
@@ -519,6 +539,7 @@ Later ones are refused.
 
 When the log no longer reaches back to the mark, the app has a gap: the next piece begins at the
 oldest entry there is, or after the last applied one when the state did not come from the log.
+The node counts it by its cause (`calimero_backup_pack_gaps_total`).
 Its status is `gap` (or `differs`, which is said first) until a full copy holds the entry the pieces go on after, and so is that of an app of which the node has no full copy yet: no minute can be built from its files before.
 A node that wrote whole states of an app goes on with them beside the pieces until that first copy is written. A group that the node drops while it writes for it, after a restore, an undo
 or a move, gets a last piece first, for 30 seconds at most.
@@ -602,6 +623,7 @@ The state from before the difference can still be built as a proven one.
 **It needs these files.** On a cluster whose nodes do not write
 [full copies and packs](#pieces), every build answers `404 BACKUP_NOT_FOUND`: there is nothing to build from.
 The snapshots a backup pass writes (format 1) are restored as they are, and are not built from.
+The full copies in `{dir}/system/` are the system group's: a [founding](/protocol/storage/#founding-again) reads them, and no build does.
 
 Full copies and packs are compressed (zstd) before they are sealed, frame by frame, and a frame that
 would not get smaller is kept as it is.

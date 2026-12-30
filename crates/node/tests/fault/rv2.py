@@ -349,7 +349,7 @@ class Cluster:
             self.kill(i)
 
     def running(self):
-        return [i for i, p in self.procs.items() if p is not None and p.poll() is None]
+        return [i for i, p in list(self.procs.items()) if p is not None and p.poll() is None]
 
     def health(self, i):
         try:

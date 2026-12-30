@@ -237,8 +237,9 @@ Set `--backup-dir` on every node: a group is backed up by the node that leads it
 a node without it is not backed up. Each node then writes, every 60 seconds, a snapshot of
 each app group it leads that has moved since its last one:
 `{backup-dir}/{app-id}/{index:020}.{group}.{snapshot-id}.snap`, with its
-manifest beside it (`….snap.manifest`). Each organization's group is written the same
-way by the node that leads it, under `tenant-{org}/`. The system group's leader writes the
+manifest beside it (`….snap.manifest`). Each organization's metadata, pending invites and used proofs
+are written by the node that leads it, under `tenant-{org}/`, when they changed and at least once a day;
+the rest of an organization is in the system group's backup. The system group's leader writes the
 system group's the same way, under `{backup-dir}/system/` (accounts and
 passkeys, organizations and teams, packages, the app directory, governance,
 the operator key), with the code the directory names (`code/{hash}`, sealed).
@@ -249,7 +250,8 @@ backup --all` backs up every group the node holds, leader or not.
 Either answers once the states are written. `filesWaiting` is how many pieces of apps'
 files the node's backups still lack: its own pass, once a minute, copies them. Ask again until it is 0.
 
-- Snapshots are the Raft snapshot files as written, sealed frame by frame under
+- Snapshots are the Raft snapshot files as written, and the system group's a compressed
+  full copy of its state, sealed frame by frame under
   the cluster key K_c. The manifest names the app, group, log index, the
   file's SHA-256, the backup format and the `merod` version and mero-tee
   release that wrote it, sealed under a key derived from K_c and bound to the
@@ -335,9 +337,12 @@ status` then says what is wrong, beside the reasons above:
 - `failed`: the app could not be read, or no pack could be written three times in a row (log line `no
   pack of the apps' entries could be written`). Look for a full or read-only disk. The entries wait in
   the log and go into the next pack.
-- `gap`: the node has no full copy that the app's packs go on from. It has just begun to write for the
+- `gap`: this node's own packs of the app have a hole, or no full copy they go on from. It has just begun to write for the
   app, or entries left the log before they were in a pack, or the copy went from the directory.
   The node writes one at once (10 minutes after one went), and minutes from then on can be built from its files; those in the gap cannot.
+  That does not say that a minute is lost: the packs and copies of the nodes that led the app before may hold it.
+  `calimero_backup_pack_gaps_total` tells the causes apart. After `began` nothing is lost if the packs of the leader before reach to where this node's begin. After `limit` or `other` the minutes from the last pack to the next full copy usually are lost.
+  To be sure, [build the minute](#restore-the-state-of-a-minute) from the files of every node: only a refusal there (`BACKUP_GAP` or `MINUTE_NOT_BACKED_UP`) means that it cannot be restored.
   A new app, a restored one and one with a new leader say so for a minute or two.
   Where it stays, look for `a full copy was not written` in the log.
 - `differs`: the replicas have different states ([A replica's state differs](#a-replicas-state-differs)).
@@ -538,7 +543,9 @@ once its uploader works ([Packs of entries](#packs-of-entries)). Without them a 
 
 <Steps>
 
-1. Put the app's directory with `segments/`, and `pieces/`, into the `--backup-dir` of a node that holds
+1. Collect the app's directory with `segments/`, and `pieces/`, from the backups of every node, not only of the one that
+   leads the app now: each leader wrote its own part. No two files of different content have the same name.
+   Put them together into the `--backup-dir` of a node that holds
    app replicas and has memory free for about twice the app's state. Leave out what in `segments/`
    starts with a dot: those are the notes of the node that wrote them.
    A founder needs no copy of what lies in the `--restore-from` it was founded from.

@@ -196,10 +196,10 @@ and switches generations in one batch ([Replication](/protocol/replication/#stat
 
 ## Backups
 
-A backup is a copy of a snapshot file of what the node has applied of a group, under
+A backup is a copy of a snapshot file of what the node has applied of a group (of an organization's, [only some rows](/protocol/operator/#backups)), under
 `{backup-dir}/{app}/{index:020}.{group}.{snapshot}.snap`, with its sealed
 manifest beside it (`….snap.manifest`, backup format 1; a lone snapshot file is
-format 0) ([The operator](/protocol/operator/#backups)). `backup::find` checks a
+format 0; the system group's is a [compressed full copy](/protocol/operator/#backups), format 2) ([The operator](/protocol/operator/#backups)). `backup::find` checks a
 backup against its manifest; `backup::find_newest` picks the newest (in a group the
 highest index, and none where its manifest is missing or another was written later;
 between the groups of an app the one backed up last, as a restored app's new group
@@ -352,7 +352,8 @@ The system groups keep their state as tables too (`system/rows.rs`, [The system 
 Backups (`Node::backup`) copy a sealed snapshot file of the group, with a sealed manifest beside it
 (`backup::Manifest`: app, group, index, SHA-256, `backup::FORMAT`, the `merod` and release that
 wrote it, bound to the app and file name under `HMAC(K_c, "calimero.backup.manifest.v1")`);
-`backup::find` checks one, `backup::latest` opens one with K_c.
+`backup::find` checks one, `backup::latest` opens an app's with K_c.
+The system group's is a [full copy](/protocol/operator/#backups) in its place.
 The file and its manifest are synced before the rename that lists the backup, and the directory
 after it (likewise kept code and the kept cluster key).
 That file work (`keep_cluster_key`, `keep_code`, `backup::write`) runs off the async workers

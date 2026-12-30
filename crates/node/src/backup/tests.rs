@@ -120,7 +120,7 @@ fn only_a_damaged_backup_is_written_again_and_from_a_snapshot_that_opens() {
 
     // One of a later format is not damaged, though this release does not open it.
     let mut later = m.clone();
-    later.format = FORMAT + 1;
+    later.format = calimero_log::state_copy::COPY_FORMAT + 1;
     let sealed = seal_manifest(&key, &name, &later).unwrap();
     let beside = manifest_path(&dir.path().join(SYSTEM), &name);
     std::fs::write(&beside, &sealed).unwrap();
@@ -192,10 +192,16 @@ fn a_backup_stopped_at_its_manifest_is_not_there_yet() {
     calimero_log::write_snapshot_file(&key, m.group, &m.snapshot_id, &snap, &plain_rows()).unwrap();
     let at = dir.path().join("app");
     // The manifest cannot be written: the pass stops where a crash would.
-    let blocked = at.join(format!(".{name}{MANIFEST_SUFFIX}.tmp"));
+    let blocked = manifest_path(&at, &name);
     std::fs::create_dir_all(&blocked).unwrap();
     let _stopped = write(dir.path(), &key, &snap, &m).unwrap_err();
-    assert!(!at.join(&name).exists());
+    let _stopped = write_rows(dir.path(), &key, &plain_rows(), &m).unwrap_err();
+    let left = names(&at).unwrap();
+    assert_eq!(
+        left,
+        [format!("{name}{MANIFEST_SUFFIX}")],
+        "it leaves nothing"
+    );
 
     std::fs::remove_dir(&blocked).unwrap();
     assert!(write(dir.path(), &key, &snap, &m).unwrap());

@@ -231,6 +231,56 @@ fn a_plain_keys_statement_is_unchanged() {
     );
 }
 
+/// A package key states its package and organization, so no wider key is logged under its consent,
+/// and one whose limits do not go together is not made.
+#[test]
+fn a_package_key_states_its_limits_and_they_go_together() {
+    let record = |limits: serde_json::Value| -> crate::types::ApiKeyRecord {
+        let mut v = json!({ "keyId": "k1", "account": "alice", "label": "ci", "expiresAt": 99 });
+        v.as_object_mut()
+            .unwrap()
+            .append(&mut limits.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    };
+    let key = record(json!({ "package": "chat", "org": "home" }));
+    let args = super::api_key_args("h1", &key, &[]);
+    assert_eq!(
+        (&args["package"], &args["org"]),
+        (&json!("chat"), &json!("home"))
+    );
+
+    let (mut m, mut alice, _bob, _carol) = proven_cluster();
+    let mut wider = args.clone();
+    wider["org"] = json!("other");
+    let create = |record: crate::types::ApiKeyRecord| {
+        move |consent| SystemCmd::CreateApiKey {
+            hash: "h1".into(),
+            record: record.clone(),
+            consent,
+            then: Vec::new(),
+        }
+    };
+    needs_consent(
+        &mut m,
+        &mut alice,
+        ("account:alice", "__create_api_key"),
+        &args,
+        &wider,
+        create(key),
+    );
+    let upgrades = json!({ "app": "a", "package": "chat", "signer": "s", "proofKey": "k" });
+    for limits in [
+        json!({ "org": "home" }),
+        json!({ "package": "chat", "apps": ["a"] }),
+        json!({ "package": "chat", "upgrades": upgrades }),
+    ] {
+        let bad = record(limits);
+        let c = super::api_key_args("h1", &bad, &[]);
+        let c = consent(&mut alice, "account:alice", "__create_api_key", &c);
+        assert!(m.run(create(bad.clone())(c)).is_err(), "{bad:?}");
+    }
+}
+
 /// A key stored with a pipeline scope (`pipelines`, from a release that ran pipelines in the
 /// node) calls only the methods it names, none when it names none: the scope it had, now that
 /// it reaches no pipeline. It keeps that scope through every encoding a record is read from (a
@@ -1617,6 +1667,8 @@ fn an_upgrade_keys_upgrade_holds_only_while_its_maker_may_upgrade() {
         account: "dan".into(),
         label: "ci".into(),
         apps: None,
+        package: None,
+        org: None,
         methods: None,
         legacy_pipelines: None,
         read_only: false,

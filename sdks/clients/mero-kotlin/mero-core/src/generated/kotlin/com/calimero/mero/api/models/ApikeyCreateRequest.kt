@@ -36,6 +36,8 @@ import kotlinx.serialization.Contextual
  *
  * @param label 
  * @param apps 
+ * @param `package` 
+ * @param org 
  * @param methods 
  * @param readOnly 
  * @param allowConfirm 
@@ -53,6 +55,12 @@ data class ApikeyCreateRequest (
 
     @SerialName(value = "apps")
     val apps: kotlin.collections.List<kotlin.String>? = null,
+
+    @SerialName(value = "package")
+    val `package`: kotlin.String? = null,
+
+    @SerialName(value = "org")
+    val org: kotlin.String? = null,
 
     @SerialName(value = "methods")
     val methods: kotlin.collections.List<kotlin.String>? = null,

@@ -121,10 +121,15 @@ pub enum ApiKeyCmd {
         /// nothing else. Takes no other scope.
         #[arg(long, conflicts_with_all = ["contexts", "methods", "read_only"])]
         upgrades: Option<String>,
-        /// With `--upgrades`: the package whose releases it may move the
-        /// instance to (default: the one it runs).
-        #[arg(long, requires = "upgrades")]
+        /// Only this app: every instance of the package, later ones
+        /// included, and it creates more. With `--upgrades`: the package
+        /// whose releases it may move the instance to (default: the one it
+        /// runs).
+        #[arg(long, conflicts_with = "contexts")]
         package: Option<String>,
+        /// With `--package`: only in this organization.
+        #[arg(long, requires = "package", conflicts_with = "upgrades")]
+        org: Option<String>,
         /// Approve with this passkey file (development clusters).
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
@@ -211,22 +216,25 @@ pub async fn run(cmd: AccountCmd, env: &Env) -> eyre::Result<Value> {
             ttl_secs,
             upgrades,
             package,
+            org,
             dev_passkey,
         }) => {
             let mut apps = Vec::with_capacity(contexts.len());
             for c in &contexts {
                 apps.push(env.app(c).await?);
             }
-            let upgrades = match upgrades {
-                Some(context) => Some(ApikeyCreateRequestUpgrades {
-                    app: env.app(&context).await?,
-                    package,
-                }),
-                None => None,
+            let (upgrades, package) = match upgrades {
+                Some(context) => {
+                    let app = env.app(&context).await?;
+                    (Some(ApikeyCreateRequestUpgrades { app, package }), None)
+                }
+                None => (None, package),
             };
             let body = ApikeyCreateRequest {
                 label: Some(label),
                 apps: (!apps.is_empty()).then_some(apps),
+                package,
+                org,
                 methods: (!methods.is_empty()).then_some(methods),
                 read_only: Some(read_only),
                 ttl_secs,
@@ -304,6 +312,15 @@ mod tests {
     fn an_empty_method_name_is_refused() {
         assert!(methods(&["--methods", "get,,set"]).is_err());
         assert!(methods(&["--methods", ""]).is_err());
+    }
+
+    #[test]
+    fn a_package_key_names_its_package_and_no_instances() {
+        assert!(methods(&["--package", "com.x.chat", "--org", "home"]).is_ok());
+        assert!(methods(&["--org", "home"]).is_err());
+        assert!(methods(&["--package", "com.x.chat", "--instance", "a"]).is_err());
+        assert!(methods(&["--upgrades", "a", "--package", "com.x.chat"]).is_ok());
+        assert!(methods(&["--upgrades", "a", "--package", "p", "--org", "home"]).is_err());
     }
 
     #[test]

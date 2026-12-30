@@ -799,6 +799,22 @@ pub fn slow_tenant_restore(data_dir: &std::path::Path, pause: Duration) {
     TENANT_RESTORE.set(data_dir, pause);
 }
 
+/// How often an unchanged organization is backed up again, by node.
+pub(crate) static ORGANIZATION_BACKUP_EVERY: PerNode<Duration> = PerNode::new();
+
+/// Make the node on `data_dir` back an unchanged organization up again after `every`.
+pub fn back_organizations_up_every(data_dir: &std::path::Path, every: Duration) {
+    ORGANIZATION_BACKUP_EVERY.set(data_dir, every);
+}
+
+/// Which nodes back organizations up whole, as releases before did.
+pub(crate) static WHOLE_ORGANIZATIONS: PerNode<bool> = PerNode::new();
+
+/// Make the node on `data_dir` back organizations up whole, as an earlier release does.
+pub fn back_organizations_up_whole(data_dir: &std::path::Path, whole: bool) {
+    WHOLE_ORGANIZATIONS.set(data_dir, whole);
+}
+
 /// How long a leader of founding nodes none of which founds the cluster waits to say so, by node.
 pub(crate) static UNFOUNDED: PerNode<Duration> = PerNode::new();
 
@@ -820,9 +836,16 @@ pub fn founding_warning(data_dir: &std::path::Path) -> Option<String> {
 pub(crate) static RESTORE_POINT_WAIT: PerNode<Duration> = PerNode::new();
 
 /// Make the node whose data directory is `data_dir` give up on a restore point after `wait`
-/// instead of what `node::RESTORE_POINT_WAIT` leaves it.
+/// instead of what `node::RESTORE_POINT_WAIT` leaves it. Zero ends the waits under way too.
 pub fn restore_point_wait(data_dir: &std::path::Path, wait: Duration) {
     RESTORE_POINT_WAIT.set(data_dir, wait);
+}
+
+/// Returns once [`restore_point_wait`] set the node's wait to zero.
+pub(crate) async fn restore_point_given_up(data_dir: &std::path::Path) {
+    while RESTORE_POINT_WAIT.get(data_dir) != Some(Duration::ZERO) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// How long a restore point somebody waits for may take, by node.

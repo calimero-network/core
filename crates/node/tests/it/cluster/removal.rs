@@ -159,8 +159,14 @@ pub(super) async fn goes_on_without(c: &Cluster, gone: u64) {
         },
     )
     .await;
-    let leads = left.iter().find(|n| n.system.status().is_leader).unwrap();
-    leads.system.read_strong(|_, _| ()).await.unwrap();
+    // Whoever leads: on a loaded machine the lead may pass on meanwhile.
+    harness::poll::eventually(harness::poll::EVENTUALLY, "a leader answers", || async {
+        let reads = left.iter().map(|n| n.system.read_strong(|_, _| ()));
+        let read = futures_util::future::join_all(reads).await;
+        let answered = read.iter().any(Result::is_ok);
+        answered.then_some(()).ok_or(read)
+    })
+    .await;
 }
 
 /// What `from` gets for a Raft message of `group` sent to `to` as itself.

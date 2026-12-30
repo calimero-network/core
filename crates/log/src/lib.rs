@@ -59,13 +59,13 @@ pub use cut::LogBudget;
 pub use digest::{Comparison, DigestAt, Digests, LogEnd, OwnDigests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use leases::SnapshotLease;
+#[cfg(any(test, feature = "testing"))]
+pub use machine::hidden_state_row;
 pub use machine::replay::{Replay, ReplayError};
 pub use machine::{
-    filter_snapshot_file, read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow,
-    Shared, SNAPSHOT_FORMAT,
+    filter_snapshot_file, read_snapshot_file, read_snapshot_rows, write_snapshot_file, Applied,
+    Machine, PortableRow, Shared, SNAPSHOT_FORMAT,
 };
-#[cfg(any(test, feature = "testing"))]
-pub use machine::{hidden_state_row, write_snapshot_file};
 use network::Batcher;
 pub use network::{
     BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_APPEND_TIME,
@@ -789,11 +789,15 @@ struct Receiving {
     next: u64,
 }
 
+/// Whether `node` is one of the voters `m` names.
+fn votes(node: NodeId, m: &types::Metrics) -> bool {
+    let membership = m.membership_config.membership();
+    membership.voter_ids().any(|v| v == node)
+}
+
 /// Whether `node` is one of the voters `m` names and knows no voter that leads them.
 fn electing(node: NodeId, m: &types::Metrics) -> bool {
-    let membership = m.membership_config.membership();
-    let voter = |id: NodeId| membership.voter_ids().any(|v| v == id);
-    voter(node) && !m.current_leader.is_some_and(voter)
+    votes(node, m) && !m.current_leader.is_some_and(|leader| votes(leader, m))
 }
 
 /// The members of `committed` and of `newest`, which may commit yet, each with whether it votes in
@@ -900,6 +904,10 @@ impl<M: Machine> Group<M> {
         let log = cut::Extent::of(&m, self.applied(), bytes.unwrap_or(0));
         let most = budget.held(state_bytes.unwrap_or(0));
         let backup = self.reopen.backup_holds.of(self.id, most);
+        if let Some(hold) = backup.filter(|h| h.after >= purged) {
+            let held = log.applied_after(hold.after);
+            self.reopen.backup_holds.grew(self.id, hold, held);
+        }
         let (true, Some(state_bytes)) = (bytes.is_some(), state_bytes) else {
             // Being counted, which takes hours for a large state and starts over with the node.
             fresh_from.set(0, within);
@@ -1936,17 +1944,24 @@ impl<M: Machine> Group<M> {
                 return Ok(self.read_local(f));
             }
         }
-        let _read = match self.confirm_leader().await {
-            Err(WriteError::NotLeader { .. }) if self.electing() => {
-                let node = self.node;
-                let _led = (self.raft().wait(Some(ELECTION_WAIT)))
-                    .metrics(move |m| !electing(node, m), "a voter leads")
-                    .await;
-                self.confirm_leader().await?
+        let until = tokio::time::Instant::now() + ELECTION_WAIT;
+        loop {
+            match self.confirm_leader().await {
+                Err(WriteError::NotLeader { leader })
+                    if self.unled(leader.is_none()) && tokio::time::Instant::now() < until => {}
+                read => {
+                    let _index = read?;
+                    return Ok(self.read_local(f));
+                }
             }
-            read => read?,
-        };
-        Ok(self.read_local(f))
+            // The metrics may name this node for a moment after its core stood down.
+            let heartbeat = Duration::from_millis(self.raft().config().heartbeat_interval);
+            tokio::time::sleep(heartbeat).await;
+            let (node, left) = (self.node, until - tokio::time::Instant::now());
+            let _led = (self.raft().wait(Some(left)))
+                .metrics(move |m| !electing(node, m), "a voter leads")
+                .await;
+        }
     }
 
     /// Wait until this node's Raft state names another leader than `old`, in a term after `term`.
@@ -1961,9 +1976,11 @@ impl<M: Machine> Group<M> {
         }
     }
 
-    /// Whether this node is a voter and knows no voter that leads.
-    fn electing(&self) -> bool {
-        electing(self.node, &self.raft().metrics().borrow_watched())
+    /// Whether this node is a voter and knows no voter that leads, or its core just `said` so.
+    fn unled(&self, said: bool) -> bool {
+        let metrics = self.raft().metrics();
+        let m = metrics.borrow_watched();
+        electing(self.node, &m) || said && votes(self.node, &m)
     }
 
     /// Read this node's applied state. While an apply commits (its batch may wait
@@ -3093,6 +3110,9 @@ impl<M: Machine> RpcTarget for Group<M> {
             return Box::pin(std::future::ready(()));
         };
         for hold in cut.broken {
+            if hold.reason == cut::Reason::Backup {
+                holds.broke(self.id, hold);
+            }
             if self.reopen.broken_holds[hold.reason as usize].note(purged, cut.through) {
                 tracing::warn!(
                     group = self.id,
@@ -3536,6 +3556,31 @@ impl Engine {
     /// [`LogRead::Cut`]. One let go for the others' sake is kept again only once it was released.
     pub fn hold_log(&self, group: GroupId, after: u64) {
         self.backup_holds.set(group, after);
+    }
+
+    /// Told when a log kept by [`Engine::hold_log`] takes over half of what it may: once for each
+    /// place of the hold, and [`Engine::take_filling`] names it.
+    #[must_use]
+    pub fn log_fills(&self) -> Arc<tokio::sync::Notify> {
+        self.backup_holds.filling()
+    }
+
+    /// The groups whose kept log fills up, each named once.
+    #[must_use]
+    pub fn take_filling(&self) -> Vec<GroupId> {
+        self.backup_holds.take_filling()
+    }
+
+    /// Whether the log was cut past the place of `group`'s hold.
+    #[must_use]
+    pub fn hold_was_broken(&self, group: GroupId) -> bool {
+        self.backup_holds.is_broken(group)
+    }
+
+    /// Keep at most `bytes` of one group's log for a backup. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn keep_for_backup_at_most(&self, bytes: u64) {
+        self.backup_holds.keep_at_most(bytes);
     }
 
     /// End [`Engine::hold_log`].

@@ -932,8 +932,8 @@ async fn its_instance_failed(
     status
 }
 
-/// How long an instance waits where something else happens before it fails.
-const LONG_WAIT: Duration = Duration::from_secs(10);
+/// How long an instance may wait for what happens before it fails; `its_instance_failed` ends it.
+const LONG_WAIT: Duration = Duration::from_secs(20);
 
 /// Where a unit's instance fails in its run, the run leaves its member as it is.
 async fn a_member_stays_where_its_instance_failed(kv_codes: [&str; 2], moves_out: bool) {

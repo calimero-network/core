@@ -18,6 +18,16 @@ use super::*;
 
 pub const INSTANCE_RESERVATION_SECS: u64 = 10 * 60; // seconds an unmade instance's place counts
 
+/// Whether the row stored under `key` holds secret values: a backup never compresses one together
+/// with rows others write, whose size would then tell of it.
+#[must_use]
+pub fn holds_secret_values(key: &[u8]) -> bool {
+    static TABLES: std::sync::LazyLock<[Vec<u8>; 2]> = std::sync::LazyLock::new(|| {
+        ["deployment_secrets", "operator_secrets"].map(|t| rows::encoded(&[KeyPart::Str(t.into())]))
+    });
+    TABLES.iter().any(|t| key.starts_with(t))
+}
+
 /// The deployments area's tables. [`SystemState`] holds them flattened (`deployments`), so the state's rows
 /// and its JSON are what they were when these were its own fields: each keeps its row name.
 #[derive(Debug, Default, Serialize, Deserialize)]

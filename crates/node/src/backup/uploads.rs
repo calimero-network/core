@@ -324,9 +324,9 @@ impl CheckedGroup {
     }
 }
 
-/// Whether `a` is older than `b` by the time it was written, and by its index within one group.
+/// Whether `a` is older than `b` by the time it was written, and no further on within one group.
 fn is_before(a: &Manifest, b: &Manifest) -> bool {
-    a.written_at < b.written_at && (a.group != b.group || a.index < b.index)
+    a.written_at < b.written_at && (a.group != b.group || a.index <= b.index)
 }
 
 /// Deletes the file at `path`, if it is there.
@@ -735,6 +735,16 @@ mod tests {
         }
         let left = files(&[&complete, &late[0], &late[1]]);
         assert_eq!(drop_with(dir, &all_done(dir)), (1, left));
+    }
+
+    /// A quiet organization is backed up again at the index it has.
+    #[test]
+    fn an_older_backup_at_the_same_index_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let _old = add(dir, 2, 3, 100, &[]);
+        let new = add(dir, 2, 3, 200, &[]);
+        assert_eq!(drop_with(dir, &all_done(dir)), (1, files(&[&new])));
     }
 
     #[test]
