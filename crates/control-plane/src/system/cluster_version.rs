@@ -197,6 +197,9 @@ pub enum Feature {
     /// A node drained while apps still keep replicas on it (`DrainNode::before_moves`), so a
     /// cluster can go below 3 nodes: an older node would refuse the entry.
     DrainBeforeMoves,
+    /// An app restored to another release of its package names that release in its record
+    /// (`RestoreApp`), where an older node leaves it to be told from the bundle. An apply rule.
+    RestoredReleases,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -247,6 +250,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::PackageKeys,
     Feature::CompressedSystemBackups,
     Feature::DrainBeforeMoves,
+    Feature::RestoredReleases,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -303,6 +307,7 @@ impl Feature {
             Self::PackageKeys => "packageKeys",
             Self::CompressedSystemBackups => "compressedSystemBackups",
             Self::DrainBeforeMoves => "drainBeforeMoves",
+            Self::RestoredReleases => "restoredReleases",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -363,6 +368,7 @@ impl Feature {
             Self::PackageKeys => "1.0.19",
             Self::CompressedSystemBackups => "1.0.20",
             Self::DrainBeforeMoves => "1.0.21",
+            Self::RestoredReleases => "1.0.22",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

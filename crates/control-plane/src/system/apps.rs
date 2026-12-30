@@ -2089,6 +2089,21 @@ fn set_replicas(
     Ok(begins.map_or(Value::Null, |id| json!({ "move": id })))
 }
 
+/// The release of the package `app` runs that ships `bundle`: the one its last upgrade left, else the
+/// one the bundle is recorded from. Never another package's, which would bring its publisher's rules.
+pub(super) fn release_restored(
+    state: &SystemState,
+    app: &AppRecord,
+    bundle: &str,
+) -> Option<PackageRef> {
+    let runs = state.running(app)?;
+    let left = (app.last_upgrade.as_ref()).and_then(|u| u.from_release.as_ref());
+    let recorded = (state.packages.bundles.get(bundle)).and_then(|b| b.package.as_ref());
+    (left.into_iter().chain(recorded))
+        .find(|r| r.package == runs.package && state.release_ships(r, bundle))
+        .cloned()
+}
+
 /// Restore an app from a backup into a new group on the replicas named.
 fn restore_app(
     state: &mut SystemState,
@@ -2125,6 +2140,9 @@ fn restore_app(
         .lineage
         .as_ref()
         .and_then(|l| state.lineage_shipping(l, &bundle, compute_bundle.as_deref()));
+    let named = (state.cluster_brings(cluster_version::Feature::RestoredReleases))
+        .then(|| release_restored(state, app, &bundle))
+        .flatten();
     let group = state.apps.next_group.max(1) + 1;
     *state.apps.next_group = group;
     let counts = state.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);
@@ -2134,8 +2152,8 @@ fn restore_app(
         l.raise_floor(&r);
     }
     if app.bundle != bundle {
-        // Inferred from the bundle again (`report::release_of_bundle`).
-        app.release = None;
+        // `None`: inferred from the bundle again (`report::release_of_bundle`).
+        app.release = named;
     }
     app.egress_epoch += 1;
     app.bundle = bundle;

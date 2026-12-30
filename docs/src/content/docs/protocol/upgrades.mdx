@@ -1048,6 +1048,7 @@ the cluster's system log; the other nodes go on.
 | `packageKeys` | an API key held to an app by its package ([package keys](/protocol/identities/#package-keys)): refused below it, since a node that drops the limit would read the key as its whole account's | 1.0.19 |
 | `compressedSystemBackups` | the system group's leader backs that group up as a compressed [full copy](/protocol/operator/#backups), which an older node does not read; below it, as a snapshot file (no command; nothing refused) | 1.0.20 |
 | `drainBeforeMoves` | a node [drained while apps are still on it](/operate/runbooks/#remove-a-node) (`before_moves` in `DrainNode`), so its apps may move onto fewer than 3 nodes; below it `POST /ops/nodes/{id}/drain` is refused, and an app keeps 3 replicas while the cluster has 3 nodes | 1.0.21 |
+| `restoredReleases` | an app [restored](/protocol/operator/#restore) to another release of its package names that release in its record, so its next upgrade is classified and its publisher's release approvals still hold; below it the record names none (an apply rule; nothing refused) | 1.0.22 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
 non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged

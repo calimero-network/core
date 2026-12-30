@@ -5803,3 +5803,103 @@ fn a_target_seeded_again_knows_what_root_was_handed() {
     s.mirror();
     assert_eq!(s.named(), None);
 }
+
+/// `inst`, created before its package's releases were installed, upgraded from `p@1.0.0` to
+/// `p@1.1.0`, then restored to the bundle of `p@1.0.0`, on cluster version `version`. `upgrades`:
+/// who upgrades the package's instances.
+fn restored_to_an_earlier_release(version: &str, upgrades: &str) -> SystemMachine {
+    let (_key, signer) = publisher_key(41);
+    let mut m = publishing(&signer, upgrades);
+    *m.state.cluster_version = Some(version.into());
+    register(&mut m, 1, "replica");
+    for release in m
+        .state
+        .packages
+        .records
+        .get_mut("p")
+        .unwrap()
+        .versions
+        .values_mut()
+    {
+        release.installed_at = 5;
+    }
+    let first = json!({ "package": "p", "version": "1.0.0" });
+    instance_of(&mut m, "inst", "b1", first);
+    let _prev = m.state.packages.publishers.insert(
+        signer,
+        serde_json::from_value(
+            json!({ "org": "pub", "boundAt": 1, "boundBy": "pam", "generation": 1 }),
+        )
+        .unwrap(),
+    );
+    let up = upgrade_to("inst", "cora", "b2", Some(("p", "1.1.0")));
+    let _ok = m.run_unproven(up).unwrap();
+    let source = crate::types::RestoreSource {
+        name: "b".into(),
+        sha256: String::new(),
+        index: 1,
+    };
+    let restore = SystemCmd::RestoreApp {
+        left: None,
+        use_backup_secrets: false,
+        app_id: "inst".into(),
+        replicas: vec![1],
+        bundle: "b1".into(),
+        compute_bundle: None,
+        source,
+        proof: Value::Null,
+    };
+    let out = m.run_unproven(restore).unwrap();
+    let finish = SystemCmd::FinishRestore {
+        app_id: "inst".into(),
+        group: out["group"].as_u64().unwrap(),
+        secrets_confirmed: false,
+    };
+    let _ok = m.run_unproven(finish).unwrap();
+    m
+}
+
+/// An app restored to an earlier release of its package, installed after the app was created, runs
+/// that release, so its next upgrade is classified.
+#[test]
+fn an_app_restored_to_an_earlier_release_of_its_package_is_upgraded_again() {
+    let version = crate::system::cluster_version::supported();
+    let mut m = restored_to_an_earlier_release(version, "owner");
+    let mut up = upgrade_to("inst", "cora", "b2", Some(("p", "1.1.0")));
+    if let SystemCmd::UpgradeApp { class, .. } = &mut up {
+        *class = Some(green());
+    }
+    let _ok = m.run_unproven(up).unwrap();
+}
+
+/// Its publisher, not its organization, still says which nodes may hold it, and it is still moved to
+/// a release that its publisher governs.
+#[test]
+fn an_app_restored_to_an_earlier_release_keeps_its_publisher() {
+    let version = crate::system::cluster_version::supported();
+    let mut m = restored_to_an_earlier_release(version, "publisher");
+    let again = m.run_unproven(upgrade_to("inst", "cora", "b2", Some(("p", "1.1.0"))));
+    let app = &m.state.apps.records["inst"];
+    let may_hold = |release| m.state.release_may_hold(app, Some(release));
+    assert_eq!((may_hold("2.0.0"), may_hold("1.9.0")), (true, false));
+    let _ok = again.unwrap();
+}
+
+/// Below its cluster version every node leaves the release out, and an app of another package whose
+/// WASM a release ships too never passes to that release's publisher.
+#[test]
+fn a_restore_names_a_release_only_where_every_node_does_and_never_another_packages() {
+    use crate::system::cluster_version::Feature;
+    let before = Feature::CompressedSystemBackups.since();
+    let m = restored_to_an_earlier_release(before, "publisher");
+    assert_eq!(m.state.apps.records["inst"].release, None);
+
+    let mut m = restored_to_an_earlier_release(Feature::RestoredReleases.since(), "publisher");
+    let app = m.state.apps.records.get_mut("inst").unwrap();
+    let other = json!({ "package": "q", "version": "1.0.0" });
+    app.release = Some(serde_json::from_value(other).unwrap());
+    assert_eq!(
+        super::super::apps::release_restored(&m.state, &m.state.apps.records["inst"], "b1"),
+        None
+    );
+}

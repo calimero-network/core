@@ -1508,6 +1508,11 @@ not_covered("Ops", "The state of a minute, built and restored (`POST /ops/apps/{
             "it needs full copies and packs, which no node writes yet. `tests/it/builds.rs` writes them from a running "
             "cluster's log, and covers the build, its restore and a node that restarts on one build")
 
+not_covered("Ops", "The release an app names once it is restored to an earlier one (`restoredReleases`)",
+            "no case restores an app to another release than the one it runs. "
+            "`an_app_restored_to_an_earlier_release_of_its_package_is_upgraded_again` (`system/tests/apps.rs`) covers it "
+            "on one build, and the cluster version below which a restore names none")
+
 not_covered("Operations", "Apps' records read from disk (`merod run --records-on-disk`, `calimero_log::records`)",
             "the setting is off unless an operator gives it, and the old release does not know the flag, so a roll "
             "carries no store of its shape; the first release that has it can be rolled from with it on. The suite's "
