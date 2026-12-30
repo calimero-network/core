@@ -1439,7 +1439,19 @@ pub fn fail_piece(app: &str, on: bool) {
     }
 }
 
-pub(crate) fn read_piece(app: &str) -> std::io::Result<()> {
+static SLOW_PIECES: PerNode<Duration> = PerNode::new();
+
+/// Have each read of a log for a pack take `delay` longer on the node of `data_dir`; a new `delay`
+/// counts for a read held now too.
+pub fn slow_pieces(data_dir: &std::path::Path, delay: Duration) {
+    SLOW_PIECES.set(data_dir, delay);
+}
+
+pub(crate) fn read_piece(data_dir: &std::path::Path, app: &str) -> std::io::Result<()> {
+    let began = std::time::Instant::now();
+    while (SLOW_PIECES.get(data_dir)).is_some_and(|delay| began.elapsed() < delay) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     if UNREAD_PIECES
         .lock()
         .is_ok_and(|u| u.iter().any(|a| a == app))

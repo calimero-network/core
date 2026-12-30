@@ -1526,7 +1526,7 @@ async fn internal_digests(
         return Err(ApiError::unavailable("the test refuses it"));
     }
     let most = crate::node::digests::DIGEST_GROUPS_PER_ASK;
-    if ask.groups.len().max(ask.after.len()) > most {
+    if ask.groups.len().max(ask.after.len()).max(ask.packed.len()) > most {
         return Err(ApiError::bad_request(
             "BAD_REQUEST",
             "too many groups in one ask",

@@ -99,6 +99,7 @@ async fn a_node_that_left_a_group_is_told_nothing_of_it() {
     let ask = |groups: std::ops::Range<u64>, after: std::ops::Range<u64>| DigestsAsk {
         groups: groups.collect(),
         after: after.map(|g| (g, 0)).collect::<BTreeMap<_, _>>(),
+        ..DigestsAsk::default()
     };
     let system = SYSTEM_GROUP..SYSTEM_GROUP + 1;
     let route = "internal/digests";

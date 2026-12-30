@@ -194,16 +194,30 @@ impl Uploads {
     /// # Errors
     /// It is not there, or does not say its size and time.
     fn has_file(&self, dir: &Path, path: &str) -> std::io::Result<bool> {
+        let age = (self.uploaded_at(dir, path)?).and_then(|at| self.now.checked_sub(at));
+        Ok(age.is_some_and(|age| age <= STATE_MAX_AGE_SECS))
+    }
+
+    /// Whether the uploader says it uploaded a file of that path.
+    pub(crate) fn names(&self, path: &str) -> bool {
+        self.done.contains_key(path)
+    }
+
+    /// When the file `path` of `dir` was uploaded as it is there now, however long ago, Unix
+    /// seconds.
+    ///
+    /// # Errors
+    /// It is not there, or does not say its size and time.
+    pub(crate) fn uploaded_at(&self, dir: &Path, path: &str) -> std::io::Result<Option<u64>> {
         let m = std::fs::metadata(dir.join(path))?;
         let mtime_ns = (m.mtime().checked_mul(1_000_000_000))
             .and_then(|secs| secs.checked_add(m.mtime_nsec()));
-        Ok(self.done.get(path).is_some_and(|Done(size, written, at)| {
-            let age = self.now.checked_sub(*at);
+        let as_it_is = |Done(size, written, at): &&Done| {
             *size == m.len()
                 && Some(*written) == mtime_ns
                 && u64::try_from(m.ctime()).is_ok_and(|came| came <= *at)
-                && age.is_some_and(|age| age <= STATE_MAX_AGE_SECS)
-        }))
+        };
+        Ok(self.done.get(path).filter(as_it_is).map(|Done(.., at)| *at))
     }
 
     /// Whether the backup `name` of `subject` is uploaded with its manifest. The manifest alone

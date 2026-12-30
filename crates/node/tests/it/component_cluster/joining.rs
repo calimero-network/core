@@ -1134,6 +1134,7 @@ pub(super) async fn no_pass_waits(c: &Cluster, i: usize, app: &str) {
             let ask = DigestsAsk {
                 groups: vec![group],
                 after,
+                ..DigestsAsk::default()
             };
             let _answer = n.digests_for(1, &ask).await;
         }

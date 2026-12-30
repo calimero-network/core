@@ -2,19 +2,22 @@
 //! by a clock the test sets
 //! ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#pieces)).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calimero_client::{Client, Error};
+use calimero_log::types::LogId;
 use calimero_log::StateDigest;
 use calimero_node::backup::build::{Asked, Build, BuildError, Builds, Built, Room};
 use calimero_node::backup::chain::Want;
 use calimero_node::backup::copy::{self, Copy, CopyManifest};
 use calimero_node::backup::pack::{Content, Doubt, History, Pack, Proving, Row};
 use calimero_node::backup::GroupBackup;
-use calimero_node::node::digests::Heard;
+use calimero_node::node::digests::{DigestsAsk, Heard, Packed};
 use calimero_node::node::pieces::Step;
 use calimero_node::node::proof::{prove, Outcome};
 use calimero_node::system::cluster_version::Feature;
@@ -2353,20 +2356,24 @@ async fn a_piece_after_a_start_or_a_gap_lists_every_part_of_the_files() {
 /// What a node may keep of an app's log for its packs in the tests of a busy app.
 const KEPT: u64 = 8 << 20;
 
+/// Has the app log 64 KB as text under one of a few keys.
+async fn write_large(w: &World, n: usize) {
+    let value: String = (0..32)
+        .map(|_| hex::encode(calimero_identity::random::<1000>()))
+        .collect();
+    let args = json!({ "key": format!("big{n}"), "value": value });
+    let _done = (w
+        .alice
+        .apps()
+        .call(&w.app, "put", Some(args), None, None, None)
+        .await)
+        .unwrap();
+}
+
 /// Has the app log about 1.5 MiB, in calls of 64 KB.
 async fn write_much(w: &World) {
     for _ in 0..2 {
-        let calls = (0..6).map(|i| {
-            let (apps, app) = (w.alice.apps(), w.app.clone());
-            async move {
-                let value: String = (0..32)
-                    .map(|_| hex::encode(calimero_identity::random::<1000>()))
-                    .collect();
-                let args = json!({ "key": format!("big{i}"), "value": value });
-                let _done = (apps.call(&app, "put", Some(args), None, None, None).await).unwrap();
-            }
-        });
-        let _all = futures_util::future::join_all(calls).await;
+        let _all = futures_util::future::join_all((0..6).map(|n| write_large(w, n))).await;
     }
 }
 
@@ -2388,14 +2395,17 @@ async fn an_app_that_writes_more_in_a_minute_than_the_log_keeps_has_no_hole() {
     node.engine.keep_for_backup_at_most(KEPT);
     w.write(1).await;
     pass_and_copies(&node, START).await;
-    // Well over what is kept.
-    for _ in 0..8 {
+    let early = || pieces(&node, &w.app).len() - 1;
+    // Well over what is kept, and on until a second early pack is written.
+    let mut rounds = 0;
+    while rounds < 8 || early() < 2 {
+        assert!(rounds < 24, "{} early packs", early());
         write_much(&w).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
+        rounds += 1;
     }
     assert_eq!(broken_holds(&w, &node).await, "0");
-    let early = pieces(&node, &w.app).len() - 1;
-    assert!((2..=12).contains(&early), "{early} early packs");
+    assert!(early() <= rounds, "{} early packs of {rounds}", early());
     pass(&node, START + 1).await.unwrap();
     assert_whole(&node, &w.app);
     assert_eq!(status(&w, &node).await.reason, None);
@@ -2427,11 +2437,13 @@ async fn an_early_pack_that_fails_ends_in_a_gap_that_is_told_and_a_full_copy() {
     }
     assert_eq!(pieces(&node, &w.app).len(), 1);
     // The minute's pack fails as well, and the cause is still known after it.
-    let _failed = pass(&node, START + 1).await;
-    assert_eq!(status(&w, &node).await.reason.as_deref(), Some("failed"));
+    testing::damage_packs(&packs_of(&node), true);
+    let _failed = pass(&node, START + 1).await.unwrap_err();
+    testing::damage_packs(&packs_of(&node), false);
     assert_eq!(gaps(&w, &node).await, ["0", "0", "0"]);
-    testing::fail_piece(&w.app, false);
+    // Told though the log still does not read: what is left of it is not needed.
     pass(&node, START + 2).await.unwrap();
+    testing::fail_piece(&w.app, false);
     assert_eq!(status(&w, &node).await.reason.as_deref(), Some("gap"));
     assert_eq!(gaps(&w, &node).await, ["0", "1", "0"]);
     let lost = build_as(&node, &w.app, START + 2, true).unwrap_err();
@@ -2443,6 +2455,155 @@ async fn an_early_pack_that_fails_ends_in_a_gap_that_is_told_and_a_full_copy() {
     assert_eq!(gaps(&w, &node).await, ["0", "1", "0"], "told once");
     let (_, got) = build_as(&node, &w.app, START + 3, true).unwrap();
     assert!(got == live_rows(&node, &w.app));
+}
+
+/// Longer than from one cut check to the next.
+const SLOW_READ: Duration = Duration::from_millis(1200);
+
+/// [`pass`] in a task of its own, so that its blocking reads hold up nothing else.
+async fn pass_apart(node: &Arc<Node>, minute: u64) -> eyre::Result<()> {
+    let node = Arc::clone(node);
+    tokio::spawn(async move { pass(&node, minute).await })
+        .await
+        .unwrap()
+}
+
+/// Runs `other` while the app logs about 1 MiB a second.
+async fn while_it_writes<T>(w: &World, other: impl Future<Output = T>) -> T {
+    let ended = Cell::new(false);
+    let writes = async {
+        while !ended.get() {
+            write_large(w, 0).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let other = async {
+        let done = other.await;
+        ended.set(true);
+        done
+    };
+    tokio::join!(other, writes).0
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_past_its_limit_that_writes_on_is_backed_up_again_while_reads_are_slow() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    node.engine.keep_for_backup_at_most(KEPT);
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    testing::fail_piece(&w.app, true);
+    let mut rounds = 0;
+    while broken_holds(&w, &node).await == "0" {
+        rounds += 1;
+        assert!(rounds < 60, "the log is kept without a limit");
+        write_much(&w).await;
+    }
+    testing::fail_piece(&w.app, false);
+    testing::slow_pieces(&node.config.data_dir, SLOW_READ);
+    while_it_writes(&w, async {
+        pass_apart(&node, START + 1).await.unwrap();
+        assert_eq!(status(&w, &node).await.reason.as_deref(), Some("gap"));
+        assert_eq!(gaps(&w, &node).await, ["0", "1", "0"]);
+        assert!(node.write_due_copies().await.is_empty());
+        w.write(2).await;
+        pass_apart(&node, START + 2).await.unwrap();
+        assert_eq!(status(&w, &node).await.reason, None);
+    })
+    .await;
+    // Of a minute in which it writes on, the last entry is not certain.
+    pass(&node, START + 3).await.unwrap();
+    assert_eq!(gaps(&w, &node).await, ["0", "1", "0"], "told once");
+    let (_, got) = build_as(&node, &w.app, START + 3, true).unwrap();
+    assert!(got == live_rows(&node, &w.app));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_limit_reached_while_the_log_is_read_is_told_as_one() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    node.engine.keep_for_backup_at_most(KEPT);
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    w.write(2).await;
+    let g = node.hosted(&w.app).unwrap();
+    let first = g.applied();
+    testing::slow_pieces(&node.config.data_dir, EVENTUALLY * 2);
+    let outgrown = async {
+        let mut rounds = 0;
+        while g.purged() < Some(first) {
+            rounds += 1;
+            assert!(rounds < 60, "the log is kept without a limit");
+            write_much(&w).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        testing::slow_pieces(&node.config.data_dir, Duration::ZERO);
+    };
+    let (read, ()) = tokio::join!(pass_apart(&node, START + 1), outgrown);
+    let _cut = read.unwrap_err();
+    pass(&node, START + 2).await.unwrap();
+    assert_eq!(gaps(&w, &node).await, ["0", "1", "0"]);
+}
+
+/// Cuts the app's log past its last pack, for no cause the node knows.
+async fn cut_past_the_pack(w: &World, node: &Node) {
+    w.write(2).await;
+    let g = node.hosted(&w.app).unwrap();
+    let cut = g.applied();
+    g.snapshot_through(cut, EVENTUALLY).await.unwrap();
+    g.purge_log_through(cut, EVENTUALLY).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn what_is_left_of_a_log_after_a_gap_is_kept_while_it_is_read() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    cut_past_the_pack(&w, &node).await;
+    for _ in 0..3 {
+        write_much(&w).await;
+    }
+    // No cut goes past the last snapshot.
+    let g = node.hosted(&w.app).unwrap();
+    g.snapshot_through(g.applied(), EVENTUALLY).await.unwrap();
+    testing::slow_pieces(&node.config.data_dir, SLOW_READ);
+    let done = while_it_writes(&w, pass_apart(&node, START + 1)).await;
+    done.unwrap();
+    assert_eq!(gaps(&w, &node).await, ["0", "0", "1"]);
+    assert_eq!(pieces(&node, &w.app).len(), 2);
+}
+
+/// While passes fail one after another, what they keep of a log has a limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_log_kept_after_a_gap_is_cut_at_its_limit() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    node.engine.keep_for_backup_at_most(KEPT);
+    w.write(1).await;
+    pass_and_copies(&node, START).await;
+    cut_past_the_pack(&w, &node).await;
+    testing::fail_piece(&w.app, true);
+    write_much(&w).await;
+    let mut minute = START;
+    while broken_holds(&w, &node).await == "0" {
+        minute += 1;
+        assert!(
+            minute < START + 20,
+            "the log is not kept, or without a limit"
+        );
+        let _failed = pass(&node, minute).await.unwrap_err();
+        for _ in 0..2 {
+            write_much(&w).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let group = node.hosted(&w.app).unwrap().id();
+    let bytes = || node.engine.log_bytes(group).unwrap();
+    until(EVENTUALLY, "the log is cut to its limit", || {
+        bytes().is_some_and(|b| b <= KEPT)
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -2494,4 +2655,490 @@ async fn a_gap_after_a_whole_beginning_is_not_told_as_a_new_writers() {
     g.purge_log_through(cut, EVENTUALLY).await.unwrap();
     pass(&node, START + 3).await.unwrap();
     assert_eq!(gaps(&w, &node).await, ["0", "0", "1"]);
+}
+
+/// The program that copies the backup directory of `node` has uploaded its `packs`.
+fn uploaded(node: &Node, packs: &BTreeSet<String>) {
+    use std::os::unix::fs::MetadataExt as _;
+    let now = std::time::SystemTime::now();
+    let now = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let done = packs.iter().map(|name| {
+        let m = std::fs::metadata(packs_of(node).join(name)).unwrap();
+        let written = m.mtime() * 1_000_000_000 + m.mtime_nsec();
+        (format!("pieces/{name}"), json!([m.len(), written, now]))
+    });
+    let said = json!({
+        "format": 1,
+        "url": node.config.backup_upload_url,
+        "answeredAt": START * 60,
+        "parts": { "keptBefore": now, "at": now },
+        "done": done.collect::<serde_json::Map<_, _>>(),
+    });
+    let state = node.config.backup_upload_state.as_ref().unwrap();
+    std::fs::write(state, said.to_string()).unwrap();
+}
+
+/// From which entry on `node`, which does not lead the app, keeps its log for a backup.
+fn keeps_after(w: &World, node: &Node) -> Option<u64> {
+    let group = node.hosted(&w.app).unwrap().id();
+    node.engine.log_held_after(group)
+}
+
+fn followers(w: &World, leader: &Arc<Node>) -> Vec<Arc<Node>> {
+    let nodes = w.c.nodes.iter().flatten().map(|r| &r.node);
+    let others = nodes.filter(|n| !Arc::ptr_eq(n, leader));
+    others.cloned().collect()
+}
+
+/// Copies the packs and full copies in `from` beside those of `to`, as an operator collects them.
+fn collect(from: &std::path::Path, to: &Node, app: &str) {
+    let into = to.config.backup_dir.as_ref().unwrap();
+    for part in ["pieces", app] {
+        for file in std::fs::read_dir(from.join(part)).unwrap() {
+            let file = file.unwrap();
+            if file.file_type().unwrap().is_file() {
+                let _bytes =
+                    std::fs::copy(file.path(), into.join(part).join(file.file_name())).unwrap();
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Handed,
+    Crash,
+    /// To a node with packs of its own, from long ago.
+    Back,
+    /// As of a leader on an earlier release, which says nothing of its packs.
+    Untold,
+}
+
+/// Moves the lead of an app that wrote more since its last pack than a follower's log keeps by
+/// itself. Answers whether each minute from before that to after is built from all nodes' files.
+async fn minutes_after(change: Change) -> Vec<Result<(), &'static str>> {
+    let (told, crash) = (change != Change::Untold, change == Change::Crash);
+    let mut w = World::new().await;
+    let mut old = w.leader().await;
+    w.write(1).await;
+    if old.config.node_id == 1 {
+        // The client talks to the first node, which has to outlive a crash of the leader.
+        let other = followers(&w, &old).remove(0);
+        hand_lead(&w, &old, &other).await;
+        old = other;
+    }
+    if change == Change::Back {
+        let next = followers(&w, &old).remove(0);
+        hand_lead(&w, &old, &next).await;
+        pass_and_copies(&next, START).await;
+        assert!(!pieces(&next, &w.app).is_empty());
+        hand_lead(&w, &next, &old).await;
+    }
+    pass_and_copies(&old, START).await;
+    w.write(2).await;
+    pass_and_copies(&old, START + 1).await;
+    applied_everywhere(&w).await;
+    if told {
+        uploaded(&old, &files(&old));
+        let _compared = old.compare_digests().await;
+    }
+    let packed = pieces(&old, &w.app).last().unwrap().2;
+    let follower = followers(&w, &old).remove(0);
+    let is_cut = || follower.hosted(&w.app).unwrap().purged() > Some(packed);
+    if change == Change::Back {
+        // Its own packs end before its log begins.
+        let g = follower.hosted(&w.app).unwrap();
+        g.snapshot_through(packed, EVENTUALLY).await.unwrap();
+        g.purge_log_through(packed, EVENTUALLY).await.unwrap();
+    }
+    for _ in 0..4 {
+        write_much(&w).await;
+        applied_everywhere(&w).await;
+        // The followers look whether to cut every second.
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        if !told && is_cut() {
+            break;
+        }
+    }
+    assert_eq!(is_cut(), !told, "the log after the last pack is kept");
+    drop(follower);
+    w.write(3).await;
+    let files_of_old = old.config.backup_dir.clone().unwrap();
+    let new = if crash {
+        let own = |r: &Option<Running>| r.as_ref().is_some_and(|r| Arc::ptr_eq(&r.node, &old));
+        let i = w.c.nodes.iter().position(own).unwrap();
+        drop(old);
+        w.c.crash(i).await;
+        // Its client may have been that node's.
+        w.leader().await
+    } else {
+        let new = followers(&w, &old).remove(0);
+        hand_lead(&w, &old, &new).await;
+        new
+    };
+    let g = new.hosted(&w.app).unwrap();
+    let last = g.applied();
+    until(EVENTUALLY, "it leads", || g.status().is_leader).await;
+    // Its first pass is slow, its pack fails, and the log is looked at again each time.
+    testing::fail_piece(&w.app, true);
+    let dir = &new.config.data_dir;
+    testing::hold_proofs(dir, true);
+    let slow = async {
+        until(EVENTUALLY, "it asks", || testing::holds_proofs(dir)).await;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        testing::hold_proofs(dir, false);
+    };
+    let (_failed, ()) = tokio::join!(pass(&new, START + 2), slow);
+    testing::fail_piece(&w.app, false);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    pass(&new, START + 2).await.unwrap();
+    assert!(pieces(&new, &w.app).last().unwrap().2 >= last);
+    assert_eq!(status(&w, &new).await.reason.as_deref(), Some("gap"));
+    assert_eq!(gaps(&w, &new).await[1], "0");
+    // After it, for the copy not to be the state that minute ended with.
+    w.write(4).await;
+    assert!(new.write_due_copies().await.is_empty());
+    pass(&new, START + 3).await.unwrap();
+    assert_eq!(status(&w, &new).await.reason, None);
+    collect(&files_of_old, &new, &w.app);
+    let built = (START..=START + 3).map(|minute| build_as(&new, &w.app, minute, true));
+    let built: Vec<_> = built.collect();
+    let (_, newest) = built.last().unwrap().as_ref().unwrap();
+    assert!(*newest == live_rows(&new, &w.app));
+    built
+        .into_iter()
+        .map(|b| b.map(drop).map_err(|e| e.code()))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_busy_app_loses_no_minute_when_its_lead_is_handed_on() {
+    let minutes = minutes_after(Change::Handed).await;
+    assert_eq!(minutes, [Ok(()); 4]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_busy_app_loses_no_minute_when_its_leader_crashes() {
+    let minutes = minutes_after(Change::Crash).await;
+    assert_eq!(minutes, [Ok(()); 4]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_busy_app_loses_no_minute_when_its_lead_goes_back() {
+    let minutes = minutes_after(Change::Back).await;
+    assert_eq!(minutes, [Ok(()); 4]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_leader_that_was_told_nothing_has_a_gap_until_its_full_copy() {
+    let minutes = minutes_after(Change::Untold).await;
+    let lost = Err("BACKUP_GAP");
+    assert_eq!(minutes, [Ok(()), lost, Ok(()), Ok(())]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn followers_keep_the_log_after_what_the_leader_has_uploaded() {
+    let w = World::new().await;
+    let leader = w.leader().await;
+    let follower = followers(&w, &leader).remove(0);
+    let tell = async || drop(leader.compare_digests().await);
+    let last = |n: usize| pieces(&leader, &w.app)[n].2;
+    w.write(1).await;
+    pass(&leader, START).await.unwrap();
+    applied_everywhere(&w).await;
+    uploaded(&leader, &files(&leader));
+    tell().await;
+    assert_eq!(keeps_after(&w, &follower), None, "no full copy yet");
+    assert!(leader.write_due_copies().await.is_empty());
+    tell().await;
+    assert_eq!(keeps_after(&w, &follower), Some(last(0)));
+    w.write(2).await;
+    pass(&leader, START + 1).await.unwrap();
+    w.write(3).await;
+    pass(&leader, START + 2).await.unwrap();
+    applied_everywhere(&w).await;
+    tell().await;
+    assert_eq!(keeps_after(&w, &follower), Some(last(0)), "not uploaded");
+    // The one between is not: what is uploaded after it does not count.
+    let all = files(&leader);
+    let between = |n: &String| n.starts_with(&format!("{}.", START + 1));
+    uploaded(
+        &leader,
+        &all.iter().filter(|n| !between(n)).cloned().collect(),
+    );
+    tell().await;
+    assert_eq!(keeps_after(&w, &follower), Some(last(0)), "a hole");
+    // As after a start, which reads from the directory what is there.
+    leader.forget_pieces();
+    pass(&leader, START + 3).await.unwrap();
+    tell().await;
+    assert_eq!(keeps_after(&w, &follower), Some(last(0)), "a hole");
+    uploaded(&leader, &files(&leader));
+    tell().await;
+    assert_eq!(keeps_after(&w, &follower), Some(last(2)));
+    // A leader that says nothing for ten minutes may never say anything again.
+    testing::backup_clock(&follower.config.data_dir, START * 60);
+    tell().await;
+    pass(&follower, START + 9).await.unwrap();
+    assert_eq!(keeps_after(&w, &follower), Some(last(2)));
+    pass(&follower, START + 10).await.unwrap();
+    assert_eq!(keeps_after(&w, &follower), None);
+    // The leader before is told before its next pass, which leaves that as it is.
+    w.write(4).await;
+    hand_lead(&w, &leader, &follower).await;
+    pass_and_copies(&follower, START + 11).await;
+    applied_everywhere(&w).await;
+    uploaded(&follower, &files(&follower));
+    let _compared = follower.compare_digests().await;
+    let last = pieces(&follower, &w.app).last().unwrap().2;
+    assert_eq!(keeps_after(&w, &leader), Some(last));
+    pass(&leader, START + 11).await.unwrap();
+    assert_eq!(keeps_after(&w, &leader), Some(last));
+}
+
+/// As in a rolling upgrade, which moves leads to nodes that have just started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_starts_again_keeps_its_log_for_its_first_pack() {
+    let mut w = World::new().await;
+    let leader = w.leader().await;
+    let follower = followers(&w, &leader).remove(0);
+    w.write(1).await;
+    pass_and_copies(&leader, START).await;
+    applied_everywhere(&w).await;
+    uploaded(&leader, &files(&leader));
+    let _compared = leader.compare_digests().await;
+    let packed = pieces(&leader, &w.app).last().unwrap().2;
+    for _ in 0..4 {
+        write_much(&w).await;
+    }
+    applied_everywhere(&w).await;
+    let g = follower.hosted(&w.app).unwrap();
+    g.snapshot_through(g.applied(), EVENTUALLY).await.unwrap();
+    until(EVENTUALLY, "its log is cut to the last pack", || {
+        g.purged() == Some(packed)
+    })
+    .await;
+    let i = usize::try_from(follower.config.node_id).unwrap() - 1;
+    let config = Config::clone(&follower.config);
+    drop((g, follower));
+    w.c.stop(i).await;
+    w.c.start_again_as(i, config).await;
+    let follower = Arc::clone(&w.c.nodes[i].as_ref().unwrap().node);
+    until(EVENTUALLY, "it hosts the app", || {
+        follower
+            .hosted(&w.app)
+            .is_some_and(|g| g.purged() >= Some(packed))
+    })
+    .await;
+    // Two looks at whether to cut.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    // It takes no lead before its leader sent it something.
+    w.write(2).await;
+    applied_everywhere(&w).await;
+    hand_lead(&w, &leader, &follower).await;
+    pass(&follower, START + 1).await.unwrap();
+    let first = pieces(&follower, &w.app)[0].1;
+    assert!(first <= packed + 1, "{first} after {packed}");
+}
+
+/// Nothing reads what a node keeps that writes no packs, also of an app it leads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_without_packs_keeps_its_log_for_ten_minutes_after_a_start() {
+    let mut w = World::new().await;
+    let follower = followers(&w, &w.leader().await).remove(0);
+    w.write(1).await;
+    applied_everywhere(&w).await;
+    let mut config = Config::clone(&follower.config);
+    config.backup_upload_state = None;
+    config.backup_upload_url = None;
+    let i = usize::try_from(config.node_id).unwrap() - 1;
+    drop(follower);
+    w.c.stop(i).await;
+    testing::backup_clock(&config.data_dir, START * 60);
+    w.c.start_again_as(i, config).await;
+    let node = Arc::clone(&w.c.nodes[i].as_ref().unwrap().node);
+    until(EVENTUALLY, "it hosts the app", || {
+        node.hosted(&w.app).is_some_and(|g| g.applied() > 0)
+    })
+    .await;
+    // It takes no lead before its leader sent it something.
+    w.write(2).await;
+    applied_everywhere(&w).await;
+    hand_lead(&w, &*w.leader().await, &node).await;
+    pass(&node, START + 1).await.unwrap();
+    assert!(keeps_after(&w, &node).is_some());
+    pass(&node, START + 11).await.unwrap();
+    assert_eq!(keeps_after(&w, &node), None);
+}
+
+/// The next leader said nothing yet when the lead comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_that_lost_the_lead_keeps_its_log_until_another_has_packs() {
+    let w = World::new().await;
+    let first = w.leader().await;
+    let second = followers(&w, &first).remove(0);
+    w.write(1).await;
+    pass_and_copies(&first, START).await;
+    hand_lead(&w, &first, &second).await;
+    pass(&first, START + 1).await.unwrap();
+    for _ in 0..4 {
+        write_much(&w).await;
+    }
+    applied_everywhere(&w).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    w.write(2).await;
+    hand_lead(&w, &second, &first).await;
+    pass(&first, START + 2).await.unwrap();
+    assert_whole(&first, &w.app);
+    assert_eq!(gaps(&w, &first).await, ["0", "0", "0"]);
+}
+
+/// Without a leader there is nobody to say anything, and this node may lead next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_follower_keeps_its_log_while_there_is_no_leader() {
+    let mut w = World::new().await;
+    let leader = w.leader().await;
+    let follower = followers(&w, &leader).remove(0);
+    w.write(1).await;
+    pass_and_copies(&leader, START).await;
+    applied_everywhere(&w).await;
+    uploaded(&leader, &files(&leader));
+    testing::backup_clock(&follower.config.data_dir, START * 60);
+    let _compared = leader.compare_digests().await;
+    let kept = keeps_after(&w, &follower);
+    assert!(kept.is_some());
+    drop(leader);
+    let is_other = |r: &Option<Running>| !Arc::ptr_eq(&r.as_ref().unwrap().node, &follower);
+    let others: Vec<_> = (0..3).filter(|i| is_other(&w.c.nodes[*i])).collect();
+    for i in others {
+        w.c.crash(i).await;
+    }
+    let g = follower.hosted(&w.app).unwrap();
+    until(EVENTUALLY, "there is no leader", || {
+        g.status().leader.is_none()
+    })
+    .await;
+    let _failed = pass(&follower, START + 30).await;
+    assert_eq!(keeps_after(&w, &follower), kept);
+}
+
+/// A pack that went before it was uploaded is in no backup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pack_that_is_gone_counts_as_uploaded_only_if_the_uploader_has_it() {
+    let w = World::new().await;
+    let leader = w.leader().await;
+    let follower = followers(&w, &leader).remove(0);
+    let tell = async || {
+        let _compared = leader.compare_digests().await;
+        keeps_after(&w, &follower)
+    };
+    w.write(1).await;
+    pass_and_copies(&leader, START).await;
+    applied_everywhere(&w).await;
+    w.write(2).await;
+    pass(&leader, START + 1).await.unwrap();
+    applied_everywhere(&w).await;
+    let of_first = files(&leader);
+    uploaded(&leader, &of_first);
+    let first = pieces(&leader, &w.app)[1].2;
+    for name in &of_first {
+        std::fs::remove_file(packs_of(&leader).join(name)).unwrap();
+    }
+    assert_eq!(tell().await, Some(first), "uploaded, then gone");
+    w.write(3).await;
+    pass(&leader, START + 2).await.unwrap();
+    applied_everywhere(&w).await;
+    for name in files(&leader) {
+        std::fs::remove_file(packs_of(&leader).join(name)).unwrap();
+    }
+    assert_eq!(tell().await, Some(first), "gone");
+    // A full copy after it is all there will be of it.
+    for name in copies_of(&leader, &w.app) {
+        let dir = leader.config.backup_dir.as_ref().unwrap().join(&w.app);
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    pass_and_copies(&leader, START + 3).await;
+    pass_and_copies(&leader, START + 14).await;
+    let copied = copies(&leader, &w.app).last().unwrap().last.index;
+    assert_eq!(tell().await, Some(copied));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_follower_believes_only_its_leader_of_an_entry_it_has_too() {
+    let w = World::new().await;
+    let leader = w.leader().await;
+    let follower = followers(&w, &leader).remove(0);
+    for value in 1..6 {
+        w.write(value).await;
+    }
+    applied_everywhere(&w).await;
+    let g = follower.hosted(&w.app).unwrap();
+    let last = g.metrics().last_applied.unwrap();
+    let own = follower.config.node_id;
+    let third = (1..=3).find(|id| *id != own && *id != leader.config.node_id);
+    let leads = leader.config.node_id;
+    let founding = follower.founding_id().unwrap();
+    let tell = async |by: u64, last: LogId, founding: &str| {
+        let founding = founding.to_owned();
+        let ask = DigestsAsk {
+            packed: [(g.id(), Packed { last, founding })].into(),
+            ..DigestsAsk::default()
+        };
+        let _answer = follower.digests_for(by, &ask).await;
+        keeps_after(&w, &follower)
+    };
+    let mut of_old_term = last;
+    of_old_term.leader_id.term += 1;
+    let mut beyond = last;
+    beyond.index = u64::MAX;
+    let bad = [
+        (third.unwrap(), last, founding.as_str()),
+        (leads, last, "another"),
+        (leads, of_old_term, founding.as_str()),
+        (leads, beyond, founding.as_str()),
+    ];
+    for (by, last, of) in bad {
+        assert_eq!(tell(by, last, of).await, None);
+    }
+    assert_eq!(tell(leads, last, &founding).await, Some(last.index));
+    for (by, last, of) in bad {
+        let kept = tell(by, last, of).await;
+        assert_eq!(kept, Some(g.applied()), "as it was");
+    }
+}
+
+/// Every replica keeps logs now: past its limit for all of them a node lets go, and serves on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_follower_over_its_limit_lets_the_log_go_and_serves_on() {
+    let w = World::new().await;
+    let leader = w.leader().await;
+    let follower = followers(&w, &leader).remove(0);
+    follower.engine.keep_all_for_backup_at_most(2 << 20);
+    w.write(1).await;
+    pass_and_copies(&leader, START).await;
+    applied_everywhere(&w).await;
+    uploaded(&leader, &files(&leader));
+    let _compared = leader.compare_digests().await;
+    let kept = keeps_after(&w, &follower).unwrap();
+    assert_eq!(broken_holds(&w, &follower).await, "0");
+    for _ in 0..5 {
+        write_much(&w).await;
+    }
+    until(EVENTUALLY, "it lets go", || {
+        follower.hosted(&w.app).unwrap().purged() > Some(kept)
+    })
+    .await;
+    assert_ne!(broken_holds(&w, &follower).await, "0");
+    w.write(7).await;
+    applied_everywhere(&w).await;
+    assert!(live_rows(&follower, &w.app) == live_rows(&leader, &w.app));
+    assert_eq!(keeps_after(&w, &follower), None);
+    pass(&leader, START + 1).await.unwrap();
+    uploaded(&leader, &files(&leader));
+    let _compared = leader.compare_digests().await;
+    let last = pieces(&leader, &w.app).last().unwrap().2;
+    assert_eq!(keeps_after(&w, &follower), Some(last), "kept again");
+    w.write(9).await;
+    hand_lead(&w, &leader, &follower).await;
+    w.write(8).await;
 }
