@@ -787,11 +787,15 @@ struct Receiving {
     next: u64,
 }
 
+/// Whether `node` is one of the voters `m` names.
+fn votes(node: NodeId, m: &types::Metrics) -> bool {
+    let membership = m.membership_config.membership();
+    membership.voter_ids().any(|v| v == node)
+}
+
 /// Whether `node` is one of the voters `m` names and knows no voter that leads them.
 fn electing(node: NodeId, m: &types::Metrics) -> bool {
-    let membership = m.membership_config.membership();
-    let voter = |id: NodeId| membership.voter_ids().any(|v| v == id);
-    voter(node) && !m.current_leader.is_some_and(voter)
+    votes(node, m) && !m.current_leader.is_some_and(|leader| votes(leader, m))
 }
 
 /// The members of `committed` and of `newest`, which may commit yet, each with whether it votes in
@@ -1934,17 +1938,24 @@ impl<M: Machine> Group<M> {
                 return Ok(self.read_local(f));
             }
         }
-        let _read = match self.confirm_leader().await {
-            Err(WriteError::NotLeader { .. }) if self.electing() => {
-                let node = self.node;
-                let _led = (self.raft().wait(Some(ELECTION_WAIT)))
-                    .metrics(move |m| !electing(node, m), "a voter leads")
-                    .await;
-                self.confirm_leader().await?
+        let until = tokio::time::Instant::now() + ELECTION_WAIT;
+        loop {
+            match self.confirm_leader().await {
+                Err(WriteError::NotLeader { leader })
+                    if self.unled(leader.is_none()) && tokio::time::Instant::now() < until => {}
+                read => {
+                    let _index = read?;
+                    return Ok(self.read_local(f));
+                }
             }
-            read => read?,
-        };
-        Ok(self.read_local(f))
+            // The metrics may name this node for a moment after its core stood down.
+            let heartbeat = Duration::from_millis(self.raft().config().heartbeat_interval);
+            tokio::time::sleep(heartbeat).await;
+            let (node, left) = (self.node, until - tokio::time::Instant::now());
+            let _led = (self.raft().wait(Some(left)))
+                .metrics(move |m| !electing(node, m), "a voter leads")
+                .await;
+        }
     }
 
     /// Wait until this node's Raft state names another leader than `old`, in a term after `term`.
@@ -1959,9 +1970,11 @@ impl<M: Machine> Group<M> {
         }
     }
 
-    /// Whether this node is a voter and knows no voter that leads.
-    fn electing(&self) -> bool {
-        electing(self.node, &self.raft().metrics().borrow_watched())
+    /// Whether this node is a voter and knows no voter that leads, or its core just `said` so.
+    fn unled(&self, said: bool) -> bool {
+        let metrics = self.raft().metrics();
+        let m = metrics.borrow_watched();
+        electing(self.node, &m) || said && votes(self.node, &m)
     }
 
     /// Read this node's applied state. While an apply commits (its batch may wait
