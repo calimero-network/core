@@ -43,6 +43,9 @@ mod tests;
 /// (see [`collateral_source`]).
 const COLLATERAL_URL_ENV: &str = "CALIMERO_TEE_COLLATERAL_URL";
 
+/// Split across a host's addresses, so a silent one is passed over for the next.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// One collateral request; dcap-qvl's own default.
 const COLLATERAL_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -80,6 +83,7 @@ pub(crate) async fn fetch_collateral(
     source: &str,
 ) -> Result<QuoteCollateralV3, AttestationError> {
     let client = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
         .timeout(COLLATERAL_TIMEOUT)
         .build()
         .map_err(|err| {

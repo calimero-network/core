@@ -36,6 +36,7 @@ pub use attest::{AttestationDoc, HttpAttestor, Measurements, Policy};
 /// ([Limits](https://calimero-network.github.io/core/protocol/limits/)).
 pub use calimero_primitives::limits;
 pub use calimero_sealed::file::ExportManifest;
+pub use calimero_tee_release::CONNECT_TIMEOUT;
 pub use files::ExportedFile;
 pub use generated::{routes, types};
 pub use joint::{Joint, JointExport};

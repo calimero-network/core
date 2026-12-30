@@ -415,6 +415,7 @@ impl Transport {
     /// When `base` is not a URL or the HTTP client cannot be built.
     pub fn connect(base: &str, policy: Policy) -> eyre::Result<Self> {
         let http = reqwest::Client::builder()
+            .connect_timeout(crate::CONNECT_TIMEOUT)
             .timeout(std::time::Duration::from_secs(60))
             .build()?;
         Self::with_http(base, policy, http)
