@@ -25,7 +25,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::common::egress;
-use crate::harness::poll::{found, until, EVENTUALLY};
+use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use crate::harness::{kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
 
 /// A minute that no row of every app is due in, if the last was in the one before.
@@ -593,10 +593,17 @@ async fn a_writer_that_comes_back_goes_on_from_its_mark() {
 
 async fn hand_lead(w: &World, from: &Node, to: &Node) {
     let id = to.config.node_id;
-    until(EVENTUALLY, "the lead moves", || {
-        let (from, to) = (from.hosted(&w.app).unwrap(), to.hosted(&w.app).unwrap());
-        drop(tokio::spawn(async move { from.hand_lead_to(id).await }));
-        to.status().is_leader
+    eventually(EVENTUALLY, "the lead moves", || async {
+        if to.hosted(&w.app).unwrap().status().is_leader {
+            return Ok(());
+        }
+        // An election may have given a third node the lead.
+        let leads = w.c.app_leader(&w.app).and_then(|i| w.c.nodes[i].as_ref());
+        let group = leads.map_or(from, |r| &r.node).hosted(&w.app).unwrap();
+        let by = tokio::time::Instant::now() + Duration::from_secs(2);
+        let term = (group.transfer_leader(id, by).await).map_err(|e| e.to_string())?;
+        let led = group.led_by_another(term, by).await;
+        Err(format!("asked in term {term}, then led by {led:?}"))
     })
     .await;
     until(EVENTUALLY, "every node knows it", || {
