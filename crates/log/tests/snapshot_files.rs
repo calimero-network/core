@@ -67,6 +67,7 @@ fn open(dir: &Path) -> Arc<Engine> {
         snapshot_scale_bytes: None,
         log_budget: Default::default(),
         memory: Default::default(),
+        ordered_tags: &[],
     };
     Engine::open(1, dir, &KEY, Arc::new(Nowhere), config).unwrap()
 }

@@ -194,6 +194,7 @@ async fn cluster_losing(alive: u64) -> Cluster {
         snapshot_scale_bytes: None,
         log_budget: Default::default(),
         memory: Default::default(),
+        ordered_tags: &[],
     };
     let net = Arc::new(Net {
         lose_alive: AtomicU64::new(alive),

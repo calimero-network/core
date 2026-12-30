@@ -228,6 +228,7 @@ fn config(seed: u64) -> Config {
         snapshot_scale_bytes: by_size(seed).then_some(4096),
         log_budget: if by_size(seed) { TINY_LOG } else { SMALL_LOG },
         memory: Default::default(),
+        ordered_tags: &[],
     }
 }
 
@@ -291,7 +292,11 @@ impl Sim {
             dir.path(),
             &KEY,
             Arc::new(Wire(Arc::clone(&self.net), id)),
-            config(self.seed),
+            Config {
+                // A cluster's nodes need not lay their rows out alike.
+                ordered_tags: if id.is_multiple_of(2) { b"k" } else { &[] },
+                ..config(self.seed)
+            },
         )
         .unwrap();
         for group in GROUPS {

@@ -40,6 +40,7 @@ mod leases;
 pub mod machine;
 pub mod network;
 pub mod quiet;
+pub mod records;
 pub mod sealed_file;
 mod sizes;
 mod squeeze;
@@ -109,6 +110,9 @@ pub struct Config {
     /// The memory the node's database may use for its block cache and memtables,
     /// shared by every group ([`store::MemoryBudget`]).
     pub memory: store::MemoryBudget,
+    /// The hidden tags whose rows this node keeps in the order of their keys, to read them from
+    /// the disk ([`records`]). Each node chooses for itself: what replicas exchange is the same.
+    pub ordered_tags: &'static [u8],
 }
 
 impl Default for Config {
@@ -121,6 +125,7 @@ impl Default for Config {
             snapshot_scale_bytes: Some(DEFAULT_SNAPSHOT_SCALE_BYTES),
             log_budget: LogBudget::default(),
             memory: store::MemoryBudget::default(),
+            ordered_tags: &[],
         }
     }
 }
@@ -3391,6 +3396,7 @@ pub struct Engine {
     snapshotting: AtomicBool,
     factory: RwLock<Option<GroupFactory>>,
     removals: Removals,
+    openings: Openings,
     /// Groups left with entries the disk did not sync: the next start syncs them first.
     unsynced: Arc<Unsynced>,
     /// One turn: groups whose sizes are not known are counted one at a time
@@ -3403,6 +3409,27 @@ pub struct Engine {
 /// removal has finished, so no start opens a state a removal deletes under it.
 #[derive(Clone, Default)]
 struct Removals(Arc<std::sync::Mutex<HashMap<GroupId, u32>>>);
+
+/// One open or delete of a group's rows at a time. An open goes on after the call that started
+/// it is dropped, and may still rewrite rows ([`records`]): a second one waits for it.
+#[derive(Default)]
+struct Openings(std::sync::Mutex<HashMap<GroupId, std::sync::Weak<tokio::sync::Mutex<()>>>>);
+
+impl Openings {
+    async fn turn(&self, id: GroupId) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut held = (self.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+            held.retain(|_, turn| turn.strong_count() > 0);
+            let turn = held.get(&id).and_then(std::sync::Weak::upgrade);
+            turn.unwrap_or_else(|| {
+                let turn = Arc::default();
+                let _gone = held.insert(id, Arc::downgrade(&turn));
+                turn
+            })
+        };
+        turn.lock_owned().await
+    }
+}
 
 impl Removals {
     fn contains(&self, id: GroupId) -> bool {
@@ -3462,7 +3489,7 @@ impl Engine {
         transport: Arc<dyn Transport>,
         config: Config,
     ) -> eyre::Result<Arc<Self>> {
-        let db = Db::open_with(dir, key, config.memory)?;
+        let db = Db::open_with(dir, key, config.memory, config.ordered_tags)?;
         let _settled = format::settle(&db).map_err(|e| {
             e.wrap_err(format!(
                 "the node store at {}",
@@ -3484,6 +3511,7 @@ impl Engine {
             snapshotting: AtomicBool::new(false),
             factory: RwLock::new(None),
             removals: Removals::default(),
+            openings: Openings::default(),
             unsynced: Arc::default(),
             counting: Arc::new(Semaphore::new(1)),
         }))
@@ -3685,6 +3713,16 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(f));
     }
 
+    fn check_startable(&self, id: GroupId) -> eyre::Result<()> {
+        if self.hosts(id) {
+            eyre::bail!("group {id} is already running on this node");
+        }
+        if self.removals.contains(id) {
+            eyre::bail!("group {id} is being removed from this node");
+        }
+        Ok(())
+    }
+
     /// Start (or reopen) a group with `machine` as its state machine.
     ///
     /// Refuses a group this engine already hosts: two Raft instances over one
@@ -3694,12 +3732,10 @@ impl Engine {
         id: GroupId,
         machine: M,
     ) -> eyre::Result<Arc<Group<M>>> {
-        if self.hosts(id) {
-            eyre::bail!("group {id} is already running on this node");
-        }
-        if self.removals.contains(id) {
-            eyre::bail!("group {id} is being removed from this node");
-        }
+        // Refused at once rather than after a removal's disk; and again once no other open runs.
+        self.check_startable(id)?;
+        let turn = self.openings.turn(id).await;
+        self.check_startable(id)?;
         let config = openraft::Config {
             cluster_name: format!("group-{id}"),
             heartbeat_interval: self.config.heartbeat_ms,
@@ -3733,7 +3769,7 @@ impl Engine {
         let applied_tx = Arc::new(applied_tx);
         // Reads the group's state from the disk (an in-memory machine's whole
         // checkpoint): on the blocking pool, not an async worker.
-        let (sm, log) = {
+        let (sm, log, _turn) = {
             let (db, applied_tx) = (Arc::clone(&self.db), Arc::clone(&applied_tx));
             let unsynced = Arc::clone(&self.unsynced);
             tokio::task::spawn_blocking(move || {
@@ -3741,7 +3777,7 @@ impl Engine {
                 unsynced.settle(id, || db.sync(&[id]))?;
                 let sm = machine::StateMachine::open(id, db, machine, applied_tx)?;
                 let log = LogStore::open(&sm.state())?;
-                Ok::<_, eyre::Report>((sm, log))
+                Ok::<_, eyre::Report>((sm, log, turn))
             })
             .await??
         };
@@ -3894,10 +3930,11 @@ impl Engine {
             t.shutdown().await;
         }
         let (db, unsynced) = (Arc::clone(&self.db), Arc::clone(&self.unsynced));
+        let turn = self.openings.turn(id).await;
         // Once started, the delete runs to its end even if this future is
         // dropped; the group stays refused a start until it has.
         tokio::task::spawn_blocking(move || {
-            let _removal = removal;
+            let _held = (removal, turn);
             let dropped = match target {
                 Some(t) if keep_voter && t.votes() => t.leave_data().map(|()| false),
                 Some(t) => t.drop_data().map(|()| true),

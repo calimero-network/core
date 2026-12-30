@@ -186,7 +186,11 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   counter; a store opened under another key is refused by them) and a snapshot file's
   rows (`Db::seal_state` as it is built, `open_state` as it is installed), so snapshots
   keep the shape every release reads. A machine can hide a key (`StateTx::put_hidden`):
-  the row is keyed by an HMAC and the key travels inside the value. Log appends, votes and blobs are
+  the row is keyed by an HMAC and the key travels inside the value. Under a tag in
+  `Config::ordered_tags` it lies by its key instead and is read through `GroupState::records`
+  (`records.rs`); whatever leaves the `state` column (digest, size, snapshot, backup) goes through
+  `Db::portable`, so nodes with and without the setting agree
+  (`a_node_with_ordered_rows_joins_replicas_with_hidden_ones`). Log appends, votes and blobs are
   synced; concurrent groups share one WAL sync. The
   commit index (`save_committed`) is not synced: a node that loses it, or keeps
   an older one, learns it again and applies each entry once (disk and
@@ -378,13 +382,15 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   synced like a vote: the node's rollback counter lives in the same store as the
   data, so a copy of the store carries the counter it had.
 - Format versions (`format.rs`, `machine::SNAPSHOT_FORMAT`): the store keeps its format in
-  the sealed node row `store-format` (`STORE_FORMAT`, 1). `Engine::open` settles it before
-  anything else: an empty store is marked current, and any other is refused (`OtherStore`,
+  the sealed node row `store-format`: 1, or `STORE_FORMAT` (2) once the node keeps records in
+  order (`Config::ordered_tags`). `Engine::open` settles it before
+  anything else: an empty store is marked, format 1 is raised to 2 before the first ordered row,
+  and any other is refused (`OtherStore`,
   the node does not start). 1.0.0 started the numbering again under new markers and was a
   hard cutover: a store that holds the release candidates' row `format` (their formats 0
   to 8) is refused as from a release before 1.0.0, one marked later than `STORE_FORMAT` as a
   later release's (a node rolls forward only), and one with rows and no marker as unmarked.
-  There is no reader of an earlier format and no migration step. A rollout never meets an
+  Rows follow the setting when a group opens, both ways (`Db::settle_records`). A rollout never meets an
   older store: a new release's nodes start on empty data directories (each release has its
   own K_r) and receive their data by snapshot; only a node restarted in place on an older
   directory (development) is refused. Tests: `format::tests`

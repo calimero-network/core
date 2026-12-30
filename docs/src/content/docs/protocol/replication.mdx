@@ -645,9 +645,9 @@ then how long each step of the stop took (`the node stopped`).
 
 ## Upgrading the on-disk format
 
-The store names its format (`calimero_log::STORE_FORMAT`, 1) in the sealed node
-row `store-format`, settled when the engine opens it: an empty store takes it, any other
-format is refused ([Format versions](/protocol/storage/#format-versions)).
+The store names its format (1, or `calimero_log::STORE_FORMAT`, 2, on a node that keeps records in order) in the sealed node
+row `store-format`, settled when the engine opens it: an empty store takes the one the node writes,
+format 1 is read by both, and any other is refused ([Format versions](/protocol/storage/#format-versions)).
 No earlier store is read: a rollout's new nodes start empty and receive their
 data by snapshot.
 

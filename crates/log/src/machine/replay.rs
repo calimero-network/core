@@ -56,7 +56,7 @@ impl<M: Machine> Replay<M> {
         if M::IN_MEMORY {
             eyre::bail!("an in-memory machine's state is not rebuilt from entries");
         }
-        let db = Db::open_with(dir, key, memory)?;
+        let db = Db::open_with(dir, key, memory, &[])?;
         let sm = StateMachine::open(group, db, machine, Arc::new(watch::channel(0).0))?;
         eyre::ensure!(
             sm.shared.read().is_ok_and(|st| st.last_applied.is_none()),
