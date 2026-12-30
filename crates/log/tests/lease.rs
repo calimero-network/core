@@ -566,15 +566,26 @@ async fn a_change_of_voters_ends_the_lease() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_is_led_anew_by_another_leader_only() {
     let c = cluster(false).await;
-    let old = c.leader(None).await;
-    let alone = c.groups.keys().copied().find(|id| *id != old).unwrap();
-    let g = &c.groups[&alone];
-    let known = || g.status().leader == Some(old);
-    while !known() {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let mut anew = std::pin::pin!(g.led_anew(old, g.status().term));
+    let soon = tokio::time::Instant::now() + Duration::from_secs(20);
+    let following = async {
+        loop {
+            let led = c.groups.iter().find_map(|(id, g)| {
+                let s = g.status();
+                let leader = s.leader.filter(|leader| leader != id)?;
+                // One that does not know yet that it votes would keep a leader it lost.
+                s.voters.contains(id).then_some((*id, leader, s.term))
+            });
+            if let Some(led) = led {
+                return led;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let following = tokio::time::timeout_at(soon, following).await;
+    let (alone, old, term) = following.expect("a node follows another");
     let _ = c.net.cut.lock().unwrap().insert(alone);
+    let g = &c.groups[&alone];
+    let mut anew = std::pin::pin!(g.led_anew(old, term));
     let lost = async {
         while g.status().leader.is_some() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -583,10 +594,11 @@ async fn a_node_is_led_anew_by_another_leader_only() {
     };
     tokio::select! {
         () = &mut anew => panic!("led anew by none: {:?}", g.status()),
-        () = lost => {}
+        lost = tokio::time::timeout_at(soon, lost) => {
+            assert!(lost.is_ok(), "its leader is not lost: {:?}", g.status());
+        }
     }
     *c.net.cut.lock().unwrap() = BTreeSet::from([old]);
-    let soon = Duration::from_secs(20);
-    tokio::time::timeout(soon, anew).await.expect("led anew");
-    assert!(g.status().leader.is_some_and(|leader| leader != old));
+    tokio::time::timeout_at(soon, anew).await.expect("led anew");
+    assert_ne!(g.status().leader, Some(old));
 }

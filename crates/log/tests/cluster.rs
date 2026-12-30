@@ -405,6 +405,46 @@ async fn strong_read_needs_the_leader() {
     ));
 }
 
+/// A strong read under way as its leader grants another node's vote waits for who wins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_strong_read_whose_leader_stands_down_waits_for_the_winner() {
+    let c = cluster(3).await;
+    for _ in 0..5 {
+        let lead = leader(&c).await;
+        let last = put(&c, "k", "v").await;
+        let g = &c.groups[&lead];
+        let others = || c.groups.values().filter(|g| g.node_id() != lead);
+        let elect = |on| others().for_each(|g| g.raft().runtime_config().elect(on));
+        wait_for("the others have the write", || {
+            others().all(|g| g.applied() >= last)
+        })
+        .await;
+        // Its lease runs out, and nobody else stands yet.
+        elect(false);
+        c.net
+            .mute
+            .lock()
+            .unwrap()
+            .extend(others().map(|g| g.node_id()));
+        tokio::time::sleep(Duration::from_millis(config().election_max_ms + 100)).await;
+
+        let m = g.metrics();
+        let candidate = openraft::Vote::new(m.current_term + 1, others().next().unwrap().node_id());
+        let vote = openraft::raft::VoteRequest::new(candidate, m.last_applied);
+        let engine = Arc::clone(&c.net.engines.read().unwrap()[&lead]);
+        let stands_down = async {
+            let _granted = engine.handle_rpc(1, RpcRequest::Vote(vote)).await;
+            c.net.mute.lock().unwrap().clear();
+            elect(true);
+        };
+        let (read, ()) = tokio::join!(biased; g.read_strong(|_, _| ()), stands_down);
+        assert!(
+            !matches!(read, Err(WriteError::NotLeader { leader: None })),
+            "it did not wait"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_strong_read_outlasts_a_heartbeat_round_its_followers_answer_late() {
     let c = cluster(3).await;
