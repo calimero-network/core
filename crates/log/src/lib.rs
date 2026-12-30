@@ -2710,12 +2710,12 @@ impl<M: Machine> Group<M> {
     }
 
     /// A sealed file of the state this node has applied, of another reader's seal when that
-    /// covers it: its index, id and the lease that keeps it. An error when it is not there within
-    /// `timeout`; the seal goes on.
+    /// covers it: the last entry of the state, the file's id and the lease that keeps it. An error
+    /// when it is not there within `timeout`; the seal goes on.
     pub async fn sealed_snapshot(
         &self,
         timeout: Duration,
-    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+    ) -> eyre::Result<(Option<types::LogId>, String, SnapshotLease)> {
         self.seal(timeout, None).await
     }
 
@@ -2726,7 +2726,7 @@ impl<M: Machine> Group<M> {
         &self,
         timeout: Duration,
         quiet: Duration,
-    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+    ) -> eyre::Result<(Option<types::LogId>, String, SnapshotLease)> {
         let mut applied = self.reopen.applied_tx.subscribe();
         let kept = async {
             loop {
@@ -2752,7 +2752,7 @@ impl<M: Machine> Group<M> {
         &self,
         timeout: Duration,
         digest_by: Option<std::time::Instant>,
-    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+    ) -> eyre::Result<(Option<types::LogId>, String, SnapshotLease)> {
         let sm = machine::StateMachine::reopened(
             self.id,
             Arc::clone(&self.reopen.db),
@@ -2772,7 +2772,7 @@ impl<M: Machine> Group<M> {
                 )
             })??;
         // openraft takes this file as its snapshot, writing none, and may cut the log up to it.
-        if self.state.flags.reported.load(Ordering::Acquire) < sealed.0 {
+        if self.state.flags.reported.load(Ordering::Acquire) < sealed.0.map_or(0, |l| l.index) {
             // Its core may have stopped: the file is as good.
             let _told = self.snapshot_now().await;
         }
@@ -2882,7 +2882,7 @@ impl<M: Machine> Group<M> {
             }
             self.snapshot_through(1, left()).await?;
             let served = machine::current_snapshot_file(db, self.id)?;
-            let index = served.map_or(1, |(at, _, _)| at);
+            let index = served.map_or(1, |(last, ..)| last.map_or(0, |l| l.index));
             self.purge_log_through(index, left()).await?;
             db.drop_meta(self.id, machine::REPLACED_META)
         };
@@ -3654,7 +3654,8 @@ impl Engine {
         &self,
         group: GroupId,
     ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
-        machine::current_snapshot_file(&self.db, group)
+        let there = machine::current_snapshot_file(&self.db, group)?;
+        Ok(there.map(|(last, id, file)| (last.map_or(0, |l| l.index), id, file)))
     }
 
     /// The digest this node kept, as it applied, of the state in the snapshot `id` of `group`: what

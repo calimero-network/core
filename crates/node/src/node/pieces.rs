@@ -1051,11 +1051,7 @@ impl Node {
     }
 
     /// The id of the applied entry of `g` at `index`.
-    pub(super) fn id_at<M: calimero_log::Machine>(
-        &self,
-        g: &Group<M>,
-        index: u64,
-    ) -> Option<LogId> {
+    fn id_at<M: calimero_log::Machine>(&self, g: &Group<M>, index: u64) -> Option<LogId> {
         let m = g.metrics();
         let known = [m.last_applied, m.snapshot, m.purged];
         let known = known.into_iter().flatten().find(|l| l.index == index);
@@ -2170,16 +2166,17 @@ impl Node {
         off_workers(|| self.room_for_copy(dir, g.id()))?;
         let wait = super::seal_wait(self.engine.state_bytes(g.id())?);
         let quiet = self.quiet_after();
-        let (index, id, file) = g.sealed_snapshot_at_digest(wait, quiet).await?;
+        let (last, id, file) = g.sealed_snapshot_at_digest(wait, quiet).await?;
+        let last = last.ok_or_else(|| eyre::eyre!("nothing is applied of the app's group"))?;
+        #[cfg(feature = "testing")]
+        crate::testing::copy_sealed(&dir.join(&of.app)).await;
         let asked_at = self.backup_clock();
         let ends = self.ends_of(&[g.id()]).await;
         let end = ends.get(&g.id()).copied().flatten();
         // Before the copy is written: the replicas know a digest for a few minutes only.
-        let asks = [(g.id(), index)];
+        let asks = [(g.id(), last.index)];
         let mut proofs = (self.proven(&[of], self.prove_copies_at(&asks)).await).proofs;
-        let proof = proofs.remove(&g.id()).filter(|p| p.at.index == index);
-        let last = self.id_at(g, index);
-        let last = last.ok_or_else(|| eyre::eyre!("the state's last entry is not in the log"))?;
+        let proof = proofs.remove(&g.id()).filter(|p| p.at.index == last.index);
         let chain = self.pieces.state().chains.get(of).cloned();
         let applied_at = self.applied_at(g, last, &chain.unwrap_or_default());
         let confirmed_at = end.filter(|end| *end <= last).map(|_| asked_at);

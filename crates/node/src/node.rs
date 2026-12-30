@@ -8,6 +8,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
+use calimero_log::types::LogId;
 use calimero_log::{
     lease_clock, BoxFuture, Engine, Group, GroupId, LeaseTime, NodeId, Proposal, RpcRequest,
     RpcResponse, SnapshotLease, Transport, WriteError,
@@ -9133,12 +9134,12 @@ impl Node {
         self.sys(|s| crate::placement::replicas(s, &allowed, &voters, self.config.replicas))
     }
 
-    /// A sealed file of what this node has applied of group `g`: its index, snapshot id and the
-    /// lease that keeps it. Never an older one: a seal that fails or takes too long is an error.
+    /// A sealed file of what this node has applied of group `g`: its last entry, the snapshot id and
+    /// the lease that keeps it. Never an older one: a seal that fails or takes too long is an error.
     pub(crate) async fn fresh_snapshot<M: calimero_log::Machine>(
         &self,
         g: &Group<M>,
-    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+    ) -> eyre::Result<(Option<LogId>, String, SnapshotLease)> {
         let bytes = self.engine.state_bytes(g.id())?;
         g.sealed_snapshot(seal_wait(bytes)).await
     }
@@ -9149,10 +9150,9 @@ impl Node {
         &self,
         g: &Group<AppMachine>,
     ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
-        let snap = self.fresh_snapshot(g).await?;
-        let holds =
-            off_workers(|| restore::holds_app(&self.cluster_key, g.id(), &snap.1, &snap.2))?;
-        Ok(holds.then_some(snap))
+        let (last, id, file) = self.fresh_snapshot(g).await?;
+        let holds = off_workers(|| restore::holds_app(&self.cluster_key, g.id(), &id, &file))?;
+        Ok(holds.then_some((last.map_or(0, |l| l.index), id, file)))
     }
 }
 

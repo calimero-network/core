@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use calimero_client::{Client, Error};
 use calimero_log::types::LogId;
-use calimero_log::StateDigest;
+use calimero_log::{Group, LogRead, Machine, StateDigest};
 use calimero_node::backup::build::{Asked, Build, BuildError, Builds, Built, Room};
 use calimero_node::backup::chain::Want;
 use calimero_node::backup::copy::{self, Copy, CopyManifest};
@@ -2263,6 +2263,73 @@ async fn whole_states_go_on_until_the_first_full_copy() {
     pass(&node, START + 3).await.unwrap();
     assert_eq!(states(&node, &w.app), before + 2);
     assert!(is_good(&w, &node, START + 3).await);
+}
+
+/// Runs `backup` of `subject`, whose group is `g`; once its state is sealed, `write` comes and the
+/// log is cut past both. The id of the sealed state's last entry.
+async fn overtaken_once_sealed<M: Machine>(
+    node: &Node,
+    (subject, g): (&str, &Group<M>),
+    backup: impl Future<Output = ()>,
+    write: impl Future<Output = ()>,
+) -> LogId {
+    let dir = node.config.backup_dir.as_ref().unwrap();
+    let at = dir.join(subject).join("sealed");
+    testing::hold_backups(&at);
+    let overtake = async {
+        let held = || testing::backup_held(&at);
+        until(EVENTUALLY, "the state is sealed", held).await;
+        let (sealed, ..) = node.engine.snapshot_file(g.id()).unwrap().unwrap();
+        let read = (node.engine.applied_entries(g.id(), Some(sealed - 1), 1)).unwrap();
+        let LogRead::Entries { entries, .. } = read else {
+            panic!("{read:?}");
+        };
+        write.await;
+        assert!(g.wait_applied(sealed + 1, EVENTUALLY).await);
+        let cut = g.applied();
+        g.snapshot_through(cut, EVENTUALLY).await.unwrap();
+        g.purge_log_through(cut, EVENTUALLY).await.unwrap();
+        testing::release_backups(&at);
+        entries[0].log_id
+    };
+    tokio::join!(backup, overtake).1
+}
+
+/// What the log keeps by then is no matter: a copy knows the last entry of its state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_copy_of_the_system_group_is_written_though_its_log_moved_on() {
+    let w = World::new().await;
+    let mut nodes = w.c.nodes.iter().flatten();
+    let leads = nodes.find(|r| r.node.system.status().is_leader);
+    let node = Arc::clone(&leads.unwrap().node);
+    until(
+        EVENTUALLY,
+        "the system group is backed up as a copy",
+        || node.sys(|s| s.cluster_brings(Feature::CompressedSystemBackups)),
+    )
+    .await;
+    let system = calimero_node::backup::SYSTEM;
+    let backup = async { pass(&node, START).await.unwrap() };
+    let write = async { drop(node.sys_write(&crate::restore::no_op()).await.unwrap()) };
+    let last = overtaken_once_sealed(&node, (system, &node.system), backup, write).await;
+    let of = copies(&node, system);
+    assert_eq!(of.iter().map(|m| m.last).collect::<Vec<_>>(), [last]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_copy_of_an_app_is_written_though_its_log_moved_on() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    pass(&node, START).await.unwrap();
+    let g = node.hosted(&w.app).unwrap();
+    let backup = async {
+        let failed = node.write_due_copies().await;
+        assert!(failed.is_empty(), "{failed:?}");
+    };
+    let last = overtaken_once_sealed(&node, (&w.app, &g), backup, w.write(2)).await;
+    let of = copies(&node, &w.app);
+    assert_eq!(of.iter().map(|m| m.last).collect::<Vec<_>>(), [last]);
 }
 
 /// The time an app was quiet before its copy is due counts too.

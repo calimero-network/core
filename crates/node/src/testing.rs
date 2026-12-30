@@ -1549,8 +1549,8 @@ static HELD_BACKUPS: Mutex<Vec<(std::path::PathBuf, usize)>> = Mutex::new(Vec::n
 
 /// Make a backup into `dir` hold once it has listed the groups it backs up, until
 /// [`release_backups`]: a test changes which groups the node holds meanwhile. With the directory
-/// of one subject in it, only that subject's backup holds, before its snapshot is taken.
-/// [`backup_held`] says whether one waits there.
+/// of one subject in it, only that subject's backup holds, before its snapshot is taken; with
+/// `sealed` in that one, a full copy holds once its state is sealed. [`backup_held`] says whether one waits there.
 pub fn hold_backups(dir: &std::path::Path) {
     if let Ok(mut h) = HELD_BACKUPS.lock() {
         h.retain(|(d, _)| d != dir);
@@ -1587,6 +1587,11 @@ pub(crate) async fn backup_listed(dir: &std::path::Path) {
     while held(0).is_some() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// Where a full copy into `dir` has its state sealed: waits while [`hold_backups`] holds it.
+pub(crate) async fn copy_sealed(dir: &std::path::Path) {
+    backup_listed(&dir.join("sealed")).await;
 }
 
 /// Founders cut while they found their cluster ([`cut_founding`]), by data directory: at which

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use calimero_log::types::LogId;
 use calimero_log::{Group, GroupId};
 use tracing::{info, warn};
 
@@ -658,7 +659,10 @@ impl Node {
         hold()?;
         #[cfg(feature = "testing")]
         crate::testing::backup_listed(&at).await;
-        let (index, snapshot_id, file) = self.fresh_snapshot(g).await?;
+        let (last, snapshot_id, file) = self.fresh_snapshot(g).await?;
+        let index = last.map_or(0, |l| l.index);
+        #[cfg(feature = "testing")]
+        crate::testing::copy_sealed(&at).await;
         if index > applied {
             hold()?;
         }
@@ -667,7 +671,7 @@ impl Node {
         }
         if subject == crate::backup::SYSTEM && self.feature_logged(Feature::CompressedSystemBackups)
         {
-            return self.back_up_as_copy(dir, subject, g, index, (&snapshot_id, &file));
+            return self.back_up_as_copy(dir, subject, g, last, (&snapshot_id, &file));
         }
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
@@ -693,13 +697,13 @@ impl Node {
         })
     }
 
-    /// Keeps the sealed file of `g`'s state at `index` in `dir` as a compressed full copy.
+    /// Keeps the sealed file of `g`'s state as of `last` in `dir` as a compressed full copy.
     fn back_up_as_copy<M: calimero_log::Machine>(
         &self,
         dir: &std::path::Path,
         subject: &str,
         g: &Group<M>,
-        index: u64,
+        last: Option<LogId>,
         file: (&str, &std::path::Path),
     ) -> eyre::Result<Option<(u64, bool)>> {
         let of = History {
@@ -708,8 +712,7 @@ impl Node {
             founding: (self.founding_id())
                 .ok_or_else(|| eyre::eyre!("this node holds no cluster yet"))?,
         };
-        let last = (self.id_at(g, index))
-            .ok_or_else(|| eyre::eyre!("the state's last entry is not in the log"))?;
+        let last = last.ok_or_else(|| eyre::eyre!("nothing is applied of the group"))?;
         off_workers(|| {
             // When it is written, as every backup of a whole state says.
             let at = Applied {
@@ -721,8 +724,8 @@ impl Node {
             let sealed = at.join(format!("{name}{}", crate::backup::MANIFEST_SUFFIX));
             let files = vec![at.join(name), sealed];
             self.backups_written
-                .note(at, (g.id(), g.status().term), index, files);
-            Ok(Some((index, wrote)))
+                .note(at, (g.id(), g.status().term), last.index, files);
+            Ok(Some((last.index, wrote)))
         })
     }
 

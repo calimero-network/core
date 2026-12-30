@@ -1151,25 +1151,24 @@ impl<M: Machine> StateMachine<M> {
         }
     }
 
-    /// A file of the group's state at `index` or later, sealed now unless there is one: its
-    /// index, id and lease.
+    /// A file of the group's state at `index` or later, sealed now unless there is one: the
+    /// state's last entry, the file's id and its lease.
     pub(crate) async fn file_through(
         mut self,
         index: u64,
-    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+    ) -> eyre::Result<(Option<LogId>, String, SnapshotLease)> {
         let turn = Arc::clone(&self.state.flags.sealing).lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let _turn = turn;
             let there = current_snapshot_file(&self.db, self.group)?;
-            if let Some(there) = there.filter(|(at, ..)| *at >= index) {
+            if let Some(there) = there.filter(|(last, ..)| last.map_or(0, |l| l.index) >= index) {
                 return Ok(there);
             }
             let built = self.build()?;
             let SnapshotData::File(file) = built.snapshot else {
                 eyre::bail!("group {}: a sealed snapshot has no file", self.group);
             };
-            let at = built.meta.last_log_id.map_or(0, |l| l.index);
-            Ok((at, file.id, file.path))
+            Ok((built.meta.last_log_id, file.id, file.path))
         })
         .await?
     }
@@ -1774,13 +1773,12 @@ pub(crate) fn follow_leader(state: &GroupState, elsewhere: bool) -> eyre::Result
     Ok(())
 }
 
-/// The file of the snapshot a group serves, and the index it is at.
+/// The file of the snapshot a group serves, and the last entry of its state.
 pub(crate) fn current_snapshot_file(
     db: &Db,
     group: GroupId,
-) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
-    Ok(served(db, group)?
-        .and_then(|(r, file)| Some((r.meta.last_log_id.map_or(0, |l| l.index), r.id, file?))))
+) -> eyre::Result<Option<(Option<LogId>, String, SnapshotLease)>> {
+    Ok(served(db, group)?.and_then(|(r, file)| Some((r.meta.last_log_id, r.id, file?))))
 }
 
 /// The digest the node kept of the state in snapshot `id`, while the group serves that one.
