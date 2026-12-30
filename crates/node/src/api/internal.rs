@@ -133,8 +133,9 @@ pub(crate) async fn request_peer(
 }
 
 /// The routes [`known_peer`] holds to [`peer`], as their handlers do.
-pub(super) const PEER_ROUTES: [&str; 10] = [
+pub(super) const PEER_ROUTES: [&str; 11] = [
     "/internal/app-members",
+    "/internal/backup-base",
     "/internal/blob/delete",
     "/internal/clock",
     "/internal/digests",
@@ -1574,6 +1575,32 @@ async fn internal_digests(
     Ok(Json(json!(node.digests_for(caller.node, &ask).await)))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupBaseBody {
+    apps: Vec<String>,
+    disk_is_short: bool,
+}
+
+/// The full copies this node has of those of the apps it leads, which let another node delete its
+/// older uploaded backups of them ([`Node::told_bases`]).
+async fn internal_backup_base(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(ask): Json<BackupBaseBody>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    if ask.apps.len() > crate::node::clean_up::BASES_PER_ASK {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "too many apps in one ask",
+        ));
+    }
+    let bases = node.told_bases(&ask.apps, ask.disk_is_short).await;
+    Ok(Json(json!({ "bases": bases })))
+}
+
 /// This node's runtime (`Config::release`), for a peer judging whether this
 /// node may run a release (`Node::runtime_of_node`).
 async fn internal_runtime(
@@ -1729,6 +1756,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/await-leader", post(internal_await_leader))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
+        .route("/internal/backup-base", post(internal_backup_base))
         .route("/internal/call", post(internal_call))
         .route(
             "/internal/upload/{app}/{account}/{upload}",

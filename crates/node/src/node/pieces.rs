@@ -1184,6 +1184,10 @@ impl Node {
             holds.renew();
             return failed;
         }
+        if let Err(e) = self.note_apps(apps.iter().map(|(of, _)| of)) {
+            let error_kind = crate::log_safe::kind(e.as_ref());
+            warn!(%error_kind, "the apps in a pack are not noted: their files stay once they are deleted");
+        }
         off_workers(|| self.look_for_copies(&place, &apps));
         let all = place.minute / ALL_APPS_EVERY != self.pieces.state().all_named / ALL_APPS_EVERY;
         let ready = self.ready(apps, all, &mut failed).await;

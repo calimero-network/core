@@ -256,6 +256,7 @@ release gate on what a node sends:
 | `internal/members` | Any node of the cluster; answered with the ids and addresses of the cluster's replica nodes, for a new node whose `--peers` are out of date |
 | `internal/await-leader` | A node that a move of the app under way names, as it names this one |
 | `internal/digests` | Any node of the cluster; answered only for the app groups it is a voter or learner of |
+| `internal/backup-base` | Any node of the cluster; at most 256 apps an ask, answered only for those this node leads and has a good full copy of ([the clean-up](/protocol/operator/#pieces)) |
 | `internal/org-read` | Any identified node of the cluster; answered only by the organization's tenant group's leader, for at most 16 accounts, the organization as those accounts see it, and when asked one invite of it, its members' ids and one of its apps' records ([Reads](/protocol/reads/)) |
 | `internal/system`, `system/index`, `blob`, `PUT internal/segment/{hash}`, `challenge/take`, `runtime`, `usage`, `usage/today` | A registered node that is not removed (or a node still in the system group's membership while its removal commits); what it proposes is judged where it applies ([system group](/protocol/system-group/)), but for what a node says of its own comparisons, which is taken only in its own name and checked by a receiver that hosts the group ([State digests](/protocol/replication/#state-digests)), and a blob or segment it stores must hash to its name |
 

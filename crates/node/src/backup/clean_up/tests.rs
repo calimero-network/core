@@ -87,6 +87,7 @@ fn pack(name: &str, hours: u64, rows: Vec<Row>) -> Pack {
 fn listing(apps: &[&str]) -> Listing {
     let app = |name: &&str| {
         let app = App {
+            keeper: Keeper::This,
             group: 3,
             held: false,
             doubts: Vec::new(),
@@ -497,4 +498,149 @@ fn the_first_proof_after_a_minute_that_can_still_be_built_stays() {
     // A base of it that is newer needs neither.
     l.copies.push(copy("b8", "b", 8, 28));
     assert_eq!(l.goes(), ["b7", "old", "p1", "p2", "p3", "s15"]);
+}
+
+const ALL: [&str; 6] = ["base", "old", "p20", "p21", "p22", "s15"];
+
+/// [`replaced`], of an app whose leader is another node now and told of a copy up to `index`.
+fn handed_on(index: Option<u64>) -> Listing {
+    let mut l = replaced();
+    l.app("a").keeper = Keeper::Leader(index);
+    l
+}
+
+/// `change` alone keeps every file of an app that another node has all of.
+fn former_keeps_all(what: &str, change: impl FnOnce(&mut Listing)) {
+    let mut l = handed_on(Some(22));
+    assert_eq!(l.goes(), ALL);
+    change(&mut l);
+    assert_eq!(l.goes(), [""; 0], "{what}");
+}
+
+#[test]
+fn a_former_leaders_files_go_once_the_leader_has_a_copy_that_covers_each() {
+    assert_eq!(handed_on(Some(22)).goes(), ALL);
+    former_keeps_all("no copy", |l| l.app("a").keeper = Keeper::Leader(None));
+    former_keeps_all("a later entry", |l| {
+        l.app("a").keeper = Keeper::Leader(Some(21));
+    });
+    former_keeps_all("a later copy", |l| l.copies[1].index = 23);
+    former_keeps_all("a later state", |l| l.states[0].index = 23);
+    former_keeps_all("a later group", |l| l.states[0].group = 4);
+    former_keeps_all("a pack that knows of a later entry", |l| {
+        l.packs[2].add(still("a", 23));
+    });
+    former_keeps_all("held", |l| l.app("a").held = true);
+    former_keeps_all("built", |l| l.built = Some("a".to_owned()));
+    // A pack that only names another founding's log stays for that.
+    let mut l = handed_on(Some(22));
+    l.packs[0].add(Row {
+        of: log_of("a", 3, "g").into(),
+        ..still("a", 1)
+    });
+    assert_eq!(l.goes(), ["base", "old", "p21", "p22", "s15"]);
+}
+
+#[test]
+fn only_a_copy_of_an_apps_present_log_is_heard_of() {
+    let told = |of: History| {
+        let mut l = handed_on(None);
+        l.hear(&of, 22);
+        l.hear(&of, 21);
+        l.app("a").keeper
+    };
+    assert_eq!(told(log_of("a", 3, "f")), Keeper::Leader(Some(22)));
+    for of in [
+        log_of("a", 2, "f"),
+        log_of("a", 3, "g"),
+        log_of("b", 3, "f"),
+    ] {
+        assert_eq!(told(of), Keeper::Leader(None));
+    }
+    let mut l = replaced();
+    l.hear(&log("a", 3), 22);
+    assert_eq!(l.app("a").keeper, Keeper::This);
+}
+
+#[test]
+fn a_former_leader_that_knows_more_of_a_difference_than_root_keeps_all() {
+    former_keeps_all("it is open", |l| {
+        l.app("a").doubts = vec![((*log("a", 2)).clone(), doubt(5, None, true))];
+    });
+    former_keeps_all("only a pack says it", |l| {
+        l.row(1).doubt = doubt(21, None, true);
+    });
+    former_keeps_all("a pack says a later decision", |l| {
+        l.app("a").doubts = vec![((*log("a", 3)).clone(), doubt(5, Some(6), false))];
+        l.row(1).doubt = doubt(5, Some(7), false);
+    });
+    let mut l = handed_on(Some(22));
+    l.app("a").doubts = vec![((*log("a", 2)).clone(), doubt(5, Some(6), false))];
+    l.row(1).doubt = doubt(0, None, true);
+    assert_eq!(l.goes(), ALL, "root has the decision on it");
+}
+
+#[test]
+fn a_former_leader_keeps_what_is_not_uploaded_or_came_within_a_day() {
+    let mut l = handed_on(Some(22));
+    l.copies[1].file.uploaded = false;
+    l.states[0].file.arrived = NOW - 23 * HOUR;
+    l.packs[2].file.arrived = NOW - 23 * HOUR;
+    assert_eq!(l.goes(), ["old", "p20", "p21"]);
+}
+
+#[test]
+fn a_former_leader_keeps_what_it_wrote_in_the_last_week() {
+    let mut l = handed_on(Some(22));
+    l.packs[2].file.written = NOW - KEPT_SECS + 1;
+    assert_eq!(l.goes(), ["base", "old", "p20", "p21", "s15"]);
+    l.disk_is_short = true;
+    assert_eq!(l.goes(), ALL);
+}
+
+#[test]
+fn an_app_another_node_has_all_of_holds_no_pack_back() {
+    let mut l = replaced().with_app("b");
+    for pack in &mut l.packs {
+        pack.add(row("b", 7));
+    }
+    l.packs[0].add(Row {
+        proof: proven(7),
+        ..still("b", 7)
+    });
+    assert_eq!(l.goes(), ["old", "s15"]);
+    l.app("b").keeper = Keeper::Leader(Some(6));
+    assert_eq!(l.goes(), ["old", "s15"]);
+    l.app("b").keeper = Keeper::Leader(Some(7));
+    assert_eq!(l.goes(), REPLACED);
+}
+
+#[test]
+fn a_deleted_apps_uploaded_files_go_once_that_is_confirmed() {
+    let gone = |confirmed| {
+        let mut l = replaced();
+        l.app("a").keeper = Keeper::Nobody(confirmed);
+        l
+    };
+    assert_eq!(gone(false).goes(), [""; 0]);
+    let mut l = gone(true);
+    // Whatever was known of it.
+    l.row(1).doubt = doubt(21, None, true);
+    assert_eq!(l.goes(), ALL);
+    l.copies[1].file.uploaded = false;
+    l.packs[0].file.arrived = NOW - 23 * HOUR;
+    l.row(2).of = log_of("a", 3, "g").into();
+    assert_eq!(l.goes(), ["old", "p21", "s15"]);
+    l.app("a").held = true;
+    assert_eq!(l.goes(), [""; 0]);
+}
+
+#[test]
+fn a_deletion_goes_by_each_app_another_node_keeps_that_a_pack_only_names() {
+    let mut l = replaced().with_app("b").with_app("c");
+    l.packs[0].add(still("b", 1));
+    l.packs[0].add(still("c", 1));
+    l.app("b").keeper = Keeper::Leader(Some(1));
+    let apps = l.apps_in(&["p20".to_owned()].into());
+    assert_eq!(apps, ["a", "b"].map(str::to_owned).into());
 }

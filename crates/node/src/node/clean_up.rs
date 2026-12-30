@@ -1,4 +1,4 @@
-//! The clean-up of a node's own packs, full copies and whole states of the apps it leads, once a
+//! The clean-up of a node's own packs, full copies and whole states of apps, once a
 //! program has them elsewhere: it lists the backup directory for the rule of
 //! [`crate::backup::clean_up`] and deletes what that lets go.
 //!
@@ -13,13 +13,17 @@ use std::time::{Duration, Instant};
 use calimero_log::{Comparison, GroupId, DIGEST_VERSION};
 use tracing::{info, warn};
 
+mod elsewhere;
+
+pub(crate) use elsewhere::BASES_PER_ASK;
+
 use super::backup_files::disk_is_short;
 use super::difference::Found;
 use super::{off_workers, seal_wait, Listed, Node};
 use crate::backup::build::PIECES;
 use crate::backup::chain::proves;
 use crate::backup::clean_up::{
-    App, File, FullCopy, Listing, Pack, Proven, Row, State, BROUGHT_BACK_SECS,
+    App, File, FullCopy, Keeper, Listing, Pack, Proven, Row, State, BROUGHT_BACK_SECS,
 };
 use crate::backup::copy::{self, CopyManifest, PROOF_SUFFIX};
 use crate::backup::pack::{self, History, Proof};
@@ -27,7 +31,7 @@ use crate::backup::uploads::{remove, Uploads};
 use crate::backup::{
     self, FileStamp, SegmentHash, SegmentsKept, MANIFEST_SUFFIX, RELIST_AFTER, SEGMENTS,
 };
-use crate::types::{now_secs, AppRecord};
+use crate::types::now_secs;
 
 /// How long before the time it gives a full copy's state may have been taken, beside the time its
 /// file takes.
@@ -47,6 +51,14 @@ pub(crate) struct CleanUp {
     kept: Mutex<BTreeMap<String, SegmentsKept>>,
     /// Whether the log says that the disk is short.
     disk_is_short: AtomicBool,
+    /// The apps that were deleted long enough ago, with the organization of each.
+    gone: Mutex<BTreeMap<String, String>>,
+    /// The apps whose files this node deletes now by what another one told of its own.
+    leaving: Mutex<BTreeSet<String>>,
+    /// Held while the row of the apps with backups here is edited, as a backup pass does too.
+    noting: Mutex<()>,
+    /// Held while this node tells another of its bases.
+    telling: tokio::sync::Mutex<()>,
 }
 
 impl Default for CleanUp {
@@ -58,6 +70,10 @@ impl Default for CleanUp {
             seen: Mutex::default(),
             kept: Mutex::default(),
             disk_is_short: AtomicBool::default(),
+            gone: Mutex::default(),
+            leaving: Mutex::default(),
+            noting: Mutex::default(),
+            telling: tokio::sync::Mutex::default(),
         }
     }
 }
@@ -198,8 +214,9 @@ fn remove_all(dir: &Path, gone: &BTreeSet<String>) -> eyre::Result<()> {
 }
 
 impl Node {
-    /// Deletes this node's packs, full copies and whole states of the apps it leads that are uploaded
-    /// and that a newer full copy makes unnecessary. Looks every ten minutes. Answers how many went.
+    /// Deletes this node's packs, full copies and whole states of apps that are uploaded and that a
+    /// newer full copy, its own or that of the app's present leader, makes unnecessary, and those of
+    /// apps deleted a week ago. Looks every ten minutes. Answers how many went.
     ///
     /// # Errors
     /// The directory does not list, or a file does not go.
@@ -215,20 +232,23 @@ impl Node {
             return Ok(0);
         };
         // Once something is uploaded, the first look is at once.
-        if !self.uploads().is_some_and(|u| u.has_any()) || !self.looks_again() {
+        if !self.uploads().is_some_and(|u| u.has_any()) || !self.looks_again()? {
             return Ok(0);
         }
-        self.clean_up_in(dir, &founding).await
+        self.find_gone(&founding)?;
+        let gone = self.clean_up_in(dir, &founding).await?;
+        self.note_gone(&self.apps_here(dir)?, &founding)?;
+        Ok(gone)
     }
 
     /// Whether another look is due, and the clock was not set since the last.
-    fn looks_again(&self) -> bool {
+    fn looks_again(&self) -> eyre::Result<bool> {
         let every = self.orphan_age().min(RELIST_AFTER);
         let (passed, _) = self.clean_up_clock();
         {
             let mut looked = lock(&self.clean_up.looked);
             if looked.is_some_and(|then| passed.saturating_sub(then) < every) {
-                return false;
+                return Ok(false);
             }
             *looked = Some(passed);
         }
@@ -236,7 +256,7 @@ impl Node {
     }
 
     /// Whether the wall clock was not set since this was asked last.
-    fn clock_is_steady(&self) -> bool {
+    fn clock_is_steady(&self) -> eyre::Result<bool> {
         let (passed, wall) = self.clean_up_clock();
         let mut clock = lock(&self.clean_up.clock);
         let as_expected = |(then, wall_then): (Duration, u64)| {
@@ -247,9 +267,11 @@ impl Node {
         let steady = clock.read.replace((passed, wall)).is_none_or(as_expected);
         if !steady {
             clock.set = Some(passed);
+            drop(clock);
             warn!("the clock was set: no uploaded backup is deleted until the next look");
+            self.forget_when_gone()?;
         }
-        steady
+        Ok(steady)
     }
 
     /// The wall clock's time, Unix seconds, or 0 for a day after it was set: until then it does not say
@@ -284,22 +306,40 @@ impl Node {
         if is_short && !is_told {
             warn!("the backup disk is nearly full: uploaded backups of the last 7 days go once a newer full copy replaces them");
         }
-        let mut listing = loop {
-            let mut listing = off_workers(|| self.list_backups(dir, founding, true))?;
-            listing.disk_is_short = is_short;
-            self.judge_groups(&mut listing).await;
-            // Reading one may take long: all is listed again after it.
-            if listing.may_go().is_empty() || off_workers(|| self.read_bases(dir, &listing))? {
-                break listing;
-            }
-        };
+        let mut listing = self.judged(dir, founding, None, is_short).await?;
         let first: BTreeSet<String> = listing.may_go().into_iter().map(str::to_owned).collect();
         let mut gone = BTreeSet::new();
         if !first.is_empty() {
-            (listing, gone) = self.look_again(dir, founding, &listing, &first).await?;
+            let looked = self.look_again(dir, founding, &listing, &first).await;
+            lock(&self.clean_up.leaving).clear();
+            (listing, gone) = looked?;
         }
         self.note_kept(dir, &listing, &gone);
         Ok(gone.len())
+    }
+
+    /// The backup directory as it is now, once each base was read that something may go by; or what is
+    /// in it `of` these apps, once each of their bases was.
+    async fn judged(
+        &self,
+        dir: &Path,
+        founding: &str,
+        of: Option<&[String]>,
+        disk_is_short: bool,
+    ) -> eyre::Result<Listing> {
+        loop {
+            let mut listing = off_workers(|| self.list_backups(dir, founding, of, true))?;
+            listing.disk_is_short = disk_is_short;
+            if of.is_none() {
+                self.ask_others(&mut listing).await;
+            }
+            self.judge_groups(&mut listing).await;
+            // Reading one may take long: all is listed again after it.
+            let none_goes = of.is_none() && listing.may_go().is_empty();
+            if none_goes || off_workers(|| self.read_bases(dir, &listing))? {
+                return Ok(listing);
+            }
+        }
     }
 
     /// Judges all anew, and deletes those of `first` that may still go, while no app with entries in
@@ -319,12 +359,17 @@ impl Node {
         let claims: BTreeMap<&String, _> = (apps.iter())
             .filter_map(|app| Some((app, me.as_ref()?.begin_move(app)?)))
             .collect();
-        let groups = apps
-            .iter()
-            .filter_map(|app| Some(before.apps.get(app)?.group));
+        let led = |app: &&String| {
+            let of = before.apps.get(*app);
+            of.is_some_and(|of| of.keeper == Keeper::This)
+        };
+        // Before the others are asked again.
+        *lock(&self.clean_up.leaving) = apps.iter().filter(|a| !led(a)).cloned().collect();
+        let groups = apps.iter().filter(led).map(|app| before.apps[app].group);
         let agreed = self.agreed(&groups.collect()).await;
-        let mut listing = off_workers(|| self.list_backups(dir, founding, false))?;
+        let mut listing = off_workers(|| self.list_backups(dir, founding, None, false))?;
         listing.disk_is_short = before.disk_is_short;
+        self.ask_others(&mut listing).await;
         self.judge_groups(&mut listing).await;
         #[cfg(feature = "testing")]
         crate::testing::park_clean_up(&self.config.data_dir, 1).await;
@@ -334,15 +379,20 @@ impl Node {
             let Some(of) = listing.apps.get_mut(app) else {
                 continue;
             };
-            let same = |now: App| now.group == of.group && !now.held && now.doubts == of.doubts;
+            let same = |now: App| {
+                let kept_by = |of: &App| std::mem::discriminant(&of.keeper);
+                (now.group, kept_by(&now)) == (of.group, kept_by(of))
+                    && !now.held
+                    && now.doubts == of.doubts
+            };
             of.held |= !claims.contains_key(app)
-                || !agreed.contains(&of.group)
-                || !self.app_led_here(app).is_some_and(same);
+                || (of.keeper == Keeper::This && !agreed.contains(&of.group))
+                || !self.standing_of(app).is_some_and(same);
         }
         let gone = (listing.may_go().into_iter()).filter(|path| first.contains(*path));
         let gone: BTreeSet<String> = gone.map(str::to_owned).collect();
         // Reading and asking may have taken long.
-        if !self.clock_is_steady() {
+        if !self.clock_is_steady()? {
             return Ok((listing, BTreeSet::new()));
         }
         if !gone.is_empty() {
@@ -377,11 +427,10 @@ impl Node {
     /// Reads each base of `listing` that this process did not read as it is now. Answers whether
     /// there was none.
     fn read_bases(&self, dir: &Path, listing: &Listing) -> eyre::Result<bool> {
-        let mut seen = lock(&self.clean_up.seen);
         let mut none = true;
         for base in listing.bases() {
             let path = &base.file.name;
-            if seen.copy(dir, path).is_ok() {
+            if lock(&self.clean_up.seen).copy(dir, path).is_ok() {
                 continue;
             }
             none = false;
@@ -394,7 +443,8 @@ impl Node {
                 let error_kind = crate::log_safe::kind(e.as_ref());
                 warn!(app = %base.of.app, copy = %path, %error_kind, "a full copy does not read back: nothing is deleted on its account");
             });
-            let _before = seen.copies.insert(path.clone(), (stamp, read.ok()));
+            let read = (stamp, read.ok());
+            let _before = (lock(&self.clean_up.seen).copies).insert(path.clone(), read);
         }
         Ok(none)
     }
@@ -443,12 +493,20 @@ impl Node {
         })
     }
 
-    /// The backup directory as it is now. A copy this process did not read counts as whole only with
-    /// `unread_is_whole`: nothing may go by that before it is read.
+    /// The apps with a directory in `dir` or something in a pack there, as of the last listing.
+    fn apps_here(&self, dir: &Path) -> std::io::Result<BTreeSet<String>> {
+        let mut apps: BTreeSet<String> = backup::app_names(dir)?.into_iter().collect();
+        apps.extend((lock(&self.clean_up.seen).logs.iter()).map(|log| log.app.clone()));
+        Ok(apps)
+    }
+
+    /// The backup directory as it is now, or what is in it `of` these apps. A copy this process did
+    /// not read counts as whole only with `unread_is_whole`: nothing may go by that before it is read.
     fn list_backups(
         &self,
         dir: &Path,
         founding: &str,
+        of: Option<&[String]>,
         unread_is_whole: bool,
     ) -> eyre::Result<Listing> {
         let uploads = self.uploads();
@@ -483,11 +541,16 @@ impl Node {
                 rows,
             });
         }
-        let mut apps: BTreeSet<String> = backup::app_names(dir)?.into_iter().collect();
-        apps.extend(seen.logs.iter().map(|log| log.app.clone()));
-        let led = |app: String| self.app_led_here(&app).map(|of| (app, of));
-        listing.apps = apps.into_iter().filter_map(led).collect();
-        let mut copies = HashSet::new();
+        let apps = match of {
+            Some(apps) => apps.iter().cloned().collect(),
+            None => {
+                let mut apps: BTreeSet<String> = backup::app_names(dir)?.into_iter().collect();
+                apps.extend(seen.logs.iter().map(|log| log.app.clone()));
+                apps
+            }
+        };
+        let known = |app: String| self.standing_of(&app).map(|of| (app, of));
+        listing.apps = apps.into_iter().filter_map(known).collect();
         let apps: Vec<String> = listing.apps.keys().cloned().collect();
         for app in &apps {
             for name in copy::names(&dir.join(app))? {
@@ -511,7 +574,6 @@ impl Node {
                             whole,
                             proof: self.proof_of_copy(&dir.join(app), &name, &manifest),
                         });
-                        let _new = copies.insert(path);
                     }
                     Ok(None) => {
                         let at = dir.join(app);
@@ -529,7 +591,7 @@ impl Node {
                 }
             }
         }
-        seen.copies.retain(|path, _| copies.contains(path));
+        seen.copies.retain(|path, _| dir.join(path).is_file());
         Ok(listing)
     }
 
@@ -561,17 +623,25 @@ impl Node {
     }
 
     /// Holds each app whose replicas have different states until the operator decided which was right,
-    /// and each of which that is not known. One in a group the app left voids its proofs since.
+    /// and each of which that is not known. One in a group the app left voids its proofs since. An app
+    /// another node leads is judged by root, read after that node told of its base.
     async fn judge_groups(&self, listing: &mut Listing) {
         let mut root = None;
         // Each would wait as long again for a root that does not answer, however many apps there are.
         let mut behind = false;
         for (name, app) in listing.apps.iter_mut().filter(|(_, app)| !app.held) {
+            if matches!(app.keeper, Keeper::Leader(None) | Keeper::Nobody(_)) {
+                continue;
+            }
             if behind {
                 app.held = true;
                 continue;
             }
-            let state = self.difference_state(name, app.group, root).await;
+            let state = if app.keeper == Keeper::This {
+                self.difference_state(name, app.group, root).await
+            } else {
+                self.recorded_difference(name, app.group, root).await
+            };
             root = root.or(state.root_index);
             behind = state.found == Found::NotKnown && state.root_index.is_none();
             app.held = !matches!(state.found, Found::Never | Found::Closed { .. });
@@ -592,16 +662,25 @@ impl Node {
         (passed, wall)
     }
 
-    /// `app`, if this node backs it up now; by root's record and its organization's own, which may
-    /// know of a restore or a move sooner.
-    fn app_led_here(&self, app: &str) -> Option<App> {
-        let mirrored = self.sys(|s| s.apps.records.get(app).cloned());
-        let records: Vec<AppRecord> = self.tenant_app(app).into_iter().chain(mirrored).collect();
-        let group = records.first()?.group;
-        let g = self.app_group(group)?;
-        let ours = self.still_ours(&Listed::App(app.to_owned(), g), false)();
+    /// `app` as its records have it now; `None` if there are none and it was not deleted long ago.
+    fn standing_of(&self, app: &str) -> Option<App> {
+        let records = self.records_of(app);
+        let Some(group) = records.first().map(|r| r.group) else {
+            return (lock(&self.clean_up.gone).contains_key(app)).then(|| App {
+                keeper: Keeper::Nobody(false),
+                group: 0,
+                held: false,
+                doubts: Vec::new(),
+            });
+        };
+        let ours = |g| self.still_ours(&Listed::App(app.to_owned(), g), false)();
         let doubts = self.doubts_of(app).into_iter().map(|(of, d)| (of, Some(d)));
-        ours.then(|| App {
+        Some(App {
+            keeper: if self.app_group(group).is_some_and(ours) {
+                Keeper::This
+            } else {
+                Keeper::Leader(None)
+            },
             group,
             held: (records.iter()).any(|r| r.restore.is_some() || r.moving.is_some()),
             doubts: doubts.collect(),

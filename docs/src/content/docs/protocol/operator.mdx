@@ -588,13 +588,13 @@ A node that wrote whole states of an app goes on with them beside the pieces unt
 or a move, gets a last piece first, for 30 seconds at most.
 
 **The clean-up** (`backup::clean_up`, `Node::clean_up_backups`) deletes the uploaded files of an app that a newer full copy replaces.
-The node looks every 10 minutes, and only at the apps it backs up now: the files of an app that another node leads, or that was deleted, all stay.
+The node looks every 10 minutes.
 It keeps all it wrote in the last 7 days, so that its own directory gives back every minute of them that it backed the app up in (`KEPT_SECS`).
 An app's *base* is its newest full copy older than that, of its present group and founding, that is proven, reads back whole and is uploaded with its manifest, its proof and the bytes of every file it lists.
 These go, each only once it is uploaded itself:
 
 - the app's older full copies and whole states, those of its earlier groups too;
-- a pack, once the base of every app with entries in it holds those entries.
+- a pack, once the base of every app with entries in it holds those entries, or nothing here is needed of the app any more, as below.
 
 A pack stays for what it says, though its entries are not needed, when it has an app's newest row or newest proof, the lowest or the latest word on a difference, or the first proof of an entry the base does not hold.
 What a pack holds counts by its place in the app's log, not by the minute in the pack's name.
@@ -617,9 +617,37 @@ When the node's clock was set by more than 5 minutes since the look before, or d
 For 24 hours after that no file counts as old, so nothing goes unless the disk is short.
 A restart forgets that, and a clock set while the node was stopped is not noticed.
 
+*An app another node backs up now.*
+The node asks the app's replicas for the present leader's base (`POST /internal/backup-base`, `Node::told_bases`).
+The leader names one only while its files are there and uploaded, no difference is open, and every voter just told the digest it has.
+It is the leader's base by the same 7 days, or its newest good copy when the disk of the node that asks is short.
+It names none of an app whose files it is deleting because of another node's base, so of two nodes only one goes by the other's.
+Once that base holds everything the asking node has of the app, all of it goes, its own newest copy too, each file once it is older than the 7 days and was here for 24 hours.
+Until then all of it stays, also what its own newest copy would replace.
+It stays too while this node cannot catch up with root's log, or knows of a difference that is open or that root's log does not have.
+The node asks again just before it deletes, and a leader on an older release names no base.
+A leader that waits for a voter that is down may answer too late, for its other apps in that request too: their files stay until that voter is back or replaced.
+
+*A deleted app.*
+Its uploaded files go 7 days after the node first saw that no record names it, and at the earliest a day after they came into the directory.
+The 7 days begin anew when the node's clock was set.
+Before anything goes the node asks twice whether it is deleted: the system group, read fresh, has to name the app in no organization, and its last organization's own group, asked at its leader, has to hold it no more or be deleted too.
+It notes which organization an app is in before it writes the first pack with it (its own row `backed-up-apps`); the files of an app that was gone before that stay.
+
+*What one node can build alone.*
 A node that backed an app up all week builds every minute of the last 7 days from its own directory.
 It also builds earlier ones from its base on, but not each in which the app wrote nothing: a pack that says so and nothing more goes with the 7 days.
 Any other minute needs the uploaded files of all nodes, and the build names the nearest minutes it can give.
+After a change of leader no node has the whole week. For one change:
+
+| Minutes of the last 7 days | Which files give them |
+| --- | --- |
+| up to the former leader's last pack, but for the last two or so | its own alone |
+| from there to the present leader's first full copy since | those of both |
+| from that copy on | the present leader's own alone |
+
+The present leader writes that copy at once, so the minutes that need both are few, but more while its copy waits for others or for room.
+The former leader keeps its files for the 7 days, unless its disk is short or the machine is replaced, and longer while the present leader names no base: one whose own disk is short may have only newer copies.
 
 `GET /ops/status` tells `index` and `writtenAt` of the app's last piece, and in `backup.pieces` the
 last proven index (`proven`) and the last full copy (`copy`, `copyWrittenAt`). `backup.reason` is

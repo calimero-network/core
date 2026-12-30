@@ -9,6 +9,8 @@ use super::*;
 use crate::backup_files::delete_file;
 use crate::harness::poll::eventually;
 
+mod elsewhere;
+
 /// The program that copies the node's backup directory has every file in it as it is now, and each
 /// segment written before `kept_before`.
 fn uploaded(node: &Node, kept_before: u64) {
@@ -710,6 +712,14 @@ async fn each_minute_is_restored_from_what_all_nodes_left_and_what_was_uploaded(
             "from its own files"
         );
     }
+    // The last leader's copy covers all that the others have.
+    for former in nodes().filter(|n| !Arc::ptr_eq(n, &node)) {
+        days_go_by(former).await;
+        uploaded(former, now_secs());
+        assert!(cleaned(former).await > 0);
+        assert_eq!(copies(former, &w.app), []);
+        assert_eq!(pieces(former, &w.app), []);
+    }
     let own = build(&node, &w.app, had[0].0);
     assert!(own.is_err(), "the node has nothing of the first minute");
     // The node counts the times of its files in seconds.
@@ -743,6 +753,104 @@ async fn each_minute_is_restored_from_what_all_nodes_left_and_what_was_uploaded(
         "not as it was"
     );
     w.write(1).await;
+}
+
+/// How long the bucket keeps a file that a node deleted: 45 days from its last upload, of which the
+/// node goes by one of the last 9 days.
+const KEPT_AFTER_DELETION: u64 = (45 - 9) * DAY;
+/// Every minute up to this long ago can be restored.
+const RESTORABLE: u64 = 35 * DAY;
+
+/// Each node leads an app for a while, and all delete what they may at once. The bucket lets go of each
+/// file as early as it can.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn each_minute_of_the_last_35_days_is_restored_after_the_nodes_and_the_bucket_deleted_files()
+{
+    let w = World::new().await;
+    let nodes = || w.c.nodes.iter().flatten().map(|r| &r.node);
+    let dir = |node: &Node| node.config.backup_dir.clone().unwrap();
+    for node in nodes() {
+        testing::orphaned_after(&node.config.data_dir, Duration::ZERO);
+        std::fs::create_dir_all(dir(node)).unwrap();
+    }
+    let bucket = tempfile::tempdir().unwrap();
+    // By day the leader, and whether it writes a full copy: a week after its first pack since the last.
+    let writes = [
+        (0, 0, true),
+        (17, 1, true),
+        (23, 1, false),
+        (26, 1, false),
+        // The oldest minute to be restored. It needs the copy of 12 days before.
+        (29, 1, false),
+        (30, 1, true),
+        (31, 1, false),
+        (38, 1, true),
+        (46, 2, true),
+    ];
+    let first = now_secs() / 60;
+    let today = first + 29 * DAY + RESTORABLE;
+    let (mut had, mut deleted, mut day_before) = (Vec::new(), BTreeMap::new(), 0);
+    // The pack of day 31 never gets away.
+    let mut stuck = None;
+    for (value, (day, leader, copied)) in (1..).zip(writes) {
+        let leader = nodes().nth(leader).unwrap();
+        hand_lead_among(&w, leader).await;
+        let minute = first + day * DAY;
+        let before = (files(leader), copies(leader, &w.app).len());
+        write_in(&w, leader, value, minute).await;
+        had.push((minute, live_rows(leader, &w.app)));
+        assert_eq!(copies(leader, &w.app).len() > before.1, copied, "day {day}");
+        if day == 31 {
+            let pack = files(leader).difference(&before.0).next().unwrap().clone();
+            stuck = Some((leader, format!("pieces/{pack}")));
+        }
+        // Its row proves the state.
+        uploading_pass(leader, minute + 1).await;
+        // Only a file of an earlier second is older than the days that go by.
+        let written = now_secs();
+        until(EVENTUALLY, "the next second", || now_secs() > written).await;
+        for node in nodes() {
+            let days = Duration::from_secs((day - day_before) * 86_400);
+            testing::clean_up_ahead(&node.config.data_dir, days);
+            copy_missing(&dir(node), bucket.path());
+            uploaded(node, now_secs());
+            if let Some((_, path)) = stuck.as_ref().filter(|(of, _)| Arc::ptr_eq(of, node)) {
+                assert!(dir(node).join(path).exists(), "nobody has it any more");
+                std::fs::remove_file(bucket.path().join(path)).unwrap();
+                not_uploaded(node, path);
+            }
+        }
+        for node in nodes() {
+            let there = paths_in(&dir(node));
+            let _files = cleaned(node).await;
+            let left = paths_in(&dir(node));
+            deleted.extend(there.difference(&left).map(|path| (path.clone(), minute)));
+        }
+        day_before = day;
+    }
+    let expired = deleted
+        .iter()
+        .filter(|(_, at)| **at + KEPT_AFTER_DELETION <= today);
+    for (path, _) in expired {
+        std::fs::remove_file(bucket.path().join(path)).unwrap();
+    }
+
+    let node = nodes().nth(2).unwrap();
+    let (past, promised) = had.split_at(4);
+    for other in nodes() {
+        copy_missing(&dir(other), &dir(node));
+    }
+    let on_nodes = |minute: u64| build(node, &w.app, minute).is_ok();
+    assert!(!on_nodes(promised[0].0), "no node deleted its files");
+    copy_missing(bucket.path(), &dir(node));
+    for (minute, rows) in promised {
+        let ago = (today - minute) / DAY;
+        let built = build(node, &w.app, *minute);
+        let (built, got) = built.unwrap_or_else(|e| panic!("{ago} days ago: {}", e.code()));
+        assert_eq!((built.plan.minute, built.plan.proven), (*minute, true));
+        assert!(got == *rows, "{ago} days ago");
+    }
+    assert!(!on_nodes(past[0].0), "the bucket deleted nothing");
 }
 
 /// Right after a full copy is uploaded, from the node's own directory. The app is quiet between its
@@ -801,4 +909,14 @@ async fn a_node_builds_each_minute_of_the_last_week_alone_unless_its_disk_is_sho
     assert_eq!(copies(&node, &w.app).len(), 1);
     assert!(build(&node, &w.app, had[5].0).is_err());
     builds(had[6].0, &had[6].1);
+}
+
+/// Every file of a backup directory, by its path there.
+fn paths_in(dir: &Path) -> BTreeSet<String> {
+    let dirs = std::fs::read_dir(dir).unwrap().map(Result::unwrap);
+    let files = dirs.flat_map(|of| {
+        let files = std::fs::read_dir(of.path()).unwrap().map(Result::unwrap);
+        files.map(move |f| [of.file_name(), f.file_name()].map(|n| n.into_string().unwrap()))
+    });
+    files.map(|names| names.join("/")).collect()
 }

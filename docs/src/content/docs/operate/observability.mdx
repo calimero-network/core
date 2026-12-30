@@ -466,7 +466,9 @@ App ids and group numbers do appear. Lines worth knowing:
 | warn | `the backup disk is nearly full: uploaded backups of the last 7 days go once a newer full copy replaces them` | Less than 20 % of the disk of `--backup-dir` is free. The node then builds fewer of the last 7 days from its own directory; the uploaded files still give them. Give it a larger disk: below 15 % it writes no pack. |
 | warn | `a full copy does not read back: nothing is deleted on its account` | The file (`copy`) of `app` in `--backup-dir`. The app's older packs and copies stay until a later copy is good. |
 | warn | `a pack does not read, and stays` | The file (`pack`) in `pieces/` of `--backup-dir`. |
-| warn | `the clock was set: no uploaded backup is deleted until the next look` | The wall clock went over 5 minutes from the time that passed. Ten minutes later the node looks again. |
+| warn | `the clock was set: no uploaded backup is deleted until the next look` | The wall clock went over 5 minutes from the time that passed. Ten minutes later the node looks again, and the 7 days of a deleted app begin anew. |
+| warn | `the apps in a pack are not noted: their files stay once they are deleted` | The node's own store did not take the row that names their organizations. The next minute tries again. |
+| warn | `the backups another node asked about do not list` | `--backup-dir` did not read when another node asked for this one's full copies. That node keeps its files. |
 | warn | `apps whose holder set no backup key are not on the recovery disk` | `--recovery-dir` is set, but the operator or some organizations set no backup key; their apps are not covered. |
 | warn | `recovery disk write failed` | A pass of the recovery disk could not be written; see the error. |
 | warn | `blob held by too few nodes`, `blob not stored`, `bundle not stored on peer` | Blob replication fell short of a majority, or a peer refused. |

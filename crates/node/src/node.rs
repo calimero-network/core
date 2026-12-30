@@ -38,7 +38,7 @@ mod backup_files;
 mod backup_pass;
 pub(crate) mod blob_guards;
 pub(crate) mod builds;
-mod clean_up;
+pub(crate) mod clean_up;
 mod cluster_version;
 mod component;
 pub mod difference;

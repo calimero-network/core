@@ -337,8 +337,8 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
 
 ### Packs of entries
 
-The node keeps what it wrote in the last 7 days, and deletes older uploaded packs and full copies of the apps it backs up once a newer full copy replaces them ([the clean-up](/protocol/operator/#pieces)).
-A minute of the last 7 days is built on the node that backed the app up then, without any other file.
+The node keeps what it wrote in the last 7 days, and deletes older uploaded packs and full copies once a newer full copy replaces them, its own or that of the node that backs the app up now, and those of a deleted app after 7 days ([the clean-up](/protocol/operator/#pieces)).
+A minute of the last 7 days is built on the node that backed the app up then, without any other file ([after a change of leader](/protocol/operator/#pieces) one that backed it up only since has the later ones).
 To take an app back to an earlier minute, bring its files back from where the uploader put them: they stay for 24 hours at least.
 For its disk, plan two full copies of every app, a third while one is written and uploaded, and 15 days of packs, with 20 % left free: with less free it keeps no 7 days.
 An app that writes so much that it gets [full copies sooner than weekly](/protocol/limits/) needs room for each of the last 7 days' copies and one more.
@@ -1381,7 +1381,7 @@ recorded difference goes only with your decision, or when the app is deleted.
 compare with every other voter's for over an hour. Until it did, nobody can say
 that their replicas do not differ. `meroctl ops differences` names each app under
 `notCompared`, with its leader, since when, and the missing node and why.
-Until every voter is compared the app's leader also deletes none of its uploaded backups.
+Until every voter is compared no node deletes its uploaded backups of the app either.
 
 - `noDigests`: the node is down, cannot be reached, or has no whole copy of the
   app. Bring it back, or move the app off it ([Move an app's

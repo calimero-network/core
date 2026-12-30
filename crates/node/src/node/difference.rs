@@ -555,7 +555,7 @@ impl Node {
     }
 
     /// `peer`'s answers to each of `bodies` on `path`; one it did not answer is left out.
-    async fn ask_each<B: Serialize>(
+    pub(super) async fn ask_each<B: Serialize>(
         &self,
         peer: NodeId,
         path: &str,

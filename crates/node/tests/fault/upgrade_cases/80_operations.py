@@ -1472,6 +1472,11 @@ not_covered("Ops", "Deleting an app's uploaded packs and older full copies",
             "written from its manifest, which the cluster's key seals, and when it came from its `ctime`. "
             "`pieces/clean_up.rs` covers it on one build, `ops-uploaded-backups` that all of the last 7 days stays")
 
+not_covered("Ops", "Deleting the uploaded packs and full copies of an app another node backs up now "
+            "(`internal/backup-base`), and of a deleted one (the node's own row `backed-up-apps`)",
+            "they go once the leader has a full copy of its own and they were there for a day, or 7 days after the "
+            "deletion. An older node answers 404, and theirs stay. `pieces/clean_up/elsewhere.rs` covers both on one build")
+
 not_covered("Ops", "A replica move with steps (`MoveStep`) after a roll of three nodes",
             "it needs a fourth node, which only the path with five has: `replica-moves` moves its app there. "
             "`component_files/replica_moves.rs` covers the steps, a restart at each and the files on one build")
