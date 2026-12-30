@@ -26,16 +26,17 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PROGRAM_COMMIT = "4b058719e3f10a10763c0f07e18ac87807e005bb"
-PROGRAM_SHA256 = "007f402ae0a9a5dd39d2c7310128512120daa171dc399b635d9b07c7fe3653c2"
+PROGRAM_COMMIT = "a7511dc5a16326c0af72283bda8c54c4020439c5"
+PROGRAM_SHA256 = "36f239045d0d9d872f73f3bed5c322848f784c64f9f639a853aa27f5c8a7b012"
 PROGRAM_URL = ("https://raw.githubusercontent.com/calimero-network/mero-tee/{}/"
                "mero-tee/ansible/roles/merotee/files/calimero-backup-upload.py")
 KEPT_S = 45 * 86_400  # the bucket deletes an object this long after its upload or its last renewal
 STEP_S = 43_200  # of the clock, at each pass of a program that is run ahead
 # Runs the program as it is, but for where its connections go. Given a third argument, its clock goes on by
 # STEP_S where it would rest between two passes, until it is that many seconds ahead. As `fetch` it brings
-# files back, and asks what to bring every second.
-RUN = f"""import http.client, runpy, sys, time
+# files back, and asks what to bring every second. With PARTS_AFTER_S set it says so many seconds after a part of
+# a file was written that it is uploaded, not an hour after.
+RUN = f"""import http.client, importlib.util, os, sys, time
 port, program, how = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
 sleep = time.sleep
 if how == ["fetch"]:
@@ -52,7 +53,12 @@ elif how:
     time.sleep, time.time, time.time_ns = rest, lambda: now() + ahead, lambda: now_ns() + ahead * 10**9
 sys.argv[1:] = how if how == ["fetch"] else []
 http.client.HTTPSConnection = lambda _host, _port, timeout: http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-runpy.run_path(program, run_name="__main__")
+spec = importlib.util.spec_from_file_location("backup_upload", program)
+backup_upload = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(backup_upload)
+if after := os.environ.get("PARTS_AFTER_S"):
+    backup_upload.PARTS_MARGIN = backup_upload.KEPT_SECONDS = int(after)
+backup_upload.main()
 """
 
 
@@ -192,14 +198,14 @@ class Bucket:
             if of != node:
                 with tarfile.open(self.root / name) as tar:
                     names.update(n for n in tar.getnames() if n.startswith(f"{app}/") and ".snap" in n)
-        body = b""
-        for name in sorted(names):
-            info = tarfile.TarInfo(name)
-            info.size, info.mtime = 512, minute * 60 + 59
-            body += info.tobuf(tarfile.PAX_FORMAT) + b"x" * 512
-        body += bytes(1024)
-        for sha256 in (hashlib.sha256(body).hexdigest(), "0" * 64):
-            name = f"nodes/{node}/{sha256}.tar"
+        for second, is_broken in ((58, False), (59, True)):  # the later files are the ones that count
+            body = b""
+            for name in sorted(names):
+                info = tarfile.TarInfo(name)
+                info.size, info.mtime = 512, minute * 60 + second
+                body += info.tobuf(tarfile.PAX_FORMAT) + b"x" * 512
+            body += bytes(1024)
+            name = f"nodes/{node}/{'0' * 64 if is_broken else hashlib.sha256(body).hexdigest()}.tar"
             (self.root / name).write_bytes(body)
             self._until[name] = float("inf")
             self.objects.append((time.time(), node, name, len(body)))
@@ -217,8 +223,9 @@ class Bucket:
 class Uploads:
     """The upload program beside each node of `fleet`, and the bucket they upload to."""
 
-    def __init__(self, fleet, workdir: Path, cache: Path):
+    def __init__(self, fleet, workdir: Path, cache: Path, parts_after_s=None):
         self.fleet, self.workdir, self.program = fleet, Path(workdir), program(cache)
+        self.more_env = {"PARTS_AFTER_S": str(parts_after_s)} if parts_after_s else {}
         self.procs: dict[int, subprocess.Popen] = {}
         self.fetchers: dict[int, subprocess.Popen] = {}
         keys = {}
@@ -251,7 +258,7 @@ class Uploads:
     def _run(self, i, *how):
         d = self.dir(i)
         env = {"PATH": os.environ["PATH"], "BACKUP_DIR": str(self.fleet.backup_dir(i)), "NODE_KEY_FILE": str(d / "key.pem"),
-               "BACKUP_UPLOAD_URL": "https://manager.test", "STATE_FILE": str(self.state(i))}
+               "BACKUP_UPLOAD_URL": "https://manager.test", "STATE_FILE": str(self.state(i)), **self.more_env}
         with open(d / "log", "ab") as log:
             return subprocess.Popen([sys.executable, "-I", "-c", RUN, str(self.bucket.port), str(self.program), *how],
                                     env=env, stdout=log, stderr=log)

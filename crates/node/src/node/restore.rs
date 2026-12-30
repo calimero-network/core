@@ -1928,7 +1928,7 @@ mod founding_tests {
 
     /// `subject`'s backup is there, so a founding stops at it with `code`, naming `file`.
     fn stops(dir: &Path, subject: &str, code: &str, file: &str) {
-        let e = found(dir, subject).expect_err("stops").to_string();
+        let e = format!("{:#}", found(dir, subject).expect_err("stops"));
         assert!(e.starts_with(code), "{e}");
         assert!(e.contains(file), "{file}: {e}");
     }
@@ -1954,7 +1954,7 @@ mod founding_tests {
         mode(0o000);
         let refused = found(dir.path(), "tenant-a");
         mode(0o700);
-        let e = refused.expect_err("stops").to_string();
+        let e = format!("{:#}", refused.expect_err("stops"));
         assert!(e.starts_with("BAD_BACKUP: tenant-a: "), "{e}");
 
         std::fs::write(dir.path().join("tenant-b"), b"no directory").unwrap();

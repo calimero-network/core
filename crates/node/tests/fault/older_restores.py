@@ -45,6 +45,7 @@ DISK_MIB = 1024
 FREE_PERCENT = 18  # below 20 the nodes delete early, below 15 they write no pack
 DELETED_S = 1800  # the clean-up looks every 600 s, and needs the new copy uploaded and proven
 BROUGHT_S = 300
+OTHER_EVERY_S = 3  # it writes through the whole run, and `entries` lists 1,000 rows
 FOLDER = ".brought-back"
 
 
@@ -173,7 +174,7 @@ def run(workdir, args):
     nodes = rb.fleet(workdir, args, base_port=BASE_PORT)
     disk = workdir / "backups"
     with small_disk(disk, workdir / "backups.dmg"):
-        uploads = nodes.uploads = Uploads(nodes, workdir / "uploads", args.cache)
+        uploads = nodes.uploads = Uploads(nodes, workdir / "uploads", args.cache, parts_after_s=60)
         apps = []
         try:
             nodes.start()
@@ -181,7 +182,7 @@ def run(workdir, args):
             ann, bob = everyone = deep.people(rb.world(nodes), "ann", "bob")
             people = {p.name: p for p in everyone}
             notes, other, quiet = apps = [App(ann, ann.deploy(args.kv_wasm, "notes"), "notes"),
-                                          App(bob, bob.deploy(args.kv_wasm, "other"), "other"),
+                                          App(bob, bob.deploy(args.kv_wasm, "other"), "other", every_s=OTHER_EVERY_S),
                                           App(bob, bob.deploy(args.kv_wasm, "quiet"), "quiet")]
             for app in apps:
                 app.step()

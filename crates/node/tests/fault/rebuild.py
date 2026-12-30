@@ -92,9 +92,9 @@ class Nodes(Fleet):
 class App:
     """One app, and every write to it: what was asked for when, and when it was acknowledged."""
 
-    def __init__(self, person, app, name, admin=None):
+    def __init__(self, person, app, name, admin=None, every_s=WRITE_EVERY_S):
         self.admin = (admin or person).name  # who may take the whole app out
-        self.person, self.id, self.name = person, app, name
+        self.person, self.id, self.name, self.every_s = person, app, name, every_s
         self.rows: dict[str, list] = {}  # key: [(value, asked, acknowledged or None)], in order
         self.files: dict[str, dict] = {}  # id: sha256, asked, acked, and `gone`: when its removal was asked for and done
         self.unanswered, self.n, self.last = 0, 0, 0.0
@@ -138,7 +138,7 @@ class App:
                 say(f"  {self.name}: a file got no answer: {type(e).__name__}")
 
     def _write(self):
-        while not self._end.wait(WRITE_EVERY_S):
+        while not self._end.wait(self.every_s):
             self.step()
 
     def start(self):
