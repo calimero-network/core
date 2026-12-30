@@ -283,7 +283,9 @@ impl Node {
         };
         let snap = tokio::select! {
             biased;
-            snap = self.fresh_snapshot(&g) => snap.map(Some),
+            snap = self.fresh_snapshot(&g) => {
+                snap.map(|(last, id, file)| Some((last.map_or(0, |l| l.index), id, file)))
+            }
             // The one there now may still hold all that is needed.
             () = ended => self.engine.snapshot_file(g.id()),
         };

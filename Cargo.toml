@@ -305,7 +305,9 @@ panic = "unwind"
 [profile.profiling]
 inherits = "release"
 opt-level = 2
-debug = true
+# perf names functions by the symbol table alone; with debug info, compiling calimero-node takes
+# more memory than a CI runner has.
+debug = false
 strip = false
 lto = false
 codegen-units = 1

@@ -257,7 +257,8 @@ impl Node {
                 // A new backup key seals the app again.
                 let written = at.join(&prefix).join(hex::encode(to));
                 if !self.recovery.apps.holds(&written, g.id(), applied_here(&g)) {
-                    let (index, snapshot_id, file) = self.fresh_snapshot(&g).await?;
+                    let (last, snapshot_id, file) = self.fresh_snapshot(&g).await?;
+                    let index = last.map_or(0, |l| l.index);
                     // Written before this process started.
                     let there = disk::files_of(&at, &format!("{prefix}{index:020}."))?;
                     let same = |p: &std::path::PathBuf| {

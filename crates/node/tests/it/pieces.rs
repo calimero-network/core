@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use calimero_client::{Client, Error};
 use calimero_log::types::LogId;
-use calimero_log::StateDigest;
+use calimero_log::{Group, LogRead, Machine, StateDigest};
 use calimero_node::backup::build::{Asked, Build, BuildError, Builds, Built, Room};
 use calimero_node::backup::chain::Want;
 use calimero_node::backup::copy::{self, Copy, CopyManifest};
@@ -2265,6 +2265,73 @@ async fn whole_states_go_on_until_the_first_full_copy() {
     assert!(is_good(&w, &node, START + 3).await);
 }
 
+/// Runs `backup` of `subject`, whose group is `g`; once its state is sealed, `write` comes and the
+/// log is cut past both. The id of the sealed state's last entry.
+async fn overtaken_once_sealed<M: Machine>(
+    node: &Node,
+    (subject, g): (&str, &Group<M>),
+    backup: impl Future<Output = ()>,
+    write: impl Future<Output = ()>,
+) -> LogId {
+    let dir = node.config.backup_dir.as_ref().unwrap();
+    let at = dir.join(subject).join("sealed");
+    testing::hold_backups(&at);
+    let overtake = async {
+        let held = || testing::backup_held(&at);
+        until(EVENTUALLY, "the state is sealed", held).await;
+        let (sealed, ..) = node.engine.snapshot_file(g.id()).unwrap().unwrap();
+        let read = (node.engine.applied_entries(g.id(), Some(sealed - 1), 1)).unwrap();
+        let LogRead::Entries { entries, .. } = read else {
+            panic!("{read:?}");
+        };
+        write.await;
+        assert!(g.wait_applied(sealed + 1, EVENTUALLY).await);
+        let cut = g.applied();
+        g.snapshot_through(cut, EVENTUALLY).await.unwrap();
+        g.purge_log_through(cut, EVENTUALLY).await.unwrap();
+        testing::release_backups(&at);
+        entries[0].log_id
+    };
+    tokio::join!(backup, overtake).1
+}
+
+/// What the log keeps by then is no matter: a copy knows the last entry of its state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_copy_of_the_system_group_is_written_though_its_log_moved_on() {
+    let w = World::new().await;
+    let mut nodes = w.c.nodes.iter().flatten();
+    let leads = nodes.find(|r| r.node.system.status().is_leader);
+    let node = Arc::clone(&leads.unwrap().node);
+    until(
+        EVENTUALLY,
+        "the system group is backed up as a copy",
+        || node.sys(|s| s.cluster_brings(Feature::CompressedSystemBackups)),
+    )
+    .await;
+    let system = calimero_node::backup::SYSTEM;
+    let backup = async { pass(&node, START).await.unwrap() };
+    let write = async { drop(node.sys_write(&crate::restore::no_op()).await.unwrap()) };
+    let last = overtaken_once_sealed(&node, (system, &node.system), backup, write).await;
+    let of = copies(&node, system);
+    assert_eq!(of.iter().map(|m| m.last).collect::<Vec<_>>(), [last]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_copy_of_an_app_is_written_though_its_log_moved_on() {
+    let w = World::new().await;
+    let node = w.leader().await;
+    w.write(1).await;
+    pass(&node, START).await.unwrap();
+    let g = node.hosted(&w.app).unwrap();
+    let backup = async {
+        let failed = node.write_due_copies().await;
+        assert!(failed.is_empty(), "{failed:?}");
+    };
+    let last = overtaken_once_sealed(&node, (&w.app, &g), backup, w.write(2)).await;
+    let of = copies(&node, &w.app);
+    assert_eq!(of.iter().map(|m| m.last).collect::<Vec<_>>(), [last]);
+}
+
 /// The time an app was quiet before its copy is due counts too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_copy_of_an_app_that_is_quiet_already_waits_no_more() {
@@ -2790,7 +2857,12 @@ async fn minutes_after(change: Change) -> Vec<Result<(), &'static str>> {
     testing::fail_piece(&w.app, true);
     let dir = &new.config.data_dir;
     testing::hold_proofs(dir, true);
+    let into = new.config.backup_dir.as_ref().unwrap();
+    testing::hold_backups(into);
     let slow = async {
+        until(EVENTUALLY, "it begins", || testing::backup_held(into)).await;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        testing::release_backups(into);
         until(EVENTUALLY, "it asks", || testing::holds_proofs(dir)).await;
         tokio::time::sleep(Duration::from_millis(1_500)).await;
         testing::hold_proofs(dir, false);
@@ -2901,6 +2973,56 @@ async fn followers_keep_the_log_after_what_the_leader_has_uploaded() {
     assert_eq!(keeps_after(&w, &leader), Some(last));
     pass(&leader, START + 11).await.unwrap();
     assert_eq!(keeps_after(&w, &leader), Some(last));
+}
+
+/// The passes of a node may be more than ten minutes apart, when one takes long.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_leader_keeps_its_log_until_its_first_pass_however_late_that_is() {
+    let w = World::new().await;
+    let leader = w.leader().await;
+    let follower = followers(&w, &leader).remove(0);
+    let packed = tell_of_a_pack(&w, &leader, &follower, START).await;
+    w.write(2).await;
+    hand_lead(&w, &leader, &follower).await;
+    let into = follower.config.backup_dir.as_ref().unwrap();
+    testing::hold_backups(into);
+    let kept = async {
+        until(EVENTUALLY, "it begins", || testing::backup_held(into)).await;
+        let kept = keeps_after(&w, &follower);
+        testing::release_backups(into);
+        kept
+    };
+    let (done, kept) = tokio::join!(pass(&follower, START + 11), kept);
+    done.unwrap();
+    assert_eq!(kept, Some(packed));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_follower_whose_clock_goes_back_counts_the_ten_minutes_from_there() {
+    let w = World::new().await;
+    let leader = w.leader().await;
+    let follower = followers(&w, &leader).remove(0);
+    let packed = tell_of_a_pack(&w, &leader, &follower, START + 5).await;
+    for minute in [START, START + 9] {
+        pass(&follower, minute).await.unwrap();
+        assert_eq!(keeps_after(&w, &follower), Some(packed));
+    }
+    pass(&follower, START + 10).await.unwrap();
+    assert_eq!(keeps_after(&w, &follower), None);
+}
+
+/// Has `leader` upload a pack and say so to `follower`, whose clock says `minute`. Answers the last
+/// entry in it.
+async fn tell_of_a_pack(w: &World, leader: &Node, follower: &Node, minute: u64) -> u64 {
+    w.write(1).await;
+    pass_and_copies(leader, START).await;
+    applied_everywhere(w).await;
+    uploaded(leader, &files(leader));
+    testing::backup_clock(&follower.config.data_dir, minute * 60);
+    let _compared = leader.compare_digests().await;
+    let packed = pieces(leader, &w.app).last().unwrap().2;
+    assert_eq!(keeps_after(w, follower), Some(packed));
+    packed
 }
 
 /// As in a rolling upgrade, which moves leads to nodes that have just started.

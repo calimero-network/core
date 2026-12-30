@@ -2773,7 +2773,7 @@ async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
         put(format!("k{i}"), &value).await;
     }
     let first = group.sealed_snapshot(Duration::from_secs(10));
-    let (first, ..) = first.await.unwrap();
+    let first = first.await.unwrap().0.unwrap().index;
     for i in 0..30 {
         put("n".to_owned(), &i.to_string()).await;
     }
@@ -4024,7 +4024,8 @@ mod snapshot_leases {
             let late = late.unwrap_err().to_string();
             assert!(late.contains("not sealed within"), "{late}");
             release_build(&c.dir(*id), 1);
-            let (at, _, file) = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+            let (last_in, _, file) = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+            let at = last_in.unwrap().index;
             assert!(at >= last && file.exists(), "node {id}: {at}");
             wait_for("openraft to know of it", || {
                 g.metrics().snapshot.is_some_and(|l| l.index >= at)
@@ -4049,11 +4050,11 @@ mod snapshot_leases {
         let first = c.put("k", "old").await;
         let g = &c.groups[&c.leader().await];
         let old = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
-        assert_eq!(old.0, first);
+        assert_eq!(old.0.unwrap().index, first);
         let last = c.put("k", "new").await;
         g.lag_applied(first);
         let sealed = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
-        assert_eq!(sealed.0, last);
+        assert_eq!(sealed.0.unwrap().index, last);
     }
 
     /// openraft cannot be told of the file: it is handed out all the same.
@@ -4065,7 +4066,8 @@ mod snapshot_leases {
         let g = &c.groups[&follower];
         assert!(g.wait_applied(last, Duration::from_secs(5)).await);
         g.raft().shutdown().await.unwrap();
-        let (at, _, file) = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+        let (last_in, _, file) = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+        let at = last_in.unwrap().index;
         assert!(at >= last && file.exists());
     }
 
@@ -5202,7 +5204,7 @@ mod held_logs {
         assert_eq!((g.applied(), g.since_applied()), (last, None));
         let began = std::time::Instant::now();
         let sealed = g.sealed_snapshot_at_digest(Duration::from_secs(10), quiet);
-        assert_eq!(sealed.await.unwrap().0, last);
+        assert_eq!(sealed.await.unwrap().0.unwrap().index, last);
         assert!(began.elapsed() < quiet, "{:?}", began.elapsed());
     }
 

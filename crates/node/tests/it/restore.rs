@@ -2070,7 +2070,7 @@ async fn a_node_behind_its_backups_backs_up_once_it_caught_up() {
 }
 
 /// A system command that changes nothing.
-fn no_op() -> SystemCmd {
+pub(crate) fn no_op() -> SystemCmd {
     SystemCmd::UnbindInvite {
         invite_key: "none".to_owned(),
         org: "none".to_owned(),

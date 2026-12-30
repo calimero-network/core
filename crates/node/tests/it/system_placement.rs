@@ -916,7 +916,14 @@ async fn a_relayed_call_follows_its_app_to_the_nodes_it_moved_to() {
         async move {
             ops.use_api_key("ops-secret").await;
             let sign = Some(&harness::operator_sign as &calimero_client::OperatorSigner<'_>);
-            let _moved = ops.ops().set_replicas(&app, ids, sign).await.unwrap();
+            // The records name the new nodes a moment before the move ends.
+            let moved = harness::poll::eventually(FOUNDED, "the last move ended", || async {
+                match ops.ops().set_replicas(&app, ids.clone(), sign).await {
+                    Err(e) if e.code() == Some("MOVE_IN_PROGRESS") => Err(e),
+                    answer => Ok(answer),
+                }
+            });
+            let _moved = moved.await.unwrap();
         }
     };
     moved_to(left.clone()).await;
