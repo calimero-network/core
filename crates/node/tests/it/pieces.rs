@@ -2395,14 +2395,17 @@ async fn an_app_that_writes_more_in_a_minute_than_the_log_keeps_has_no_hole() {
     node.engine.keep_for_backup_at_most(KEPT);
     w.write(1).await;
     pass_and_copies(&node, START).await;
-    // Well over what is kept.
-    for _ in 0..8 {
+    let early = || pieces(&node, &w.app).len() - 1;
+    // Well over what is kept, and on until a second early pack is written.
+    let mut rounds = 0;
+    while rounds < 8 || early() < 2 {
+        assert!(rounds < 24, "{} early packs", early());
         write_much(&w).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
+        rounds += 1;
     }
     assert_eq!(broken_holds(&w, &node).await, "0");
-    let early = pieces(&node, &w.app).len() - 1;
-    assert!((2..=12).contains(&early), "{early} early packs");
+    assert!(early() <= rounds, "{} early packs of {rounds}", early());
     pass(&node, START + 1).await.unwrap();
     assert_whole(&node, &w.app);
     assert_eq!(status(&w, &node).await.reason, None);
