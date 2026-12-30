@@ -1551,6 +1551,10 @@ pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// leader answered one.
 pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
 
+/// How often a wait for an organization's log looks whether the organization left this node: long
+/// enough for a new voter, which root does not name yet, to be sent what it waits for.
+const LEFT_CHECK: Duration = Duration::from_millis(500);
+
 /// The least time between two rounds on root this node begins before it refuses its peers
 /// (`Node::caught_up_to_refuse`).
 pub const REFUSAL_ROUND_EVERY: Duration = Duration::from_millis(200);
@@ -2986,7 +2990,8 @@ impl Node {
                 let wait = CatchUp::on(self.tenant_group_of(&waited));
                 let caught_up = match (org_index, self.hosted_tenant(&waited)) {
                     (Some(at), Some(g)) if g.id() == at.group => {
-                        g.wait_applied(at.index, self.config.read_wait).await
+                        let wait = self.config.read_wait;
+                        self.org_applied(&waited, &g, at.index, wait).await
                     }
                     // While a replica moves here its organization may not be held yet: no route's
                     // mistake, so neither warned about nor counted as one.
@@ -3013,6 +3018,30 @@ impl Node {
         !self.config.sys_read_lease.is_zero() && ACCESS_LEASE.try_with(|_| ()).is_err()
     }
 
+    /// Wait until `g`, this node's copy of `org`, applied `index`; `false` once root names it no
+    /// holder: a node that left the group is sent no more of its log, nor told that it left.
+    async fn org_applied(
+        &self,
+        org: &str,
+        g: &Group<SystemMachine>,
+        index: u64,
+        wait: Duration,
+    ) -> bool {
+        let left = async {
+            loop {
+                tokio::time::sleep(LEFT_CHECK).await;
+                if !self.named_to_hold(org) {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            applied = g.wait_applied(index, wait) => applied,
+            () = left => false,
+        }
+    }
+
     /// [`Node::tenant_group_fresh`] with a read-index lease of `lease` (zero: a round begun
     /// after the call): whether this node caught up with the group's leader, `None` when no
     /// leader answered, this node does not host the group or its own copy is stopped.
@@ -3027,7 +3056,7 @@ impl Node {
             let read = self.index_of_leader(&g, of);
             let index = rounds.round(lease, Box::pin(read)).await;
             if let Some(i) = index {
-                return Some(g.wait_applied(i, self.catch_up_wait()).await);
+                return Some(self.org_applied(org, &g, i, self.catch_up_wait()).await);
             }
             if tokio::time::Instant::now() >= deadline {
                 return None;
