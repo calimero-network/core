@@ -293,6 +293,25 @@ class OpsFacade internal constructor(
         api(null, operator, emptySet()).ops.opsDigestDifference(app = app, opsDigestDifferenceRequest = OpsDigestDifferenceRequest(group = group, seen = seen, index = index, right = right))
 
     /**
+     * Drain a node before its apps move
+     *
+     * Marks a node that apps still keep replicas on as on its way out, to leave the cluster fewer than 3 replica nodes: nothing new is placed on it, tenant and session groups move their votes off it, and an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then `DELETE /ops/nodes/{id}`, which refuses as ever while an app is on the node. Signed as the removal is, over `cluster / __remove_node / { id }`, without spending it. Refused `400` where no other replica node stays, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.21. Again: changes nothing. Registering the node again ends the drain.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `POST /ops/nodes/{id}/drain` (`ops_drain_node`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun drainNode(
+        id: kotlin.String,
+        operator: DeviceSigner? = null,
+    ): kotlinx.serialization.json.JsonObject =
+        api(null, operator, emptySet()).ops.opsDrainNode(id = id)
+
+    /**
      * The control-plane groups on this node
      *
      * Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
@@ -1124,7 +1143,7 @@ class OpsFacade internal constructor(
     /**
      * Move an app's replicas
      *
-     * Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
+     * Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes, a node being drained not counted (fewer only where a majority of the app's group confirms that exactly those vote in it now, and not during a restore), each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *

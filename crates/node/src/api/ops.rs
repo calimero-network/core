@@ -174,7 +174,7 @@ async fn ops_placement(
                 moving: a.moving.is_some(),
             })
             .collect();
-        let nodes: Vec<(u64, String, NodeRole, usize)> = s
+        let nodes: Vec<(u64, String, NodeRole, usize, bool)> = s
             .fleet
             .nodes
             .values()
@@ -185,7 +185,8 @@ async fn ops_placement(
                     .values()
                     .filter(|a| a.replicas.contains(&n.id))
                     .count();
-                (n.id, n.zone.clone(), n.role, hosted)
+                let draining = s.fleet.draining_nodes.contains(&n.id);
+                (n.id, n.zone.clone(), n.role, hosted, draining)
             })
             .collect();
         (apps, nodes)
@@ -198,12 +199,13 @@ async fn ops_placement(
     let nodes: Vec<PlacedNode> = nodes
         .into_iter()
         .zip(releases)
-        .map(|((id, zone, role, hosted), release)| PlacedNode {
+        .map(|((id, zone, role, hosted, draining), release)| PlacedNode {
             id,
             zone,
             role,
             release: release.ok().flatten(),
             apps: hosted as u64,
+            draining,
         })
         .collect();
     // The logged cluster version (`null` until the system leader logs one):
@@ -517,6 +519,7 @@ async fn ops_remove_node(
             let _drained = node
                 .sys_write(&SystemCmd::DrainNode {
                     id,
+                    before_moves: false,
                     proof: proof.clone(),
                 })
                 .await?;
@@ -590,6 +593,36 @@ async fn ops_remove_node(
     Ok(Json(json!(NodeRemoved {
         status: node.system_status(),
     })))
+}
+
+/// Drain a node that apps still keep replicas on: nothing new is placed on it, and an app may be
+/// moved onto the nodes that stay, however few. The way to a cluster of fewer than 3 nodes: drain
+/// those that go, move the apps, then remove them (`DELETE /ops/nodes/{id}` refuses as ever while
+/// an app is on the node). On any node; signed as the removal is, and registering the node again
+/// ends the drain.
+async fn ops_drain_node(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let given = ops_proof_body::<OpsProofBody>(&body)?.operator_proof;
+    let proof = operator_proof(
+        &node,
+        "cluster",
+        "__remove_node",
+        &json!({ "id": id }),
+        given,
+    )?;
+    let _drained = node
+        .sys_write(&SystemCmd::DrainNode {
+            id,
+            before_moves: true,
+            proof,
+        })
+        .await?;
+    Ok(Json(json!({})))
 }
 
 /// Tenant or session groups (`voting`) vote on node `id` still. Names the nodes that a vote may
@@ -678,15 +711,20 @@ fn membership_err(e: &calimero_log::WriteError) -> ApiError {
     }
 }
 
-/// Whether `target` is fewer nodes than an app is kept on.
+/// Whether `target` is fewer nodes than an app is kept on: 3, or as many as there are. A node
+/// being drained counts on neither side, so the apps of a cluster that shrinks can follow it.
 fn too_few(node: &Node, target: &std::collections::BTreeSet<u64>) -> bool {
-    target.len() < 3.min(node.sys(|s| s.replica_nodes().count()))
+    node.sys(|s| {
+        let staying: std::collections::BTreeSet<u64> = s.staying_nodes().collect();
+        target.len() < 3.min(s.replica_nodes().count())
+            && target.intersection(&staying).count() < staying.len().clamp(1, 3)
+    })
 }
 
 fn too_few_err() -> ApiError {
     ApiError::bad_request(
         "TOO_FEW",
-        "an app keeps at least 3 replicas: fewer are taken only where a majority of its group confirms that exactly those nodes vote now",
+        "an app keeps at least 3 replicas, or one on each node that is not being drained: fewer are taken only where a majority of its group confirms that exactly those nodes vote now",
     )
 }
 
@@ -2135,6 +2173,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/ops/groups", get(ops_groups))
         .route("/ops/nodes", post(ops_register_node))
         .route("/ops/nodes/{id}", delete(ops_remove_node))
+        .route("/ops/nodes/{id}/drain", post(ops_drain_node))
         .route(
             "/ops/job-nodes/{id}/attestation",
             get(ops_job_node_attestation),
@@ -2437,6 +2476,9 @@ pub(super) struct PlacedNode {
     role: NodeRole,
     release: Option<String>,
     apps: u64,
+    /// It is on its way out: nothing new is placed on it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    draining: bool,
 }
 
 /// `GET /ops/apps`: a page of what every app runs, for the operator.

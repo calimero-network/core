@@ -975,6 +975,85 @@ async fn an_app_may_stay_on_fewer_nodes_only_where_they_vote_already() {
     assert_eq!(voters(&f, first), ids(&[first]));
 }
 
+/// A cluster goes from three nodes to one: the two that leave are drained, the app moves onto the
+/// one that stays, and only then are they removed. It keeps what it acknowledged and takes writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cluster_shrinks_to_one_node_once_the_others_are_drained() {
+    let mut f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (id, ..) = f.put(150_000, 51).await;
+    let (on, _) = nodes_of(&f);
+    // The app's leader is among those that go.
+    let (stays, go) = (on[2], [on[0], on[1]]);
+    let few = moved(&f, on[0], &[stays]).await.unwrap_err();
+    assert_eq!(few.code(), Some("TOO_FEW"), "{few}");
+    let ops = f.c.client(stays);
+    ops.use_api_key("ops-secret").await;
+    for i in &go {
+        let node = (*i as u64 + 1).to_string();
+        let signer = Some(&common::operator_sign as _);
+        let _drained = ops.ops().drain_node(&node, signer).await.unwrap();
+        // Drained is not removable: once no group votes on it, the app still keeps it.
+        let asked = std::time::Instant::now();
+        loop {
+            let kept = remove_through_any(&f, *i).await.unwrap_err();
+            if kept.contains("keeps a replica") {
+                break;
+            }
+            assert!(
+                asked.elapsed() < Duration::from_secs(60),
+                "node {i}: {kept}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    let _moved = moved_in_the_end(&f, &[stays]).await;
+    f.until("the node that stays leads the app alone", || {
+        f.c.app_leader(&f.app) == Some(stays) && voters(&f, stays) == ids(&[stays])
+    })
+    .await;
+    for i in &go {
+        let asked = std::time::Instant::now();
+        while let Err(e) = remove_through_any(&f, *i).await {
+            assert!(asked.elapsed() < Duration::from_secs(60), "node {i}: {e}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    let node = f.node(stays);
+    let status = node.system.status();
+    assert_eq!(
+        (status.voters, status.learners),
+        (vec![stays as u64 + 1], vec![])
+    );
+    assert!(holds_all(&f, stays, &id));
+    for i in go {
+        f.c.stop(i).await;
+    }
+    let (later, ..) = f.put_through(stays, 150_000, 52).await;
+    f.until("it takes writes", || f.mark(stays, &later).is_some())
+        .await;
+}
+
+/// Removes node `i` through whichever node leads the system group; else the last refusal, one that
+/// is not `NOT_LEADER` first.
+async fn remove_through_any(f: &Fixture, i: usize) -> Result<(), String> {
+    let mut refused = String::from("no node answered");
+    for on in 0..f.c.nodes.len() {
+        let ops = f.c.client(on);
+        ops.use_api_key("ops-secret").await;
+        let id = (i as u64 + 1).to_string();
+        match ops
+            .ops()
+            .remove_node(&id, Some(&common::operator_sign))
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(e) if e.code() == Some("NOT_LEADER") => {}
+            Err(e) => refused = e.to_string(),
+        }
+    }
+    Err(refused)
+}
+
 /// A node whose own record names other nodes keeps the app until it has read the record fresh, in
 /// root's group and in the organization's: the app may be back on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

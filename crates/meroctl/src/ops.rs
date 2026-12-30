@@ -78,6 +78,11 @@ pub enum OpsCmd {
     RemoveNode {
         id: u64,
     },
+    /// Drain a node before its instances move, so they can go onto the nodes that stay even where
+    /// those are fewer than 3. Nothing is removed; `add-node` for the same node ends the drain.
+    DrainNode {
+        id: u64,
+    },
     /// Move an instance to these replica node ids.
     Move {
         #[arg(value_name = "INSTANCE")]
@@ -349,6 +354,7 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
                 Ok(v) => to_json(&v)?,
             }
         }
+        OpsCmd::DrainNode { id } => decided(ops.drain_node(&id.to_string(), operator).await)?,
         OpsCmd::Move { context, replicas } => {
             match ops.set_replicas(&context, replicas.clone(), operator).await {
                 // Replica moves run on the context's leader.

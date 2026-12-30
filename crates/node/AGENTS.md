@@ -220,7 +220,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   the system group is a root group, one tenant group per organization and
   `SESSION_SHARDS` session groups, each on three voters placed across the fleet
   (`placement::family_voters`, `Node::tend_placed_voters`), every other system member a
-  learner; a node is drained (`DrainNode`) before it is removed; `system/tenant_sync.rs` (control plane) keeps
+  learner; a node is drained (`DrainNode`) before it is removed, or before its apps move where fewer than 3 stay; `system/tenant_sync.rs` (control plane) keeps
   a tenant's replica of root's records and root's mirror of each tenant
   ([design note](../../docs/design/system-group-sharding.md)).
 - **App groups**: `app.rs` (`AppMachine`), `component.rs` (entries and apply),

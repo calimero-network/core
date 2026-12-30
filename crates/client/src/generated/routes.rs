@@ -2622,6 +2622,25 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
+    /// Drain a node before its apps move.
+    ///
+    /// `POST /ops/nodes/{id}/drain` (`ops_drain_node`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn drain_node(
+        self,
+        id: &str,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<Map<String, Value>> {
+        let body = Value::Object(Map::new());
+        let req = Request::new(
+            Method::POST,
+            format!("ops/nodes/{}/drain", route::segment(id)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
     /// The control-plane groups on this node.
     ///
     /// `GET /ops/groups` (`ops_groups`). Who: the ops token.

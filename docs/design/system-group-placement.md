@@ -130,7 +130,8 @@ until no tenant or session group votes on the node:
   elects another, and removed before then its messages would be refused while the group waits an
   election timeout for a leader.
 - **`DrainNode` is refused**, as `RemoveNode` is, while an app keeps a replica on the node: a node is
-  drained only on its way out.
+  drained only on its way out. `POST /ops/nodes/{id}/drain` (added later) drains it with its apps on
+  it, so they can move onto fewer than 3 nodes; the removal is refused as before until they did.
 - **The same `DELETE`, sent again,** succeeds once no group votes on the node, as it does
   today once the groups have followed. `meroctl ops remove-node` already retries a `503`.
 - **A drain is undone** by `POST /ops/nodes` registering the node again (clears `draining`).

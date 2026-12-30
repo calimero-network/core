@@ -30,13 +30,14 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A node's zone, role, attested release (`null`: unknown) and how many apps it holds.
+ * A node's zone, role, attested release (`null`: unknown), how many apps it holds and whether it is being drained for its removal.
  *
  * @param id 
  * @param zone 
  * @param role 
  * @param release 
  * @param apps 
+ * @param draining 
  */
 @Serializable
 
@@ -55,7 +56,10 @@ data class PlacedNode (
     val release: kotlin.String?,
 
     @SerialName(value = "apps")
-    val apps: kotlin.Long
+    val apps: kotlin.Long,
+
+    @SerialName(value = "draining")
+    val draining: kotlin.Boolean? = null
 
 ) {
 

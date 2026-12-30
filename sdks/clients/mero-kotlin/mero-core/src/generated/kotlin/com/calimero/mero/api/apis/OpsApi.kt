@@ -1327,6 +1327,83 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     }
 
     /**
+     * POST /ops/nodes/{id}/drain
+     * Drain a node before its apps move
+     * Marks a node that apps still keep replicas on as on its way out, to leave the cluster fewer than 3 replica nodes: nothing new is placed on it, tenant and session groups move their votes off it, and an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then &#x60;DELETE /ops/nodes/{id}&#x60;, which refuses as ever while an app is on the node. Signed as the removal is, over &#x60;cluster / __remove_node / { id }&#x60;, without spending it. Refused &#x60;400&#x60; where no other replica node stays, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.21. Again: changes nothing. Registering the node again ends the drain.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param id 
+     * @param proofOnly May be absent. (optional)
+     * @return kotlinx.serialization.json.JsonObject
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsDrainNode(id: kotlin.String, proofOnly: ProofOnly? = null) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = opsDrainNodeWithHttpInfo(id = id, proofOnly = proofOnly)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /ops/nodes/{id}/drain
+     * Drain a node before its apps move
+     * Marks a node that apps still keep replicas on as on its way out, to leave the cluster fewer than 3 replica nodes: nothing new is placed on it, tenant and session groups move their votes off it, and an app may be moved onto the nodes that stay, however few. Nothing is removed: move the apps, then &#x60;DELETE /ops/nodes/{id}&#x60;, which refuses as ever while an app is on the node. Signed as the removal is, over &#x60;cluster / __remove_node / { id }&#x60;, without spending it. Refused &#x60;400&#x60; where no other replica node stays, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.21. Again: changes nothing. Registering the node again ends the drain.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param id 
+     * @param proofOnly May be absent. (optional)
+     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsDrainNodeWithHttpInfo(id: kotlin.String, proofOnly: ProofOnly?) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsDrainNodeRequestConfig(id = id, proofOnly = proofOnly)
+
+        return@withContext request<ProofOnly, kotlinx.serialization.json.JsonObject>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsDrainNode
+     *
+     * @param id 
+     * @param proofOnly May be absent. (optional)
+     * @return RequestConfig
+     */
+    fun opsDrainNodeRequestConfig(id: kotlin.String, proofOnly: ProofOnly?) : RequestConfig<ProofOnly> {
+        val localVariableBody = proofOnly
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/ops/nodes/{id}/drain".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * GET /ops/groups
      * The control-plane groups on this node
      * Root, every tenant group (&#x60;key&#x60;: its organization) and every session group (&#x60;key&#x60;: its shard) this node hosts, by group id: this node&#39;s &#x60;role&#x60; in each (&#x60;leader&#x60;, &#x60;voter&#x60;, &#x60;learner&#x60;, &#x60;none&#x60;), the leader, members, &#x60;lastLog&#x60;, &#x60;applied&#x60;, &#x60;lag&#x60; (entries logged here and not yet applied) and &#x60;stateBytes&#x60; (what its state&#39;s rows take here) and &#x60;backup&#x60; (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads&#39; &#x60;applied&#x60; give a group&#39;s entries per second; &#x60;after&#x60; is a group id.  **Who:** the ops token.
@@ -4787,7 +4864,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/apps/{app}/replicas
      * Move an app&#39;s replicas
-     * Signed over &#x60;&lt;app&gt; / __set_replicas / { replicas }&#x60; (sorted); at least &#x60;min(3, nodes)&#x60; registered nodes (fewer only where a majority of the app&#39;s group confirms that exactly those vote in it now, and not during a restore), each on a release the app&#39;s owner approved. The set it already has answers &#x60;unchanged: true&#x60;. &#x60;status&#x60; is the app group&#39;s Raft status when the move finished (as the leader saw it).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Signed over &#x60;&lt;app&gt; / __set_replicas / { replicas }&#x60; (sorted); at least &#x60;min(3, nodes)&#x60; registered nodes, a node being drained not counted (fewer only where a majority of the app&#39;s group confirms that exactly those vote in it now, and not during a restore), each on a release the app&#39;s owner approved. The set it already has answers &#x60;unchanged: true&#x60;. &#x60;status&#x60; is the app group&#39;s Raft status when the move finished (as the leader saw it).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param app 
      * @param opsSetReplicasRequest 
      * @return ReplicasSet
@@ -4820,7 +4897,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/apps/{app}/replicas
      * Move an app&#39;s replicas
-     * Signed over &#x60;&lt;app&gt; / __set_replicas / { replicas }&#x60; (sorted); at least &#x60;min(3, nodes)&#x60; registered nodes (fewer only where a majority of the app&#39;s group confirms that exactly those vote in it now, and not during a restore), each on a release the app&#39;s owner approved. The set it already has answers &#x60;unchanged: true&#x60;. &#x60;status&#x60; is the app group&#39;s Raft status when the move finished (as the leader saw it).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Signed over &#x60;&lt;app&gt; / __set_replicas / { replicas }&#x60; (sorted); at least &#x60;min(3, nodes)&#x60; registered nodes, a node being drained not counted (fewer only where a majority of the app&#39;s group confirms that exactly those vote in it now, and not during a restore), each on a release the app&#39;s owner approved. The set it already has answers &#x60;unchanged: true&#x60;. &#x60;status&#x60; is the app group&#39;s Raft status when the move finished (as the leader saw it).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param app 
      * @param opsSetReplicasRequest 
      * @return ApiResponse<ReplicasSet?>

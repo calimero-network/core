@@ -480,6 +480,7 @@ from .ops_deployment_owner import OpsDeploymentOwner
 from .ops_deployment_owner_kind import OpsDeploymentOwnerKind
 from .ops_differences import OpsDifferences
 from .ops_digest_difference_body import OpsDigestDifferenceBody
+from .ops_drain_node_response_200 import OpsDrainNodeResponse200
 from .ops_groups import OpsGroups
 from .ops_groups_items_item import OpsGroupsItemsItem
 from .ops_instance_cap_set_body import OpsInstanceCapSetBody
@@ -1316,6 +1317,7 @@ __all__ = (
     "OpsDeploymentOwnerKind",
     "OpsDifferences",
     "OpsDigestDifferenceBody",
+    "OpsDrainNodeResponse200",
     "OpsGroups",
     "OpsGroupsItemsItem",
     "OpsInstanceCapSetBody",

@@ -254,6 +254,7 @@ fn a_drain_takes_the_removals_signature_without_spending_it() {
     let (mut m, ..) = proven_cluster();
     let drain = |proof: &serde_json::Value| SystemCmd::DrainNode {
         id: 4,
+        before_moves: false,
         proof: proof.clone(),
     };
     assert!(m.run(drain(&serde_json::Value::Null)).is_err());
@@ -291,11 +292,13 @@ fn registering_a_draining_node_again_ends_the_drain() {
     assert!(m
         .run_authorized(SystemCmd::DrainNode {
             id: 2,
+            before_moves: false,
             proof: serde_json::Value::Null,
         })
         .is_err());
     m.run_authorized(SystemCmd::DrainNode {
         id: 1,
+        before_moves: false,
         proof: serde_json::Value::Null,
     })
     .unwrap();
@@ -309,9 +312,45 @@ fn registering_a_draining_node_again_ends_the_drain() {
 fn a_node_an_app_keeps_a_replica_on_is_not_drained() {
     let (mut m, ..) = proven_cluster();
     let proof = signed("cluster", "__remove_node", &json!({ "id": 1 }));
-    let refused = m.run(SystemCmd::DrainNode { id: 1, proof }).unwrap_err();
+    let refused = m
+        .run(SystemCmd::DrainNode {
+            id: 1,
+            before_moves: false,
+            proof,
+        })
+        .unwrap_err();
     assert!(refused.message().contains("replica"), "{refused:?}");
     assert!(m.state.fleet.draining_nodes.is_empty());
+}
+
+/// A node may be drained before its apps move off it, so a cluster can go below 3 nodes, but not
+/// where no other replica node would be left to take them; it is still not removed under an app.
+#[test]
+fn a_node_is_drained_with_its_apps_on_it_only_where_another_stays() {
+    let (mut m, ..) = proven_cluster();
+    let nodes: Vec<u64> = m.state.replica_nodes().map(|n| n.id).collect();
+    let proof = |id: u64| signed("cluster", "__remove_node", &json!({ "id": id }));
+    let drain = |id: u64| SystemCmd::DrainNode {
+        id,
+        before_moves: true,
+        proof: proof(id),
+    };
+    let (last, go) = nodes.split_last().unwrap();
+    assert!(m.state.apps.records["app"].replicas.contains(&go[0]));
+    for id in go {
+        m.run(drain(*id)).unwrap();
+    }
+    let refused = m.run(drain(*last)).unwrap_err();
+    assert!(refused.message().contains("no other replica node"));
+    assert_eq!(m.state.staying_nodes().collect::<Vec<_>>(), [*last]);
+    m.run(drain(go[0])).unwrap();
+    let removal = SystemCmd::RemoveNode {
+        id: go[0],
+        fleet_version: Some(m.state.fleet.version()),
+        proof: proof(go[0]),
+    };
+    let refused = m.run(removal).unwrap_err();
+    assert!(refused.message().contains("replica"), "{refused:?}");
 }
 
 /// A cluster founded again keeps who is who and what is installed, takes

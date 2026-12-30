@@ -827,7 +827,13 @@ async fn refuses_a_write_at_once(c: &Cluster, gone: u64) {
     let id = others(c, gone)[0].config.node_id;
     let proof = proof(c, id);
     let asked = std::time::Instant::now();
-    let refused = node.sys_write(&SystemCmd::DrainNode { id, proof }).await;
+    let refused = node
+        .sys_write(&SystemCmd::DrainNode {
+            id,
+            before_moves: false,
+            proof,
+        })
+        .await;
     let took = asked.elapsed();
     let refused = refused.unwrap_err();
     let told = (refused.status, refused.code.as_str());
@@ -875,7 +881,11 @@ async fn a_node_whose_removal_is_taken_back_takes_writes_again() {
     })
     .await;
     let proof = proof(&c, 4);
-    let drain = SystemCmd::DrainNode { id: 4, proof };
+    let drain = SystemCmd::DrainNode {
+        id: 4,
+        before_moves: false,
+        proof,
+    };
     let _ = old.sys_write(&drain).await.unwrap();
 }
 
@@ -1235,7 +1245,11 @@ pub(super) fn proof(c: &Cluster, id: u64) -> serde_json::Value {
 
 async fn start_draining(c: &Cluster, leader: u64, id: u64) {
     let proof = proof(c, id);
-    let drain = SystemCmd::DrainNode { id, proof };
+    let drain = SystemCmd::DrainNode {
+        id,
+        before_moves: false,
+        proof,
+    };
     let _drained = at(c, leader).sys_write(&drain).await.unwrap();
 }
 
@@ -1757,6 +1771,7 @@ async fn a_struck_node_stays_until_a_groups_voter_change_is_committed() {
     let signed = proof(&c, gone);
     let drained = SystemCmd::DrainNode {
         id: gone,
+        before_moves: false,
         proof: signed,
     };
     let _ = lead.sys_write(&drained).await.unwrap();
