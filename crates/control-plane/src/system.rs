@@ -32,6 +32,7 @@ mod deployments;
 mod differences;
 pub mod effects;
 mod fleet;
+mod founding_rows;
 mod id_lengths;
 pub mod joint;
 mod orgs;
@@ -9981,6 +9982,8 @@ pub struct SystemMachine {
     /// The accounts root's entries changed ([`account_log`]), for `Node::sync_tenant`. Local
     /// to this process, as `registries_epoch`.
     accounts_log: account_log::AccountLog,
+    /// What an organization's backup holds of its state ([`founding_rows`]).
+    founding: founding_rows::FoundingRows,
     /// Unit tests only: a machine made with `default()` applies every shard's
     /// commands, so one machine exercises every area's rules; one made with
     /// [`Self::new`] checks its role as a node's does.
@@ -10011,6 +10014,7 @@ impl SystemMachine {
         };
         Self {
             cluster,
+            founding: founding_rows::FoundingRows::of(state.own_org.as_deref()),
             state,
             role,
             registries_epoch: next_registries_epoch(),
@@ -10472,7 +10476,8 @@ impl SystemMachine {
         if self.state.own_org.is_none() {
             self.accounts_log.note(touched);
         }
-        self.state.flush(tx);
+        let state = &mut self.state;
+        self.founding.note(index, tx, |tx| state.flush(tx));
         if let Some(store) = self.state.store() {
             store.applying(false);
         }
@@ -10501,6 +10506,7 @@ impl SystemMachine {
         self.routing.forget();
         self.registries_epoch = next_registries_epoch();
         self.accounts_log = account_log::AccountLog::default();
+        self.founding = founding_rows::FoundingRows::of(self.state.own_org.as_deref());
         Ok(())
     }
 

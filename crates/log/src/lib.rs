@@ -57,13 +57,13 @@ pub use cut::LogBudget;
 pub use digest::{Comparison, DigestAt, Digests, LogEnd, OwnDigests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use leases::SnapshotLease;
+#[cfg(any(test, feature = "testing"))]
+pub use machine::hidden_state_row;
 pub use machine::replay::{Replay, ReplayError};
 pub use machine::{
-    filter_snapshot_file, read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow,
-    Shared, SNAPSHOT_FORMAT,
+    filter_snapshot_file, read_snapshot_file, read_snapshot_rows, write_snapshot_file, Applied,
+    Machine, PortableRow, Shared, SNAPSHOT_FORMAT,
 };
-#[cfg(any(test, feature = "testing"))]
-pub use machine::{hidden_state_row, write_snapshot_file};
 use network::Batcher;
 pub use network::{
     BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_APPEND_TIME,

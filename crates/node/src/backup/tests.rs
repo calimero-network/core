@@ -192,10 +192,16 @@ fn a_backup_stopped_at_its_manifest_is_not_there_yet() {
     calimero_log::write_snapshot_file(&key, m.group, &m.snapshot_id, &snap, &plain_rows()).unwrap();
     let at = dir.path().join("app");
     // The manifest cannot be written: the pass stops where a crash would.
-    let blocked = at.join(format!(".{name}{MANIFEST_SUFFIX}.tmp"));
+    let blocked = manifest_path(&at, &name);
     std::fs::create_dir_all(&blocked).unwrap();
     let _stopped = write(dir.path(), &key, &snap, &m).unwrap_err();
-    assert!(!at.join(&name).exists());
+    let _stopped = write_rows(dir.path(), &key, &plain_rows(), &m).unwrap_err();
+    let left = names(&at).unwrap();
+    assert_eq!(
+        left,
+        [format!("{name}{MANIFEST_SUFFIX}")],
+        "it leaves nothing"
+    );
 
     std::fs::remove_dir(&blocked).unwrap();
     assert!(write(dir.path(), &key, &snap, &m).unwrap());

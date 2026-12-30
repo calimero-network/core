@@ -799,6 +799,22 @@ pub fn slow_tenant_restore(data_dir: &std::path::Path, pause: Duration) {
     TENANT_RESTORE.set(data_dir, pause);
 }
 
+/// How often an unchanged organization is backed up again, by node.
+pub(crate) static ORGANIZATION_BACKUP_EVERY: PerNode<Duration> = PerNode::new();
+
+/// Make the node on `data_dir` back an unchanged organization up again after `every`.
+pub fn back_organizations_up_every(data_dir: &std::path::Path, every: Duration) {
+    ORGANIZATION_BACKUP_EVERY.set(data_dir, every);
+}
+
+/// Which nodes back organizations up whole, as releases before did.
+pub(crate) static WHOLE_ORGANIZATIONS: PerNode<bool> = PerNode::new();
+
+/// Make the node on `data_dir` back organizations up whole, as an earlier release does.
+pub fn back_organizations_up_whole(data_dir: &std::path::Path, whole: bool) {
+    WHOLE_ORGANIZATIONS.set(data_dir, whole);
+}
+
 /// How long a leader of founding nodes none of which founds the cluster waits to say so, by node.
 pub(crate) static UNFOUNDED: PerNode<Duration> = PerNode::new();
 
