@@ -15,7 +15,7 @@ use futures_util::{Stream, StreamExt};
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::component_cluster::eventually;
+use crate::component_cluster::{eventually, strong_view};
 use crate::egress::approved_app_binding;
 use crate::harness::{signed_up, typed, wire, Cluster};
 
@@ -258,4 +258,35 @@ async fn a_node_that_knows_no_leader_answers_a_retryable_unavailable() {
         .err()
         .expect("refused");
     assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+}
+
+/// A stop ends a run whose answer it no longer logs: one that waits for its upstream does not hold
+/// the node's store, and the next leader makes the run again, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stop_does_not_wait_for_an_action_that_runs() {
+    let (mut c, alice, mut pk, _org, app) = streaming_app().await;
+    let prompt = "w".repeat(20);
+    // The echoed body is 54 characters: 8.6 s, within the 10 s an action has.
+    let id = start_stream(&alice, &app, &prompt, 1, 160).await;
+    let leader = c.app_leader(&app).expect("a leader");
+    let node = std::sync::Arc::clone(&c.nodes[leader].as_ref().unwrap().node);
+    crate::harness::poll::until(crate::harness::poll::EVENTUALLY, "the action runs", || {
+        node.runs_an_action(&app)
+    })
+    .await;
+    drop(node);
+    let began = tokio::time::Instant::now();
+    c.stop(leader).await;
+    let took = began.elapsed();
+
+    let on = c.client((leader + 1) % 3);
+    let _s = on.sign_in(&mut pk).await.unwrap();
+    // The run made again takes as long as the first would have.
+    let again = Duration::from_secs(40);
+    let answered = crate::harness::poll::eventually(again, "enrichment", || async {
+        let answer = strong_view(&on, &app, "enrichment", json!({ "key": id })).await;
+        answer.is_string().then_some(()).ok_or(answer)
+    });
+    answered.await;
+    assert!(took < calimero_node::STOP_WAIT / 2, "{took:?}");
 }

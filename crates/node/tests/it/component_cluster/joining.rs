@@ -1352,3 +1352,30 @@ async fn empty_replicas_do_not_count_toward_how_far_an_app_got() {
         assert!(far.is_none(), "node {i}");
     }
 }
+
+/// An undo seeded by the node that moves the app, a move that waits for a replica whose copy stays
+/// empty: the move ends once that node has read what the undo needs of the group it leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_undo_does_not_wait_out_a_move_to_an_empty_replica() {
+    let (c, clients, mut pk) = signed_in(4).await;
+    let app = create(&clients[0], json!({})).await;
+    set(&clients[0], &app, "before").await.unwrap();
+    let next = next_bundle(&clients[0]).await;
+    let moves = c.app_leader(&app).unwrap();
+    let to = typed(json!({ "bundle": next }));
+    let _up = (clients[moves].apps().upgrade(&app, to, Some(&mut pk)).await).unwrap();
+    let m = Moving::of(c, clients, app, Held::Messages, one_exchanged).await;
+    let point = m.node(moves).app(&m.app).await.unwrap().restore_point;
+    assert_eq!(point.unwrap().file.unwrap().node, moves as u64 + 1);
+    assert_eq!(m.c.app_leader(&m.app), Some(moves));
+
+    let began = Instant::now();
+    let undone = (m.clients[moves].apps())
+        .undo(&m.app, None, None, Some(&mut pk))
+        .await;
+    let took = began.elapsed();
+    assert_eq!(wire(undone.unwrap())["restored"], true);
+    let read = get(&m.clients[0], &m.app, ViewsRequestConsistency::Strong, None).await;
+    assert_eq!(read.unwrap(), json!("before"));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}

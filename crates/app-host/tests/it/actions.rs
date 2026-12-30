@@ -1,5 +1,6 @@
 //! Actions, outbound HTTP and the run's wall-clock deadline in host calls.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use std::time::Duration;
@@ -251,6 +252,33 @@ fn a_host_call_past_the_runs_deadline_ends_it_timed_out() {
     let out = within.finish(Status::Ok, Vec::new(), Usage::default());
     assert_eq!(out.status, Status::Ok);
     assert_eq!(out.http.len(), 1);
+}
+
+/// A run cut while it waits in a host call ends there, so the guest does not act on the answer it
+/// did not get, and nothing it asks for after that is sent.
+#[test]
+fn a_host_call_of_a_run_that_was_cut_ends_it() {
+    struct CutMeanwhile(Arc<AtomicBool>, AtomicU32);
+    impl HttpHost for CutMeanwhile {
+        fn send(&self, _request: &HttpRequest) -> Result<HttpResponse, String> {
+            let _before = self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.store(true, Ordering::Release);
+            Err("the node is shutting down".to_owned())
+        }
+    }
+    let state = base(&[]);
+    let cut = Arc::<AtomicBool>::default();
+    let host = Arc::new(CutMeanwhile(Arc::clone(&cut), AtomicU32::new(0)));
+    let mut run = core_for(&state, &inv(InvocationKind::Action))
+        .with_http(Arc::clone(&host) as Arc<dyn HttpHost>)
+        .with_cut(cut);
+    assert!(run.http_send(&get("https://enrich.test/v1")).is_err());
+    assert!(run.http_send(&get("https://enrich.test/v2")).is_err());
+    assert_eq!(
+        host.1.load(Ordering::Relaxed),
+        1,
+        "nothing is sent once cut"
+    );
 }
 
 #[test]

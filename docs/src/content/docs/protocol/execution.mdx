@@ -542,5 +542,6 @@ Wasmtime's epoch deadline is checked only while guest code runs, so a run waitin
 
 - `run_with` and the action runner take `deadline = now + budget.wall_clock` and hand it to `HostCore::with_deadline`.
 - Every host that waits honours it: `TimedHttp` (actions' outbound included), `NodeXcall` (`wait_all`) and `NodeAction` (`wait`).
+- An action's attempt that is dropped, as its node stops, sets the run's `cut` (`CutOnDrop`): its hosts stop waiting (`answer_by`), `HostCore::with_cut` ends the run at that host call, and the engine ends guest code at its next epoch tick. No end is logged, so the next leader runs the action again.
 - A wait that reaches the deadline ends the run `Trap(Timeout, WALL_CLOCK_EXCEEDED)`, as an overrun in guest code does.
 - A `Timeout` is never logged (`Outcome::is_retryable`), and replicas apply only logged outcomes, so the deadline changes no entry and needs no gate.
