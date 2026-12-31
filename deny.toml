@@ -104,14 +104,14 @@ skip = [
 
     # --- Wasm tooling: one wasm-tools release per consumer. Our crates use the
     # one wasmtime 51 uses (0.263, also wat's), so a module we parse is parsed as
-    # the engine parses it; calimero-sdk's wit-bindgen 0.63 uses 0.262, and wasip2
+    # the engine parses it; calimero-sdk's wit-bindgen 0.64 uses 0.264, and wasip2
     # (std's wasm32-wasip2 bindings, via getrandom) uses wit-bindgen 0.51.
-    { crate = "wasmparser@0.262", reason = "wit-bindgen 0.63 (calimero-sdk); wasmtime 51 and our crates use 0.263" },
-    { crate = "wasm-encoder@0.262", reason = "wit-bindgen 0.63; wasmtime 51 and wat use 0.263" },
-    { crate = "wasm-metadata@0.262", reason = "wit-bindgen 0.63; wasmtime 51's wit-component uses 0.263" },
-    { crate = "wit-component@0.262", reason = "wit-bindgen 0.63; wasmtime 51's component bindgen uses 0.263" },
-    { crate = "wit-parser@0.262", reason = "wit-bindgen 0.63; wasmtime 51 and calimero-app-wit use 0.263" },
-    { crate = "wit-bindgen@0.51", reason = "wasip2 1.0 (getrandom on wasm32-wasip2); calimero-sdk uses 0.63" },
+    { crate = "wasmparser@0.264", reason = "wit-bindgen 0.64 (calimero-sdk); wasmtime 51 and our crates use 0.263" },
+    { crate = "wasm-encoder@0.264", reason = "wit-bindgen 0.64; wasmtime 51 and wat use 0.263" },
+    { crate = "wasm-metadata@0.264", reason = "wit-bindgen 0.64; wasmtime 51's wit-component uses 0.263" },
+    { crate = "wit-component@0.264", reason = "wit-bindgen 0.64; wasmtime 51's component bindgen uses 0.263" },
+    { crate = "wit-parser@0.264", reason = "wit-bindgen 0.64; wasmtime 51 and calimero-app-wit use 0.263" },
+    { crate = "wit-bindgen@0.51", reason = "wasip2 1.0 (getrandom on wasm32-wasip2); calimero-sdk uses 0.64" },
     { crate = "hashbrown@0.15", reason = "petgraph 0.8 via prost-build (sigstore_protobuf_specs' build)" },
     { crate = "hashbrown@0.16", reason = "gimli 0.33 via wasmtime 51" },
     { crate = "foldhash@0.1", reason = "hashbrown 0.15" },
